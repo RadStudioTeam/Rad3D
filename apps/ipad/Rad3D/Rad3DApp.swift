@@ -370,6 +370,34 @@ private actor PlateSession {
             }
             guard case .circle? = tracker.result else { return "FAIL closing circle" }
         }
+        // Exercise the actual persisted profile and the sampler used by the
+        // canvas, hit testing and 3D overlay. A center at zero hides sign errors.
+        var strokes = Draft()
+        strokes.name = "圆弧抬笔回读"
+        let turns: [CGFloat] = [0.7,-1.5,.pi,4.8,-5.6]
+        var previews = [PencilStroke.ArcFit]()
+        for (i,turn) in turns.enumerated() {
+            let center = CGPoint(x:75+CGFloat(i)*40,y:-32)
+            let end = CGPoint(x:center.x+14*cos(turn),y:center.y+14*sin(turn))
+            let arc = PencilStroke.ArcFit(start:CGPoint(x:center.x+14,y:center.y),
+                                         center:center,end:end,sweep:turn)
+            previews.append(arc)
+            strokes.addSegment(from:SketchUV(arc.start),to:SketchUV(arc.end),through:SketchUV(arc.through))
+        }
+        let roundTrip = try await PlateSession().applySketch(.put(strokes))
+        guard let saved = roundTrip.sketches.first, saved.profiles.count == turns.count else {
+            return "FAIL arc count after lift"
+        }
+        strokes.apply(saved)
+        for (profile,arc) in zip(strokes.profiles,previews) {
+            let path = profile.arcSamples(edge:0,steps:32)
+            guard path.count == 33, !profile.isStraight(0) else { return "FAIL arc lost after lift" }
+            for (i,p) in path.enumerated() {
+                let theta = Double(arc.sweep)*Double(i)/32
+                let expected = SketchUV(u:Double(arc.center.x)+14*cos(theta),v:Double(arc.center.y)+14*sin(theta))
+                guard p.distance(to:expected)<1e-6 else { return "FAIL arc after lift vertex \(i)" }
+            }
+        }
         var chain = Draft()
         chain.name = "弧测试"
         chain.addSegment(from: SketchUV(u:0,v:0), to: SketchUV(u:10,v:0), through: SketchUV(u:5,v:5))
@@ -429,7 +457,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok liveArc=ok mixed=ok sketch=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok liveArc=ok arcLift=ok mixed=ok sketch=ok"
     }
     #endif
 }
@@ -1895,6 +1923,19 @@ struct ContentView: View {
         if process.arguments.contains("--show-live-arc") {
             draft = Draft(plane:0)
             lastStableDraft = draft
+            return
+        }
+        if process.arguments.contains("--show-lifted-arc") {
+            var d = Draft(plane:0)
+            d.name = "圆弧回读"
+            d.addSegment(from:SketchUV(u:5,v:20),to:SketchUV(u:55,v:20),through:SketchUV(u:30,v:45))
+            do {
+                let state = try await session.applySketch(.put(d))
+                if let sketch = state.sketches.first { d.apply(sketch) }
+                committed = state
+                draft = d
+                lastStableDraft = d
+            } catch { failure = error.localizedDescription }
             return
         }
         if process.arguments.contains("--show-ink") {

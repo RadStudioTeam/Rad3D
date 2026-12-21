@@ -78,12 +78,15 @@ struct SketchProfile: Codable, Equatable {
     func arcSamples(edge: Int, steps: Int = 32) -> [SketchUV] {
         let a = from(edge), b = to(edge)
         guard let m = chain[edge].through else { return [a, b] }
-        let cross = { (p: SketchUV, q: SketchUV) in p.u * q.v - p.v * q.u }
-        let den = 2 * (cross(a, m) + cross(m, b) + cross(b, a))
-        guard abs(den) > 1e-12 else { return [a, b] }
-        let sq = { (p: SketchUV) in p.u * p.u + p.v * p.v }
-        let cx = (sq(a) * (b.v - m.v) + sq(b) * (m.v - a.v) + sq(m) * (a.v - b.v)) / den
-        let cy = (sq(a) * (m.u - b.u) + sq(b) * (a.u - m.u) + sq(m) * (b.u - a.u)) / den
+        // Solve for the circumcenter relative to the first vertex. The
+        // determinant and both numerators use the same order: start, mid, end.
+        let x = m.u-a.u, y = m.v-a.v
+        let u = b.u-a.u, v = b.v-a.v
+        let det = 2*(x*v-y*u)
+        let mm = x*x+y*y, bb = u*u+v*v
+        guard abs(det) > 1e-14 * max(mm,bb) else { return [a,b] }
+        let cx = a.u + (mm*v-bb*y)/det
+        let cy = a.v + (bb*x-mm*u)/det
         let r = hypot(a.u - cx, a.v - cy)
         guard r > 1e-9 else { return [a, b] }
         let a0 = atan2(a.v - cy, a.u - cx)
@@ -545,6 +548,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     private weak var stroke: UITouch?
     private var ink: [CGPoint] = []
     private var tracker = PencilArcTracker()
+    private var displayedCurve: PencilStroke?
     private var arcStart: CGPoint?
     private var tip = ""
     private var d: Draft { model?.wrappedValue ?? Draft() }
@@ -651,7 +655,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         other.view === self
     }
-    private func cancel() { stroke = nil; tracker = PencilArcTracker(); arcStart = nil; ink.removeAll(keepingCapacity: true); tip = ""; setNeedsDisplay() }
+    private func cancel() { stroke = nil; tracker = PencilArcTracker(); displayedCurve = nil; arcStart = nil; ink.removeAll(keepingCapacity: true); tip = ""; setNeedsDisplay() }
 
     @objc private func panCanvas(_ g: UIPanGestureRecognizer) {
         guard stroke?.type != .pencil else { g.setTranslation(.zero, in: self); return }
@@ -846,7 +850,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
-        collect(stroke, event)
+        // A lift sample may jump across the tangent or onto a nearby vertex.
+        // Commit the curve that the user actually saw in the last frame.
+        if displayedCurve == nil { collect(stroke, event) }
         defer { cancel() }
         var m = d
         var changed = false
@@ -854,7 +860,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             model?.wrappedValue = m
             if changed { onStroke?(m) }
         }
-        guard let first = ink.first, let last = ink.last, let shape = tracker.result else {
+        guard let first = ink.first, let last = ink.last, let shape = displayedCurve ?? tracker.result else {
             m.hint = "轨迹太短，请拖动 Apple Pencil 绘制直线或弧"; return
         }
         if case let .circle(center, radius) = shape {
@@ -1103,12 +1109,15 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             return
         }
 #endif
+        displayedCurve = nil
         if ink.count > 1, let first = ink.first, let last = ink.last {
             if case let .arc(arc)? = tracker.result {
+                displayedCurve = .arc(arc)
                 ctx.restoreGState()
                 drawArcGuide(arc,in:ctx)
                 return
             } else if case let .circle(center,r)? = tracker.result {
+                displayedCurve = .circle(center,r)
                 ctx.restoreGState()
                 let circle = PencilStroke.ArcFit(start:CGPoint(x:center.x+r,y:center.y),center:center,
                                                 end:CGPoint(x:center.x+r,y:center.y),sweep:2 * .pi)
