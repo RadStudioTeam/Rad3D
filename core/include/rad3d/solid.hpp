@@ -19,10 +19,10 @@ struct MeshTopology {
     std::vector<Segment> segments;
 };
 enum class BooleanOp { Fuse, Cut, Common };
-enum class ToolKind { Move, Rotate, Copy, Mirror, Linear, Circular, Fillet, Chamfer, Shell };
+enum class ToolKind { Move, Rotate, Copy, Mirror, Linear, Circular, Fillet, Chamfer, Shell, PushPull };
 struct ToolParams {
     ToolKind kind=ToolKind::Move;
-    Point vector{}; // displacement, array step, or point on axis/plane in mm
+    Point vector{}; // displacement, array step, point on axis/plane in mm, or PushPull outward normal
     int axis=2; // X=0, Y=1, Z=2
     double value=0; // radians for rotation/array step, mm for modifiers
     int count=2; // includes source

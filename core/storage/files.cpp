@@ -295,6 +295,7 @@ const char* toolKindName(ToolKind kind) {
     case ToolKind::Fillet: return "fillet";
     case ToolKind::Chamfer: return "chamfer";
     case ToolKind::Shell: return "shell";
+    case ToolKind::PushPull: return "pushPull";
     }
     throw std::runtime_error("Invalid tool kind");
 }
@@ -310,6 +311,7 @@ ToolKind parseToolKind(const rapidjson::Value& value) {
     if (text=="fillet") return ToolKind::Fillet;
     if (text=="chamfer") return ToolKind::Chamfer;
     if (text=="shell") return ToolKind::Shell;
+    if (text=="pushPull") return ToolKind::PushPull;
     throw std::runtime_error("Unknown tool kind");
 }
 bool flagField(const rapidjson::Value& obj,const char* key) {

@@ -75,6 +75,34 @@ int main(int argc, char** argv) try {
         };
         auto base=edit(plate,{.operation=R3_NEW,.amount=5},{0,0,10,10});
         expect(base,500);
+        auto push=[](const Session& s,int axis,int sign,double distance) {
+            struct Query { int axis,sign,id; } q{axis,sign,0};
+            if (rad3d_metrics(s.get(),[](void* ctx,int kind,rad3d_ref id,const rad3d_metric* m){
+                auto& query=*static_cast<Query*>(ctx);
+                if (kind==RAD3D_FACE && m->normal[query.axis]*query.sign>.999)
+                    query.id=int(id.element);
+            },&q) || !q.id) throw std::runtime_error("Missing planar face");
+            return rad3d_edit{.operation=R3_PUSH_PULL,.body=1,.face=q.id,.amount=distance};
+        };
+        for (int axis=0;axis<3;axis++) for (int sign:{-1,1}) {
+            double area=axis==2 ? 100 : 50;
+            auto pulled=edit(base,push(base,axis,sign,2));
+            expect(pulled,500+area*2);
+            expect(edit(pulled,push(pulled,axis,sign,-3)),500-area);
+            expect(edit(pulled,{.operation=R3_UPDATE,.face=2,.amount=-1}),500-area);
+            auto undoPull=edit(pulled,{.operation=R3_UNDO});
+            expect(undoPull,500);
+            expect(edit(undoPull,{.operation=R3_REDO}),500+area*2);
+        }
+        for (double d:{0.,-5.,-9.}) {
+            Session rejected(rad3d_edit_next(base.get(),rad3d_revision(base.get()),push(base,2,1,d),nullptr,0),
+                             rad3d_session_destroy);
+            if (rejected) throw std::runtime_error("Invalid push accepted");
+        }
+        auto bored=edit(base,{.operation=R3_THROUGH,.body=1,.profile=1,.amount=-1},{5,5,2});
+        auto extended=edit(bored,push(bored,2,1,3));
+        expect(extended,8*(100-std::numbers::pi));
+        expect(edit(extended,push(extended,2,1,-2)),6*(100-std::numbers::pi));
         auto wide=edit(base,{.operation=R3_WIDTH,.face=1,.amount=20});
         expect(wide,1000);
         expect(edit(wide,{.operation=R3_UNDO}),500);

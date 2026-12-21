@@ -20,6 +20,8 @@
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <rad3d/sketch.hpp>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <Bnd_Box.hxx>
@@ -200,6 +202,38 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
             case ToolKind::Mirror:
                 tr.SetMirror(gp_Ax2(pivot,dir));
                 break;
+            case ToolKind::PushPull: {
+                if (p.elements.size()!=1 || std::abs(p.value)<1e-5)
+                    throw std::invalid_argument("请选择一个平面并输入非零距离");
+                const int index=p.elements.front();
+                const auto n=facePlane(index).normal;
+                if (gp_Vec(n.x-p.vector.x,n.y-p.vector.y,n.z-p.vector.z).Magnitude()>1e-6)
+                    throw std::invalid_argument("面方向已改变，请重新选择");
+                NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> map;
+                TopExp::MapShapes(s,TopAbs_FACE,map);
+                // Sweep the exact trimmed face, including every inner wire.
+                BRepPrimAPI_MakePrism prism(map(index),gp_Vec(n.x,n.y,n.z)*p.value,true);
+                if (!prism.IsDone()) throw std::runtime_error("无法生成推拉轮廓");
+                NCollection_List<TopoDS_Shape> args,tools;
+                args.Append(s);
+                tools.Append(prism.Shape());
+                BRepAlgoAPI_BooleanOperation op;
+                op.SetNonDestructive(true);
+                op.SetArguments(args);
+                op.SetTools(tools);
+                op.SetOperation(p.value>0 ? BOPAlgo_FUSE : BOPAlgo_CUT);
+                op.Build();
+                if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("推拉失败，请缩短距离");
+                op.SimplifyResult(true,true);
+                if (!TopExp_Explorer(op.Shape(),TopAbs_SOLID).More())
+                    throw std::runtime_error("切除将清空实体，请缩短距离");
+                Solid result=checked(op.Shape());
+                auto before=metrics(), after=result.metrics();
+                if (before.solid_count!=after.solid_count ||
+                    (after.volume_mm3-before.volume_mm3)*std::copysign(1.,p.value)<=1e-9)
+                    throw std::runtime_error("推拉会分割实体或未改变体积");
+                return std::vector<Solid>{std::move(result)};
+            }
             case ToolKind::Fillet: case ToolKind::Chamfer: case ToolKind::Shell: {
                 bool shell=p.kind==ToolKind::Shell;
                 if (p.value<=Precision::Confusion() || p.elements.empty())

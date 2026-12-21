@@ -3,10 +3,10 @@ import simd
 
 enum Operation: Int32, CaseIterable {
     case extrude, join, cut, through, revolve, fillet, chamfer, shell, move, copy, rotate, mirror, array
-    case update, visibility, undo, redo, union, subtract, intersect, width, height, diameter
+    case update, visibility, undo, redo, union, subtract, intersect, width, height, diameter, pushPull
     var label: String {
         ["拉伸","合并拉伸","定深切除","贯穿切除","旋转成型","圆角","倒角","抽壳","移动","复制","旋转","镜像","阵列",
-         "修改特征","显隐","撤销","重做","并集","差集","交集","草图宽度","草图高度","草图直径"][Int(rawValue)]
+         "修改特征","显隐","撤销","重做","并集","差集","交集","草图宽度","草图高度","草图直径","推拉面"][Int(rawValue)]
     }
     var boolean: Bool { rawValue >= 17 && rawValue <= 19 }
     var sketch: Bool { rawValue < 5 }
@@ -128,7 +128,7 @@ struct EditFields: View {
         }
     }
     var body: some View {
-        Text(cmd.op.label).bold()
+        Text(cmd.op == .pushPull ? (cmd.amount < 0 ? "切除" : "拉伸") : cmd.op.label).bold()
         if [.move,.copy,.array].contains(cmd.op) {
             number("X",$cmd.vector.x); number("Y",$cmd.vector.y); number("Z",$cmd.vector.z)
             if cmd.op == .array { Stepper("数量 \(cmd.copies)",value:$cmd.copies,in:2...50).fixedSize() }
@@ -147,7 +147,7 @@ struct EditFields: View {
             Slider(value:Binding(get:{ min(angle ? 360 : 100,max(0.1,abs(cmd.amount))) },
                                  set:{ cmd.amount = cmd.amount < 0 ? -$0 : $0 }),
                    in:0.1...(angle ? 360 : 100),step:0.1).frame(width:145)
-            if [.extrude,.join].contains(cmd.op) { Button("反向") { cmd.amount.negate() } }
+            if [.extrude,.join,.pushPull].contains(cmd.op) { Button("反向") { cmd.amount.negate() } }
         }
         if cmd.op == .rotate || cmd.op == .mirror {
             Picker("轴",selection:$cmd.axis) {

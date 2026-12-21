@@ -83,6 +83,7 @@ std::wstring toolBaseName(ToolKind kind) {
     case ToolKind::Fillet: return L"圆角";
     case ToolKind::Chamfer: return L"倒角";
     case ToolKind::Shell: return L"抽壳";
+    case ToolKind::PushPull: return L"推拉面";
     }
     return L"工具";
 }

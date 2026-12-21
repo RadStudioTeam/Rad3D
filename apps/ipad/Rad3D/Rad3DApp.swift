@@ -69,6 +69,7 @@ private actor PlateSession {
     }
 
     func apply(_ edit: ModelEdit, revision: UInt64, preview: Bool = false) throws -> PlateState {
+        try Task.checkCancellation()
         guard revision == core.revision() else { throw CocoaError(.fileWriteFileExists) }
         if candidate?.0 != edit {
             let next = try core.edit(edit.native, revision: revision, values: edit.data.map { NSNumber(value:$0) })
@@ -274,11 +275,22 @@ private actor PlateSession {
         let (state, _) = try await reopened.load(project)
         guard state.stage == 3, abs(state.volume-expected)<1e-5 else { return "FAIL reopen" }
         let model = PlateSession()
-        _ = try await model.sample()
+        let original = try await model.sample()
         let copies = try await model.checkpoint("自由建模验证")
         guard copies.count == 1 else { return "FAIL recovery" }
         _ = try await model.save("自由建模验证", diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok"
+        guard let top = original.mesh?.metrics.first(where:{ $0.kind == 0 && $0.nz > 0.99 }) else { return "FAIL top" }
+        let pull = ModelEdit(op:.pushPull,body:Int32(top.body),face:Int32(top.element),amount:2)
+        var inward = pull
+        inward.amount = -1
+        let testCut = try await model.apply(inward,revision:original.revision,preview:true)
+        await model.discard()
+        let proposal = try await model.apply(pull,revision:original.revision,preview:true)
+        let taller = try await model.apply(pull,revision:original.revision)
+        guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
+              abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
+        _ = try await model.save("推拉验证",diskRevision:nil)
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok"
     }
     #endif
 }
@@ -322,6 +334,12 @@ struct ContentView: View {
     @State private var free = true
     @State private var draft: Draft? = Draft()
     @State private var edit: ModelEdit?
+    @State private var pulling = false
+    @State private var dragCommand: ModelEdit?
+    @State private var dragState: PlateState?
+    @State private var dragTask: Task<Void,Never>?
+    private var pullResult: PlateState? { pulling ? dragState : (edit?.op == .pushPull ? preview : nil) }
+    private var viewportState: PlateState { edit?.op == .pushPull ? committed : shown }
     @State private var target: Int32 = 0
     @State private var palette = false
     @State private var numbers = false
@@ -418,7 +436,7 @@ struct ContentView: View {
                 }.disabled(empty)
             }
         } label: { Label("文件", systemImage: "folder") }
-        .disabled(busy || preview != nil || edit != nil || draft?.points.isEmpty == false)
+        .disabled(pulling || busy || preview != nil || edit != nil || draft?.points.isEmpty == false)
         .alert("保存到本地工程", isPresented: $naming) {
             TextField("工程名称", text: $name)
             Button("取消", role: .cancel) {}
@@ -553,7 +571,7 @@ struct ContentView: View {
     }
 
     private func startFace(_ id: PickID) {
-        guard free, !busy, edit == nil else { return }
+        guard free, !busy, !pulling, edit == nil else { return }
         guard let m = committed.mesh?.metrics.first(where: { $0.kind == 0 && $0.body == id.x && $0.element == id.y }),
               m.nx*m.nx + m.ny*m.ny + m.nz*m.nz > 0.99 else { failure = "请选取一个平面"; return }
         target = Int32(id.x)
@@ -563,7 +581,7 @@ struct ContentView: View {
     }
 
     private func shortcut(_ squeeze: Bool) {
-        guard !busy, edit == nil else { return }
+        guard !busy, !pulling, edit == nil else { return }
         if squeeze && free { palette = true }
         else if let d = draft {
             if d.points.isEmpty { draft?.reset(d.tool == .circle ? .rectangle : .circle) }
@@ -581,7 +599,48 @@ struct ContentView: View {
                 }
             }
         } label: { Label("输入", systemImage: penOnly ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle") }
-        .disabled(busy || edit != nil || preview != nil)
+        .disabled(pulling || busy || edit != nil || preview != nil)
+    }
+
+    private func pullFace(_ command: ModelEdit?, finished: Bool) {
+        guard free, !busy, edit == nil else { return }
+        if finished {
+            dragTask?.cancel()
+            dragTask = nil
+            dragState = nil
+            dragCommand = nil
+            pulling = false
+            failure = nil
+            if let command {
+                selection.ids = []
+                target = command.body
+                edit = command
+            } else { Task { await session.discard() } }
+            return
+        }
+        if !pulling { failure = nil }
+        pulling = true
+        if command?.amount.sign != dragCommand?.amount.sign { dragState = nil }
+        dragCommand = command
+        guard dragTask == nil else { return }
+        // Only one OCCT job at a time. Consume the newest distance, skip intermediate samples.
+        dragTask = Task { @MainActor in
+            var previous: ModelEdit?
+            while !Task.isCancelled && pulling {
+                let latest = dragCommand
+                if let latest, latest != previous {
+                    do {
+                        let result = try await session.apply(latest,revision:committed.revision,preview:true)
+                        guard !Task.isCancelled, pulling else { return }
+                        if let now = dragCommand, now.amount.sign == latest.amount.sign { dragState = result }
+                    } catch {
+                        if !Task.isCancelled { dragState = nil }
+                    }
+                }
+                previous = latest
+                try? await Task.sleep(nanoseconds:32_000_000)
+            }
+        }
     }
 
     private func runModel(_ command: ModelEdit, testing: Bool = false) {
@@ -650,9 +709,9 @@ struct ContentView: View {
             Section("特征 · 点按修改") {
                 ForEach(committed.items.filter { $0.feature != 0 }) { item in
                     if let op = item.operation {
-                        let editable = [Operation.extrude,.join,.cut,.chamfer,.fillet,.width,.height,.diameter].contains(op)
+                        let editable = [Operation.extrude,.join,.cut,.chamfer,.fillet,.width,.height,.diameter,.pushPull].contains(op)
                         Button("\(item.feature)  \(op.label)" + (editable ? "  \(item.amount.formatted()) mm" : "")) {
-                            edit = ModelEdit(op:op.rawValue >= 20 ? op : .update, face:item.feature, amount:item.amount)
+                            edit = ModelEdit(op:[Operation.width,.height,.diameter].contains(op) ? op : .update, face:item.feature, amount:item.amount)
                         }.disabled(!editable)
                     }
                 }
@@ -668,6 +727,11 @@ struct ContentView: View {
         if currentBody > 0 {
             if selection.kind == .face, selection.ids.count == 1 {
                 Button("面上草图") { if let id = selection.ids.first { startFace(id) } }
+                Button("推拉面") {
+                    if let id = selection.ids.first {
+                        pullFace(ModelEdit(op:.pushPull,body:Int32(id.x),face:Int32(id.y),amount:1),finished:true)
+                    }
+                }
                 Button("抽壳") { begin(.shell) }
             }
             if selection.kind == .edge && !selection.ids.isEmpty {
@@ -751,12 +815,12 @@ struct ContentView: View {
                     if busy { ProgressView() }
                 }.buttonStyle(.bordered).padding(.horizontal).frame(height:56)
             }.frame(height:56)
-        }.padding(.vertical,6).disabled(busy)
+        }.padding(.vertical,6).disabled(busy || pulling)
         .onChange(of:edit) { _ in preview = nil }
         .task(id:edit) {
             guard let active = edit else { return }
             do {
-                try await Task.sleep(nanoseconds:220_000_000)
+                if active.op != .pushPull { try await Task.sleep(nanoseconds:220_000_000) }
                 guard !busy, edit == active, preview == nil else { return }
                 let state = try await session.apply(active,revision:committed.revision,preview:true)
                 guard !Task.isCancelled, edit == active, !busy else { return }
@@ -840,16 +904,26 @@ struct ContentView: View {
                 if let active = draft, edit == nil {
                     let binding = Binding(get:{ draft ?? active },set:{ if draft != nil { draft = $0 } })
                     SketchPad(draft: binding, pencilOnly: penOnly, shortcut: shortcut)
-                } else if let mesh = shown.mesh {
+                } else if let mesh = viewportState.mesh {
                     Viewport(mesh: mesh, grid: grid, selection: $selection,
                              camera: $camera, panMode: panMode, pencilOnly: penOnly,
-                             onPlane: startFace, onShortcut: shortcut, onFailure: { failure = $0 })
-                        .id(shown.id)
+                             onPlane: startFace, onShortcut: shortcut,
+                             allowPull: free && !busy && edit == nil, onPull: pullFace,
+                             pullPreview:pullResult?.mesh, pullPreviewID:pullResult?.id,
+                             onFailure: { failure = $0 })
+                        .id(viewportState.id)
+                        .overlay(alignment:.bottom) {
+                            if free && selection.kind == .face && !selection.multiple && edit == nil && !pulling {
+                                Text("用笔拖动平面推拉 · 正视时上拉下切")
+                                    .font(.footnote).padding(9).background(.thinMaterial,in:Capsule()).padding(10)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                         .overlay(alignment: leftHand ? .topLeading : .topTrailing) {
                             AxisIndicator(camera: camera).allowsHitTesting(false)
                         }
                         .overlay(alignment: leftHand ? .topTrailing : .topLeading) {
-                            if edit == nil { selectionTools(mesh) }
+                            if edit == nil { selectionTools(mesh).disabled(pulling) }
                         }
                 } else {
                     ZStack {
@@ -887,7 +961,7 @@ struct ContentView: View {
                     Toggle("XY 网格 · 10 mm", isOn: $grid).toggleStyle(.button)
                     Button("复位") { camera = Camera() }
                 }.buttonStyle(.bordered).padding(.horizontal).frame(height: 68)
-            }.frame(height: 68)
+            }.frame(height: 68).disabled(pulling)
             }
         }.toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -900,7 +974,13 @@ struct ContentView: View {
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
             let process = ProcessInfo.processInfo
             if process.arguments.contains("--show-free") {
-                do { committed = try await session.sample(); draft = nil; camera = Camera() }
+                do {
+                    committed = try await session.sample(); draft = nil; camera = Camera()
+                    if process.arguments.contains("--show-pull"),
+                       let top = committed.mesh?.metrics.first(where:{ $0.kind == 0 && $0.nz > 0.99 }) {
+                        pullFace(ModelEdit(op:.pushPull,body:Int32(top.body),face:Int32(top.element),amount:8),finished:true)
+                    }
+                }
                 catch { failure = error.localizedDescription }
                 return
             }
@@ -916,6 +996,13 @@ struct ContentView: View {
                     guard let copy = recoveries.first else { throw CocoaError(.fileNoSuchFile) }
                     let (recovered,_) = try await model.load(copy)
                     guard abs(recovered.volume-23482.407105255374)<1e-5 else { throw CocoaError(.fileReadCorruptFile) }
+                    guard let saved = projects.first(where: { $0.lastPathComponent == "推拉验证.rad3d" }) else {
+                        throw CocoaError(.fileNoSuchFile)
+                    }
+                    let (tall,_) = try await model.load(saved)
+                    guard let feature = tall.items.last, feature.operation == .pushPull else { throw CocoaError(.fileReadCorruptFile) }
+                    let shorter = try await model.apply(ModelEdit(op:.update,face:feature.feature,amount:-1),revision:tall.revision)
+                    guard abs(shorter.volume-23482.407105255374*5/6)<1e-5 else { throw CocoaError(.coderInvalidValue) }
                     let (snapshot,_) = try await model.load(sample)
                     guard snapshot.items.count == 7, abs(snapshot.volume-23482.407105255374)<1e-5,
                           let last = snapshot.items.last else { throw CocoaError(.fileReadCorruptFile) }

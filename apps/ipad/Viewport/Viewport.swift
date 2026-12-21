@@ -112,6 +112,37 @@ struct SceneMesh {
     }
 }
 
+// Same orthographic projection as rotatePoint() in the Metal shader.
+struct FaceDrag {
+    let id: PickID
+    let origin: CGPoint
+    let axis: SIMD2<Double>
+    let pointsPerMM: Double
+    let frontFacing: Bool
+
+    init(id: PickID, origin: CGPoint, normal n: SIMD3<Double>, camera: Camera,
+         viewport: CGSize, radius: Float) {
+        self.id = id
+        self.origin = origin
+        let a = Double(camera.yaw), b = Double(camera.tilt)
+        let xy = sin(a)*n.x + cos(a)*n.y
+        let projected = SIMD2(cos(a)*n.x - sin(a)*n.y, sin(b)*n.z - cos(b)*xy)
+        let magnitude = length(projected)
+        // Looking straight at a face gives no usable projected direction.
+        frontFacing = magnitude < 0.25
+        axis = frontFacing ? SIMD2(0,-1) : projected/magnitude
+        let fit = 0.415 * min(viewport.width,viewport.height) * camera.scale / CGFloat(radius)
+        pointsPerMM = max(0.01,Double(fit) * (frontFacing ? 1 : magnitude))
+    }
+
+    func distance(to point: CGPoint) -> Double {
+        let delta = SIMD2(Double(point.x-origin.x),Double(point.y-origin.y))
+        let along = dot(delta,axis)
+        guard abs(along) >= 3 else { return 0 }
+        return (along / pointsPerMM * 10).rounded()/10
+    }
+}
+
 struct Viewport: UIViewRepresentable {
     let mesh: SceneMesh
     let grid: Bool
@@ -121,6 +152,10 @@ struct Viewport: UIViewRepresentable {
     var pencilOnly = false
     var onPlane: ((PickID) -> Void)?
     var onShortcut: ((Bool) -> Void)?
+    var allowPull = false
+    var onPull: ((ModelEdit?,Bool) -> Void)?
+    var pullPreview: SceneMesh?
+    var pullPreviewID: UUID?
     let onFailure: (String) -> Void
 
     func makeUIView(context: Context) -> PlateView {
@@ -136,6 +171,10 @@ struct Viewport: UIViewRepresentable {
         view.grid = grid
         view.panMode = panMode
         view.pencilOnly = pencilOnly
+        view.allowPull = allowPull
+        view.onPull = onPull
+        view.onInvalidFace = { onFailure("推拉只支持平面，请避开圆柱面或圆角") }
+        view.setPreview(pullPreview,id:pullPreviewID)
         view.onPlane = onPlane
         view.onShortcut = onShortcut
         view.setNeedsDisplay()
@@ -146,6 +185,107 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var pencilOnly = false
     var onPlane: ((PickID) -> Void)?
     var onShortcut: ((Bool) -> Void)?
+    var onInvalidFace: (() -> Void)?
+    private weak var facePan: UIPanGestureRecognizer?
+    private var penDown = CGPoint.zero
+    private var dragging: FaceDrag?
+    private var metrics: [Rad3DMetric] = []
+    var onPull: ((ModelEdit?,Bool) -> Void)?
+    var allowPull = false
+    private var previewBuffers: (UUID,MTLBuffer,MTLBuffer)?
+    private let guide = CAShapeLayer()
+    private let dimension = UILabel()
+
+    func setPreview(_ mesh: SceneMesh?, id: UUID?) {
+        guard let mesh, let id else { previewBuffers = nil; return }
+        guard previewBuffers?.0 != id, let device,
+              let triangles = mesh.buffers["vertices"], let ids = mesh.buffers["faces"],
+              !triangles.isEmpty, triangles.count % 36 == 0, ids.count == triangles.count / 36 * 8 else { return }
+        func buffer(_ data: Data) -> MTLBuffer? {
+            data.withUnsafeBytes { bytes in
+                guard let address = bytes.baseAddress else { return nil }
+                return device.makeBuffer(bytes: address, length: bytes.count)
+            }
+        }
+        if let v = buffer(triangles), let f = buffer(ids) { previewBuffers = (id,v,f) }
+        else { previewBuffers = nil }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === facePan else { return true }
+        guard allowPull, touch.type == .pencil, selection?.wrappedValue.kind == .face,
+              selection?.wrappedValue.multiple == false else { return false }
+        penDown = touch.preciseLocation(in:self)
+        return true
+    }
+
+    private func showGuide(_ d: FaceDrag, _ amount: Double) {
+        let color: UIColor = amount < 0 ? .systemOrange : .systemBlue
+        let tip = CGPoint(x:d.origin.x + d.axis.x*amount*d.pointsPerMM,
+                          y:d.origin.y + d.axis.y*amount*d.pointsPerMM)
+        let path = UIBezierPath()
+        let sign = amount < 0 ? -1.0 : 1.0
+        let direction = d.axis * sign
+        let arrow = SIMD2(Double(tip.x),Double(tip.y)) + direction * 26
+        let wing = SIMD2(-direction.y,direction.x) * 7
+        let base = arrow - direction * 12
+        path.move(to:d.origin); path.addLine(to:CGPoint(x:arrow.x,y:arrow.y))
+        path.move(to:CGPoint(x:base.x+wing.x,y:base.y+wing.y))
+        path.addLine(to:CGPoint(x:arrow.x,y:arrow.y))
+        path.addLine(to:CGPoint(x:base.x-wing.x,y:base.y-wing.y))
+        path.close()
+        for p in [d.origin,tip] { path.append(UIBezierPath(ovalIn:CGRect(x:p.x-4,y:p.y-4,width:8,height:8))) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        guide.path = path.cgPath
+        guide.strokeColor = color.cgColor
+        guide.isHidden = false
+        CATransaction.commit()
+        dimension.text = (amount < 0 ? "切除  " : "拉伸  ") + String(format:"%+.1f mm",amount)
+        dimension.backgroundColor = color
+        dimension.center = CGPoint(x:max(85,min(bounds.width-85,tip.x)),y:max(24,min(bounds.height-24,tip.y-55)))
+        dimension.isHidden = false
+    }
+
+    @objc private func interruptPull() {
+        guard dragging != nil else { return }
+        dragging = nil
+        guide.isHidden = true
+        dimension.isHidden = true
+        onPull?(nil,true)
+        facePan?.isEnabled = false
+        facePan?.isEnabled = true
+        setNeedsDisplay()
+    }
+
+    @objc private func pullFace(_ g: UIPanGestureRecognizer) {
+        if g.state == .began {
+            guard allowPull, let camera = camera?.wrappedValue else { return }
+            let id = pick(penDown,edge:false)
+            guard id.y != 0 else { return }
+            guard let m = metrics.first(where:{ $0.kind == 0 && $0.body == id.x && $0.element == id.y }),
+                  m.nx*m.nx+m.ny*m.ny+m.nz*m.nz > 0.99 else {
+                onInvalidFace?()
+                return
+            }
+            hoverID = .zero
+            dragging = FaceDrag(id:id,origin:penDown,normal:SIMD3(m.nx,m.ny,m.nz),
+                                camera:camera,viewport:bounds.size,radius:centerRadius.w)
+        }
+        guard let d = dragging else { return }
+        let amount = d.distance(to:g.location(in:self))
+        let finished = g.state != .began && g.state != .changed
+        if finished {
+            dragging = nil
+            guide.isHidden = true
+            dimension.isHidden = true
+        } else { showGuide(d,amount) }
+        let valid = amount != 0 && (!finished || g.state == .ended)
+        let cmd = ModelEdit(op:.pushPull,body:Int32(d.id.x),face:Int32(d.id.y),amount:amount)
+        onPull?(valid ? cmd : nil,finished)
+        setNeedsDisplay()
+    }
+
     private var hoverID = PickID.zero
     private var lastHover = 0.0
     var camera: Binding<Camera>?
@@ -244,6 +384,27 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             }
             centerRadius = SIMD4((low + high) / 2, max(0.001, length(high - low) / 2))
         }
+        metrics = scene.metrics
+        NotificationCenter.default.addObserver(self,selector:#selector(interruptPull),
+            name:UIApplication.willResignActiveNotification,object:nil)
+        let pull = UIPanGestureRecognizer(target:self,action:#selector(pullFace))
+        pull.maximumNumberOfTouches = 1
+        pull.allowedTouchTypes = [NSNumber(value:UITouch.TouchType.pencil.rawValue)]
+        pull.delegate = self
+        facePan = pull
+        addGestureRecognizer(pull)
+        guide.fillColor = UIColor.white.cgColor
+        guide.lineWidth = 3
+        guide.isHidden = true
+        layer.addSublayer(guide)
+        dimension.frame = CGRect(x:0,y:0,width:158,height:38)
+        dimension.textAlignment = .center
+        dimension.textColor = .white
+        dimension.font = .monospacedDigitSystemFont(ofSize:16,weight:.semibold)
+        dimension.layer.cornerRadius = 11
+        dimension.clipsToBounds = true
+        dimension.isHidden = true
+        addSubview(dimension)
         let drag = UIPanGestureRecognizer(target: self, action: #selector(moveCamera))
         drag.maximumNumberOfTouches = 1
         let pan = UIPanGestureRecognizer(target: self, action: #selector(moveCamera))
@@ -260,6 +421,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let pen = UITapGestureRecognizer(target: self, action: #selector(selectAtTap))
         let twice = UITapGestureRecognizer(target: self, action: #selector(openPlane))
         twice.numberOfTapsRequired = 2
+        pen.require(toFail: pull)
+        twice.require(toFail: pull)
         pen.require(toFail: twice)
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(preselect))
         for recognizer in [pen,twice,hover] {
@@ -285,6 +448,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         if face.y != 0 { onPlane?(face) }
     }
     @objc private func preselect(_ hover: UIHoverGestureRecognizer) {
+        guard dragging == nil, previewBuffers == nil else { hoverID = .zero; return }
         if hover.state == .changed || hover.state == .began {
             let now = CACurrentMediaTime()
             guard now-lastHover > 1/30.0 else { return }
@@ -300,7 +464,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
 
     @objc private func moveCamera(_ g: UIPanGestureRecognizer) {
-        guard var c = camera?.wrappedValue, g.state == .changed else { return }
+        guard dragging == nil, var c = camera?.wrappedValue, g.state == .changed else { g.setTranslation(.zero,in:self); return }
         let delta = g.translation(in: self)
         g.setTranslation(.zero, in: self)
         if panMode || g.minimumNumberOfTouches == 2 {
@@ -314,7 +478,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
 
     @objc private func magnify(_ g: UIPinchGestureRecognizer) {
-        guard var c = camera?.wrappedValue, g.state == .changed else { return }
+        guard dragging == nil, var c = camera?.wrappedValue, g.state == .changed else { g.scale = 1; return }
         let a = g.location(in: self)
         c.zoom(g.scale, around: CGSize(width: a.x - bounds.midX, height: a.y - bounds.midY))
         g.scale = 1
@@ -322,6 +486,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
 
     @objc private func selectAtTap(_ tap: UITapGestureRecognizer) {
+        guard dragging == nil, previewBuffers == nil else { return }
         if pencilOnly && !tap.allowedTouchTypes.contains(NSNumber(value: UITouch.TouchType.pencil.rawValue)) { return }
         hoverID = .zero
         selection?.wrappedValue.tap(pick(tap.location(in: self), edge: edgeMode,
@@ -413,12 +578,20 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         func mm(_ value: Double) -> String {
             value.formatted(.number.precision(.fractionLength(3))) + " mm"
         }
-        let valid = toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
+        let drag = FaceDrag(id:PickID(1,face),origin:.zero,normal:SIMD3(0,0,1),
+                            camera:top,viewport:bounds.size,radius:centerRadius.w)
+        let sideDrag = FaceDrag(id:PickID(1,face),origin:.zero,normal:SIMD3(-1,0,0),
+                                camera:moved,viewport:bounds.size,radius:centerRadius.w)
+        let projectionOK = drag.distance(to:CGPoint(x:0,y:-unit*5)) == 5 &&
+            drag.distance(to:CGPoint(x:0,y:unit*5)) == -5 &&
+            sideDrag.distance(to:CGPoint(x:-unit*6,y:0)) == 4 &&
+            sideDrag.distance(to:CGPoint(x:0,y:unit*10)) == 0
+        let valid = projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
             diameter.hasPrefix("直径 Ø" + mm(10)) && !directions.contains(0) && Set(directions).count == 6 &&
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter)"
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {
@@ -451,13 +624,16 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     private func encode(_ encoder: MTLRenderCommandEncoder, size: CGSize, origin: CGPoint,
                         picking: Bool, edge: Bool, vertex: Bool, viewpoint: Camera? = nil) {
-        guard let c = viewpoint ?? camera?.wrappedValue, let vertices, let faces, let depth,
+        let live = picking ? nil : previewBuffers
+        guard let c = viewpoint ?? camera?.wrappedValue, let vertices = live?.1 ?? self.vertices,
+              let faces = live?.2 ?? self.faces, let depth,
               let fill = picking ? pickFaces : pipeline else { return }
         let fit = 0.83 * min(bounds.width, bounds.height) * c.scale
         let transform = SIMD4<Float>(Float(fit / size.width), Float(fit / size.height),
             Float(2 * (bounds.midX + c.offset.width - origin.x) / size.width),
             Float(-2 * (bounds.midY + c.offset.height - origin.y) / size.height))
-        let options = SIMD4<Float>(Float(size.width), Float(size.height), vertex ? 2 : (edge ? 1 : 0), picking ? 1 : 0)
+        let options = SIMD4<Float>(Float(size.width), Float(size.height), vertex ? 2 : (edge ? 1 : 0),
+                                   picking ? 1 : (live == nil ? 0 : -1))
         var uniforms = (centerRadius, transform, SIMD4(cos(c.yaw), sin(c.yaw), cos(c.tilt), sin(c.tilt)), options)
         if grid && !picking, let gridPipeline {
             encoder.setRenderPipelineState(gridPipeline)
@@ -466,6 +642,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         }
         var ids = selection?.wrappedValue.ids ?? []
         if !picking && hoverID.y != 0 { ids.append(hoverID) }
+        if let dragging { ids = [dragging.id] }
+        if live != nil { ids = [] }
         let selected = [PickID(UInt32(ids.count),0)] + ids
         encoder.setRenderPipelineState(fill)
         encoder.setDepthStencilState(depth)
@@ -532,7 +710,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
     float4 project(float3 vertexPosition, constant float4 *u) {
         float3 p = rotatePoint((vertexPosition-u[0].xyz)/u[0].w, u[2]);
-        return float4(p.xy*u[1].xy+u[1].zw, 0.5-0.48*p.z, 1);
+        return float4(p.xy*u[1].xy+u[1].zw, 0.5-(u[3].w<0 ? 0.025 : 0.48)*p.z, 1);
     }
     vertex Out projectMesh(uint i [[vertex_id]], device const packed_float3 *v [[buffer(0)]],
                            constant float4 *u [[buffer(1)]], device const uint2 *ids [[buffer(2)]],

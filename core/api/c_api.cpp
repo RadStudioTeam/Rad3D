@@ -249,7 +249,7 @@ extern "C" int rad3d_items(const rad3d_session* s, rad3d_item_sink sink, void* c
             int op=f.form ? R3_REVOLVE : int(f.operation);
             double amount=f.extent;
             if (f.kind==rad3d::FeatureKind::ToolApply) {
-                op=-2;
+                op=f.tool.kind==rad3d::ToolKind::PushPull ? R3_PUSH_PULL : -2;
                 for (int i=R3_FILLET;i<=R3_ARRAY;++i)
                     if (editorTools[i-R3_FILLET]==f.tool.kind) op=i;
                 amount=f.tool.value;
@@ -315,6 +315,13 @@ extern "C" rad3d_session* rad3d_edit_next(const rad3d_session* source,uint64_t r
             req.extent=op==R3_CUT ? -std::abs(e.amount) : e.amount;
             req.reverse=e.amount<0;
             doc.applySketchFeature(req);
+        } else if (op==R3_PUSH_PULL) {
+            ToolParams t;
+            t.kind=ToolKind::PushPull;
+            t.elements={e.face};
+            t.vector=doc.get(e.body).solid.facePlane(e.face).normal;
+            t.value=e.amount;
+            doc.applyToolFeature(e.body,t);
         } else if (op>=R3_FILLET && op<=R3_ARRAY) {
             ToolParams t;
             t.kind=editorTools[op-R3_FILLET];
@@ -343,7 +350,8 @@ extern "C" rad3d_session* rad3d_edit_next(const rad3d_session* source,uint64_t r
             if (f.kind==FeatureKind::SketchForm && !f.form && f.operation!=FeatureOp::ThroughCut)
                 f.extent=f.operation==FeatureOp::CutDepth ? -std::abs(e.amount) : e.amount;
             else if (f.kind==FeatureKind::ToolApply &&
-                    (f.tool.kind==ToolKind::Fillet || f.tool.kind==ToolKind::Chamfer)) f.tool.value=e.amount;
+                    (f.tool.kind==ToolKind::Fillet || f.tool.kind==ToolKind::Chamfer ||
+                     f.tool.kind==ToolKind::PushPull)) f.tool.value=e.amount;
             else throw std::invalid_argument("此特征不支持数值修改");
             std::string reason;
             if (!doc.updateFeature(f.id,f,reason)) throw std::runtime_error(reason);

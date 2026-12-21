@@ -62,7 +62,8 @@ enum rad3d_edit_operation {
     R3_NEW, R3_JOIN, R3_CUT, R3_THROUGH, R3_REVOLVE,
     R3_FILLET, R3_CHAMFER, R3_SHELL, R3_MOVE, R3_COPY, R3_ROTATE, R3_MIRROR, R3_ARRAY,
     R3_UPDATE, R3_HIDE, R3_UNDO, R3_REDO, R3_UNION, R3_SUBTRACT, R3_INTERSECT,
-    R3_WIDTH, R3_HEIGHT, R3_DIAMETER
+    R3_WIDTH, R3_HEIGHT, R3_DIAMETER,
+    R3_PUSH_PULL // body + planar face, signed amount in mm (+out, -in)
 };
 RAD3D_C_API rad3d_session* rad3d_edit_next(const rad3d_session*, uint64_t revision,
     rad3d_edit edit, const double* data, size_t count);
