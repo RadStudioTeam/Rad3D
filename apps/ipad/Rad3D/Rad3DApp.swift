@@ -314,7 +314,35 @@ private actor PlateSession {
                 }
             }
         }
-        return true
+        // A shared corner must move only once, even across a closed seam.
+        var group = Draft()
+        group.name = "多选移动"
+        let corners = [SketchUV(u:0,v:0),SketchUV(u:20,v:0),SketchUV(u:20,v:20),SketchUV(u:0,v:20)]
+        for i in corners.indices {
+            group.addSegment(from:corners[i],to:corners[(i+1)%4],through:nil)
+        }
+        group.addSegment(from:SketchUV(u:40,v:0),to:SketchUV(u:60,v:0),through:SketchUV(u:50,v:10))
+        group.addCircle(center:SketchUV(u:85,v:20),radius:7)
+        let session = PlateSession()
+        let before = try await session.applySketch(.put(group))
+        guard let original = before.sketches.first else { return false }
+        group.apply(original)
+        group.picks = corners.indices.map { SketchPick(kind:.edge,contour:0,index:$0) }
+        group.picks.append(SketchPick(kind:.edge,contour:1,index:0))
+        group.picks.append(SketchPick(kind:.circle,contour:2,index:0))
+        guard let hit = EdgeMeasurements(group),
+              let command = hit.dragged(group,from:corners[0],to:SketchUV(u:-8,v:11),resize:false) else { return false }
+        let after = try await session.applySketch(command)
+        guard let moved = after.sketches.first, moved.profiles.count == 3,
+              moved.profiles[0].closed, moved.profiles[2].radius == 7,
+              moved.profiles[1].chain[0].through == SketchUV(u:42,v:21) else { return false }
+        for (a,b) in zip(original.profiles,moved.profiles) {
+            for i in 0..<a.vertexCount {
+                guard b.vertex(i) == SketchUV(u:a.vertex(i).u-8,v:a.vertex(i).v+11) else { return false }
+            }
+        }
+        let undo = try await session.apply(ModelEdit(op:.undo),revision:after.revision)
+        return undo.sketches == before.sketches
     }
 
     func verifyKernel() async throws -> String {
@@ -564,7 +592,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok mixed=ok sketch=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok mixed=ok sketch=ok"
     }
     #endif
 }
@@ -1090,7 +1118,7 @@ struct ContentView: View {
                              error:dimensionError,cancel:closeDimension,accept:applyDimension)
                     .position(keypad)
                     .task(id:dimensionText) { await previewMeasure() }
-            } else if let edge = EdgeMeasurements(active), !active.paused {
+            } else if active.picks.count == 1, let edge = EdgeMeasurements(active), !active.paused {
                 SketchInspector(draft:active,edge:edge,open:openMeasure).id(edge.pick)
             }
         }

@@ -635,9 +635,37 @@ struct EdgeMeasurements {
         func shift(_ v: SketchUV) -> SketchUV {
             SketchUV(u:v.u + (tip.u-origin.u),v:v.v + (tip.v-origin.v))
         }
-        var p = draft.profiles[pick.contour]
-        if arc, let through = p.chain[pick.index].through { p.chain[pick.index].through = shift(through) }
-        return reshape(draft,p,shift(a),shift(b))
+        // Always shift the original coordinates. Adjacent edges share a vertex
+        // and a closed chain stores its first vertex at both ends.
+        var result = draft
+        for item in draft.picks {
+            let ci = item.contour, i = item.index
+            let p = draft.profiles[ci]
+            func moveVertex(_ index: Int) {
+                if index == 0 || (p.closed && index == p.chain.count) {
+                    result.profiles[ci].start = shift(p.start)
+                    if !p.isCircle && p.closed {
+                        result.profiles[ci].chain[p.chain.count-1].end = shift(p.start)
+                    }
+                } else {
+                    result.profiles[ci].chain[index-1].end = shift(p.vertex(index))
+                }
+            }
+            if item.kind == .edge {
+                if let restart = p.chain[i].restart {
+                    result.profiles[ci].chain[i].restart = shift(restart)
+                } else {
+                    moveVertex(i)
+                }
+                moveVertex(i+1)
+                result.profiles[ci].chain[i].through = p.chain[i].through.map(shift)
+            } else {
+                moveVertex(i)
+            }
+        }
+        var cmd = SketchCommand.put(result)
+        cmd.action = "reshape"
+        return cmd
     }
 
     private func reshape(_ draft: Draft,_ profile: SketchProfile,_ first: SketchUV,_ last: SketchUV) -> SketchCommand {
@@ -780,16 +808,25 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         sample.addSegment(from:SketchUV(u:0,v:0),to:SketchUV(u:20,v:0),through:SketchUV(u:10,v:10))
         sample.addSegment(from:SketchUV(u:30,v:0),to:SketchUV(u:45,v:0),through:nil)
         sample.addCircle(center:SketchUV(u:10,v:30),radius:5)
-        model = .constant(sample)
+        model = Binding(get:{ sample },set:{ sample = $0 })
         func rotated(_ x: CGFloat,_ y: CGFloat) -> CGPoint {
             let p = screen(CGPoint(x:x,y:y))
             return CGPoint(x:pivot.x-(p.y-pivot.y),y:pivot.y+(p.x-pivot.x))
         }
+        guard dragTarget(rotated(37,0)) == nil else { return false }
+        selectSketch(screenPoint:rotated(10,10))
         guard dragTarget(rotated(10,0))?.resize == false,
-              dragTarget(rotated(10,10))?.resize == true,
+              dragTarget(rotated(10,10))?.resize == true else { return false }
+        selectSketch(screenPoint:rotated(37,0))
+        selectSketch(screenPoint:rotated(15,30))
+        guard sample.picks.count == 3, dragTarget(rotated(10,10))?.resize == false,
               dragTarget(rotated(37,0))?.edge.pick.contour == 1,
               dragTarget(rotated(10,30))?.edge.circle == true,
               dragTarget(rotated(50,50)) == nil else { return false }
+        selectSketch(screenPoint:rotated(37,0))
+        guard sample.picks.count == 2, dragTarget(rotated(37,0)) == nil else { return false }
+        selectSketch(screenPoint:rotated(50,50))
+        guard sample.picks.isEmpty else { return false }
         model = nil
         let a = CGPoint(x:7.21,y:13.72), b = CGPoint(x:48.61,y:21.38)
         let (start,end,kind) = lineGeometry(screen(a),screen(b))
@@ -826,16 +863,6 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             g.delegate = self
             addGestureRecognizer(g)
         }
-        let select = UITapGestureRecognizer(target: self, action: #selector(selectSketch(_:)))
-        select.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-        select.cancelsTouchesInView = true
-        addGestureRecognizer(select)
-        let hold = UILongPressGestureRecognizer(target:self, action:#selector(moveGeometry(_:)))
-        hold.allowedTouchTypes = select.allowedTouchTypes
-        hold.minimumPressDuration = 0.26
-        hold.allowableMovement = 8
-        hold.delegate = self
-        addGestureRecognizer(hold)
         let fingerDimension = UITapGestureRecognizer(target: self, action: #selector(tapDimension(_:)))
         fingerDimension.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerDimension.cancelsTouchesInView = false
@@ -853,12 +880,21 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        other.view === self && !(gestureRecognizer is UILongPressGestureRecognizer) && !(other is UILongPressGestureRecognizer)
+        other.view === self
     }
-    private func cancel() { stroke = nil; tracker = PencilArcTracker(); displayedCurve = nil; arcStart = nil; ink.removeAll(keepingCapacity: true); tip = ""; setNeedsDisplay() }
+    private func cancel() {
+        if drag != nil { moving?.wrappedValue = nil; drag = nil }
+        stroke = nil
+        tracker = PencilArcTracker()
+        displayedCurve = nil
+        arcStart = nil
+        ink.removeAll(keepingCapacity:true)
+        tip = ""
+        setNeedsDisplay()
+    }
 
     private func dragTarget(_ point: CGPoint) -> Drag? {
-        guard !editing, !d.paused, d.id != 0 else { return nil }
+        guard !editing, !d.paused, d.id != 0, !d.picks.isEmpty else { return nil }
         let origin = SketchUV(unsnappedWorld(point))
         var source = d
         var limit = Double(13/scale)
@@ -870,55 +906,33 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 target = pick
             }
         }
-        for (ci,p) in source.profiles.enumerated() {
-            if p.isCircle { consider(p.start,p.radius,SketchPick(kind:.circle,contour:ci,index:0)) }
-            for i in p.chain.indices {
-                if let g = p.arcGeometry(edge:i) {
-                    consider(g.center,g.radius,SketchPick(kind:.edge,contour:ci,index:i))
-                }
+        for item in source.picks {
+            let p = source.profiles[item.contour]
+            if item.kind == .circle { consider(p.start,p.radius,item) }
+            if item.kind == .edge, let g = p.arcGeometry(edge:item.index) {
+                consider(g.center,g.radius,item)
             }
-        }
-        if let e = EdgeMeasurements(source), let c = e.center, c.distance(to:origin) <= limit+1e-6 {
-            consider(c,e.radius,e.pick)
         }
         let centerHit = target != nil
-        guard let hit = target ?? pick(at:point,vertices:false) else { return nil }
+        guard let hit = target ?? pick(at:point,vertices:false), source.picks.contains(hit) else { return nil }
         source.picks = [hit]
-        guard let edge = EdgeMeasurements(source), centerHit || !edge.circle else { return nil }
-        return Drag(source:source,edge:edge,origin:origin,resize:edge.arc && !centerHit)
+        guard let edge = EdgeMeasurements(source) else { return nil }
+        return Drag(source:d,edge:edge,origin:origin,resize:d.picks.count == 1 && edge.arc && !centerHit)
     }
 
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer is UILongPressGestureRecognizer {
-            return dragTarget(gestureRecognizer.location(in:self)) != nil
-        }
-        return super.gestureRecognizerShouldBegin(gestureRecognizer)
-    }
-
-    @objc private func moveGeometry(_ g: UILongPressGestureRecognizer) {
-        let point = g.location(in:self)
-        if g.state == .began {
-            guard let hit = dragTarget(point) else { return }
-            cancel()
-            drag = hit
-            model?.wrappedValue = hit.source
-            moving?.wrappedValue = hit.source
+    private func moveGeometry(to point: CGPoint, finish: Bool) {
+        guard let drag, d.id == drag.source.id, !d.paused, !editing,
+              d.profiles == drag.source.profiles, d.picks == drag.source.picks else { return }
+        let tip = SketchUV(unsnappedWorld(point))
+        let distance = tip.distance(to:drag.origin)*scale
+        if moving?.wrappedValue == nil && distance < 4 {
+            if finish { selectSketch(screenPoint:ink.first ?? point) }
             return
         }
-        guard let drag else { return }
-        defer {
-            if g.state != .changed {
-                self.drag = nil
-                moving?.wrappedValue = nil
-            }
-        }
-        guard g.state == .changed || g.state == .ended, d.id == drag.source.id,
-              !d.paused, !editing, d.profiles == drag.source.profiles else { return }
-        let tip = SketchUV(unsnappedWorld(point))
         guard let command = drag.edge.dragged(drag.source,from:drag.origin,to:tip,resize:drag.resize),
               let profiles = command.profiles else { return }
-        if g.state == .ended {
-            if tip.distance(to:drag.origin)*scale > 1 { onMove?(command) }
+        if finish {
+            if distance > 1 { onMove?(command) }
         } else {
             var frame = drag.source
             frame.profiles = profiles
@@ -950,10 +964,11 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         model?.wrappedValue = m
     }
 
-    @objc private func selectSketch(_ tap: UITapGestureRecognizer) {
+    private func selectSketch(screenPoint: CGPoint) {
         guard !d.paused else { return }
-        let basePoint = localPoint(tap.location(in: self))
-        if let target = dimensionPick(at: basePoint) {
+        let basePoint = localPoint(screenPoint)
+        let hit = pick(at:screenPoint)
+        if hit == nil, let target = dimensionPick(at: basePoint) {
             var m = d
             m.hint = "点按尺寸修改"
             model?.wrappedValue = m
@@ -961,19 +976,16 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             return
         }
         var m = d
-        let hit = pick(at: tap.location(in: self))
         if let hit {
             if let index = m.picks.firstIndex(of: hit) {
                 m.picks.remove(at: index)
-            } else if m.picks.count >= 2 {
-                m.picks = [hit]
             } else {
                 m.picks.append(hit)
             }
         } else {
             m.picks.removeAll()
         }
-        m.hint = m.picks.isEmpty ? "" : "已选 \(m.picks.count) 项 · 右侧添加约束"
+        m.hint = m.picks.isEmpty ? "" : "已选 \(m.picks.count) 项 · 拖动已选图元，点空白取消"
         model?.wrappedValue = m
     }
 
@@ -1018,8 +1030,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         func consider(_ target: (Int, Int), _ center: CGPoint) {
             let dx = (point.x - center.x) / 31, dy = (point.y - center.y) / 20
             let distance = dx * dx + dy * dy
-            if let selected = d.picks.last, selected.kind != .vertex,
-               selected.contour == target.0, selected.index == target.1 { return }
+            if d.picks.contains(where:{ $0.kind != .vertex && $0.contour == target.0 && $0.index == target.1 }) { return }
             if distance <= 1, best == nil || distance < best!.1 { best = (target, distance) }
         }
         for (ci, profile) in d.profiles.enumerated() {
@@ -1063,10 +1074,10 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let target = SketchUV(q)
         for (ci, p) in d.profiles.enumerated() where vertices {
             for vi in 0..<p.vertexCount {
-                consider(SketchPick(kind: .vertex, contour: ci, index: vi), p.vertex(vi).distance(to: target))
+                consider(SketchPick(kind:p.isCircle ? .circle : .vertex, contour:ci, index:vi), p.vertex(vi).distance(to:target))
             }
         }
-        if best != nil { return best?.0 }
+        if let vertex = best, vertex.1 <= 7/scale { return vertex.0 }
         for (ci, p) in d.profiles.enumerated() {
             if p.isCircle {
                 let dist = abs(hypot(target.u - p.start.u, target.v - p.start.v) - p.radius)
@@ -1114,14 +1125,32 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !d.paused, let pen = touches.first(where: { $0.type == .pencil }), stroke == nil else { return }
-        cancel(); stroke = pen; collect(pen, event)
+        cancel()
+        stroke = pen
+        let point = pen.preciseLocation(in:self)
+        drag = dragTarget(point)
+        if drag != nil { ink = [point] } else { collect(pen,event) }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
-        collect(stroke, event)
+        if drag != nil {
+            moveGeometry(to:stroke.preciseLocation(in:self),finish:false)
+        } else { collect(stroke,event) }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
+        let tipPoint = stroke.preciseLocation(in:self)
+        if drag != nil {
+            moveGeometry(to:tipPoint,finish:true)
+            cancel()
+            return
+        }
+        if let first = ink.first, hypot(tipPoint.x-first.x,tipPoint.y-first.y) < 4,
+           ink.allSatisfy({ hypot($0.x-first.x,$0.y-first.y) < 4 }) {
+            selectSketch(screenPoint:first)
+            cancel()
+            return
+        }
         // A lift sample may jump across the tangent or onto a nearby vertex.
         // Commit the curve that the user actually saw in the last frame.
         if displayedCurve == nil, tracker.result == nil { collect(stroke, event) }
@@ -1464,8 +1493,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let dark = UIColor(white: 0.08, alpha: 0.94)
 
         func inspecting(_ ci: Int, _ i: Int) -> Bool {
-            guard let pick = d.picks.last else { return false }
-            return pick.kind != .vertex && pick.contour == ci && pick.index == i
+            d.picks.contains { $0.kind != .vertex && $0.contour == ci && $0.index == i }
         }
 
         // Driving dimensions also draw the familiar extension lines and arrows.
