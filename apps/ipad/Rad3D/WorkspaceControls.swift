@@ -1,6 +1,169 @@
 import SwiftUI
 import simd
 
+struct SketchInspector: View {
+    let draft: Draft
+    let edge: EdgeMeasurements
+    let open: (MeasureField,Bool,CGPoint) -> Void
+    @State private var point: MeasureField = .start
+
+    private func project(_ p: SketchUV, _ size: CGSize) -> CGPoint {
+        let k = max(0.001,min(size.width,size.height)/120*draft.scale)
+        let x = (p.u-draft.center.x)*k, y = (draft.center.y-p.v)*k
+        let a = draft.rotation
+        return CGPoint(x:size.width/2+draft.offset.width+x*cos(a)-y*sin(a),
+                       y:size.height/2+draft.offset.height+x*sin(a)+y*cos(a))
+    }
+    private func text(_ value: Double) -> String {
+        value.formatted(.number.grouping(.never).precision(.fractionLength(0...4)))
+    }
+    func markers(_ size: CGSize) -> some View {
+        Canvas { ctx,_ in
+            if edge.arc, let c = edge.center {
+                let center = project(c,size)
+                var rays = Path()
+                for endpoint in [edge.a,edge.b] {
+                    let p = project(endpoint,size)
+                    let d = max(1,hypot(p.x-center.x,p.y-center.y))
+                    rays.move(to:center)
+                    rays.addLine(to:CGPoint(x:p.x+32*(p.x-center.x)/d,y:p.y+32*(p.y-center.y)/d))
+                }
+                let r = edge.radius*min(size.width,size.height)/120*draft.scale+32
+                var ring = Path()
+                let start = atan2(edge.a.v-c.v,edge.a.u-c.u)
+                for i in 0...96 {
+                    let t = draft.rotation-start-edge.sweep*Double(i)/96
+                    let p = CGPoint(x:center.x+r*cos(t),y:center.y+r*sin(t))
+                    if i == 0 { ring.move(to:p) } else { ring.addLine(to:p) }
+                }
+                ctx.stroke(rays,with:.color(.white.opacity(0.65)),style:StrokeStyle(lineWidth:1,dash:[4,3]))
+                ctx.stroke(ring,with:.color(.white.opacity(0.85)),lineWidth:1)
+            }
+            for field in edge.points {
+                let p = project(edge.point(field),size)
+                let dot = Path(ellipseIn:CGRect(x:p.x-4,y:p.y-4,width:8,height:8))
+                ctx.fill(dot,with:.color(field == .middle ? .purple : field == .center ? .orange : .blue))
+                ctx.stroke(dot,with:.color(.white),lineWidth:1)
+                ctx.draw(Text(field.rawValue).font(.caption2.bold()).foregroundColor(.white),
+                         at:CGPoint(x:p.x,y:p.y+15))
+            }
+        }.allowsHitTesting(false)
+    }
+    func location(_ size: CGSize) -> CGPoint {
+        let mid = project(edge.point(edge.circle ? .center : .middle),size)
+        let above = edge.arc ? mid.y <= project(edge.center!,size).y : mid.y > size.height/2
+        let dy: CGFloat = above ? -115 : 115
+        let inset = min(224,size.width/2)
+        let y = mid.y+dy
+        return CGPoint(x:max(inset,min(size.width-inset,mid.x)),
+                       y:max(90,min(size.height-90,y < 90 || y > size.height-90 ? mid.y-dy : y)))
+    }
+    var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            let anchor = location(size)
+            let active = edge.points.contains(point) ? point : edge.points[0]
+            markers(size)
+            VStack(spacing:4) {
+                HStack(spacing:4) {
+                    ForEach(edge.fields,id:\.self) { f in
+                        Button { open(f,false,anchor) } label: {
+                            VStack(spacing:3) {
+                                Text(f.rawValue).font(.caption2).foregroundStyle(.secondary)
+                                Text(text(edge.value(f))+(f.degrees ? "°" : " mm")).foregroundStyle(.orange)
+                            }.padding(.horizontal,7).frame(minHeight:42).contentShape(Rectangle())
+                        }
+                    }
+                }
+                Divider().frame(width:238)
+                HStack(spacing:8) {
+                    Menu {
+                        ForEach(edge.points,id:\.self) { f in Button(f.rawValue) { point = f } }
+                    } label: { HStack(spacing:3) { Text(active.rawValue); Image(systemName:"chevron.down") } }
+                    ForEach([false,true],id:\.self) { y in
+                        Button((y ? "Y " : "X ")+text(edge.value(active,y:y))) { open(active,y,anchor) }
+                            .frame(minWidth:74,minHeight:34)
+                    }
+                }
+            }.font(.system(size:13,weight:.medium).monospacedDigit())
+                .buttonStyle(.plain).padding(7).background(.ultraThickMaterial,in:RoundedRectangle(cornerRadius:14))
+                .overlay(RoundedRectangle(cornerRadius:14).stroke(.white.opacity(0.18)))
+                .position(anchor)
+        }
+    }
+}
+
+struct DimensionPad: View {
+    let title: String
+    let unit: String
+    @Binding var text: String
+    let error: String?
+    let cancel: () -> Void
+    let accept: () -> Void
+    @State private var fresh = true
+    @State private var operand: Double?
+    @State private var op = ""
+    @State private var accumulator = ""
+    private func enter(_ key: String) {
+        if ["+","−","×","÷"].contains(key) {
+            guard let value = Double(text) else { return }
+            operand = value; op = key; accumulator = text+key
+            fresh = true
+            return
+        }
+        if op != "" && fresh { text = "" }
+        var next = fresh ? "" : text
+        switch key {
+        case "⌫": next = String(text.dropLast())
+        case "±": next = text.hasPrefix("-") ? String(text.dropFirst()) : "-"+text
+        case "C": next = ""; op = ""; operand = nil; accumulator = ""
+        case ".": if !next.contains(".") { next += next.isEmpty ? "0." : "." }
+        default: if next.count < 14 { next += key }
+        }
+        fresh = false; text = next
+    }
+    private func finish() {
+        if let a = operand, let b = Double(text), !fresh {
+            if op == "÷" && b == 0 { text = ""; return }
+            let v = op == "+" ? a+b : op == "−" ? a-b : op == "×" ? a*b : a/b
+            text = String(v); op = ""; accumulator = ""; operand = nil; fresh = true
+        } else if operand == nil { accept() }
+    }
+    var body: some View {
+        VStack(spacing:6) {
+            HStack {
+                Text(title).font(.caption.bold())
+                Spacer()
+                Text(accumulator+(fresh && operand != nil ? "" : text)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
+                    .background(fresh ? Color.blue.opacity(0.45) : .clear)
+                Text(unit).font(.caption)
+                Button(action:cancel) { Image(systemName:"xmark.circle.fill").frame(width:30,height:34) }
+            }
+            if let error { Text(error).font(.caption).foregroundStyle(.orange).lineLimit(2) }
+            let keys = ["7","8","9","÷","⌫","4","5","6","×","C","1","2","3","−","±","0",".","+","OK"]
+            Grid(horizontalSpacing:5,verticalSpacing:5) {
+                ForEach(0..<4,id:\.self) { row in
+                    GridRow {
+                        ForEach(0..<(row == 3 ? 4 : 5),id:\.self) { col in
+                            let key = keys[row*5+col]
+                            Button {
+                                if key == "OK" { finish() } else { enter(key) }
+                            } label: {
+                                Text(key == "OK" ? (operand == nil ? "✓" : "=") : key)
+                                    .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                            }
+                                .background(key == "OK" ? Color.blue : Color.white.opacity(0.09),in:RoundedRectangle(cornerRadius:8))
+                                .gridCellColumns(key == "OK" ? 2 : 1)
+                        }
+                    }
+                }
+            }.font(.title3.weight(.medium))
+        }.buttonStyle(.plain).padding(10).frame(width:296)
+            .background(Color(white:0.14),in:RoundedRectangle(cornerRadius:16))
+            .overlay(RoundedRectangle(cornerRadius:16).stroke(.white.opacity(0.22))).shadow(radius:12)
+    }
+}
+
 // MARK: - Compact workspace chrome
 
 struct RailLabel: View {

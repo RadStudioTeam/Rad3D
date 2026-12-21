@@ -106,12 +106,13 @@ private actor PlateSession {
         return state
     }
 
-    func applySketch(_ command: SketchCommand) throws -> PlateState {
+    func applySketch(_ command: SketchCommand, previewOnly: Bool = false) throws -> PlateState {
         try Task.checkCancellation()
         let data = try JSONEncoder().encode(command)
         guard let json = String(data: data, encoding: .utf8) else { throw CocoaError(.coderInvalidValue) }
         let next = try core.sketchCommand(json, revision: core.revision())
         let state = try snapshot(next)
+        if previewOnly { return state }
         core = next
         discard()
         return state
@@ -407,7 +408,8 @@ private actor PlateSession {
             previews.append(arc)
             strokes.addSegment(from:SketchUV(arc.start),to:SketchUV(arc.end),through:SketchUV(arc.through))
         }
-        let roundTrip = try await PlateSession().applySketch(.put(strokes))
+        let measureSession = PlateSession()
+        let roundTrip = try await measureSession.applySketch(.put(strokes))
         guard let saved = roundTrip.sketches.first, saved.profiles.count == turns.count else {
             return "FAIL arc count after lift"
         }
@@ -419,6 +421,42 @@ private actor PlateSession {
                 let theta = Double(arc.sweep)*Double(i)/32
                 let expected = SketchUV(u:Double(arc.center.x)+14*cos(theta),v:Double(arc.center.y)+14*sin(theta))
                 guard p.distance(to:expected)<1e-6 else { return "FAIL arc after lift vertex \(i)" }
+            }
+        }
+        let baseline = roundTrip
+        guard let initial = baseline.sketches.first else { return "FAIL inspector source" }
+        var selected = Draft(snapshot:initial)
+        selected.picks = [SketchPick(kind:.edge,contour:4,index:0)]
+        for (field,value) in [(MeasureField.radius,20.0),(.sweep,252.7585),(.arcLength,55),(.center,80),(.middle,81),(.start,75),(.end,87)] {
+            guard let e = EdgeMeasurements(selected),
+                  let command = e.command(selected,field:field,y:false,value:value) else { return "FAIL inspector command" }
+            let candidate = try await measureSession.applySketch(command,previewOnly:true)
+            let updated = try await measureSession.applySketch(command)
+            guard let snapshot = updated.sketches.first, candidate.revision == updated.revision,
+                  candidate.sketches == updated.sketches else { return "FAIL preview changed history" }
+            selected.apply(snapshot)
+            guard let result = EdgeMeasurements(selected), abs(result.value(field)-value)<1e-5,
+                  result.arc else { return "FAIL inspector edit " + field.rawValue }
+        }
+        guard let arcEdge = EdgeMeasurements(selected),
+              arcEdge.command(selected,field:.sweep,y:false,value:360) == nil,
+              arcEdge.command(selected,field:.radius,y:false,value:0) == nil else { return "FAIL invalid arc" }
+        var segment = Draft()
+        segment.name = "直线参数"
+        segment.addSegment(from:SketchUV(u:1,v:2),to:SketchUV(u:15,v:6),through:nil)
+        let lineSession = PlateSession()
+        let initialLine = try await lineSession.applySketch(.put(segment))
+        guard let lineSnapshot = initialLine.sketches.first else { return "FAIL inspector line" }
+        segment.apply(lineSnapshot)
+        segment.picks = [SketchPick(kind:.edge,contour:0,index:0)]
+        for (field,value) in [(MeasureField.direction,-32.5),(.middle,-5),(.length,25)] {
+            guard let e = EdgeMeasurements(segment),
+                  let command = e.command(segment,field:field,y:true,value:value) else { return "FAIL line command" }
+            let state = try await lineSession.applySketch(command)
+            guard let snapshot = state.sketches.first else { return "FAIL line update" }
+            segment.apply(snapshot)
+            guard let result = EdgeMeasurements(segment), abs(result.value(field,y:true)-value)<1e-5 else {
+                return "FAIL line edit " + field.rawValue
             }
         }
         var chain = Draft()
@@ -480,7 +518,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok mixed=ok sketch=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok mixed=ok sketch=ok"
     }
     #endif
 }
@@ -496,6 +534,9 @@ private struct DimensionPrompt: Equatable {
     let value: Double
     let contour: Int
     let edge: Int
+    var field: MeasureField = .length
+    var y = false
+    var anchor: CGPoint = .zero
 }
 
 struct ContentView: View {
@@ -539,6 +580,8 @@ struct ContentView: View {
     @State private var dimensionPrompt = false
     @State private var pendingDimension: DimensionPrompt?
     @State private var dimensionText = ""
+    @State private var dimensionPreview: SketchSnapshot?
+    @State private var dimensionError: String?
     @State private var renamePrompt = false
     @State private var renameTarget: Int32?
     @State private var renameText = ""
@@ -902,7 +945,7 @@ struct ContentView: View {
                 await checkpoint()
             } catch {
                 failure = error.localizedDescription
-                if let stable = lastStableDraft { draft = stable }
+                if clearPicks, let stable = lastStableDraft { draft = stable }
             }
         }
     }
@@ -931,36 +974,90 @@ struct ContentView: View {
         guard let d = draft, d.profiles.indices.contains(contour) else { return }
         let profile = d.profiles[contour]
         let isCircle = profile.isCircle
-        let targetEdge = isCircle ? 0 : edge
-        guard isCircle || (profile.chain.indices.contains(targetEdge) && profile.isStraight(targetEdge)) else {
-            failure = "当前尺寸只能标注直线段或圆"
-            return
+        draft?.picks = [SketchPick(kind:isCircle ? .circle : .edge,contour:contour,index:edge)]
+        openMeasure(isCircle || !profile.isStraight(edge) ? .radius : .length,false,.zero)
+    }
+
+    private func openMeasure(_ field: MeasureField,_ y: Bool,_ anchor: CGPoint) {
+        guard let d = draft, let e = EdgeMeasurements(d), !busy else { return }
+        let value = e.value(field,y:y)
+        let title = field.rawValue + (field.coordinate ? (y ? " Y" : " X") : "")
+        pendingDimension = DimensionPrompt(title:title,value:value,contour:e.pick.contour,edge:e.pick.index,
+                                           field:field,y:y,anchor:anchor)
+        dimensionText = String(format:"%.6f",value).replacingOccurrences(of:"\\.?0+$",with:"",options:.regularExpression)
+        dimensionPreview = nil; dimensionError = nil; failure = nil; dimensionPrompt = true
+    }
+
+    private func closeDimension() {
+        dimensionPrompt = false; pendingDimension = nil; dimensionPreview = nil; dimensionError = nil
+    }
+
+    private func measureCommand() -> SketchCommand? {
+        guard let d = draft, let t = pendingDimension, let e = EdgeMeasurements(d),
+              e.pick.contour == t.contour, e.pick.index == t.edge,
+              let value = Double(dimensionText) else { return nil }
+        return e.command(d,field:t.field,y:t.y,value:value)
+    }
+
+    private func previewMeasure() async {
+        dimensionPreview = nil; dimensionError = nil
+        guard let d = draft, let command = measureCommand() else {
+            dimensionError = "请输入有效数值"; return
         }
-        draft?.picks = [SketchPick(kind: isCircle ? .circle : .edge,
-                                   contour: contour, index: targetEdge)]
-        let existing = d.dimensionValue(contour: contour, edge: targetEdge)
-        let measured = isCircle ? profile.radius
-            : profile.from(targetEdge).distance(to: profile.to(targetEdge))
-        let value = existing?.value ?? measured
-        pendingDimension = DimensionPrompt(title: isCircle ? "半径 R" : "长度",
-                                           value: value, contour: contour, edge: targetEdge)
-        dimensionText = Self.numberText(value)
-        message = ""
-        failure = nil
-        dimensionPrompt = true
+        do {
+            try await Task.sleep(nanoseconds:90_000_000)
+            let state = try await session.applySketch(command,previewOnly:true)
+            try Task.checkCancellation()
+            dimensionPreview = state.sketches.first { $0.id == d.id }
+        } catch {
+            if !Task.isCancelled { dimensionError = error.localizedDescription }
+        }
     }
 
     private func applyDimension() {
-        guard let d = draft, let target = pendingDimension else { return }
-        let value = Double(dimensionText.trimmingCharacters(in: .whitespaces)
-            .replacingOccurrences(of: ",", with: "."))
-        guard let value, value.isFinite, value > 0, value <= 100000 else {
-            failure = "请输入大于 0 的毫米数值"
-            return
+        guard !busy, dimensionError == nil else { return }
+        if let t = pendingDimension, let value = Double(dimensionText), abs(t.value-value)<0.00000051 {
+            closeDimension(); return
         }
-        let kindLabel = target.title.hasPrefix("半径") ? "半径 R" : "长度"
-        editActiveSketch(.dimension(d.id, contour: target.contour, edge: target.edge, value: value),
-                         hint: "\(kindLabel) \(Self.numberText(value)) mm")
+        guard let command = measureCommand() else { dimensionError = "请检查输入范围"; return }
+        closeDimension()
+        editActiveSketch(command,hint:"参数已更新",clearPicks:false)
+    }
+
+    private func measureOverlay(_ active: Draft) -> some View {
+        GeometryReader { geo in
+            if dimensionPrompt, let t = pendingDimension, let original = EdgeMeasurements(active) {
+                let size = geo.size
+                let inspector = SketchInspector(draft:active,edge:original,open:openMeasure)
+                let anchor = t.anchor == .zero ? inspector.location(size) : t.anchor
+                let x = anchor.x
+                let y = anchor.y
+                let shift: CGFloat = x > size.width/2 ? -216 : 216
+                let preview: Draft = {
+                    var copy = active
+                    if let dimensionPreview { copy.apply(dimensionPreview) }
+                    return copy
+                }()
+                if let edge = EdgeMeasurements(preview) {
+                    SketchInspector(draft:preview,edge:edge,open:openMeasure).markers(size)
+                }
+                DimensionPad(title:t.title,unit:t.field.degrees ? "°" : "mm",text:$dimensionText,
+                             error:dimensionError,cancel:closeDimension,accept:applyDimension)
+                    .position(x:min(size.width-155,max(155,x+shift)),y:min(size.height-160,max(160,y)))
+                    .task(id:dimensionText) { await previewMeasure() }
+            } else if let edge = EdgeMeasurements(active), !active.paused {
+                SketchInspector(draft:active,edge:edge,open:openMeasure).id(edge.pick)
+            }
+        }
+        .onChange(of:active.picks) { picks in
+            if let t = pendingDimension, picks.last?.index != t.edge || picks.last?.contour != t.contour {
+                closeDimension()
+            }
+        }
+        .onChange(of:active.paused) { _ in closeDimension() }
+        .onChange(of:active.id) { _ in closeDimension() }
+        .onChange(of:committed.id) { _ in closeDimension() }
+        .onDisappear { closeDimension() }
     }
 
     private static func numberText(_ value: Double) -> String {
@@ -1349,14 +1446,6 @@ struct ContentView: View {
                 }
             }
         }
-        .alert(pendingDimension?.title ?? "草图尺寸", isPresented: $dimensionPrompt) {
-            TextField("毫米", text: $dimensionText)
-                .keyboardType(.decimalPad)
-            Button("取消", role: .cancel) { pendingDimension = nil }
-            Button("确定") { applyDimension(); pendingDimension = nil }
-        } message: {
-            Text("输入正尺寸（mm）；约束求解后几何会同步更新。")
-        }
     }
 
     // MARK: Edit bar and canvas overlays
@@ -1606,7 +1695,7 @@ struct ContentView: View {
             if let active = draft, edit == nil {
                 let binding = Binding<Draft>(get: { draft ?? active }, set: { if draft != nil { draft = $0 } })
                 SketchPad(draft: binding, shortcut: shortcut, onStroke: persistStroke,
-                          onDimensionTap: dimensionTapped)
+                          onDimensionTap: dimensionTapped, preview:dimensionPreview)
                     .disabled(busy)
             } else if let mesh = viewportState.mesh {
                 Viewport(mesh: mesh, grid: grid, selection: $selection,
@@ -1653,6 +1742,7 @@ struct ContentView: View {
                     .padding(.horizontal, 130)
             }
 
+            if let active = draft, edit == nil { measureOverlay(active) }
             if let statusText {
                 Text(statusText)
                     .font(.footnote.weight(.medium))
@@ -1946,6 +2036,24 @@ struct ContentView: View {
         if process.arguments.contains("--show-live-arc") {
             draft = Draft(plane:0)
             lastStableDraft = draft
+            return
+        }
+        if process.arguments.contains("--show-inspector") {
+            var d = Draft(plane:0)
+            d.name = "草图 01"
+            d.addSegment(from:SketchUV(u:15,v:9),to:SketchUV(u:45,v:9),through:SketchUV(u:30,v:39))
+            do {
+                let state = try await session.applySketch(.put(d))
+                if let sketch = state.sketches.first { d.apply(sketch) }
+                d.picks = [SketchPick(kind:.edge,contour:0,index:0)]
+                committed = state
+                draft = d
+                lastStableDraft = d
+                if process.arguments.contains("--show-pad") {
+                    try await Task.sleep(nanoseconds:350_000_000)
+                    openMeasure(.radius,false,.zero)
+                }
+            } catch { failure = error.localizedDescription }
             return
         }
         if process.arguments.contains("--show-lifted-arc") {

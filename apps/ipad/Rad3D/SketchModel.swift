@@ -75,20 +75,20 @@ struct SketchProfile: Codable, Equatable {
     // Sample the circular arc that starts at `from(edge)`, passes through
     // `through`, and ends at `to(edge)`. Using samples for both drawing and
     // hit-testing keeps the UIKit y-down convention from flipping the sweep.
-    func arcSamples(edge: Int, steps: Int = 32) -> [SketchUV] {
+    func arcGeometry(edge: Int) -> (center: SketchUV, radius: Double, start: Double, sweep: Double)? {
         let a = from(edge), b = to(edge)
-        guard let m = chain[edge].through else { return [a, b] }
+        guard let m = chain[edge].through else { return nil }
         // Solve for the circumcenter relative to the first vertex. The
         // determinant and both numerators use the same order: start, mid, end.
         let x = m.u-a.u, y = m.v-a.v
         let u = b.u-a.u, v = b.v-a.v
         let det = 2*(x*v-y*u)
         let mm = x*x+y*y, bb = u*u+v*v
-        guard abs(det) > 1e-14 * max(mm,bb) else { return [a,b] }
+        guard abs(det) > 1e-14 * max(mm,bb) else { return nil }
         let cx = a.u + (mm*v-bb*y)/det
         let cy = a.v + (bb*x-mm*u)/det
         let r = hypot(a.u - cx, a.v - cy)
-        guard r > 1e-9 else { return [a, b] }
+        guard r > 1e-9 else { return nil }
         let a0 = atan2(a.v - cy, a.u - cx)
         let a1 = atan2(b.v - cy, b.u - cx)
         let am = atan2(m.v - cy, m.u - cx)
@@ -98,6 +98,12 @@ struct SketchProfile: Codable, Equatable {
         }
         let ccw = positive(a1 - a0)
         let sweep = positive(am - a0) <= ccw + 1e-9 ? ccw : ccw - 2 * .pi
+        return (SketchUV(u:cx,v:cy),r,a0,sweep)
+    }
+
+    func arcSamples(edge: Int, steps: Int = 32) -> [SketchUV] {
+        guard let (center,r,a0,sweep) = arcGeometry(edge:edge) else { return [from(edge),to(edge)] }
+        let cx = center.u, cy = center.v
         return (0...max(1, steps)).map { index in
             let angle = a0 + sweep * Double(index) / Double(max(1, steps))
             return SketchUV(u: cx + r * cos(angle), v: cy + r * sin(angle))
@@ -451,6 +457,9 @@ extension Draft {
         if pick.kind == .circle, p.isCircle {
             return ("半径 R", p.radius, pick.contour, 0)
         }
+        if pick.kind == .edge, let arc = p.arcGeometry(edge:pick.index) {
+            return ("半径 R",arc.radius,pick.contour,pick.index)
+        }
         if pick.kind == .edge, p.isStraight(pick.index) {
             let a = p.from(pick.index), b = p.to(pick.index)
             return ("长度", a.distance(to: b), pick.contour, pick.index)
@@ -522,6 +531,114 @@ struct SketchCommand: Codable {
     static func rebuild(_ id: Int32) -> SketchCommand { SketchCommand(action: "rebuild", id: id) }
 }
 
+enum MeasureField: String, CaseIterable {
+    case length = "长度", radius = "半径", sweep = "圆心角", arcLength = "弧长", direction = "方向角"
+    case start = "起点", end = "终点", middle = "中点", center = "圆心"
+    var degrees: Bool { self == .sweep || self == .direction }
+    var coordinate: Bool { [.start,.end,.middle,.center].contains(self) }
+}
+
+struct EdgeMeasurements {
+    let pick: SketchPick
+    let a,b: SketchUV
+    let center: SketchUV?
+    let sweep: Double
+    let radius: Double
+    var circle: Bool { pick.kind == .circle }
+    var arc: Bool { center != nil && !circle }
+    var angle: Double { atan2(b.v-a.v,b.u-a.u) }
+    var fields: [MeasureField] {
+        circle ? [.radius] : arc ? [.radius,.sweep,.arcLength] : [.length,.direction]
+    }
+    var points: [MeasureField] {
+        circle ? [.center] : arc ? [.start,.middle,.end,.center] : [.start,.middle,.end]
+    }
+    init?(_ d: Draft) {
+        guard let pick = d.picks.last, d.profiles.indices.contains(pick.contour) else { return nil }
+        let p = d.profiles[pick.contour]
+        self.pick = pick
+        if pick.kind == .circle && p.isCircle {
+            a = p.start; b = p.start; center = p.start; radius = p.radius; sweep = 2 * .pi
+            return
+        }
+        guard pick.kind == .edge, p.chain.indices.contains(pick.index) else { return nil }
+        a = p.from(pick.index); b = p.to(pick.index)
+        if let geometry = p.arcGeometry(edge:pick.index) {
+            center = geometry.center; sweep = geometry.sweep; radius = geometry.radius
+        } else {
+            guard p.isStraight(pick.index) else { return nil }
+            center = nil; sweep = 0; radius = 0
+        }
+    }
+    func polar(_ fraction: Double, r: Double, turn: Double) -> SketchUV {
+        let c = center ?? a
+        let t = atan2(a.v-c.v,a.u-c.u) + turn*fraction
+        return SketchUV(u:c.u+r*cos(t),v:c.v+r*sin(t))
+    }
+    func point(_ f: MeasureField) -> SketchUV {
+        switch f {
+        case .start: return a
+        case .end: return b
+        case .center: return center ?? a
+        default: return arc ? polar(0.5,r:radius,turn:sweep) : SketchUV(u:(a.u+b.u)/2,v:(a.v+b.v)/2)
+        }
+    }
+    func value(_ f: MeasureField, y: Bool = false) -> Double {
+        switch f {
+        case .length: return a.distance(to:b)
+        case .radius: return radius
+        case .sweep: return abs(sweep)*180 / .pi
+        case .arcLength: return radius*abs(sweep)
+        case .direction: return angle*180 / .pi
+        default: return y ? point(f).v : point(f).u
+        }
+    }
+    func command(_ draft: Draft, field: MeasureField, y: Bool, value: Double) -> SketchCommand? {
+        guard value.isFinite, abs(value)<=100000, value>0 || field.coordinate || field == .direction else { return nil }
+        let ci = pick.contour, i = pick.index
+        if field == .length || (circle && field == .radius) {
+            return .dimension(draft.id,contour:ci,edge:i,value:value)
+        }
+        var d = draft, p = draft.profiles[ci]
+        var first = a, last = b
+        if field.coordinate {
+            let old = point(field)
+            let du = y ? 0 : value-old.u, dv = y ? value-old.v : 0
+            func moved(_ v: SketchUV) -> SketchUV { SketchUV(u:v.u+du,v:v.v+dv) }
+            if field != .end { first = moved(a) }
+            if field != .start { last = moved(b) }
+            if arc && (field == .center || field == .middle) {
+                p.chain[i].through = moved(point(.middle))
+            }
+        } else if field == .direction {
+            let t = value * .pi/180, len = a.distance(to:b)
+            last = SketchUV(u:a.u+len*cos(t),v:a.v+len*sin(t))
+        } else {
+            let r = field == .radius ? value : radius
+            let magnitude = field == .sweep ? value * .pi/180 : field == .arcLength ? value/r : abs(sweep)
+            guard magnitude > 0, magnitude < 2 * .pi else { return nil }
+            let turn = sweep < 0 ? -magnitude : magnitude
+            first = polar(0,r:r,turn:turn)
+            last = polar(1,r:r,turn:turn)
+            p.chain[i].through = polar(0.5,r:r,turn:turn)
+        }
+        if circle { p.start = first }
+        else {
+            let closed = p.closed
+            if i == 0 {
+                p.start = first
+                if closed { p.chain[p.chain.count-1].end = first }
+            } else { p.chain[i-1].end = first }
+            p.chain[i].end = last
+            if closed && i == p.chain.count-1 { p.start = last }
+        }
+        d.profiles[ci] = p
+        var command = SketchCommand.put(d)
+        command.action = "reshape"
+        return command
+    }
+}
+
 // MARK: - Pencil-only sketch surface
 
 struct SketchPad: UIViewRepresentable {
@@ -530,9 +647,11 @@ struct SketchPad: UIViewRepresentable {
     var onStroke: (Draft) -> Void
     var onDimensionTap: (Int, Int) -> Void
 
+    var preview: SketchSnapshot?
     func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
     func updateUIView(_ view: SketchSurface, context: Context) {
         view.model = $draft
+        view.preview = preview
         view.shortcut = shortcut
         view.onStroke = onStroke
         view.onDimensionTap = onDimensionTap
@@ -542,6 +661,7 @@ struct SketchPad: UIViewRepresentable {
 
 final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
     var model: Binding<Draft>?
+    var preview: SketchSnapshot?
     var shortcut: ((Bool) -> Void)?
     var onStroke: ((Draft) -> Void)?
     var onDimensionTap: ((Int, Int) -> Void)?
@@ -975,7 +1095,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 0, bounds.height > 0 else { return }
-        let draft = d
+        var draft = d
+        if let preview, preview.id == draft.id { draft.apply(preview) }
         let o = screen(.zero)
         ctx.saveGState()
         ctx.translateBy(x: pivot.x, y: pivot.y)

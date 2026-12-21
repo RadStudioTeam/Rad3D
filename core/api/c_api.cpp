@@ -719,10 +719,15 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
         const std::string action(command["action"].GetString(),command["action"].GetStringLength());
         next=std::make_unique<rad3d_session>(*source);
         auto& doc=next->document;
-        if (action=="put") {
+        if (action=="put" || action=="reshape") {
             auto sketch=readSketchJSON(command);
+            if (action=="reshape") {
+                sketch.visible=doc.sketch(sketch.id).visible;
+                if (!constraints::check(sketch).ok())
+                    throw std::invalid_argument("与已有约束冲突，请修改数值或解除约束");
+            }
             std::string reason;
-            if (!doc.replaceSketch(sketch,false,reason)) throw std::runtime_error(reason);
+            if (!doc.replaceSketch(sketch,action=="reshape",reason)) throw std::runtime_error(reason);
         } else {
             const int id=jsonInt(command,"id");
             if (action=="delete") {
