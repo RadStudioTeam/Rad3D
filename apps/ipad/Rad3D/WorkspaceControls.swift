@@ -5,7 +5,7 @@ struct SketchInspector: View {
     let draft: Draft
     let edge: EdgeMeasurements
     let open: (MeasureField,Bool,CGPoint) -> Void
-    @State private var point: MeasureField = .start
+    @State private var point: MeasureField?
 
     private func project(_ p: SketchUV, _ size: CGSize) -> CGPoint {
         let k = max(0.001,min(size.width,size.height)/120*draft.scale)
@@ -39,56 +39,111 @@ struct SketchInspector: View {
                 ctx.stroke(rays,with:.color(.white.opacity(0.65)),style:StrokeStyle(lineWidth:1,dash:[4,3]))
                 ctx.stroke(ring,with:.color(.white.opacity(0.85)),lineWidth:1)
             }
+            for f in edge.fields {
+                let line = guide(f,size)
+                var path = Path()
+                path.move(to:line.0)
+                path.addLine(to:line.1)
+                path.addLine(to:location(f,size))
+                ctx.stroke(path,with:.color(.white.opacity(0.72)),lineWidth:1)
+            }
             for field in edge.points {
                 let p = project(edge.point(field),size)
                 let dot = Path(ellipseIn:CGRect(x:p.x-4,y:p.y-4,width:8,height:8))
                 ctx.fill(dot,with:.color(field == .middle ? .purple : field == .center ? .orange : .blue))
                 ctx.stroke(dot,with:.color(.white),lineWidth:1)
-                ctx.draw(Text(field.rawValue).font(.caption2.bold()).foregroundColor(.white),
-                         at:CGPoint(x:p.x,y:p.y+15))
             }
         }.allowsHitTesting(false)
     }
-    func location(_ size: CGSize) -> CGPoint {
-        let mid = project(edge.point(edge.circle ? .center : .middle),size)
-        let above = edge.arc ? mid.y <= project(edge.center!,size).y : mid.y > size.height/2
-        let dy: CGFloat = above ? -115 : 115
-        let inset = min(224,size.width/2)
-        let y = mid.y+dy
-        return CGPoint(x:max(inset,min(size.width-inset,mid.x)),
-                       y:max(90,min(size.height-90,y < 90 || y > size.height-90 ? mid.y-dy : y)))
+
+    private func guide(_ f: MeasureField,_ size: CGSize) -> (CGPoint,CGPoint) {
+        let a = project(edge.a,size), b = project(edge.b,size)
+        let mid = project(edge.point(.middle),size)
+        if let center = edge.center {
+            let c = project(center,size)
+            let fraction = f == .radius ? 0.0 : f == .arcLength ? 0.8 : 0.5
+            let p = project(edge.polar(fraction,r:edge.radius,turn:edge.sweep),size)
+            let angle = edge.circle ? -Double.pi/4 : atan2(p.y-c.y,p.x-c.x)
+            let r = edge.radius*min(size.width,size.height)/120*draft.scale
+            func radial(_ extra: CGFloat) -> CGPoint {
+                CGPoint(x:c.x+(r+extra)*cos(angle),y:c.y+(r+extra)*sin(angle))
+            }
+            return (f == .radius ? c : radial(f == .sweep ? 32 : 0),radial(f == .sweep ? 78 : 70))
+        }
+        let len = max(1,hypot(b.x-a.x,b.y-a.y))
+        let dx = (b.y-a.y)/len, dy = (a.x-b.x)/len
+        let base = f == .length ? mid : a
+        let offset: CGFloat = f == .length ? 65 : -65
+        return (base,CGPoint(x:base.x+dx*offset,y:base.y+dy*offset))
     }
+
+    // Keep each target off the handles and previously placed dimensions.
+    func location(_ field: MeasureField,_ size: CGSize) -> CGPoint {
+        let handles = edge.points.map { project(edge.point($0),size) }
+        var used = handles.map { CGRect(x:$0.x-15,y:$0.y-16,width:30,height:50) }
+        for f in edge.fields {
+            let base = guide(f,size).1
+            var candidate = base
+            for delta in [0,-42,42,-84,84,-126,126,-168,168] {
+                let inset = min(size.width/2,135)
+                candidate = CGPoint(x:min(size.width-inset,max(inset,base.x)),
+                                    y:min(size.height-45,max(45,base.y+CGFloat(delta))))
+                let box = CGRect(x:candidate.x-62,y:candidate.y-19,width:124,height:38)
+                if !used.contains(where:{ $0.intersects(box) }) {
+                    used.append(box)
+                    break
+                }
+            }
+            if f == field { return candidate }
+        }
+        return project(edge.point(field),size)
+    }
+
+    func keypad(_ anchor: CGPoint,_ size: CGSize) -> CGPoint {
+        let center = project(edge.center ?? edge.point(.middle),size)
+        let dx = anchor.x-center.x, dy = anchor.y-center.y
+        let d = max(1,hypot(dx,dy))
+        let inset = min(size.width/2,196)
+        return CGPoint(x:min(size.width-inset,max(inset,anchor.x+155*dx/d)),
+                       y:min(size.height-165,max(165,anchor.y+145*dy/d)))
+    }
+
+    private func label(_ f: MeasureField) -> String {
+        let prefix = f == .radius ? "R " : f == .arcLength ? "弧长 " : f == .direction ? "∠ " : ""
+        return prefix+text(edge.value(f))+(f.degrees ? "°" : " mm")
+    }
+
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
-            let anchor = location(size)
-            let active = edge.points.contains(point) ? point : edge.points[0]
             markers(size)
-            VStack(spacing:4) {
-                HStack(spacing:4) {
-                    ForEach(edge.fields,id:\.self) { f in
-                        Button { open(f,false,anchor) } label: {
-                            VStack(spacing:3) {
-                                Text(f.rawValue).font(.caption2).foregroundStyle(.secondary)
-                                Text(text(edge.value(f))+(f.degrees ? "°" : " mm")).foregroundStyle(.orange)
-                            }.padding(.horizontal,7).frame(minHeight:42).contentShape(Rectangle())
-                        }
-                    }
-                }
-                Divider().frame(width:238)
+            ForEach(edge.fields,id:\.self) { f in
+                let anchor = location(f,size)
+                Button { open(f,false,anchor) } label: {
+                    Text(label(f)).font(.system(size:15,weight:.medium).monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,5).padding(.vertical,3)
+                        .background(Color(white:0.085),in:RoundedRectangle(cornerRadius:5))
+                        .frame(width:124,height:38).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(.white).position(anchor)
+            }
+            ForEach(edge.points,id:\.self) { f in
+                let p = project(edge.point(f),size)
+                Button(f.rawValue) { point = point == f ? nil : f }
+                    .font(.caption2.bold()).buttonStyle(.plain).foregroundStyle(.white)
+                    .padding(4).background(Color.black.opacity(0.45),in:Capsule())
+                    .position(x:p.x,y:p.y+24)
+            }
+            if let point {
+                let p = project(edge.point(point),size)
+                let anchor = CGPoint(x:min(size.width-110,max(110,p.x)),y:p.y>95 ? p.y-43 : p.y+60)
                 HStack(spacing:8) {
-                    Menu {
-                        ForEach(edge.points,id:\.self) { f in Button(f.rawValue) { point = f } }
-                    } label: { HStack(spacing:3) { Text(active.rawValue); Image(systemName:"chevron.down") } }
                     ForEach([false,true],id:\.self) { y in
-                        Button((y ? "Y " : "X ")+text(edge.value(active,y:y))) { open(active,y,anchor) }
-                            .frame(minWidth:74,minHeight:34)
+                        Button((y ? "Y " : "X ")+text(edge.value(point,y:y))) { open(point,y,anchor) }
+                            .frame(minHeight:36)
                     }
-                }
-            }.font(.system(size:13,weight:.medium).monospacedDigit())
-                .buttonStyle(.plain).padding(7).background(.ultraThickMaterial,in:RoundedRectangle(cornerRadius:14))
-                .overlay(RoundedRectangle(cornerRadius:14).stroke(.white.opacity(0.18)))
-                .position(anchor)
+                }.font(.callout.monospacedDigit()).buttonStyle(.plain).padding(.horizontal,8)
+                    .background(.ultraThickMaterial,in:RoundedRectangle(cornerRadius:8)).position(anchor)
+            }
         }
     }
 }

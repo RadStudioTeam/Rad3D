@@ -272,7 +272,53 @@ private actor PlateSession {
         return restored
     }
 
+    private func verifySketchDrags() async throws -> Bool {
+        var sketch = Draft()
+        sketch.name = "直接拖动"
+        sketch.addSegment(from:SketchUV(u:15,v:9),to:SketchUV(u:45,v:9),through:SketchUV(u:30,v:39))
+        sketch.addSegment(from:SketchUV(u:50,v:3),to:SketchUV(u:65,v:8),through:nil)
+        sketch.addCircle(center:SketchUV(u:80,v:40),radius:6)
+        let trial = PlateSession()
+        let initial = try await trial.applySketch(.put(sketch))
+        guard let snapshot = initial.sketches.first else { return false }
+        sketch.apply(snapshot)
+        for index in 0...2 {
+            sketch.picks = [SketchPick(kind:index == 2 ? .circle : .edge,contour:index,index:0)]
+            guard let e = EdgeMeasurements(sketch) else { return false }
+            let origin = e.center ?? e.point(.middle)
+            let tip = SketchUV(u:origin.u+5,v:origin.v-3)
+            guard let cmd = e.dragged(sketch,from:origin,to:tip,resize:false) else { return false }
+            let moved = try await trial.applySketch(cmd)
+            guard let result = moved.sketches.first else { return false }
+            var copy = sketch
+            copy.apply(result)
+            guard let m = EdgeMeasurements(copy), abs(m.radius-e.radius)<1e-6, abs(m.sweep-e.sweep)<1e-6,
+                  abs(m.a.u-e.a.u-5)<1e-6, abs(m.a.v-e.a.v+3)<1e-6,
+                  abs(m.b.u-e.b.u-5)<1e-6, abs(m.b.v-e.b.v+3)<1e-6 else { return false }
+            let restored = try await trial.apply(ModelEdit(op:.undo),revision:moved.revision)
+            guard restored.sketches == initial.sketches else { return false }
+            if e.arc {
+                for delta in [-5.0,8.0] {
+                    let r = e.radius+delta
+                    let end = e.polar(0.5,r:r,turn:e.sweep)
+                    guard let resize = e.dragged(sketch,from:e.point(.middle),to:end,resize:true) else { return false }
+                    let changed = try await trial.applySketch(resize)
+                    guard let shape = changed.sketches.first else { return false }
+                    copy.apply(shape)
+                    guard let fit = EdgeMeasurements(copy), let center = fit.center,
+                          center.distance(to:origin)<1e-6, abs(fit.sweep-e.sweep)<1e-6,
+                          fit.a.distance(to:e.polar(0,r:r,turn:e.sweep))<1e-6,
+                          fit.b.distance(to:e.polar(1,r:r,turn:e.sweep))<1e-6 else { return false }
+                    let back = try await trial.apply(ModelEdit(op:.undo),revision:changed.revision)
+                    guard back.sketches == initial.sketches else { return false }
+                }
+            }
+        }
+        return true
+    }
+
     func verifyKernel() async throws -> String {
+        guard try await verifySketchDrags() else { return "FAIL sketch drag" }
         let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
         for _ in 0..<10 {
             let probe = Rad3DCoreBridge()
@@ -518,7 +564,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok mixed=ok sketch=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok mixed=ok sketch=ok"
     }
     #endif
 }
@@ -580,6 +626,7 @@ struct ContentView: View {
     @State private var dimensionPrompt = false
     @State private var pendingDimension: DimensionPrompt?
     @State private var dimensionText = ""
+    @State private var movingSketch: Draft?
     @State private var dimensionPreview: SketchSnapshot?
     @State private var dimensionError: String?
     @State private var renamePrompt = false
@@ -1029,21 +1076,19 @@ struct ContentView: View {
             if dimensionPrompt, let t = pendingDimension, let original = EdgeMeasurements(active) {
                 let size = geo.size
                 let inspector = SketchInspector(draft:active,edge:original,open:openMeasure)
-                let anchor = t.anchor == .zero ? inspector.location(size) : t.anchor
-                let x = anchor.x
-                let y = anchor.y
-                let shift: CGFloat = x > size.width/2 ? -216 : 216
+                let anchor = t.anchor == .zero ? inspector.location(t.field,size) : t.anchor
+                let keypad = inspector.keypad(anchor,size)
                 let preview: Draft = {
                     var copy = active
                     if let dimensionPreview { copy.apply(dimensionPreview) }
                     return copy
                 }()
                 if let edge = EdgeMeasurements(preview) {
-                    SketchInspector(draft:preview,edge:edge,open:openMeasure).markers(size)
+                    SketchInspector(draft:preview,edge:edge,open:openMeasure).allowsHitTesting(false)
                 }
                 DimensionPad(title:t.title,unit:t.field.degrees ? "°" : "mm",text:$dimensionText,
                              error:dimensionError,cancel:closeDimension,accept:applyDimension)
-                    .position(x:min(size.width-155,max(155,x+shift)),y:min(size.height-160,max(160,y)))
+                    .position(keypad)
                     .task(id:dimensionText) { await previewMeasure() }
             } else if let edge = EdgeMeasurements(active), !active.paused {
                 SketchInspector(draft:active,edge:edge,open:openMeasure).id(edge.pick)
@@ -1057,7 +1102,7 @@ struct ContentView: View {
         .onChange(of:active.paused) { _ in closeDimension() }
         .onChange(of:active.id) { _ in closeDimension() }
         .onChange(of:committed.id) { _ in closeDimension() }
-        .onDisappear { closeDimension() }
+        .onDisappear { movingSketch = nil; closeDimension() }
     }
 
     private static func numberText(_ value: Double) -> String {
@@ -1695,7 +1740,9 @@ struct ContentView: View {
             if let active = draft, edit == nil {
                 let binding = Binding<Draft>(get: { draft ?? active }, set: { if draft != nil { draft = $0 } })
                 SketchPad(draft: binding, shortcut: shortcut, onStroke: persistStroke,
-                          onDimensionTap: dimensionTapped, preview:dimensionPreview)
+                          onDimensionTap: dimensionTapped, preview:dimensionPreview, moving:$movingSketch,
+                          onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
+                          editing:dimensionPrompt)
                     .disabled(busy)
             } else if let mesh = viewportState.mesh {
                 Viewport(mesh: mesh, grid: grid, selection: $selection,
@@ -1742,7 +1789,7 @@ struct ContentView: View {
                     .padding(.horizontal, 130)
             }
 
-            if let active = draft, edit == nil { measureOverlay(active) }
+            if let active = draft, edit == nil { measureOverlay(movingSketch ?? active) }
             if let statusText {
                 Text(statusText)
                     .font(.footnote.weight(.medium))

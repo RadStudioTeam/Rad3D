@@ -599,7 +599,7 @@ struct EdgeMeasurements {
         if field == .length || (circle && field == .radius) {
             return .dimension(draft.id,contour:ci,edge:i,value:value)
         }
-        var d = draft, p = draft.profiles[ci]
+        var p = draft.profiles[ci]
         var first = a, last = b
         if field.coordinate {
             let old = point(field)
@@ -622,6 +622,27 @@ struct EdgeMeasurements {
             last = polar(1,r:r,turn:turn)
             p.chain[i].through = polar(0.5,r:r,turn:turn)
         }
+        return reshape(draft,p,first,last)
+    }
+
+    // Compute from the original geometry to avoid accumulating drag error.
+    func dragged(_ draft: Draft, from origin: SketchUV, to tip: SketchUV, resize: Bool) -> SketchCommand? {
+        if resize {
+            guard arc, let center else { return nil }
+            let r = radius + tip.distance(to:center) - origin.distance(to:center)
+            return command(draft,field:.radius,y:false,value:max(0.05,r))
+        }
+        func shift(_ v: SketchUV) -> SketchUV {
+            SketchUV(u:v.u + (tip.u-origin.u),v:v.v + (tip.v-origin.v))
+        }
+        var p = draft.profiles[pick.contour]
+        if arc, let through = p.chain[pick.index].through { p.chain[pick.index].through = shift(through) }
+        return reshape(draft,p,shift(a),shift(b))
+    }
+
+    private func reshape(_ draft: Draft,_ profile: SketchProfile,_ first: SketchUV,_ last: SketchUV) -> SketchCommand {
+        var d = draft, p = profile
+        let ci = pick.contour, i = pick.index
         if circle { p.start = first }
         else {
             let closed = p.closed
@@ -648,10 +669,16 @@ struct SketchPad: UIViewRepresentable {
     var onDimensionTap: (Int, Int) -> Void
 
     var preview: SketchSnapshot?
+    @Binding var moving: Draft?
+    var onMove: (SketchCommand) -> Void
+    var editing: Bool
     func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
     func updateUIView(_ view: SketchSurface, context: Context) {
         view.model = $draft
         view.preview = preview
+        view.moving = $moving
+        view.onMove = onMove
+        view.editing = editing
         view.shortcut = shortcut
         view.onStroke = onStroke
         view.onDimensionTap = onDimensionTap
@@ -665,6 +692,16 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var shortcut: ((Bool) -> Void)?
     var onStroke: ((Draft) -> Void)?
     var onDimensionTap: ((Int, Int) -> Void)?
+    var moving: Binding<Draft?>?
+    var onMove: ((SketchCommand) -> Void)?
+    var editing = false
+    private struct Drag {
+        let source: Draft
+        let edge: EdgeMeasurements
+        let origin: SketchUV
+        let resize: Bool
+    }
+    private var drag: Drag?
     private weak var stroke: UITouch?
     private var ink: [CGPoint] = []
     private var tracker = PencilArcTracker()
@@ -736,6 +773,24 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
     func verifyLinePlacement() -> Bool {
+        var sample = Draft()
+        sample.id = 1
+        sample.rotation = .pi/2
+        sample.offset = CGSize(width:13,height:-9)
+        sample.addSegment(from:SketchUV(u:0,v:0),to:SketchUV(u:20,v:0),through:SketchUV(u:10,v:10))
+        sample.addSegment(from:SketchUV(u:30,v:0),to:SketchUV(u:45,v:0),through:nil)
+        sample.addCircle(center:SketchUV(u:10,v:30),radius:5)
+        model = .constant(sample)
+        func rotated(_ x: CGFloat,_ y: CGFloat) -> CGPoint {
+            let p = screen(CGPoint(x:x,y:y))
+            return CGPoint(x:pivot.x-(p.y-pivot.y),y:pivot.y+(p.x-pivot.x))
+        }
+        guard dragTarget(rotated(10,0))?.resize == false,
+              dragTarget(rotated(10,10))?.resize == true,
+              dragTarget(rotated(37,0))?.edge.pick.contour == 1,
+              dragTarget(rotated(10,30))?.edge.circle == true,
+              dragTarget(rotated(50,50)) == nil else { return false }
+        model = nil
         let a = CGPoint(x:7.21,y:13.72), b = CGPoint(x:48.61,y:21.38)
         let (start,end,kind) = lineGeometry(screen(a),screen(b))
         let (_,sloped,_) = lineGeometry(screen(a),screen(CGPoint(x:90.3,y:17.72)))
@@ -775,6 +830,12 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         select.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         select.cancelsTouchesInView = true
         addGestureRecognizer(select)
+        let hold = UILongPressGestureRecognizer(target:self, action:#selector(moveGeometry(_:)))
+        hold.allowedTouchTypes = select.allowedTouchTypes
+        hold.minimumPressDuration = 0.26
+        hold.allowableMovement = 8
+        hold.delegate = self
+        addGestureRecognizer(hold)
         let fingerDimension = UITapGestureRecognizer(target: self, action: #selector(tapDimension(_:)))
         fingerDimension.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerDimension.cancelsTouchesInView = false
@@ -792,12 +853,82 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        other.view === self
+        other.view === self && !(gestureRecognizer is UILongPressGestureRecognizer) && !(other is UILongPressGestureRecognizer)
     }
     private func cancel() { stroke = nil; tracker = PencilArcTracker(); displayedCurve = nil; arcStart = nil; ink.removeAll(keepingCapacity: true); tip = ""; setNeedsDisplay() }
 
+    private func dragTarget(_ point: CGPoint) -> Drag? {
+        guard !editing, !d.paused, d.id != 0 else { return nil }
+        let origin = SketchUV(unsnappedWorld(point))
+        var source = d
+        var limit = Double(13/scale)
+        var target: SketchPick?
+        func consider(_ center: SketchUV,_ radius: Double,_ pick: SketchPick) {
+            let distance = center.distance(to:origin)
+            if distance <= min(limit,radius*0.55) {
+                limit = distance
+                target = pick
+            }
+        }
+        for (ci,p) in source.profiles.enumerated() {
+            if p.isCircle { consider(p.start,p.radius,SketchPick(kind:.circle,contour:ci,index:0)) }
+            for i in p.chain.indices {
+                if let g = p.arcGeometry(edge:i) {
+                    consider(g.center,g.radius,SketchPick(kind:.edge,contour:ci,index:i))
+                }
+            }
+        }
+        if let e = EdgeMeasurements(source), let c = e.center, c.distance(to:origin) <= limit+1e-6 {
+            consider(c,e.radius,e.pick)
+        }
+        let centerHit = target != nil
+        guard let hit = target ?? pick(at:point,vertices:false) else { return nil }
+        source.picks = [hit]
+        guard let edge = EdgeMeasurements(source), centerHit || !edge.circle else { return nil }
+        return Drag(source:source,edge:edge,origin:origin,resize:edge.arc && !centerHit)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UILongPressGestureRecognizer {
+            return dragTarget(gestureRecognizer.location(in:self)) != nil
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    @objc private func moveGeometry(_ g: UILongPressGestureRecognizer) {
+        let point = g.location(in:self)
+        if g.state == .began {
+            guard let hit = dragTarget(point) else { return }
+            cancel()
+            drag = hit
+            model?.wrappedValue = hit.source
+            moving?.wrappedValue = hit.source
+            return
+        }
+        guard let drag else { return }
+        defer {
+            if g.state != .changed {
+                self.drag = nil
+                moving?.wrappedValue = nil
+            }
+        }
+        guard g.state == .changed || g.state == .ended, d.id == drag.source.id,
+              !d.paused, !editing, d.profiles == drag.source.profiles else { return }
+        let tip = SketchUV(unsnappedWorld(point))
+        guard let command = drag.edge.dragged(drag.source,from:drag.origin,to:tip,resize:drag.resize),
+              let profiles = command.profiles else { return }
+        if g.state == .ended {
+            if tip.distance(to:drag.origin)*scale > 1 { onMove?(command) }
+        } else {
+            var frame = drag.source
+            frame.profiles = profiles
+            moving?.wrappedValue = frame
+            setNeedsDisplay()
+        }
+    }
+
     @objc private func panCanvas(_ g: UIPanGestureRecognizer) {
-        guard stroke?.type != .pencil else { g.setTranslation(.zero, in: self); return }
+        guard drag == nil, stroke?.type != .pencil else { g.setTranslation(.zero, in: self); return }
         cancel()
         let delta = g.translation(in: self)
         g.setTranslation(.zero, in: self)
@@ -806,14 +937,14 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         model?.wrappedValue = m
     }
     @objc private func zoom(_ g: UIPinchGestureRecognizer) {
-        guard stroke?.type != .pencil else { g.scale = 1; return }
+        guard drag == nil, stroke?.type != .pencil else { g.scale = 1; return }
         cancel()
         model?.wrappedValue.scale = min(100, max(0.01, d.scale * g.scale))
         g.scale = 1
     }
     @objc private func rotateCanvas(_ g: UIRotationGestureRecognizer) {
         defer { g.rotation = 0 }
-        guard stroke == nil || stroke?.type != .pencil else { return }
+        guard drag == nil, stroke == nil || stroke?.type != .pencil else { return }
         var m = d
         m.rotation += g.rotation
         model?.wrappedValue = m
@@ -887,6 +1018,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         func consider(_ target: (Int, Int), _ center: CGPoint) {
             let dx = (point.x - center.x) / 31, dy = (point.y - center.y) / 20
             let distance = dx * dx + dy * dy
+            if let selected = d.picks.last, selected.kind != .vertex,
+               selected.contour == target.0, selected.index == target.1 { return }
             if distance <= 1, best == nil || distance < best!.1 { best = (target, distance) }
         }
         for (ci, profile) in d.profiles.enumerated() {
@@ -919,7 +1052,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         return best
     }
 
-    private func pick(at point: CGPoint) -> SketchPick? {
+    private func pick(at point: CGPoint, vertices: Bool = true) -> SketchPick? {
         let q = world(point, snap: false)
         let tolerance = Double(14 / scale)
         var best: (SketchPick, Double)?
@@ -928,7 +1061,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             if best == nil || distance < best!.1 { best = (pick, distance) }
         }
         let target = SketchUV(q)
-        for (ci, p) in d.profiles.enumerated() {
+        for (ci, p) in d.profiles.enumerated() where vertices {
             for vi in 0..<p.vertexCount {
                 consider(SketchPick(kind: .vertex, contour: ci, index: vi), p.vertex(vi).distance(to: target))
             }
@@ -1095,7 +1228,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 0, bounds.height > 0 else { return }
-        var draft = d
+        var draft = moving?.wrappedValue ?? d
         if let preview, preview.id == draft.id { draft.apply(preview) }
         let o = screen(.zero)
         ctx.saveGState()
@@ -1192,7 +1325,13 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 ctx.setLineWidth(1.2)
                 ctx.strokeEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
             }
-            for edge in profile.chain.indices where profile.isStraight(edge) {
+            for edge in profile.chain.indices {
+                if let arc = profile.arcGeometry(edge:edge) {
+                    let c = screen(arc.center)
+                    ctx.setFillColor(UIColor.systemBlue.cgColor)
+                    ctx.fillEllipse(in:CGRect(x:c.x-3,y:c.y-3,width:6,height:6))
+                    continue
+                }
                 let p = screen(profile.midpoint(edge))
                 ctx.setFillColor(UIColor.systemPurple.withAlphaComponent(0.8).cgColor)
                 ctx.fillEllipse(in: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5))
@@ -1324,10 +1463,16 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let amber = UIColor(red: 0.98, green: 0.77, blue: 0.25, alpha: 1)
         let dark = UIColor(white: 0.08, alpha: 0.94)
 
+        func inspecting(_ ci: Int, _ i: Int) -> Bool {
+            guard let pick = d.picks.last else { return false }
+            return pick.kind != .vertex && pick.contour == ci && pick.index == i
+        }
+
         // Driving dimensions also draw the familiar extension lines and arrows.
         for c in d.constraints {
             guard d.profiles.indices.contains(c.contour) else { continue }
             let p = d.profiles[c.contour]
+            if inspecting(c.contour,c.edge) { continue }
             if c.kind == .radius, p.isCircle {
                 guard let g = radiusDimensionGeometry(p) else { continue }
                 ctx.setStrokeColor(amber.cgColor); ctx.setLineWidth(1.2)
@@ -1359,7 +1504,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         // this pill opens the size editor and creates/updates that constraint.
         for (ci, p) in d.profiles.enumerated() {
             if p.isCircle {
-                guard d.dimensionValue(contour: ci, edge: 0) == nil,
+                guard !inspecting(ci,0), d.dimensionValue(contour: ci, edge: 0) == nil,
                       let g = radiusDimensionGeometry(p) else { continue }
                 let selected = d.picks.contains(SketchPick(kind: .circle, contour: ci, index: 0))
                 drawBadge("R" + p.radius.formatted(.number.precision(.fractionLength(0...2))),
@@ -1368,7 +1513,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                           foreground: selected ? .white : amber)
             } else {
                 for edge in p.chain.indices where p.isStraight(edge) {
-                    guard d.dimensionValue(contour: ci, edge: edge) == nil,
+                    guard !inspecting(ci,edge), d.dimensionValue(contour: ci, edge: edge) == nil,
                           let g = lengthDimensionGeometry(p, edge: edge) else { continue }
                     let value = p.from(edge).distance(to: p.to(edge))
                     let selected = d.picks.contains(SketchPick(kind: .edge, contour: ci, index: edge))
