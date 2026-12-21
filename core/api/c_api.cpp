@@ -307,6 +307,15 @@ extern "C" rad3d_session* rad3d_edit_next(const rad3d_session* source,uint64_t r
                 p.start={data[0],data[1]};
                 p.chain.push_back({{data[4],data[5]},UV{data[2],data[3]}});
                 p.chain.push_back({p.start});
+            } else if (e.profile==4 && count>=12 && (count-2)%5==0) {
+                p.start={data[0],data[1]};
+                for (size_t i=2;i<count;i+=5) {
+                    Segment segment{{data[i+3],data[i+4]}};
+                    if (data[i]==1) segment.through=UV{data[i+1],data[i+2]};
+                    else if (data[i]!=0) throw std::invalid_argument("未知草图线段");
+                    p.chain.push_back(segment);
+                }
+                if (!p.closed()) throw std::invalid_argument("请连接首尾端点");
             } else throw std::invalid_argument("请绘制有效闭合轮廓");
             req.sketch.profiles.push_back(std::move(p));
             req.operation=op==R3_REVOLVE ? FeatureOp::NewBody : FeatureOp(op);

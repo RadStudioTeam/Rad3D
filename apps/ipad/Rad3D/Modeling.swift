@@ -42,18 +42,76 @@ struct ModelEdit: Equatable {
     }
 }
 
-enum ShapeTool: Int32, CaseIterable {
-    case rectangle, circle, polygon, arc
-    var label: String { ["矩形","圆","折线","三点弧"][Int(rawValue)] }
+enum PencilStroke {
+    case line
+    case arc(CGPoint)
+    case circle(CGPoint,CGFloat)
+
+    // Resample by travelled distance so a pause or a slow corner has no extra weight.
+    static func recognize(_ raw: [CGPoint]) -> PencilStroke? {
+        guard let a = raw.first, let b = raw.last else { return nil }
+        let lengths = zip(raw,raw.dropFirst()).map { hypot($1.x-$0.x,$1.y-$0.y) }
+        let total = lengths.reduce(0,+)
+        guard total >= 9 else { return nil }
+        var points = [CGPoint]()
+        var j = 0, distance: CGFloat = 0
+        for i in 0...48 {
+            let target = total * CGFloat(i)/48
+            while j+1 < lengths.count && distance+lengths[j] < target {
+                distance += lengths[j]; j += 1
+            }
+            let t = min(1,(target-distance)/max(0.00001,lengths[j]))
+            let p = raw[j], q = raw[j+1]
+            points.append(CGPoint(x:p.x+(q.x-p.x)*t,y:p.y+(q.y-p.y)*t))
+        }
+        let dx = b.x-a.x, dy = b.y-a.y, chord = hypot(dx,dy)
+        var deviation: CGFloat = 0
+        for p in points {
+            let cross = (p.x-a.x)*dy - (p.y-a.y)*dx
+            deviation = max(deviation,abs(cross)/max(1,chord))
+        }
+        if chord >= total*0.86 && deviation <= max(3.5,chord*0.045) { return .line }
+
+        // Least squares circle in centered coordinates.
+        let mx = points.reduce(CGFloat.zero) { $0+$1.x }/49
+        let my = points.reduce(CGFloat.zero) { $0+$1.y }/49
+        var xx: CGFloat = 0, yy: CGFloat = 0, xy: CGFloat = 0, xr: CGFloat = 0, yr: CGFloat = 0
+        for p in points {
+            let x = p.x-mx, y = p.y-my, r = x*x+y*y
+            xx += x*x; yy += y*y; xy += x*y; xr += x*r; yr += y*r
+        }
+        let det = 2*(xx*yy-xy*xy)
+        guard det > 0.001 else { return nil }
+        let c = CGPoint(x:mx+(xr*yy-yr*xy)/det,y:my+(yr*xx-xr*xy)/det)
+        let radii = points.map { hypot($0.x-c.x,$0.y-c.y) }
+        let r = radii.reduce(0,+)/49
+        guard r >= 4, radii.allSatisfy({ abs($0-r) < max(3.5,r*0.19) }) else { return nil }
+        let angles = points.map { atan2($0.y-c.y,$0.x-c.x) }
+        var sweep: CGFloat = 0, travel: CGFloat = 0
+        for (u,v) in zip(angles,angles.dropFirst()) {
+            let step = atan2(sin(v-u),cos(v-u))
+            sweep += step; travel += abs(step)
+        }
+        guard abs(sweep) > travel*0.87 else { return nil }
+        if abs(sweep) > 5.75 && abs(sweep) < 6.85 && chord < max(7,r*0.48) { return .circle(c,r) }
+        guard abs(sweep) > 0.32, abs(sweep) < 6, chord > 6 else { return nil }
+        let mid = angles[0]+sweep/2
+        return .arc(CGPoint(x:c.x+r*cos(mid),y:c.y+r*sin(mid)))
+    }
 }
+
+enum ShapeTool: Int32 { case rectangle = 0, circle = 1, chain = 4 }
 
 struct Draft {
     var tool = ShapeTool.rectangle
     var points: [CGPoint] = []
+    var paused = false
     var closed = false
     var snap = true
-    var snapLabel = ""
-    var anchor: CGPoint?
+    var mids: [CGPoint?] = []
+    var corners: [CGPoint] = []
+    var rotation: CGFloat = 0
+    var hint = ""
     var outline: [CGPoint] = []
     var center = CGPoint(x: 30,y: 20)
     var scale: CGFloat = 1
@@ -97,23 +155,46 @@ struct Draft {
         switch tool {
         case .rectangle: return [min(a.x,b.x),min(a.y,b.y),abs(a.x-b.x),abs(a.y-b.y)].map { Double($0) }
         case .circle: return [Double(a.x),Double(a.y),Double(2*hypot(a.x-b.x,a.y-b.y))]
-        case .polygon,.arc: return points.flatMap { [Double($0.x),Double($0.y)] }
+        case .chain:
+            var result = [Double(a.x),Double(a.y)]
+            for (mid,end) in zip(mids,points.dropFirst()) {
+                result += [mid == nil ? 0 : 1,Double(mid?.x ?? 0),Double(mid?.y ?? 0),Double(end.x),Double(end.y)]
+            }
+            return result
         }
     }
-    mutating func reset(_ shape: ShapeTool) {
-        tool = shape; points = []; closed = false; anchor = nil; snapLabel = ""
+    mutating func reset(_ shape: ShapeTool = .chain) {
+        tool = shape; points = []; mids = []; closed = false; hint = ""
     }
     mutating func accept(_ a: CGPoint, _ b: CGPoint) {
-        if closed { reset(tool) }
-        switch tool {
-        case .rectangle,.circle:
-            guard a != b else { return }
-            points = [a,b]; closed = true
-        case .polygon,.arc:
-            if points.isEmpty { points.append(a) }
-            if b == points.first && points.count >= 3 && tool == .polygon { closed = true; return }
-            if points.last != b { points.append(b) }
-            if tool == .arc && points.count == 3 { closed = true }
+        guard a != b else { return }
+        reset(tool)
+        points = [a,b]; closed = true
+    }
+    mutating func undoStroke() {
+        guard !mids.isEmpty else { reset(); return }
+        if tool == .rectangle { points = corners }
+        tool = .chain
+        mids.removeLast(); points.removeLast(); closed = false; hint = ""
+        if mids.isEmpty { reset() }
+    }
+    mutating func append(_ a: CGPoint,_ b: CGPoint,via mid: CGPoint?) {
+        guard a != b, !closed else { return }
+        tool = .chain
+        if points.isEmpty { points.append(a) }
+        guard points.last == a else { return }
+        if b == points.first && mids.count == 1 && mids[0] == nil && mid == nil { return }
+        points.append(b); mids.append(mid)
+        hint = mid == nil ? "直线" : "圆弧"
+        closed = b == points.first
+        if closed && points.count == 5 && mids.allSatisfy({ $0 == nil }) {
+            let c = points[2]
+            let u = CGPoint(x:a.x,y:a.y)
+            let p = points[0], q = points[1]
+            if (q.x == c.x && q.y == p.y && u.x == p.x && u.y == c.y) ||
+               (q.y == c.y && q.x == p.x && u.y == p.y && u.x == c.x) {
+                corners = points; points = [p,c]; tool = .rectangle
+            }
         }
     }
 }
@@ -159,12 +240,10 @@ struct EditFields: View {
 
 struct SketchPad: UIViewRepresentable {
     @Binding var draft: Draft
-    var pencilOnly: Bool
     var shortcut: (Bool) -> Void
     func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
     func updateUIView(_ view: SketchSurface, context: Context) {
         view.model = $draft
-        view.penOnly = pencilOnly
         view.shortcut = shortcut
         view.setNeedsDisplay()
     }
@@ -172,11 +251,9 @@ struct SketchPad: UIViewRepresentable {
 
 final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
     var model: Binding<Draft>?
-    var penOnly = false
     var shortcut: ((Bool) -> Void)?
     private weak var stroke: UITouch?
-    private var start: CGPoint?
-    private var end: CGPoint?
+    private var ink: [CGPoint] = []
     private var tip = ""
     private var d: Draft { model?.wrappedValue ?? Draft() }
     private var scale: CGFloat { max(0.001,min(bounds.width,bounds.height)/120*d.scale) }
@@ -184,12 +261,11 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         CGPoint(x: bounds.midX + d.offset.width + (p.x-d.center.x)*scale,
                 y: bounds.midY + d.offset.height - (p.y-d.center.y)*scale)
     }
-    private func world(_ touch: UITouch) -> CGPoint {
-        let p = touch.preciseLocation(in: self)
+    private func world(_ p: CGPoint,snap: Bool = true) -> CGPoint {
         let o = screen(.zero)
         let q = CGPoint(x: (p.x-o.x)/scale,y: (o.y-p.y)/scale)
         tip = ""
-        guard d.snap else { return q }
+        guard snap && d.snap else { return q }
         var nearest = q, limit = 10/scale
         func test(_ v: CGPoint,_ label: String) {
             let dist = hypot(v.x-q.x,v.y-q.y)
@@ -213,17 +289,20 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
+        overrideUserInterfaceStyle = .dark
         contentMode = .redraw
-        backgroundColor = .secondarySystemBackground
+        backgroundColor = UIColor(white:0.105,alpha:1)
         let pen = UIPencilInteraction()
         pen.delegate = self
         addInteraction(pen)
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panCanvas))
-        pan.minimumNumberOfTouches = 2
+        pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 2
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(zoom))
-        for g in [pan,pinch] as [UIGestureRecognizer] {
+        let turn = UIRotationGestureRecognizer(target:self,action:#selector(rotateCanvas))
+        for g in [pan,pinch,turn] as [UIGestureRecognizer] {
             g.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            g.cancelsTouchesInView = false
             g.delegate = self
             addGestureRecognizer(g)
         }
@@ -239,7 +318,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         other.view === self
     }
-    private func cancel() { stroke = nil; start = nil; end = nil; tip = ""; setNeedsDisplay() }
+    private func cancel() { stroke = nil; ink.removeAll(keepingCapacity:true); tip = ""; setNeedsDisplay() }
     @objc private func panCanvas(_ g: UIPanGestureRecognizer) {
         guard stroke?.type != .pencil else { g.setTranslation(.zero,in:self); return }
         cancel()
@@ -255,27 +334,66 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         model?.wrappedValue.scale = min(100,max(0.01,d.scale*g.scale))
         g.scale = 1
     }
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let pen = touches.first(where: { $0.type == .pencil }) {
-            cancel(); stroke = pen
-        } else if stroke?.type == .pencil || penOnly { return }
-        else if (event?.touches(for: self)?.count ?? 1) > 1 { cancel(); return }
-        else { stroke = touches.first }
-        guard let stroke else { return }
-        start = world(stroke); end = start
+    @objc private func rotateCanvas(_ g: UIRotationGestureRecognizer) {
+        defer { g.rotation = 0 }
+        guard stroke == nil else { return }
+        var m = d
+        m.rotation += g.rotation
+        model?.wrappedValue = m
+    }
+    private func collect(_ pen: UITouch, _ event: UIEvent?) {
+        for touch in event?.coalescedTouches(for:pen) ?? [pen] {
+            let p = touch.preciseLocation(in:self)
+            let q = CGPoint(x:p.x-bounds.midX-d.offset.width,y:p.y-bounds.midY-d.offset.height)
+                .applying(CGAffineTransform(rotationAngle:-d.rotation))
+            let sample = CGPoint(x:q.x+bounds.midX+d.offset.width,y:q.y+bounds.midY+d.offset.height)
+            if let last = ink.last, hypot(last.x-sample.x,last.y-sample.y)<0.5 { continue }
+            ink.append(sample)
+        }
         setNeedsDisplay()
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !d.paused, let pen = touches.first(where:{ $0.type == .pencil }), stroke == nil else { return }
+        cancel(); stroke = pen; collect(pen,event)
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
-        end = world(stroke)
-        setNeedsDisplay()
+        collect(stroke,event)
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let stroke, touches.contains(stroke), let start else { return }
+        guard let stroke, touches.contains(stroke) else { return }
+        collect(stroke,event)
+        defer { cancel() }
         var m = d
-        m.accept(start, world(stroke))
-        model?.wrappedValue = m
-        cancel()
+        defer { model?.wrappedValue = m }
+        guard !m.closed else { m.hint = "已闭合，请先完成建模或撤销"; return }
+        guard let first = ink.first, let last = ink.last, let shape = PencilStroke.recognize(ink) else {
+            m.hint = "未识别，请一笔画一段"; return
+        }
+        if case let .circle(center,r) = shape {
+            guard m.points.isEmpty else { m.hint = "请先闭合当前轮廓"; return }
+            let c = world(center)
+            m.reset(.circle); m.accept(c,CGPoint(x:c.x+r/scale,y:c.y))
+            return
+        }
+        var a = world(first), b = world(last)
+        if let tail = m.points.last {
+            let t = screen(tail)
+            if hypot(last.x-t.x,last.y-t.y) < hypot(first.x-t.x,first.y-t.y) { swap(&a,&b) }
+            guard a == tail || hypot(a.x-tail.x,a.y-tail.y)*scale < 24 else {
+                m.hint = "请从蓝色端点接着画"; return
+            }
+            a = tail
+        }
+        if let start = m.points.first, hypot(b.x-start.x,b.y-start.y)*scale < 14 { b = start }
+        var mid: CGPoint?
+        if case let .arc(p) = shape { mid = world(p,snap:false) }
+        if mid == nil && m.snap && b != m.points.first {
+            if abs(b.x-a.x) < abs(b.y-a.y)*0.08 { b.x = a.x }
+            if abs(b.y-a.y) < abs(b.x-a.x)*0.08 { b.y = a.y }
+        }
+        if a == b { m.hint = "两端吸附到了同一点，请放大或关闭吸附"; return }
+        m.append(a,b,via:mid)
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let stroke, touches.contains(stroke) { cancel() }
@@ -284,30 +402,43 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), bounds.width>0 else { return }
         let o = screen(.zero)
+        let pivot = CGPoint(x:bounds.midX+d.offset.width,y:bounds.midY+d.offset.height)
+        ctx.translateBy(x:pivot.x,y:pivot.y)
+        ctx.rotate(by:d.rotation)
+        ctx.translateBy(x:-pivot.x,y:-pivot.y)
+        let area = ctx.boundingBoxOfClipPath
         let tick = (scale > 14 ? 1 : 5)*scale
         let spacing = tick * max(1,ceil(8/tick))
         ctx.setLineWidth(0.6)
         ctx.setStrokeColor(UIColor.separator.cgColor)
-        for x in stride(from:o.x.truncatingRemainder(dividingBy: spacing),to:bounds.width,by:spacing) {
-            ctx.move(to:CGPoint(x:x,y:0)); ctx.addLine(to:CGPoint(x:x,y:bounds.height))
+        if !d.paused {
+        for x in stride(from:area.minX+(o.x-area.minX).truncatingRemainder(dividingBy:spacing),to:area.maxX,by:spacing) {
+            ctx.move(to:CGPoint(x:x,y:area.minY)); ctx.addLine(to:CGPoint(x:x,y:area.maxY))
         }
-        for y in stride(from:o.y.truncatingRemainder(dividingBy: spacing),to:bounds.height,by:spacing) {
-            ctx.move(to:CGPoint(x:0,y:y)); ctx.addLine(to:CGPoint(x:bounds.width,y:y))
+        for y in stride(from:area.minY+(o.y-area.minY).truncatingRemainder(dividingBy:spacing),to:area.maxY,by:spacing) {
+            ctx.move(to:CGPoint(x:area.minX,y:y)); ctx.addLine(to:CGPoint(x:area.maxX,y:y))
         }
         ctx.strokePath()
+        }
         ctx.setLineWidth(1.4)
         ctx.setStrokeColor(UIColor.systemRed.cgColor)
-        ctx.move(to:CGPoint(x:0,y:o.y)); ctx.addLine(to:CGPoint(x:bounds.width,y:o.y)); ctx.strokePath()
+        ctx.move(to:CGPoint(x:area.minX,y:o.y)); ctx.addLine(to:CGPoint(x:area.maxX,y:o.y)); ctx.strokePath()
         ctx.setStrokeColor(UIColor.systemGreen.cgColor)
-        ctx.move(to:CGPoint(x:o.x,y:0)); ctx.addLine(to:CGPoint(x:o.x,y:bounds.height)); ctx.strokePath()
+        ctx.move(to:CGPoint(x:o.x,y:area.minY)); ctx.addLine(to:CGPoint(x:o.x,y:area.maxY)); ctx.strokePath()
+        ctx.setFillColor(UIColor.systemGreen.cgColor)
+        ctx.fillEllipse(in:CGRect(x:o.x-4,y:o.y-4,width:8,height:8))
         ctx.setStrokeColor(UIColor.secondaryLabel.cgColor)
         let lines = d.outline
         for i in stride(from:0,to:lines.count,by:2) {
             ctx.move(to:screen(lines[i])); ctx.addLine(to:screen(lines[i+1]))
         }
         ctx.strokePath()
-        var m = d
-        if let start, let end { m.accept(start,end) }
+        if ink.count > 1 {
+            ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+            ctx.setLineWidth(2.5); ctx.setLineCap(.round)
+            ctx.addLines(between:ink); ctx.strokePath()
+        }
+        let m = d
         let pts = m.points.map(screen)
         guard let a=pts.first, let b=pts.last else { return }
         let path = UIBezierPath()
@@ -315,24 +446,33 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             path.append(UIBezierPath(rect: CGRect(x:min(a.x,b.x),y:min(a.y,b.y),width:abs(a.x-b.x),height:abs(a.y-b.y))))
         } else if m.tool == .circle {
             path.addArc(withCenter:a,radius:hypot(b.x-a.x,b.y-a.y),startAngle:0,endAngle:2 * .pi,clockwise:true)
-        } else if m.tool == .arc && pts.count == 3 {
-            let u = CGPoint(x:pts[1].x-a.x,y:pts[1].y-a.y), v = CGPoint(x:b.x-a.x,y:b.y-a.y)
-            let det = 2*(u.x*v.y-u.y*v.x)
-            guard abs(det)>0.0001 else { return }
-            let l=u.x*u.x+u.y*u.y, h=v.x*v.x+v.y*v.y
-            let c=CGPoint(x:a.x+(l*v.y-h*u.y)/det,y:a.y+(h*u.x-l*v.x)/det)
-            path.addArc(withCenter:c,radius:hypot(c.x-a.x,c.y-a.y),startAngle:atan2(a.y-c.y,a.x-c.x),
-                        endAngle:atan2(b.y-c.y,b.x-c.x),clockwise:det>0)
         } else {
             path.move(to:a)
-            for p in pts.dropFirst() { path.addLine(to:p) }
+            for (i,mid) in m.mids.enumerated() {
+                let start = pts[i], end = pts[i+1]
+                guard let mid else { path.addLine(to:end); continue }
+                let p = screen(mid)
+                let u = CGPoint(x:p.x-start.x,y:p.y-start.y), v = CGPoint(x:end.x-start.x,y:end.y-start.y)
+                let det = 2*(u.x*v.y-u.y*v.x)
+                guard abs(det)>0.0001 else { path.addLine(to:end); continue }
+                let l=u.x*u.x+u.y*u.y, h=v.x*v.x+v.y*v.y
+                let c=CGPoint(x:start.x+(l*v.y-h*u.y)/det,y:start.y+(h*u.x-l*v.x)/det)
+                path.addArc(withCenter:c,radius:hypot(c.x-start.x,c.y-start.y),
+                            startAngle:atan2(start.y-c.y,start.x-c.x),endAngle:atan2(end.y-c.y,end.x-c.x),clockwise:det>0)
+            }
         }
         if m.closed { path.close(); UIColor.systemBlue.withAlphaComponent(0.16).setFill(); path.fill() }
         UIColor.systemBlue.setStroke(); UIColor.systemBlue.setFill()
         path.lineWidth=2.5; path.stroke()
+        guard !m.paused else { return }
         for p in pts { ctx.fillEllipse(in:CGRect(x:p.x-4,y:p.y-4,width:8,height:8)) }
-        let label = String(format:"%@  %.2f, %.2f mm",tip,m.points.last!.x,m.points.last!.y)
-        (label as NSString).draw(at: CGPoint(x:max(6,min(bounds.width-180,b.x+10)),y:max(6,b.y-28)),
-                                 withAttributes:[.foregroundColor:UIColor.label,.font:UIFont.monospacedDigitSystemFont(ofSize:13,weight:.medium)])
+        if m.tool == .chain {
+            ctx.setFillColor(UIColor.systemPurple.cgColor)
+            for i in m.mids.indices where m.mids[i] == nil {
+                let v = pts[i], w = pts[i+1]
+                ctx.fillEllipse(in:CGRect(x:(v.x+w.x)/2-3,y:(v.y+w.y)/2-3,width:6,height:6))
+            }
+        }
+        if !m.closed { ctx.fillEllipse(in:CGRect(x:b.x-7,y:b.y-7,width:14,height:14)) }
     }
 }

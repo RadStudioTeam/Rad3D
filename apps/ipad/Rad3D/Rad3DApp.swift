@@ -208,7 +208,9 @@ private actor PlateSession {
     #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
     func sample() throws -> PlateState {
         var sketch = Draft()
-        sketch.accept(.zero,CGPoint(x:80,y:50))
+        let vertices = [CGPoint.zero,CGPoint(x:80,y:0),CGPoint(x:80,y:50),CGPoint(x:0,y:50),CGPoint.zero]
+        for (a,b) in zip(vertices,vertices.dropFirst()) { sketch.append(a,b,via:nil) }
+        guard sketch.tool == .rectangle else { throw CocoaError(.coderInvalidValue) }
         let block = ModelEdit(op:.extrude,data:sketch.data)
         let staged = try apply(block,revision:0,preview:true)
         let base = try apply(block,revision:0)
@@ -274,6 +276,25 @@ private actor PlateSession {
         let reopened = PlateSession()
         let (state, _) = try await reopened.load(project)
         guard state.stage == 3, abs(state.volume-expected)<1e-5 else { return "FAIL reopen" }
+        let line = (0...50).map { CGPoint(x:Double($0)*2,y:sin(Double($0))) }
+        func trace(_ angle: Double) -> [CGPoint] {
+            (0...80).map { i in
+                let a = Double(i)*angle/80
+                let r = 40 + sin(7*a)
+                return CGPoint(x:r*cos(a),y:r*sin(a))
+            }
+        }
+        guard case .line? = PencilStroke.recognize(line),
+              case .circle? = PencilStroke.recognize(trace(-2 * .pi)),
+              case .arc? = PencilStroke.recognize(trace(.pi)),
+              PencilStroke.recognize([.zero,.zero]) == nil else { return "FAIL stroke recognition" }
+        var chain = Draft()
+        chain.append(.zero,CGPoint(x:10,y:0),via:CGPoint(x:5,y:5))
+        guard !chain.ready else { return "FAIL open arc" }
+        chain.append(CGPoint(x:10,y:0),.zero,via:nil)
+        let mixed = try await PlateSession().apply(ModelEdit(op:.extrude,profile:4,amount:2,data:chain.data),revision:0)
+        chain.undoStroke()
+        guard !chain.ready, abs(mixed.volume-25*Double.pi)<1e-5 else { return "FAIL arc profile" }
         let model = PlateSession()
         let original = try await model.sample()
         let copies = try await model.checkpoint("自由建模验证")
@@ -290,7 +311,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok mixed=ok"
     }
     #endif
 }
@@ -576,22 +597,20 @@ struct ContentView: View {
               m.nx*m.nx + m.ny*m.ny + m.nz*m.nz > 0.99 else { failure = "请选取一个平面"; return }
         target = Int32(id.x)
         draft = Draft(plane: 3, support: id, scene: committed.mesh)
-        draft?.reset(.circle)
         failure = nil
     }
 
     private func shortcut(_ squeeze: Bool) {
         guard !busy, !pulling, edit == nil else { return }
         if squeeze && free { palette = true }
-        else if let d = draft {
-            if d.points.isEmpty { draft?.reset(d.tool == .circle ? .rectangle : .circle) }
-            else { palette = true }
+        else if let active = draft {
+            if !active.paused { draft?.undoStroke() }
         } else { selection.kind = selection.kind == .face ? .edge : .face }
     }
 
     private var settings: some View {
         Menu {
-            Toggle("仅用 Apple Pencil 绘制和点选", isOn: $penOnly)
+            Toggle("三维视图仅用 Apple Pencil 点选", isOn: $penOnly)
             Toggle("左手工具布局", isOn: $leftHand)
             if empty && !committed.canRedo && draft?.points.isEmpty != false {
                 Button(free ? "使用安装板向导" : "自由建模") {
@@ -765,43 +784,66 @@ struct ContentView: View {
         draft?.accept(p,q); failure = nil
     }
 
-    @ViewBuilder private func sketchTools(_ d: Draft) -> some View {
-        Text(["XY","XZ","YZ","面 \(d.support.y)"][Int(d.plane)]).bold()
-        if d.points.isEmpty { planes }
-        Picker("轮廓", selection: Binding(get:{ d.tool },set:{ draft?.reset($0) })) {
-            ForEach(ShapeTool.allCases,id:\.self) { t in Text(t.label).tag(t) }
-        }.pickerStyle(.segmented).frame(width:260).disabled(!d.points.isEmpty)
-        Toggle("吸附",isOn:Binding(get:{d.snap},set:{draft?.snap = $0})).toggleStyle(.button)
-        if d.tool == .rectangle || d.tool == .circle {
-            Button("尺寸") { askDimensions(d) }
-        } else if !d.points.isEmpty {
-            Button("退一点") { draft?.points.removeLast(); draft?.closed = false }
-            if d.tool == .polygon && d.points.count >= 3 && !d.closed {
-                Button("闭合") { draft?.closed = true }
+    private func sketchWorkspace(_ d: Draft, _ binding: Binding<Draft>) -> some View {
+        SketchPad(draft:binding,shortcut:shortcut)
+            .overlay(alignment:.top) {
+                Text(d.paused ? "建模" : "直线 / 弧 · 自动")
+                    .font(.subheadline.bold()).padding(.horizontal,16).padding(.vertical,9)
+                    .background(.regularMaterial,in:Capsule()).padding(12).allowsHitTesting(false)
             }
-        }
-        if !d.points.isEmpty { Button("重绘") { draft?.reset(d.tool) } }
-        if d.ready {
-            Button("拉伸") { begin(.extrude) }.buttonStyle(.borderedProminent)
-            if currentBody > 0 {
-                Button("贯穿切除") { begin(.through) }
-                Button("定深切除") { begin(.cut) }
-                Button("合并") { begin(.join) }
+            .overlay(alignment:leftHand ? .topTrailing : .topLeading) {
+                VStack(alignment:.leading,spacing:12) {
+                    Button { draft?.paused.toggle() } label: {
+                        Label(d.paused ? "继续草图" : "退出草图",systemImage:d.paused ? "pencil" : "xmark")
+                    }
+                    if d.points.isEmpty { planes }
+                    if d.ready {
+                        Button("拉伸") { begin(.extrude) }.buttonStyle(.borderedProminent).tint(.blue)
+                        if currentBody > 0 {
+                            Button("贯穿切除") { begin(.through) }
+                            Button("定深切除") { begin(.cut) }
+                            Button("合并") { begin(.join) }
+                        }
+                        Button("旋转成型") { begin(.revolve) }
+                    }
+                    if d.paused {
+                        Button("放弃草图",role:.destructive) { draft = nil; failure = nil }
+                    }
+                }.padding(12)
             }
-            Button("旋转成型") { begin(.revolve) }
-        }
-        Button("退出草图") { draft = nil; failure = nil }
+            .overlay(alignment:leftHand ? .topLeading : .topTrailing) {
+                VStack(spacing:12) {
+                    Button(["XY","XZ","YZ","面"][Int(d.plane)]) {
+                        draft?.rotation = 0; draft?.offset = .zero; draft?.scale = 1
+                    }
+                    if !d.paused {
+                        Toggle("吸附",isOn:Binding(get:{d.snap},set:{draft?.snap = $0})).toggleStyle(.button)
+                        if d.ready && d.tool != .chain { Button("尺寸") { askDimensions(d) } }
+                        if !d.points.isEmpty { Button("重绘") { draft?.reset() } }
+                    }
+                }.padding(12)
+            }
+            .overlay(alignment:leftHand ? .bottomTrailing : .bottomLeading) {
+                if !d.paused {
+                    Button { draft?.undoStroke() } label: { Image(systemName:"arrow.uturn.backward").frame(width:30,height:32) }
+                        .accessibilityLabel("撤销一笔").disabled(d.points.isEmpty).padding(12)
+                }
+            }
+            .overlay(alignment:.bottom) {
+                Text(failure ?? (d.paused ? "草图保留在当前画布" : d.ready ? "已闭合 · 可拉伸或切除" :
+                    (d.hint.isEmpty ? "Apple Pencil 绘制 · 单指平移 · 双指旋转或缩放" : d.hint)))
+                    .font(.footnote).padding(10).background(.thinMaterial,in:Capsule())
+                    .padding(.horizontal,80).padding(.bottom,12).allowsHitTesting(false)
+            }
+            .buttonStyle(.bordered).tint(.white).environment(\.colorScheme,.dark)
     }
 
     private var modeling: some View {
+        VStack(spacing:0) {
+        if draft == nil || edit != nil {
         VStack(spacing: 4) {
             if let failure { Text(failure).foregroundStyle(.red).font(.subheadline) }
             if preview != nil { Text("预览中 · 尚未提交").font(.caption.bold()).foregroundStyle(.orange) }
-            if let d = draft, edit == nil {
-                Text(d.ready ? "已闭合 · " + d.data.map { $0.formatted(.number.precision(.fractionLength(0...2))) }.joined(separator:"  ") + " mm" :
-                    (penOnly ? "Apple Pencil " : "笔或单指") + (d.tool == .arc || d.tool == .polygon ? "依次点取轮廓点" : "拖动绘制\(d.tool.label)") + " · 双指平移和缩放")
-                    .lineLimit(1).font(.subheadline).foregroundStyle(.secondary)
-            }
             ScrollView(.horizontal, showsIndicators:false) {
                 HStack(spacing:12) {
                     if let active = edit {
@@ -810,12 +852,13 @@ struct ContentView: View {
                         Button("取消") { cancelPreview(); edit = nil }
                         Button("预览") { if let edit { runModel(edit,testing:true) } }
                         Button("确认") { if let edit { runModel(edit) } }.buttonStyle(.borderedProminent)
-                    } else if let d = draft { sketchTools(d) }
-                    else { tools }
+                    } else { tools }
                     if busy { ProgressView() }
                 }.buttonStyle(.bordered).padding(.horizontal).frame(height:56)
             }.frame(height:56)
         }.padding(.vertical,6).disabled(busy || pulling)
+        }
+        }
         .onChange(of:edit) { _ in preview = nil }
         .task(id:edit) {
             guard let active = edit else { return }
@@ -840,8 +883,8 @@ struct ContentView: View {
         .confirmationDialog("Apple Pencil 快捷操作",isPresented:$palette) {
             if let d = draft {
                 if d.ready { Button("拉伸") { begin(.extrude) } }
-                if d.tool == .circle || d.tool == .rectangle { Button("尺寸") { askDimensions(d) } }
-                Button("重绘", role:.destructive) { draft?.reset(d.tool) }
+                if d.ready && (d.tool == .circle || d.tool == .rectangle) { Button("尺寸") { askDimensions(d) } }
+                Button("重绘", role:.destructive) { draft?.reset() }
             } else {
                 Button("选面") { selection.kind = .face }
                 Button("选边") { selection.kind = .edge }
@@ -903,7 +946,7 @@ struct ContentView: View {
             ZStack {
                 if let active = draft, edit == nil {
                     let binding = Binding(get:{ draft ?? active },set:{ if draft != nil { draft = $0 } })
-                    SketchPad(draft: binding, pencilOnly: penOnly, shortcut: shortcut)
+                    sketchWorkspace(active,binding)
                 } else if let mesh = viewportState.mesh {
                     Viewport(mesh: mesh, grid: grid, selection: $selection,
                              camera: $camera, panMode: panMode, pencilOnly: penOnly,
@@ -973,6 +1016,10 @@ struct ContentView: View {
             catch { failure = error.localizedDescription }
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
             let process = ProcessInfo.processInfo
+            if process.arguments.contains("--show-ink") {
+                draft?.append(CGPoint(x:5,y:3),CGPoint(x:54,y:40),via:nil)
+                return
+            }
             if process.arguments.contains("--show-free") {
                 do {
                     committed = try await session.sample(); draft = nil; camera = Camera()
