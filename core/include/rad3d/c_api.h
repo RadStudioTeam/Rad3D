@@ -1,0 +1,79 @@
+#pragma once
+
+#include <stdint.h>
+#include <stddef.h>
+
+#if defined(_WIN32)
+#  define RAD3D_C_API __declspec(dllexport)
+#else
+#  define RAD3D_C_API __attribute__((visibility("default")))
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct rad3d_session rad3d_session;
+
+RAD3D_C_API rad3d_session* rad3d_session_create(void);
+RAD3D_C_API void rad3d_session_destroy(rad3d_session* session);
+RAD3D_C_API const char* rad3d_last_error(void);
+RAD3D_C_API uint64_t rad3d_revision(const rad3d_session* session);
+RAD3D_C_API int rad3d_body_count(const rad3d_session* session);
+RAD3D_C_API int rad3d_volume_mm3(const rad3d_session* session, double* result);
+// Visible triangles in mm, 9 XYZ floats per triangle. Copy before callback returns.
+typedef void (*rad3d_mesh_sink)(void* context, const float* xyz, size_t triangle_count);
+RAD3D_C_API int rad3d_mesh(const rad3d_session* session, rad3d_mesh_sink sink, void* context);
+// Snapshot-local references. Each triangle has one face ID, each segment one
+// edge ID. Zero means reference mesh. Buffers live only during the callback.
+typedef struct { uint32_t body, element; } rad3d_ref;
+typedef void (*rad3d_scene_sink)(void*, const float* xyz, const rad3d_ref* faces,
+    size_t triangles, const float* endpoints, const rad3d_ref* edges, size_t segments);
+RAD3D_C_API int rad3d_scene(const rad3d_session*, rad3d_scene_sink, void*);
+// Same local IDs as rad3d_scene. Coordinates and lengths in mm, areas in mm².
+enum rad3d_kind { RAD3D_FACE=0, RAD3D_EDGE=1, RAD3D_VERTEX=2 };
+typedef struct {
+    double position[3], normal[3]; // vertex or plane origin; zero normal for curved faces
+    double size, diameter; // face area or edge length; diameter for full circles only
+} rad3d_metric;
+typedef void (*rad3d_metric_sink)(void*, int kind, rad3d_ref, const rad3d_metric*);
+RAD3D_C_API int rad3d_metrics(const rad3d_session*, rad3d_metric_sink, void*);
+RAD3D_C_API int rad3d_create_mounting_plate(rad3d_session* session);
+enum rad3d_plate_action { RAD3D_BLANK=1, RAD3D_BORE=2, RAD3D_ROUND=3, RAD3D_UNDO=4, RAD3D_REDO=5 };
+// Returns a separately owned candidate. Adopt on confirmation or destroy to cancel.
+// Blank: L,W,H; bore: X,Y,diameter; round: radius. All values in mm.
+RAD3D_C_API rad3d_session* rad3d_plate_next(const rad3d_session*, uint64_t base_revision,
+    int action, double a, double b, double c);
+RAD3D_C_API int rad3d_plate_stage(const rad3d_session*);
+RAD3D_C_API int rad3d_can_redo(const rad3d_session*);
+RAD3D_C_API int rad3d_can_undo(const rad3d_session*);
+// UTF-8 paths. New files never overwrite. Updates check identity and disk revision.
+RAD3D_C_API int rad3d_save_project(const rad3d_session*, const char* path, int create, uint64_t disk_revision);
+RAD3D_C_API rad3d_session* rad3d_open_project(const char* path);
+RAD3D_C_API int rad3d_plate_values(const rad3d_session*, double values[7]);
+// General feature editor. Sketch plane 0=XY,1=XZ,2=YZ,3=selected planar face.
+// Profiles 0=rectangle (x,y,width,height),1=circle (x,y,diameter),2=closed
+// chain of XY pairs. Operations: extrude, join, cut, through, revolve.
+typedef struct {
+    int operation, body, face, plane, profile, axis, copies;
+    double amount, x, y, z;
+} rad3d_edit;
+enum rad3d_edit_operation {
+    R3_NEW, R3_JOIN, R3_CUT, R3_THROUGH, R3_REVOLVE,
+    R3_FILLET, R3_CHAMFER, R3_SHELL, R3_MOVE, R3_COPY, R3_ROTATE, R3_MIRROR, R3_ARRAY,
+    R3_UPDATE, R3_HIDE, R3_UNDO, R3_REDO, R3_UNION, R3_SUBTRACT, R3_INTERSECT,
+    R3_WIDTH, R3_HEIGHT, R3_DIAMETER
+};
+RAD3D_C_API rad3d_session* rad3d_edit_next(const rad3d_session*, uint64_t revision,
+    rad3d_edit edit, const double* data, size_t count);
+typedef void (*rad3d_item_sink)(void*, int id, int body, int operation, double amount);
+RAD3D_C_API int rad3d_items(const rad3d_session*, rad3d_item_sink, void*);
+RAD3D_C_API int rad3d_undo(rad3d_session* session);
+RAD3D_C_API int rad3d_redo(rad3d_session* session);
+RAD3D_C_API int rad3d_export(rad3d_session* session, const char* path, int format);
+
+// format: 1 = STEP, 2 = STL. Return zero on success and a non-zero error code.
+
+#ifdef __cplusplus
+}
+#endif

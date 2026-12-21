@@ -6,6 +6,8 @@
 
 ## 当前基线
 
+2026-12-21 起优先推进 [iPad 0.1 专项计划](05-ipad-plan.md)。下文 Windows 版本号仅用于追溯开发基线，产品状态以 [STATUS](../STATUS.md) 为准。
+
 | 范围 | 状态及证据 | 尚未覆盖 |
 |---|---|---|
 | Windows 工具链、OCCT、OpenGL | 已有原型，[M0 报告](reports/m0-windows.md) | 真机工具链、可复现发布构建 |

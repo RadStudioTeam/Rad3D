@@ -18,6 +18,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #endif
 
 namespace rad3d::files {
@@ -90,6 +94,14 @@ public:
                            OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
         if (handle==INVALID_HANDLE_VALUE)
             throw std::runtime_error("Another save is in progress or lock failed");
+#elif defined(__APPLE__)
+        // Keep the inode stable across writers. Closing the descriptor releases
+        // the advisory lock even if iPadOS terminates the application.
+        fd=::open(lock.c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
+        if (fd<0 || ::flock(fd,LOCK_EX|LOCK_NB)!=0) {
+            if (fd>=0) ::close(fd);
+            throw std::runtime_error("Another save is in progress or lock failed");
+        }
 #else
         lockPath=lock;
         if (std::filesystem::exists(lockPath)) throw std::runtime_error("Another save is in progress");
@@ -99,6 +111,8 @@ public:
     ~SaveLock() {
 #ifdef _WIN32
         if (handle!=INVALID_HANDLE_VALUE) CloseHandle(handle);
+#elif defined(__APPLE__)
+        ::close(fd);
 #else
         std::error_code ec;
         std::filesystem::remove(lockPath,ec);
@@ -109,6 +123,8 @@ public:
 private:
 #ifdef _WIN32
     HANDLE handle=INVALID_HANDLE_VALUE;
+#elif defined(__APPLE__)
+    int fd=-1;
 #else
     Path lockPath;
 #endif
@@ -885,7 +901,7 @@ template<class Writer> void writeAppearance(Writer& w,const Body& b) {
     w.Key("color"); w.String(color.data(),rapidjson::SizeType(color.size()));
     w.Key("material"); w.String(material.data(),rapidjson::SizeType(material.size()));
 }
-std::string serialize(const Document& doc) {
+std::string serialize(const Document& doc, const std::vector<double>& plate) {
     check(!doc.documentId().empty());
     archive::Entries entries;
     rapidjson::StringBuffer buffer;
@@ -895,6 +911,11 @@ std::string serialize(const Document& doc) {
     json.Key("requiredFeatures"); json.StartArray(); json.EndArray();
     json.Key("documentId"); json.String(doc.documentId().c_str(),rapidjson::SizeType(doc.documentId().size()));
     json.Key("revision"); json.Uint64(doc.revision());
+    if (!plate.empty()) {
+        json.Key("mountingPlateMM"); json.StartArray();
+        for (double v : plate) { check(std::isfinite(v)); json.Double(v); }
+        json.EndArray();
+    }
     json.Key("nextSketchId"); json.Int(doc.nextSketchId());
     json.Key("units"); json.String("mm");
     json.Key("nextId"); json.Int(doc.nextBodyId());
@@ -1026,7 +1047,7 @@ FileInfo inspect(const Path& path) {
 }
 
 SaveReceipt save(const Document& doc,const Path& path,const SaveOptions& options) {
-    auto bytes=serialize(doc);
+    auto bytes=serialize(doc,options.plate);
     auto parent=path.parent_path();
     if (parent.empty()) parent=L".";
     std::error_code ec;
@@ -1061,7 +1082,7 @@ void writeAtomic(const Path& path,const std::string& bytes) {
     replace(path,bytes);
 }
 
-Document open(const Path& path,int* version) {
+Document open(const Path& path,int* version,std::vector<double>* plate) {
     auto entries=archive::unpack(read(path));
     auto it=entries.find("manifest.json");
     check(it!=entries.end());
@@ -1114,6 +1135,17 @@ Document open(const Path& path,int* version) {
     auto result=Document::restore(std::move(bodies),integer(json,"nextId"),std::move(sketches),serial,
                                   std::move(h.documentId),h.revision);
     if (hasHistory) result.setFeatureHistory(std::move(history));
+    if (plate) {
+        plate->clear();
+        if (json.HasMember("mountingPlateMM")) {
+            const auto& values=json["mountingPlateMM"];
+            check(values.IsArray() && (values.Size()==3 || values.Size()==6 || values.Size()==7));
+            for (const auto& v : values.GetArray()) {
+                check(v.IsNumber() && v.GetDouble()>=0.001 && v.GetDouble()<=100000);
+                plate->push_back(v.GetDouble());
+            }
+        }
+    }
     if (version) *version=schema;
     return result;
 }

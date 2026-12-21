@@ -711,7 +711,16 @@ bool Document::rebuildFeatureHistory(std::string& error) {
     return rebuildFeatureRecipe(features.list,true,error);
 }
 
-bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error) {
+bool Document::updateFeatureSketch(const Sketch& replacement,std::string& error) {
+    replacement.validate();
+    if (!std::ranges::any_of(features.list,[&](const Feature& f){
+        return f.kind==FeatureKind::SketchForm && f.sketchId==replacement.id;
+    })) throw std::invalid_argument("Sketch has no feature");
+    return rebuildFeatureRecipe(features.list,false,error,&replacement);
+}
+
+bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error,
+                                    const Sketch* replacement) {
     error.clear();
     if (features.detached) {
         error="Feature history is detached: direct edits prevent parametric rebuild";
@@ -755,7 +764,7 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                 }
                 if (!live)
                     throw std::runtime_error("Missing sketch #"+std::to_string(f.sketchId));
-                Sketch s=*live;
+                Sketch s=replacement && replacement->id==f.sketchId ? *replacement : *live;
                 const bool exists=hasSketch(scratch,f.sketchId);
                 if (exists) {
                     s.id=f.sketchId;

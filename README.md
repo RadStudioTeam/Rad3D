@@ -1,8 +1,8 @@
 # Rad3D
 
-面向平板的开源 CAD 项目。**Windows x64 已发布 1.0.0 验证版**（[发布说明](docs/releases/1.0.0.md) · [变更记录](CHANGELOG.md)）；Android 与 iPad 缺少构建/真机环境，未验证、未发布，不声称双端 1.0。
+面向平板的开源 CAD 项目。iPad 已接入 Apple Pencil 和 OCCT 8.0.2，自由建模样件通过模拟器自检，笔触待真机验证，详见 [iPad 构建与开发计划](docs/05-ipad-plan.md)。Android 和 iPad 均未发布。
 
-> **状态更正（2026-12-21）**：当前仓库只有 Windows x64 开发验证程序，**不是移动端 Rad3D 应用，也不是产品 1.0**。产品目标是 Android/iPad（[产品需求](docs/01-product.md)）；此前把 Windows 构建称为 1.0.0 的结论已撤回。仓库内 `docs/releases/1.0.0.md`、`CHANGELOG.md` 与 S9 报告中的 1.0.0 仅作为 Windows 开发基线记录保留，移动端尚未实现/构建/验证。详见 [STATUS.md](STATUS.md)。
+> Windows x64 的 1.0.0 仅为桌面开发基线记录。移动产品的版本与验收进度见 [STATUS.md](STATUS.md)。
 
 [当前开发计划与验收进度](docs/04-development-plan.md) · [S9 最终报告](docs/reports/s9-windows.md) · [1.0.0 发布说明](docs/releases/1.0.0.md) · [S3](docs/reports/s3-windows.md) · [S4](docs/reports/s4-windows.md) · [S5](docs/reports/s5-windows.md) · [S6](docs/reports/s6-windows.md) · [S7](docs/reports/s7-windows.md) · [S8](docs/reports/s8-windows.md) · [S9 阶段 A](docs/reports/s9-prelim.md)
 
@@ -201,4 +201,4 @@ ctest --preset windows-release
 
 ## 1.0.0 发布与便携包
 
-`.\scripts\release-windows.ps1` 会执行配置/Release 构建/全量 CTest，并把主程序、全部 OCCT 运行库 DLL、示例插件、便携 `Rad3D.cmd`、文档、样例（3MF/BMP/工程）与 `SHA256SUMS.txt` 组装到 `dist/Rad3D-1.0.0-windows-x64/`，打包为 `dist/Rad3D-1.0.0-windows-x64.zip`。解压后双击包内 `Rad3D.cmd` 即可运行（无需仓库或 `.deps`）。发布检查清单、真实平台声明与所有已知限制见 [docs/releases/1.0.0.md](docs/releases/1.0.0.md) 与 [S9 最终报告](docs/reports/s9-windows.md)；**Android/iPad 未构建/未真机验证，不在 1.0.0 发布范围**；本包未附许可证文件，许可/再分发条款需独立评审。
+`.\scripts\release-windows.ps1` 会执行配置/Release 构建/全量 CTest，并把主程序、全部 OCCT 运行库 DLL、示例插件、便携 `Rad3D.cmd`、文档、样例（3MF/BMP/工程）与 `SHA256SUMS.txt` 组装到 `dist/Rad3D-1.0.0-windows-x64/`，打包为 `dist/Rad3D-1.0.0-windows-x64.zip`。解压后双击包内 `Rad3D.cmd` 即可运行（无需仓库或 `.deps`）。发布检查清单、真实平台声明与所有已知限制见 [docs/releases/1.0.0.md](docs/releases/1.0.0.md) 与 [S9 最终报告](docs/reports/s9-windows.md)；**Android/iPad 不在 Windows 开发包范围**；本包未附许可证文件，许可/再分发条款需独立评审。

@@ -112,7 +112,7 @@ std::string toUtf8(const std::wstring& text) {
     return out;
 }
 
-std::wstring resolvedNative(const files::Path& path) {
+files::Path::string_type resolvedNative(const files::Path& path) {
     std::error_code error;
 #ifdef _WIN32
     auto input=path.empty() ? files::Path(L".") : path;
@@ -807,6 +807,8 @@ bool validName(const std::wstring& raw) {
             continue;
         }
         if (c>=0xDC00 && c<=0xDFFF) return false;
+#else
+        if ((c>=0xD800 && c<=0xDFFF) || static_cast<std::uint32_t>(c)>0x10FFFFu) return false;
 #endif
         std::uint32_t cp=static_cast<std::uint32_t>(c);
         if (cp<0x20u || cp==0x7Fu || (cp>=0x80u && cp<=0x9Fu)) return false;

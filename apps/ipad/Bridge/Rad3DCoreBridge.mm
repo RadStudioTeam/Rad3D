@@ -1,0 +1,113 @@
+#import "Rad3DCoreBridge.h"
+#include <rad3d/c_api.h>
+#include <vector>
+
+static NSError *Rad3DError(void) {
+    NSString *message = [NSString stringWithUTF8String:rad3d_last_error() ?: "Rad3D operation failed"];
+    return [NSError errorWithDomain:@"com.rad3d.core" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
+}
+
+@implementation Rad3DCoreBridge { rad3d_session *_session; }
+- (instancetype)init { if ((self = [super init])) _session = rad3d_session_create(); return self; }
+- (void)dealloc { rad3d_session_destroy(_session); }
+- (BOOL)createMountingPlate:(NSError **)error { if (!rad3d_create_mounting_plate(_session)) return YES; if (error) *error = Rad3DError(); return NO; }
+- (NSInteger)bodyCount { return rad3d_body_count(_session); }
+- (NSInteger)stage { return rad3d_plate_stage(_session); }
+- (BOOL)canRedo { return rad3d_can_redo(_session); }
+- (BOOL)canUndo { return rad3d_can_undo(_session); }
+- (NSArray<NSNumber *> *)plateValues {
+    double values[7];
+    int count = rad3d_plate_values(_session,values);
+    NSMutableArray *result = [NSMutableArray array];
+    for (int i=0;i<count;++i) [result addObject:@(values[i])];
+    return result;
+}
+- (Rad3DCoreBridge *)openProject:(NSString *)path error:(NSError **)error {
+    auto opened = rad3d_open_project(path.UTF8String);
+    if (opened) return [[Rad3DCoreBridge alloc] initWithSession:opened];
+    if (error) *error = Rad3DError();
+    return nil;
+}
+- (BOOL)saveProject:(NSString *)path create:(BOOL)create revision:(uint64_t)revision error:(NSError **)error {
+    if (!rad3d_save_project(_session,path.UTF8String,create,revision)) return YES;
+    if (error) *error = Rad3DError();
+    return NO;
+}
+- (BOOL)exportProject:(NSString *)path format:(int)format error:(NSError **)error {
+    if (!rad3d_export(_session,path.UTF8String,format)) return YES;
+    if (error) *error = Rad3DError();
+    return NO;
+}
+- (instancetype)initWithSession:(rad3d_session *)session {
+    if ((self = [super init])) _session = session;
+    return self;
+}
+- (Rad3DCoreBridge *)candidate:(NSInteger)action revision:(uint64_t)revision
+                           a:(double)a b:(double)b c:(double)c error:(NSError **)error {
+    auto candidate = rad3d_plate_next(_session,revision,(int)action,a,b,c);
+    if (candidate) return [[Rad3DCoreBridge alloc] initWithSession:candidate];
+    if (error) *error = Rad3DError();
+    return nil;
+}
+- (Rad3DCoreBridge *)edit:(rad3d_edit)edit revision:(uint64_t)revision
+                   values:(NSArray<NSNumber *> *)values error:(NSError **)error {
+    std::vector<double> args;
+    for (NSNumber *n in values) args.push_back(n.doubleValue);
+    auto next=rad3d_edit_next(_session,revision,edit,args.data(),args.size());
+    if (next) return [[Rad3DCoreBridge alloc] initWithSession:next];
+    if (error) *error=Rad3DError();
+    return nil;
+}
+- (NSArray<NSArray<NSNumber *> *> *)itemsWithError:(NSError **)error {
+    NSMutableArray *rows=[NSMutableArray array];
+    auto add=[](void *ctx,int idNumber,int body,int op,double value) {
+        [(__bridge NSMutableArray *)ctx addObject:@[@(idNumber),@(body),@(op),@(value)]];
+    };
+    if (!rad3d_items(_session,add,(__bridge void *)rows)) return rows;
+    if (error) *error=Rad3DError();
+    return nil;
+}
+- (NSData *)meshWithError:(NSError **)error {
+    NSMutableData *data = [NSMutableData data];
+    auto copy = [](void *context, const float *xyz, size_t count) {
+        if (count) [(__bridge NSMutableData *)context appendBytes:xyz length:count * 9 * sizeof(float)];
+    };
+    if (!rad3d_mesh(_session, copy, (__bridge void *)data)) return data;
+    if (error) *error = Rad3DError();
+    return nil;
+}
+- (NSDictionary<NSString *, NSData *> *)sceneWithError:(NSError **)error {
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    auto copy = [](void *context, const float *xyz, const rad3d_ref *faces, size_t n,
+                   const float *ends, const rad3d_ref *edges, size_t m) {
+        NSMutableDictionary *data = (__bridge NSMutableDictionary *)context;
+        data[@"vertices"] = [NSData dataWithBytes:xyz length:n*9*sizeof(float)];
+        data[@"faces"] = [NSData dataWithBytes:faces length:n*sizeof(rad3d_ref)];
+        data[@"segments"] = [NSData dataWithBytes:ends length:m*6*sizeof(float)];
+        data[@"edges"] = [NSData dataWithBytes:edges length:m*sizeof(rad3d_ref)];
+    };
+    NSMutableData *metrics = [NSMutableData data];
+    auto measure = [](void *context, int kind, rad3d_ref ref, const rad3d_metric *m) {
+        Rad3DMetric record = {ref.body,ref.element,kind,
+            m->position[0],m->position[1],m->position[2],
+            m->normal[0],m->normal[1],m->normal[2],m->size,m->diameter};
+        [(__bridge NSMutableData *)context appendBytes:&record length:sizeof(record)];
+    };
+    if (!rad3d_scene(_session,copy,(__bridge void *)result) &&
+        !rad3d_metrics(_session,measure,(__bridge void *)metrics)) {
+        result[@"metrics"] = metrics;
+        return result;
+    }
+    if (error) *error = Rad3DError();
+    return nil;
+}
+- (NSNumber *)volumeWithError:(NSError **)error {
+    double volume;
+    if (!rad3d_volume_mm3(_session, &volume)) return @(volume);
+    if (error) *error = Rad3DError();
+    return nil;
+}
+- (unsigned long long)revision { return rad3d_revision(_session); }
+- (BOOL)undo:(NSError **)error { if (!rad3d_undo(_session)) return YES; if (error) *error = Rad3DError(); return NO; }
+- (BOOL)redo:(NSError **)error { if (!rad3d_redo(_session)) return YES; if (error) *error = Rad3DError(); return NO; }
+@end

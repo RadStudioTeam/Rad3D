@@ -2,23 +2,38 @@ cmake_minimum_required(VERSION 3.25)
 project(Rad3D VERSION 1.0.0 LANGUAGES CXX)
 include(CTest)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  enable_language(Swift OBJCXX)
+  option(RAD3D_UI_PREVIEW "Build the iPad UI without geometry" OFF)
+  if(RAD3D_UI_PREVIEW)
+    add_subdirectory(apps/ipad)
+    return()
+  endif()
+endif()
+
 find_package(OpenCASCADE 8.0.2 EXACT CONFIG REQUIRED)
 message(STATUS "OCCT ${OpenCASCADE_VERSION} at ${OpenCASCADE_DIR}")
 
 find_package(ZLIB REQUIRED)
 find_path(RAPIDJSON_INCLUDE_DIR rapidjson/document.h REQUIRED)
-add_library(rad3d_core STATIC core/geometry/solid.cpp core/document/document.cpp
+add_library(rad3d_core STATIC core/api/c_api.cpp core/geometry/solid.cpp core/document/document.cpp
   core/storage/files.cpp core/storage/archive.cpp core/geometry/sketch.cpp
   core/sketch/constraints.cpp core/geometry/regions.cpp
   core/storage/projects.cpp core/storage/recovery.cpp core/execution/preview_job.cpp
-  core/geometry/advanced.cpp core/exchange/threemf.cpp core/plugins/plugins.cpp core/i18n/i18n.cpp
+  core/geometry/advanced.cpp core/exchange/threemf.cpp core/i18n/i18n.cpp
   core/i18n/strings_core.cpp core/i18n/strings_sketch.cpp core/i18n/strings_features.cpp core/i18n/strings_projects.cpp)
+if(WIN32)
+  target_sources(rad3d_core PRIVATE core/plugins/plugins.cpp)
+endif()
 add_library(Rad3D::Core ALIAS rad3d_core)
 target_include_directories(rad3d_core PUBLIC core/include)
 target_include_directories(rad3d_core SYSTEM PRIVATE "${OpenCASCADE_INCLUDE_DIR}")
 target_include_directories(rad3d_core SYSTEM PRIVATE "${RAPIDJSON_INCLUDE_DIR}")
 target_link_libraries(rad3d_core PRIVATE TKPrim TKBO TKFillet TKOffset TKDESTEP TKDESTL TKMesh ZLIB::ZLIB)
 target_compile_features(rad3d_core PUBLIC cxx_std_20)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  add_subdirectory(apps/ipad)
+endif()
 if(MSVC)
   target_compile_options(rad3d_core PRIVATE /W4 /permissive- /utf-8)
 endif()
@@ -69,14 +84,20 @@ set_tests_properties(viewer.windows PROPERTIES TIMEOUT 120
   endif()
   add_executable(rad3d_verify tests/verify.cpp tests/files.cpp tests/tools.cpp tests/sketch.cpp tests/s3.cpp tests/s4.cpp tests/s5.cpp)
   target_sources(rad3d_verify PRIVATE tests/sketch_objects.cpp tests/constraints.cpp tests/constraints_r17.cpp tests/constraints_io.cpp tests/features.cpp tests/features_io.cpp tests/features_projects.cpp tests/advanced.cpp tests/threemf.cpp tests/appearance_io.cpp tests/regions.cpp
-    tests/projects.cpp tests/recovery.cpp tests/preview.cpp tests/plugins.cpp tests/i18n.cpp)
-  target_compile_definitions(rad3d_verify PRIVATE RAD3D_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-    RAD3D_EXAMPLE_PLUGIN="${CMAKE_BINARY_DIR}/$<CONFIG>/rad3d_example_plugin.dll")
+    tests/projects.cpp tests/recovery.cpp tests/preview.cpp tests/i18n.cpp)
+  target_compile_definitions(rad3d_verify PRIVATE RAD3D_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+  if(TARGET rad3d_example_plugin)
+    target_sources(rad3d_verify PRIVATE tests/plugins.cpp)
+    target_compile_definitions(rad3d_verify PRIVATE RAD3D_TEST_PLUGINS
+      RAD3D_EXAMPLE_PLUGIN="$<TARGET_FILE:rad3d_example_plugin>")
+    add_dependencies(rad3d_verify rad3d_example_plugin)
+    set(plugin_scenario plugins)
+  endif()
   if(MSVC)
     target_compile_options(rad3d_verify PRIVATE /utf-8)
   endif()
   target_link_libraries(rad3d_verify PRIVATE Rad3D::Core)
-  foreach(scenario IN ITEMS plate step invalid modeling files tools sketch sketch_objects constraints constraints_r17 constraints_io features features_io features_projects advanced threemf appearance_io regions s3 s4 s5 projects recovery preview plugins i18n)
+  foreach(scenario IN ITEMS mobile plate step invalid modeling files tools sketch sketch_objects constraints constraints_r17 constraints_io features features_io features_projects advanced threemf appearance_io regions s3 s4 s5 projects recovery preview ${plugin_scenario} i18n)
     add_test(NAME geometry.${scenario} COMMAND rad3d_verify ${scenario})
     if(WIN32)
       set_tests_properties(geometry.${scenario} PROPERTIES ENVIRONMENT_MODIFICATION

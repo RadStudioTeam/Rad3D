@@ -1,0 +1,461 @@
+#include <rad3d/c_api.h>
+#include <rad3d/document.hpp>
+#include <rad3d/files.hpp>
+#include <rad3d/solid.hpp>
+#include "../geometry/occt_display.hpp"
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepGProp.hxx>
+#include <BRep_Tool.hxx>
+#include <GProp_GProps.hxx>
+#include <TopExp.hxx>
+#include <TopoDS.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <NCollection_IndexedMap.hxx>
+
+#include <memory>
+#include <fstream>
+#include <map>
+#include <numbers>
+#include <cmath>
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+struct rad3d_session {
+    rad3d::Document document;
+    int stage = 0;
+    double length{}, width{}, height{}, x{}, y{}, holeRadius{}, fillet{};
+};
+static thread_local std::string error;
+template<class F> static int guard(F&& fn) {
+    try { error.clear(); fn(); return 0; }
+    catch (const std::exception& e) { error = e.what(); return 1; }
+    catch (...) { error = "Unknown Rad3D error"; return 1; }
+}
+
+extern "C" rad3d_session* rad3d_session_create() {
+    try { return new rad3d_session; } catch (...) { error = "Unable to create session"; return nullptr; }
+}
+extern "C" void rad3d_session_destroy(rad3d_session* s) { delete s; }
+extern "C" const char* rad3d_last_error() { return error.c_str(); }
+extern "C" uint64_t rad3d_revision(const rad3d_session* s) { return s ? s->document.revision() : 0; }
+extern "C" int rad3d_body_count(const rad3d_session* s) { return s ? static_cast<int>(s->document.bodies().size()) : 0; }
+extern "C" int rad3d_volume_mm3(const rad3d_session* s, double* result) {
+    return guard([&] {
+        if (!s || !result) throw std::invalid_argument("Session and output are required");
+        double volume = 0;
+        for (const auto& body : s->document.bodies())
+            volume += body.solid.metrics().volume_mm3;
+        *result = volume;
+    });
+}
+extern "C" int rad3d_mesh(const rad3d_session* s, rad3d_mesh_sink sink, void* context) {
+    return guard([&] {
+        if (!s || !sink) throw std::invalid_argument("Session and mesh callback required");
+        std::vector<float> xyz;
+        for (const auto& body : s->document.bodies()) {
+            if (!body.visible) continue;
+            for (const auto& tri : body.solid.meshTriangles(true)) {
+                for (auto p : tri) {
+                    xyz.push_back(static_cast<float>(p.x));
+                    xyz.push_back(static_cast<float>(p.y));
+                    xyz.push_back(static_cast<float>(p.z));
+                }
+            }
+        }
+        sink(context, xyz.data(), xyz.size()/9);
+    });
+}
+extern "C" int rad3d_metrics(const rad3d_session* s, rad3d_metric_sink sink, void* context) {
+    return guard([&] {
+        if (!s || !sink) throw std::invalid_argument("Session and measurement callback required");
+        for (const auto& body : s->document.bodies()) {
+            if (!body.visible || body.solid.isMesh()) continue;
+            const auto shape = rad3d::OcctDisplay::shape(body.solid);
+            for (auto type : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX}) {
+                NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> map;
+                TopExp::MapShapes(shape,type,map);
+                for (int i=1;i<=map.Extent();++i) {
+                    rad3d_metric metric{};
+                    GProp_GProps props;
+                    int kind;
+                    if (type==TopAbs_FACE) {
+                        kind=RAD3D_FACE;
+                        auto face=TopoDS::Face(map(i));
+                        BRepGProp::SurfaceProperties(face,props);
+                        metric.size=props.Mass();
+                        BRepAdaptor_Surface surface(face);
+                        if (surface.GetType()==GeomAbs_Plane) {
+                            auto plane=surface.Plane();
+                            plane.Location().Coord(metric.position[0],metric.position[1],metric.position[2]);
+                            auto normal=plane.Axis().Direction();
+                            if (face.Orientation()==TopAbs_REVERSED) normal.Reverse();
+                            normal.Coord(metric.normal[0],metric.normal[1],metric.normal[2]);
+                        }
+                    } else if (type==TopAbs_EDGE) {
+                        kind=RAD3D_EDGE;
+                        auto edge=TopoDS::Edge(map(i));
+                        if (BRep_Tool::Degenerated(edge)) continue;
+                        BRepGProp::LinearProperties(edge,props);
+                        metric.size=props.Mass();
+                        BRepAdaptor_Curve curve(edge);
+                        if (curve.GetType()==GeomAbs_Circle && curve.IsClosed())
+                            metric.diameter=2*curve.Circle().Radius();
+                    } else {
+                        kind=RAD3D_VERTEX;
+                        BRep_Tool::Pnt(TopoDS::Vertex(map(i))).Coord(
+                            metric.position[0],metric.position[1],metric.position[2]);
+                    }
+                    sink(context,kind,{uint32_t(body.id),uint32_t(i)},&metric);
+                }
+            }
+        }
+    });
+}
+extern "C" int rad3d_scene(const rad3d_session* s, rad3d_scene_sink sink, void* context) {
+    return guard([&] {
+        if (!s || !sink) throw std::invalid_argument("Session and scene callback required");
+        std::vector<float> xyz, endpoints;
+        std::vector<rad3d_ref> faces, edges;
+        auto append=[](auto& buffer, rad3d::Point p) {
+            buffer.insert(buffer.end(), {float(p.x),float(p.y),float(p.z)});
+        };
+        for (const auto& body : s->document.bodies()) {
+            if (!body.visible) continue;
+            rad3d::MeshTopology topology;
+            for (const auto& tri : body.solid.meshTriangles(true,&topology))
+                for (auto p : tri) append(xyz,p);
+            for (int face : topology.faces) faces.push_back({uint32_t(body.id),uint32_t(face)});
+            for (auto segment : topology.segments) {
+                append(endpoints,segment.a);
+                append(endpoints,segment.b);
+                edges.push_back({uint32_t(body.id),uint32_t(segment.edge)});
+            }
+        }
+        sink(context,xyz.data(),faces.data(),faces.size(),endpoints.data(),edges.data(),edges.size());
+    });
+}
+extern "C" int rad3d_create_mounting_plate(rad3d_session* s) {
+    if (!s) { error = "Null session"; return 1; }
+    return guard([&] {
+        if (s->length>0) throw std::invalid_argument("Plate editing in progress");
+        s->document.add(L"Mounting plate", rad3d::Solid::mounting_plate());
+    });
+}
+extern "C" int rad3d_undo(rad3d_session* s) {
+    if (!s) { error = "Null session"; return 1; }
+    return guard([&] {
+        if (!s->document.canUndo()) return;
+        s->document.undo();
+        if (s->stage > 0) --s->stage;
+    });
+}
+extern "C" int rad3d_redo(rad3d_session* s) {
+    if (!s) { error = "Null session"; return 1; }
+    return guard([&] {
+        if (!s->document.canRedo()) return;
+        s->document.redo();
+        if (s->length > 0) ++s->stage;
+    });
+}
+extern "C" int rad3d_plate_stage(const rad3d_session* s) { return s ? s->stage : 0; }
+extern "C" int rad3d_can_redo(const rad3d_session* s) { return s && s->document.canRedo(); }
+
+extern "C" rad3d_session* rad3d_plate_next(const rad3d_session* source, uint64_t base,
+                                           int action, double a, double b, double c) {
+    std::unique_ptr<rad3d_session> next;
+    int failed = guard([&] {
+        if (!source || source->document.revision()!=base)
+            throw std::invalid_argument("工程已更新，请重新确认");
+        next = std::make_unique<rad3d_session>(*source);
+        auto& s = *next;
+        auto& doc = s.document;
+        if (action == RAD3D_UNDO || action == RAD3D_REDO) {
+            if (action == RAD3D_UNDO && s.stage > 0 && doc.canUndo()) {
+                doc.undo();
+                --s.stage;
+            } else if (action == RAD3D_REDO && s.length > 0 && doc.canRedo()) {
+                doc.redo();
+                ++s.stage;
+            } else throw std::invalid_argument("没有可恢复的步骤");
+            return;
+        }
+        if (action < RAD3D_BLANK || action > RAD3D_ROUND || action != s.stage+1 ||
+            doc.bodies().size() != (s.stage ? 1u : 0u))
+            throw std::invalid_argument("请按板坯、切孔、圆角的顺序操作");
+        auto valid=[](double v) { return v>=0.001 && v<=100000; };
+        if (!valid(a) || (action!=RAD3D_ROUND && (!valid(b) || !valid(c))))
+            throw std::invalid_argument("请输入 0.001 至 100000 mm 的有限数值");
+        if (action==RAD3D_BLANK) {
+            doc.add(L"传感器安装板",rad3d::Solid::box(a,b,c));
+            s.length=a; s.width=b; s.height=c;
+        } else if (action==RAD3D_BORE) {
+            double r=c/2;
+            if (std::min({a,b,s.length-a,s.width-b}) <= r+1e-7)
+                throw std::invalid_argument("孔必须完全位于板内，请调整孔心或直径");
+            doc.cutProfile(doc.bodies().front().id,rad3d::Solid::cylinder(r,s.height+2,{a,b,-1}));
+            s.x=a; s.y=b; s.holeRadius=r;
+        } else {
+            if (2*a >= std::min(s.length,s.width))
+                throw std::invalid_argument("圆角半径须小于短边的一半");
+            double dx=std::min(s.x,s.length-s.x), dy=std::min(s.y,s.width-s.y);
+            if (dx<a && dy<a && std::hypot(a-dx,a-dy)+s.holeRadius>=a-1e-7)
+                throw std::invalid_argument("圆角与孔相交，请减小半径");
+            const auto& body=doc.bodies().front();
+            rad3d::ToolParams tool;
+            tool.kind=rad3d::ToolKind::Fillet;
+            tool.value=a;
+            const int count=body.solid.edgeCount();
+            for (int i=1; i<=count; ++i) {
+                auto e=body.solid.edgeFingerprint(i);
+                auto atEnd=[](double p,double size) { return std::min(std::abs(p),std::abs(p-size))<1e-7; };
+                if (e.straight && std::abs(std::abs(e.end.z-e.start.z)-s.height)<1e-7 &&
+                    atEnd(e.midpoint.x,s.length) && atEnd(e.midpoint.y,s.width))
+                    tool.elements.push_back(i);
+            }
+            if (tool.elements.size()!=4) throw std::runtime_error("未找到四条外竖边");
+            doc.apply(body.id,tool);
+            s.fillet=a;
+        }
+        if (doc.bodies().front().solid.metrics().solid_count!=1)
+            throw std::runtime_error("操作未生成单一实体");
+        s.stage=action;
+    });
+    return failed ? nullptr : next.release();
+}
+extern "C" int rad3d_can_undo(const rad3d_session* s) { return s && s->document.canUndo(); }
+extern "C" int rad3d_plate_values(const rad3d_session* s, double values[7]) {
+    if (!s || !values || !s->stage) return 0;
+    double p[]={s->length,s->width,s->height,s->x,s->y,2*s->holeRadius,s->fillet};
+    int n=s->stage==1 ? 3 : (s->stage==2 ? 6 : 7);
+    std::copy_n(p,n,values);
+    return n;
+}
+
+namespace {
+constexpr rad3d::ToolKind editorTools[] = {
+    rad3d::ToolKind::Fillet,rad3d::ToolKind::Chamfer,rad3d::ToolKind::Shell,
+    rad3d::ToolKind::Move,rad3d::ToolKind::Copy,rad3d::ToolKind::Rotate,
+    rad3d::ToolKind::Mirror,rad3d::ToolKind::Linear};
+}
+
+extern "C" int rad3d_items(const rad3d_session* s, rad3d_item_sink sink, void* context) {
+    return guard([&] {
+        if (!s || !sink) throw std::invalid_argument("Missing item sink");
+        for (auto& b:s->document.bodies()) sink(context,0,b.id,-1,b.visible);
+        for (auto& f:s->document.featureHistory().list) {
+            int op=f.form ? R3_REVOLVE : int(f.operation);
+            double amount=f.extent;
+            if (f.kind==rad3d::FeatureKind::ToolApply) {
+                op=-2;
+                for (int i=R3_FILLET;i<=R3_ARRAY;++i)
+                    if (editorTools[i-R3_FILLET]==f.tool.kind) op=i;
+                amount=f.tool.value;
+            }
+            sink(context,f.id,f.resultBodyId,op,amount);
+            if (f.kind==rad3d::FeatureKind::SketchForm && !s->document.featureHistory().detached) {
+                auto& sk=s->document.sketch(f.sketchId);
+                if (sk.profiles.size()!=1 || !sk.constraints.empty()) continue;
+                auto& p=sk.profiles.front();
+                if (p.radius>0) sink(context,f.id,f.resultBodyId,R3_DIAMETER,2*p.radius);
+                else if (p.rectangleShape()) {
+                    sink(context,f.id,f.resultBodyId,R3_WIDTH,p.dimension(0));
+                    sink(context,f.id,f.resultBodyId,R3_HEIGHT,p.dimension(1));
+                }
+            }
+        }
+    });
+}
+
+extern "C" rad3d_session* rad3d_edit_next(const rad3d_session* source,uint64_t revision,
+                                          rad3d_edit e,const double* data,size_t count) {
+    using namespace rad3d;
+    std::unique_ptr<rad3d_session> next;
+    int failed=guard([&] {
+        if (!source || source->document.revision()!=revision || source->length>0)
+            throw std::invalid_argument("请使用当前自由建模工程");
+        if ((count && !data) || count>16384) throw std::invalid_argument("无效的轮廓");
+        auto check=[](double v) {
+            if (!std::isfinite(v) || std::abs(v)>100000) throw std::invalid_argument("数值超出范围");
+        };
+        for (double v:{e.amount,e.x,e.y,e.z}) check(v);
+        for (size_t i=0;i<count;++i) check(data[i]);
+        next=std::make_unique<rad3d_session>(*source);
+        auto& doc=next->document;
+        const int op=e.operation;
+        if (op==R3_UNDO || op==R3_REDO) {
+            if (op==R3_UNDO && doc.canUndo()) doc.undo();
+            else if (op==R3_REDO && doc.canRedo()) doc.redo();
+            else throw std::invalid_argument("没有可恢复的操作");
+        } else if (op>=R3_NEW && op<=R3_REVOLVE) {
+            SketchFeatureRequest req;
+            req.name=L"实体 "+std::to_wstring(doc.nextBodyId());
+            req.sketch.name=L"草图 "+std::to_wstring(doc.nextSketchId());
+            req.sketch.plane=e.plane==3 ? doc.get(e.body).solid.facePlane(e.face) : Plane::base(e.plane);
+            Profile p;
+            if (e.profile==0 && count==4 && data[2]>0 && data[3]>0)
+                p=Profile::rectangle({data[0],data[1]},{data[0]+data[2],data[1]+data[3]});
+            else if (e.profile==1 && count==3)
+                p=Profile::circle({data[0],data[1]},data[2]/2);
+            else if (e.profile==2 && count>=6 && count%2==0) {
+                p.start={data[0],data[1]};
+                for (size_t i=2;i<count;i+=2) p.chain.push_back({{data[i],data[i+1]}});
+                p.chain.push_back({p.start});
+            } else if (e.profile==3 && count==6) {
+                p.start={data[0],data[1]};
+                p.chain.push_back({{data[4],data[5]},UV{data[2],data[3]}});
+                p.chain.push_back({p.start});
+            } else throw std::invalid_argument("请绘制有效闭合轮廓");
+            req.sketch.profiles.push_back(std::move(p));
+            req.operation=op==R3_REVOLVE ? FeatureOp::NewBody : FeatureOp(op);
+            req.form=op==R3_REVOLVE ? 1 : 0;
+            req.targetBodyId=e.body;
+            req.extent=op==R3_CUT ? -std::abs(e.amount) : e.amount;
+            req.reverse=e.amount<0;
+            doc.applySketchFeature(req);
+        } else if (op>=R3_FILLET && op<=R3_ARRAY) {
+            ToolParams t;
+            t.kind=editorTools[op-R3_FILLET];
+            t.value=op==R3_ROTATE ? e.amount*std::numbers::pi/180 : e.amount;
+            t.vector={e.x,e.y,e.z};
+            t.axis=e.axis;
+            t.count=e.copies;
+            for (size_t i=0;i<count;++i) {
+                if (data[i]<1 || data[i]!=std::floor(data[i])) throw std::invalid_argument("选择已失效");
+                t.elements.push_back(int(data[i]));
+            }
+            if (doc.featureHistory().detached) doc.apply(e.body,t);
+            else doc.applyToolFeature(e.body,t);
+        } else if (op>=R3_WIDTH && op<=R3_DIAMETER) {
+            auto sk=doc.sketch(doc.feature(e.face).sketchId);
+            if (!sk.constraints.empty() || sk.profiles.size()!=1)
+                throw std::invalid_argument("此草图不支持直接调整");
+            auto& p=sk.profiles.front();
+            if (op==R3_DIAMETER ? p.radius<=0 : !p.rectangleShape())
+                throw std::invalid_argument("轮廓类型不符");
+            p.resizeElement(op==R3_HEIGHT ? 1 : 0,op==R3_DIAMETER ? e.amount/2 : e.amount);
+            std::string reason;
+            if (!doc.updateFeatureSketch(sk,reason)) throw std::runtime_error(reason);
+        } else if (op==R3_UPDATE) {
+            auto f=doc.feature(e.face);
+            if (f.kind==FeatureKind::SketchForm && !f.form && f.operation!=FeatureOp::ThroughCut)
+                f.extent=f.operation==FeatureOp::CutDepth ? -std::abs(e.amount) : e.amount;
+            else if (f.kind==FeatureKind::ToolApply &&
+                    (f.tool.kind==ToolKind::Fillet || f.tool.kind==ToolKind::Chamfer)) f.tool.value=e.amount;
+            else throw std::invalid_argument("此特征不支持数值修改");
+            std::string reason;
+            if (!doc.updateFeature(f.id,f,reason)) throw std::runtime_error(reason);
+        } else if (op==R3_HIDE) doc.toggle(e.body);
+        else if (op>=R3_UNION && op<=R3_INTERSECT) {
+            doc.combine(e.body,e.face,BooleanOp(op-R3_UNION),e.copies!=0);
+            // A boolean becomes the next recipe's base. Undo restores the previous recipe.
+            doc.setFeatureHistory({});
+        } else throw std::invalid_argument("未知操作");
+    });
+    return failed ? nullptr : next.release();
+}
+
+static auto projectPath(const char* path) {
+    if (!path || !*path) throw std::invalid_argument("Missing project path");
+    auto p=std::filesystem::u8path(path);
+    if (p.extension()!=".rad3d") throw std::invalid_argument("Expected .rad3d project");
+    return p;
+}
+
+extern "C" int rad3d_save_project(const rad3d_session* s,const char* path,int create,uint64_t revision) {
+    return guard([&] {
+        double values[7];
+        int n=rad3d_plate_values(s,values);
+        if (!s || s->document.bodies().empty()) throw std::invalid_argument("请先创建实体");
+        rad3d::files::SaveOptions options;
+        options.plate.assign(values,values+n);
+        options.mustNotExist=create!=0;
+        if (!create) {
+            options.expectedDocumentId=s->document.documentId();
+            options.expectedRevision=revision;
+        }
+        rad3d::files::save(s->document,projectPath(path),options);
+    });
+}
+
+extern "C" rad3d_session* rad3d_open_project(const char* path) {
+    std::unique_ptr<rad3d_session> result;
+    int failed=guard([&] {
+        std::vector<double> p;
+        int schema=0;
+        auto doc=rad3d::files::open(projectPath(path),&schema,&p);
+        if (schema==7 && p.empty() && !doc.bodies().empty() &&
+            std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
+            result=std::make_unique<rad3d_session>();
+            result->document=std::move(doc);
+            return;
+        }
+        if (schema!=7 || p.empty() || doc.bodies().size()!=1 || !doc.bodies()[0].visible ||
+            doc.bodies()[0].solid.isMesh() || !doc.sketches().empty() || doc.hasFeatureHistory())
+            throw std::invalid_argument("仅支持本地安装板模板工程");
+        auto m=doc.bodies()[0].solid.metrics();
+        const int stage=p.size()==3 ? 1 : (p.size()==6 ? 2 : 3);
+        p.resize(7);
+        const auto r=p[5]/2, f=p[6];
+        const double area=p[0]*p[1]-std::numbers::pi*r*r-(4-std::numbers::pi)*f*f;
+        if (m.solid_count!=1 || !(area>0) || !(std::abs(m.volume_mm3/(area*p[2])-1)<1e-6) ||
+            (stage>=2 && std::min({p[3],p[4],p[0]-p[3],p[1]-p[4]})<=r) ||
+            2*f>=std::min(p[0],p[1]))
+            throw std::runtime_error("安装板参数与实体不一致");
+        for (int i=0;i<3;++i)
+            if (!(std::abs(m.size_mm[i]-p[i])<1e-5)) throw std::runtime_error("工程尺寸不一致");
+        result=std::make_unique<rad3d_session>(rad3d_session{
+            std::move(doc),stage,p[0],p[1],p[2],p[3],p[4],r,f});
+    });
+    return failed ? nullptr : result.release();
+}
+
+extern "C" int rad3d_export(rad3d_session* s, const char* path, int format) {
+    if (!s || !path) { error = "Session and path are required"; return 1; }
+    return guard([&] {
+        if (format != 1 && format != 2) throw std::invalid_argument("Unsupported export format");
+        auto target=std::filesystem::u8path(path);
+        if (target.extension()!=(format==1 ? ".step" : ".stl"))
+            throw std::invalid_argument("Export extension does not match format");
+        rad3d::files::exportFile(s->document, target, 0, true);
+        if (s->document.bodies().size()!=1) return;
+        auto original=s->document.bodies().front().solid.metrics();
+        std::ifstream input(target,std::ios::binary);
+        if (format==1) {
+            auto parts=rad3d::Solid::importStep(input);
+            if (parts.size()!=1) throw std::runtime_error("STEP 实体数不一致");
+            auto m=parts.front().metrics();
+            if (!(std::abs(m.volume_mm3/original.volume_mm3-1)<=0.001))
+                throw std::runtime_error("STEP 体积校验失败");
+            for (int i=0;i<3;++i)
+                if (!(std::abs(m.size_mm[i]-original.size_mm[i])<=0.01))
+                    throw std::runtime_error("STEP 尺寸校验失败");
+        } else {
+            using Vertex=std::array<double,3>;
+            std::map<std::pair<Vertex,Vertex>,int> directed;
+            auto triangles=rad3d::Solid::readMesh(input).meshTriangles();
+            Vertex low{},high{};
+            bool first=true;
+            for (const auto& tri : triangles) {
+                for (int i=0;i<3;++i) {
+                    auto p=tri[i],q=tri[(i+1)%3];
+                    Vertex a{p.x,p.y,p.z},b{q.x,q.y,q.z};
+                    if (a==b || ++directed[{a,b}]!=1) throw std::runtime_error("STL 面方向或边无效");
+                    if (first) { low=high=a; first=false; }
+                    for (int k=0;k<3;++k) {
+                        low[k]=std::min(low[k],a[k]);
+                        high[k]=std::max(high[k],a[k]);
+                    }
+                }
+            }
+            if (first) throw std::runtime_error("STL 没有三角面");
+            for (const auto& [edge,count] : directed)
+                if (!directed.contains({edge.second,edge.first})) throw std::runtime_error("STL 网格未闭合");
+            for (int i=0;i<3;++i)
+                if (!(std::abs(high[i]-low[i]-original.size_mm[i])<=0.1))
+                    throw std::runtime_error("STL 尺寸校验失败");
+        }
+    });
+}

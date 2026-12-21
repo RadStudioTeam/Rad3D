@@ -54,7 +54,11 @@ std::int64_t fileTimeUnix(const files::Path& path) {
     std::error_code ec;
     auto stamp = std::filesystem::last_write_time(path, ec);
     if (ec) return 0;
+#ifdef _WIN32
     auto system = std::chrono::clock_cast<std::chrono::system_clock>(stamp);
+#else
+    auto system = std::filesystem::file_time_type::clock::to_sys(stamp);
+#endif
     auto seconds = std::chrono::duration_cast<std::chrono::seconds>(system.time_since_epoch()).count();
     return seconds > 0 ? static_cast<std::int64_t>(seconds) : 0;
 }

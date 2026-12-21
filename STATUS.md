@@ -1,6 +1,6 @@
 # Rad3D 当前状态更正（2026-12-21）
 
-本仓库当前只有 **Windows x64 开发验证程序**，**不是移动端 Rad3D 应用**。
+Windows x64 为开发验证基线。iPad 已接入 OCCT 并通过模拟器样件自检，真机原型待验收。
 
 产品需求（[docs/01-product.md](docs/01-product.md)）明确：
 
@@ -12,7 +12,11 @@
 
 1. 仓库中的 Windows 程序（`apps/windows`、`dist/Rad3D-1.0.0-windows-x64.zip` 等）**不能算作 Rad3D 1.0**，也不能算 0.1 移动原型；它是 Windows 开发验证基线。
 2. 此前把 Windows 构建标为 `1.0.0` 并标记目标完成的结论**已撤回**；`docs/releases/1.0.0.md`、`CHANGELOG.md` 与 S9 报告中的“1.0.0 发布”仅保留为 Windows 开发基线记录，不再作为产品版本声明。
-3. 当前仓库**没有** Android/iPad 应用、APK/IPA、JNI/Objective-C++ 桥接、ARM64 移动内核或真机验证记录。
-4. 本机环境现状：Flutter 3.50.1 已安装，但 Android SDK/JDK/NDK 缺失；无 macOS/Xcode，无法在 Windows 上构建或验证 iPad。
+3. iOS 27.3 SDK 的 iphoneos 和 iphonesimulator 各构建 27 个 arm64 OCCT 8.0.2 静态库，均已链接 Rad3DiPad Release。iPad A16 模拟器从 SwiftUI 经 Objective-C++、C ABI 调用真实内核，连续 10 轮建板、体积校验、撤销和重做通过，结果为 1 个实体、23482.407105255374 mm³。设备版未签名、未上机。Android 待验证。
+4. arm64 Mac 搭配 Xcode 27.3、CMake 4.5.2、Homebrew OCCT 8.0.2 和 RapidJSON 1.1.0，CTest 26/26 通过。geometry.mobile 覆盖 10 轮创建、体积、撤销、重做和销毁。Windows 插件及 Win32 文件锁争用测试未在 Mac 执行。
 
-下一步应按文档先补齐移动端：Android 平板工具链/设备 → C ABI/ARM64 内核与 Android 原生界面 → 0.1 真机原型 → P0/0.5；iPad 需要 macOS + Xcode + 设备。详见 [README](README.md)。
+[iPad 自由建模阶段](docs/05-ipad-plan.md) 已接入 Apple Pencil 输入、手指导航、平面草图、预览、实体工具和对象历史。空工程默认进入 XY 草图，「输入」中保留安装板向导。支持本地保存、重开、独立恢复副本和 STEP / STL 导出。模拟器用矩形拉伸、面上圆贯穿和四边圆角生成同体积样件，验证了重开、修改圆角和孔径、撤销及恢复副本读取。自动化通过模型命令驱动，尚未测试物理笔触。完整约束、面关联重建、导入、工程管理和真机性能仍待完成。
+
+模拟器自检通过三步提交、预览丢弃、确认复用、撤销和重做。终止应用后重新打开中文名工程，STEP 与 STL 回读通过。macOS 26 项回归包含 Apple 保存锁争用、同名拒绝和过期保存保护。实机签名、键盘及手势操作、系统文件选择器交付与取消待复核。
+
+iPad A16 模拟器 Metal 自检已从六向命中不同面，测得板厚 6 mm、孔径 10 mm、圆角切点间距 74 mm，复核了双面间距和孔径截图。真实触控、Apple Pencil、性能基线和真机验证待完成。

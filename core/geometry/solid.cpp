@@ -301,7 +301,8 @@ EdgeFingerprint Solid::edgeFingerprint(int oneBasedIndex) const {
     return {{center.X(),center.Y(),center.Z()},props.Mass(),start,end,straight};
 }
 
-std::vector<std::array<Point,3>> Solid::meshTriangles(bool fine) const {
+std::vector<std::array<Point,3>> Solid::meshTriangles(bool fine, MeshTopology* topology) const {
+    if (topology) *topology = {};
     const double deflection=fine?0.03:0.1;
     if (isMesh()) {
         std::vector<std::array<Point,3>> out;
@@ -318,16 +319,38 @@ std::vector<std::array<Point,3>> Solid::meshTriangles(bool fine) const {
             if (!(ab*ac>1e-18)) continue;
             out.push_back({pa,pb,pc});
         }
+        if (topology) topology->faces.resize(out.size(),0);
         return out;
     }
     TopoDS_Shape shape=data_->shape;
     try {
-        if (!isMesh()) {
-            shape=BRepBuilderAPI_Copy(shape).Shape();
-            BRepMesh_IncrementalMesh mesher(shape,deflection,false,0.5,true);
-            mesher.Perform();
+        BRepBuilderAPI_Copy copy(shape);
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> faces,edges;
+        if (topology) {
+            TopExp::MapShapes(shape,TopAbs_FACE,faces);
+            TopExp::MapShapes(shape,TopAbs_EDGE,edges);
+        }
+        shape=copy.Shape();
+        BRepMesh_IncrementalMesh mesher(shape,deflection,false,0.5,true);
+        if (topology) {
+            for (int i=1; i<=edges.Extent(); ++i) {
+                auto edge=TopoDS::Edge(copy.ModifiedShape(edges(i)));
+                occ::handle<Poly_PolygonOnTriangulation> line;
+                occ::handle<Poly_Triangulation> mesh;
+                TopLoc_Location loc;
+                BRep_Tool::PolygonOnTriangulation(edge,line,mesh,loc);
+                if (line.IsNull() || mesh.IsNull() || BRep_Tool::IsClosed(edge,mesh,loc)) continue;
+                auto point=[&](int n) {
+                    auto p=mesh->Node(line->Node(n)).Transformed(loc.Transformation());
+                    return Point{p.X(),p.Y(),p.Z()};
+                };
+                for (int n=2; n<=line->NbNodes(); ++n)
+                    topology->segments.push_back({point(n-1),point(n),i});
+            }
         }
         std::vector<std::array<Point,3>> out;
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> copiedFaces;
+        for (int i=1; i<=faces.Extent(); ++i) copiedFaces.Add(copy.ModifiedShape(faces(i)));
         for (TopExp_Explorer e(shape,TopAbs_FACE);e.More();e.Next()) {
             const TopoDS_Face face=TopoDS::Face(e.Current());
             TopLoc_Location location;
@@ -335,6 +358,7 @@ std::vector<std::array<Point,3>> Solid::meshTriangles(bool fine) const {
             if (triangulation.IsNull()) continue;
             const auto transform=location.Transformation();
             const bool reversed=face.Orientation()==TopAbs_REVERSED;
+            const int faceIndex=copiedFaces.FindIndex(face);
             for (int i=1;i<=triangulation->NbTriangles();++i) {
                 const auto& triangle=triangulation->Triangle(i);
                 int n1=triangle.Value(1),n2=triangle.Value(2),n3=triangle.Value(3);
@@ -347,6 +371,7 @@ std::vector<std::array<Point,3>> Solid::meshTriangles(bool fine) const {
                            std::hypot(pc.x-pa.x,std::hypot(pc.y-pa.y,pc.z-pa.z));
                 if (!(area2>1e-18)) continue;
                 out.push_back({pa,pb,pc});
+                if (topology) topology->faces.push_back(faceIndex);
             }
         }
         return out;

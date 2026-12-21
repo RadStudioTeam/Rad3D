@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <locale>
 #include <map>
 #include <set>
 #include <sstream>
@@ -265,11 +266,20 @@ std::string canonicalColor(std::string_view raw) {
 
 std::string formatNumber(double value) {
     if (!std::isfinite(value)) fail("Cannot write a non-finite coordinate to 3MF");
+#ifdef __APPLE__
+    // Floating-point charconv is unavailable on earlier iPadOS releases.
+    std::ostringstream output;
+    output.imbue(std::locale::classic());
+    output.precision(12);
+    if (!(output << value)) fail("Cannot format a coordinate for 3MF");
+    std::string text = output.str();
+#else
     char buffer[64];
     const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value,
                                       std::chars_format::general, 12);
     if (result.ec != std::errc{}) fail("Cannot format a coordinate for 3MF");
     std::string text(buffer, result.ptr);
+#endif
     if (text == "-0") text = "0";
     return text;
 }
@@ -839,8 +849,14 @@ double parseNumberValue(std::string_view text, std::string_view what) {
     if (t.empty()) fail("Missing numeric value for " + std::string(what));
     if (t[0] == '+') t.remove_prefix(1);
     double value = 0;
+#ifdef __APPLE__
+    std::istringstream input{std::string(t)};
+    input.imbue(std::locale::classic());
+    if (t.empty() || t.front() == '+' || !(input >> std::noskipws >> value) || !input.eof())
+#else
     const auto result = std::from_chars(t.data(), t.data() + t.size(), value, std::chars_format::general);
     if (result.ec != std::errc{} || result.ptr != t.data() + t.size())
+#endif
         fail("Invalid number '" + std::string(text) + "' for " + std::string(what));
     if (!std::isfinite(value)) fail("Non-finite number '" + std::string(text) + "' for " + std::string(what));
     return value;

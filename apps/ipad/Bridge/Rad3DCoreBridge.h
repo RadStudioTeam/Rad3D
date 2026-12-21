@@ -1,0 +1,33 @@
+#import <Foundation/Foundation.h>
+#include "../../../core/include/rad3d/c_api.h"
+
+NS_ASSUME_NONNULL_BEGIN
+typedef struct {
+    uint32_t body, element;
+    int32_t kind;
+    double x,y,z,nx,ny,nz,size,diameter;
+} Rad3DMetric;
+@interface Rad3DCoreBridge : NSObject
+- (instancetype)init;
+- (BOOL)createMountingPlate:(NSError * _Nullable * _Nullable)error;
+- (NSInteger)bodyCount;
+@property(nonatomic, readonly) NSInteger stage;
+@property(nonatomic, readonly) BOOL canRedo;
+@property(nonatomic, readonly) BOOL canUndo;
+- (nullable Rad3DCoreBridge *)edit:(rad3d_edit)edit revision:(uint64_t)revision
+                            values:(NSArray<NSNumber *> *)values error:(NSError **)error;
+- (nullable NSArray<NSArray<NSNumber *> *> *)itemsWithError:(NSError **)error;
+@property(nonatomic, readonly) NSArray<NSNumber *> *plateValues;
+- (nullable Rad3DCoreBridge *)openProject:(NSString *)path error:(NSError **)error;
+- (BOOL)saveProject:(NSString *)path create:(BOOL)create revision:(uint64_t)revision error:(NSError **)error;
+- (BOOL)exportProject:(NSString *)path format:(int)format error:(NSError **)error;
+- (nullable Rad3DCoreBridge *)candidate:(NSInteger)action revision:(uint64_t)revision
+                                    a:(double)a b:(double)b c:(double)c error:(NSError **)error;
+- (nullable NSData *)meshWithError:(NSError **)error;
+- (nullable NSDictionary<NSString *, NSData *> *)sceneWithError:(NSError **)error;
+- (nullable NSNumber *)volumeWithError:(NSError **)error;
+- (unsigned long long)revision;
+- (BOOL)undo:(NSError * _Nullable * _Nullable)error;
+- (BOOL)redo:(NSError * _Nullable * _Nullable)error;
+@end
+NS_ASSUME_NONNULL_END

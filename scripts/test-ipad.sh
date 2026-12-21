@@ -1,0 +1,48 @@
+#!/bin/bash
+# Use a booted iPad simulator. Pass its UDID if more than one is running.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+device="${1:-booted}"
+app="build/iphonesimulator/apps/ipad/Release-iphonesimulator/Rad3DiPad.app"
+bundle=org.rad3d.ipad
+run_id=$(uuidgen)
+xcrun simctl install "$device" "$app"
+container=$(xcrun simctl get_app_container "$device" "$bundle" data)
+report="$container/tmp/kernel-$run_id.txt"
+pick="$container/tmp/pick-$run_id.txt"
+SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
+    "$device" "$bundle" --verify-kernel
+for ((attempt=0; attempt<120; ++attempt)); do
+    if [[ -f "$report" && -f "$pick" ]]; then
+        selection=$(<"$pick")
+        echo "$selection"
+        [[ "$selection" == "PASS faces="* ]] || exit 1
+        result=$(<"$report")
+        echo "$result"
+        [[ "$result" == "PASS sessions=10 bodies=1 volume_mm3="* ]] || exit 1
+        reopen="$container/tmp/reopen-$run_id.txt"
+        SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
+            "$device" "$bundle" --verify-reopen
+        for ((retry=0; retry<120; ++retry)); do
+            if [[ -f "$reopen" ]]; then
+                check=$(<"$reopen")
+                echo "$check"
+                [[ "$check" == "PASS reopen STEP STL" ]] || exit 1
+                samples="build/ipad-samples/$run_id"
+                mkdir -p "$samples"
+                cp "$container/Library/Application Support/Projects/.tests/$run_id/自由建模验证.rad3d" "$samples/"
+                for ext in rad3d step stl; do
+                    cp "$container/Library/Application Support/Projects/.tests/$run_id/安装板验证.$ext" "$samples/"
+                done
+                echo "$samples"
+                exit 0
+            fi
+            sleep 0.5
+        done
+        echo "Missing reopen report after 60 seconds" >&2
+        exit 1
+    fi
+    sleep 0.5
+done
+echo "Missing kernel or Metal picking result after 60 seconds" >&2
+exit 1

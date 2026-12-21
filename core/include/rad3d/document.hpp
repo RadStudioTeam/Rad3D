@@ -95,6 +95,7 @@ public:
     // Rebuild using the stored recipe (e.g. retry/reselect or after a feature
     // sketch was edited). Same failure semantics as updateFeature.
     bool rebuildFeatureHistory(std::string& error);
+    bool updateFeatureSketch(const Sketch& replacement,std::string& error);
     // Used by the persistence layer after open() to restore a saved feature
     // history. Does not change revision or create an undo step.
     void setFeatureHistory(FeatureHistory history);
@@ -117,6 +118,6 @@ private:
     FeatureHistory features;
     bool featureCommit=false;
     void markDetachedIfActive(const char* reason);
-    bool rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error);
+    bool rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error,const Sketch* replacement=nullptr);
 };
 }

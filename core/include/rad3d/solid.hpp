@@ -13,6 +13,11 @@ struct Plane;
 struct Profile;
 enum class Form;
 struct Point { double x{}, y{}, z{}; };
+struct MeshTopology {
+    struct Segment { Point a, b; int edge; };
+    std::vector<int> faces; // one local face index per triangle
+    std::vector<Segment> segments;
+};
 enum class BooleanOp { Fuse, Cut, Common };
 enum class ToolKind { Move, Rotate, Copy, Mirror, Linear, Circular, Fillet, Chamfer, Shell };
 struct ToolParams {
@@ -80,7 +85,7 @@ public:
     // World-space triangulation in millimetres for exchange formats (3MF).
     // Exact shapes are meshed (fine: 0.03 mm, standard: 0.1 mm); reference
     // meshes reuse their existing triangulation.
-    std::vector<std::array<Point,3>> meshTriangles(bool fine=false) const;
+    std::vector<std::array<Point,3>> meshTriangles(bool fine=false, MeshTopology* topology=nullptr) const;
 
 private:
     static Solid checked(const TopoDS_Shape&);
