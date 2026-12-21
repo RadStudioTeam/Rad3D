@@ -344,6 +344,32 @@ private actor PlateSession {
               hypot(fitted.through.x-arcThrough.x, fitted.through.y-arcThrough.y) < 0.05 else {
             return "FAIL arc geometry"
         }
+        for direction: CGFloat in [-1,1] {
+            var tracker = PencilArcTracker()
+            var points = [CGPoint]()
+            for i in 0...72 {
+                let angle = direction * CGFloat(i) * .pi/36
+                let p = CGPoint(x:90*cos(angle),y:90*sin(angle))
+                points.append(p)
+                tracker.update(points,start:points[0],tip:p)
+                if [18,36,54,68].contains(i) {
+                    guard case let .arc(live)? = tracker.result, live.start == points[0], live.end == p,
+                          abs(live.radius-90)<1, abs(live.sweep-angle)<0.03 else { return "FAIL tracking at \(i)" }
+                }
+                if i == 18 {
+                    var adjust = tracker
+                    let moved = CGPoint(x:30,y:60*direction)
+                    adjust.update(points+[moved],start:points[0],tip:moved)
+                    guard case let .arc(smaller)? = adjust.result, smaller.end == moved,
+                          abs(smaller.radius-60)<1 else { return "FAIL adjusting radius" }
+                    let back = CGPoint(x:72,y:30*direction)
+                    adjust.update(points+[moved,back],start:points[0],tip:back)
+                    guard case let .arc(shorter)? = adjust.result, shorter.end == back,
+                          abs(shorter.sweep)<abs(smaller.sweep) else { return "FAIL reverse drag" }
+                }
+            }
+            guard case .circle? = tracker.result else { return "FAIL closing circle" }
+        }
         var chain = Draft()
         chain.name = "弧测试"
         chain.addSegment(from: SketchUV(u:0,v:0), to: SketchUV(u:10,v:0), through: SketchUV(u:5,v:5))
@@ -403,7 +429,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok mixed=ok sketch=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok liveArc=ok mixed=ok sketch=ok"
     }
     #endif
 }
@@ -1866,6 +1892,11 @@ struct ContentView: View {
         catch { failure = error.localizedDescription }
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         let process = ProcessInfo.processInfo
+        if process.arguments.contains("--show-live-arc") {
+            draft = Draft(plane:0)
+            lastStableDraft = draft
+            return
+        }
         if process.arguments.contains("--show-ink") {
             var d = Draft(plane: 0)
             d.name = "草图 01"

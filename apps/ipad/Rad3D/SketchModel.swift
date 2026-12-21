@@ -544,6 +544,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var onDimensionTap: ((Int, Int) -> Void)?
     private weak var stroke: UITouch?
     private var ink: [CGPoint] = []
+    private var tracker = PencilArcTracker()
+    private var arcStart: CGPoint?
     private var tip = ""
     private var d: Draft { model?.wrappedValue ?? Draft() }
     private var scale: CGFloat { max(0.001, min(bounds.width, bounds.height) / 120 * d.scale) }
@@ -649,7 +651,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         other.view === self
     }
-    private func cancel() { stroke = nil; ink.removeAll(keepingCapacity: true); tip = ""; setNeedsDisplay() }
+    private func cancel() { stroke = nil; tracker = PencilArcTracker(); arcStart = nil; ink.removeAll(keepingCapacity: true); tip = ""; setNeedsDisplay() }
 
     @objc private func panCanvas(_ g: UIPanGestureRecognizer) {
         guard stroke?.type != .pencil else { g.setTranslation(.zero, in: self); return }
@@ -809,6 +811,14 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         return best?.0
     }
 
+    private func anchor(_ p: CGPoint) -> CGPoint {
+        guard d.snap, let vertex = nearestVertex(to:SketchUV(unsnappedWorld(p)),within:Double(10/scale)) else { return p }
+        let v = screen(vertex)
+        let x = v.x-pivot.x, y = v.y-pivot.y
+        return CGPoint(x:pivot.x+x*cos(d.rotation)-y*sin(d.rotation),
+                       y:pivot.y+x*sin(d.rotation)+y*cos(d.rotation))
+    }
+
     private func collect(_ pen: UITouch, _ event: UIEvent?) {
         for touch in event?.coalescedTouches(for: pen) ?? [pen] {
             let p = touch.preciseLocation(in: self)
@@ -816,6 +826,13 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             // rotation, while draw() maps it into the rotated sketch context.
             if let last = ink.last, hypot(last.x - p.x, last.y - p.y) < 0.5 { continue }
             ink.append(p)
+        }
+        if let first = ink.first, let last = ink.last {
+            if arcStart == nil { arcStart = anchor(first) }
+            let start = arcStart ?? first
+            var end = anchor(last)
+            if end == start { end = last }
+            tracker.update(ink,start:start,tip:end)
         }
         setNeedsDisplay()
     }
@@ -837,7 +854,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             model?.wrappedValue = m
             if changed { onStroke?(m) }
         }
-        guard let first = ink.first, let last = ink.last, let shape = PencilStroke.recognize(ink) else {
+        guard let first = ink.first, let last = ink.last, let shape = tracker.result else {
             m.hint = "轨迹太短，请拖动 Apple Pencil 绘制直线或弧"; return
         }
         if case let .circle(center, radius) = shape {
@@ -852,26 +869,15 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         if case let .arc(fit) = shape {
             m.picks.removeAll()
-            var start = world(fit.start, snap: false)
-            var through = world(fit.through, snap: false)
-            var end = world(fit.end, snap: false)
-            // Do not grid-snap the two ends independently: that would pull
-            // them off the fitted circle and make the three-point arc bulge
-            // somewhere else. If the stroke starts on an existing vertex,
-            // translate the whole fitted arc so the start meets it exactly.
-            if m.snap, let vertex = nearestVertex(to: SketchUV(start),
-                                                  within: Double(12 / scale)) {
-                let dx = vertex.x - start.x, dy = vertex.y - start.y
-                start = vertex
-                through.x += dx; through.y += dy
-                end.x += dx; end.y += dy
-            }
+            let start = unsnappedWorld(fit.start)
+            let through = unsnappedWorld(fit.through)
+            let end = unsnappedWorld(fit.end)
             guard hypot(end.x - start.x, end.y - start.y) * scale > 2 else {
                 m.hint = "圆弧轨迹太短，请放大后重画"; return
             }
             m.addSegment(from: SketchUV(start), to: SketchUV(end), through: SketchUV(through))
             changed = true
-            m.hint = "圆弧"
+            m.hint = String(format:"圆弧 · R %.2f mm · %.1f°",fit.radius/scale,abs(fit.sweep)*180/CGFloat.pi)
             return
         }
         let a = world(first)
@@ -890,7 +896,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         } else {
             closureStart = a
         }
-        if let closureStart, hypot(last.x - screen(closureStart).x, last.y - screen(closureStart).y) < 14 {
+        if let closureStart, hypot(localPoint(last).x - screen(closureStart).x, localPoint(last).y - screen(closureStart).y) < 14 {
             b = closureStart
         }
         var automatic: SketchConstraintKind?
@@ -1080,19 +1086,34 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
 
         drawConstraints(ctx: ctx, draft: draft)
-        if ink.count > 1, let first = ink.first, let last = ink.last {
-            let candidate = PencilStroke.recognize(ink)
-            var clearlyCurved = false
-            if let candidate {
-                switch candidate {
-                case .arc, .circle: clearlyCurved = true
-                case .line: clearlyCurved = false
-                }
+#if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--show-live-arc"), ink.isEmpty {
+            ctx.restoreGState()
+            let r = min(bounds.width,bounds.height)*0.21
+            let center = CGPoint(x:bounds.midX,y:bounds.midY)
+            var sample = PencilArcTracker()
+            var points: [CGPoint] = []
+            for i in 0...80 {
+                let angle = CGFloat(i)*CGFloat.pi/96 - .pi
+                let p = CGPoint(x:center.x+r*cos(angle),y:center.y+r*sin(angle))
+                points.append(p)
+                sample.update(points,start:points[0],tip:p)
             }
-            if clearlyCurved {
-                ctx.setStrokeColor(UIColor.systemBlue.cgColor)
-                ctx.setLineWidth(2.5); ctx.setLineCap(.round)
-                ctx.addLines(between: ink.map(localPoint)); ctx.strokePath()
+            if case let .arc(arc)? = sample.result { drawArcGuide(arc,in:ctx) }
+            return
+        }
+#endif
+        if ink.count > 1, let first = ink.first, let last = ink.last {
+            if case let .arc(arc)? = tracker.result {
+                ctx.restoreGState()
+                drawArcGuide(arc,in:ctx)
+                return
+            } else if case let .circle(center,r)? = tracker.result {
+                ctx.restoreGState()
+                let circle = PencilStroke.ArcFit(start:CGPoint(x:center.x+r,y:center.y),center:center,
+                                                end:CGPoint(x:center.x+r,y:center.y),sweep:2 * .pi)
+                drawArcGuide(circle,in:ctx)
+                return
             } else {
                 // "直线 / 弧" defaults to a true two-point line: pen-down start
                 // and current pen point as the live end.  The dimension updates
@@ -1124,6 +1145,41 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 }
             }
         }
+        ctx.restoreGState()
+    }
+
+    private func drawArcGuide(_ arc: PencilStroke.ArcFit, in ctx: CGContext) {
+        let c = arc.center, r = arc.radius
+        let blue = UIColor(red:0.23,green:0.72,blue:1,alpha:1)
+        let amber = UIColor.systemOrange
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setStrokeColor(amber.withAlphaComponent(0.85).cgColor)
+        ctx.setLineWidth(1.3)
+        ctx.setLineDash(phase:0,lengths:[5,4])
+        ctx.move(to:arc.start); ctx.addLine(to:c); ctx.addLine(to:arc.end); ctx.strokePath()
+        ctx.setLineDash(phase:0,lengths:[])
+        if r > 30 {
+            let anglePath = UIBezierPath(arcCenter:c,radius:min(28,r*0.32),startAngle:arc.angle,
+                                         endAngle:arc.angle+arc.sweep,clockwise:arc.sweep>0)
+            amber.setStroke(); anglePath.lineWidth = 1.6; anglePath.stroke()
+        }
+        let path = UIBezierPath(arcCenter:c,radius:r,startAngle:arc.angle,
+                                endAngle:arc.angle+arc.sweep,clockwise:arc.sweep>0)
+        blue.setStroke(); path.lineWidth = 2.6; path.stroke()
+        ctx.setStrokeColor(amber.cgColor)
+        ctx.move(to:CGPoint(x:c.x-9,y:c.y)); ctx.addLine(to:CGPoint(x:c.x+9,y:c.y))
+        ctx.move(to:CGPoint(x:c.x,y:c.y-9)); ctx.addLine(to:CGPoint(x:c.x,y:c.y+9)); ctx.strokePath()
+        for (p,color) in [(arc.start,blue),(c,amber),(arc.end,UIColor.systemGreen)] {
+            let ring = CGRect(x:p.x-4.5,y:p.y-4.5,width:9,height:9)
+            ctx.setFillColor(color.cgColor); ctx.fillEllipse(in:ring)
+            ctx.setStrokeColor(UIColor.white.cgColor); ctx.strokeEllipse(in:ring)
+        }
+        let text = String(format:"R %.2f mm   %.1f°",r/scale,abs(arc.sweep)*180/CGFloat.pi)
+        let middle = arc.through
+        let y = middle.y < 85 ? middle.y+50 : middle.y-50
+        drawBadge(text,at:CGPoint(x:max(96,min(bounds.width-96,middle.x)),y:max(24,min(bounds.height-24,y))),
+                  background:UIColor(white:0.1,alpha:0.94),foreground:amber)
         ctx.restoreGState()
     }
 

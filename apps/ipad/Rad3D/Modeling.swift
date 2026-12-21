@@ -46,8 +46,14 @@ struct ModelEdit: Equatable {
 enum PencilStroke {
     struct ArcFit {
         let start: CGPoint
-        let through: CGPoint
+        let center: CGPoint
         let end: CGPoint
+        let sweep: CGFloat
+        var radius: CGFloat { hypot(start.x-center.x,start.y-center.y) }
+        var angle: CGFloat { atan2(start.y-center.y,start.x-center.x) }
+        var through: CGPoint {
+            CGPoint(x:center.x+radius*cos(angle+sweep/2),y:center.y+radius*sin(angle+sweep/2))
+        }
     }
     case line
     case arc(ArcFit)
@@ -145,8 +151,7 @@ enum PencilStroke {
                     }
                     let startAngle = angles[0]
                     return .arc(ArcFit(start: point(startAngle),
-                                       through: point(startAngle + sweep/2),
-                                       end: point(startAngle + sweep)))
+                                       center: c, end: point(startAngle + sweep), sweep: sweep))
                 }
             }
         }
@@ -154,6 +159,72 @@ enum PencilStroke {
         // defined by the pen-down point and the current/end point, not by a
         // fitted circle or the average of the raw samples.
         return chord >= 3 ? .line : nil
+    }
+}
+
+// Once curvature is established the pen controls geometry, not the classifier.
+// Keeping the initial tangent leaves two degrees of freedom: radius and sweep.
+struct PencilArcTracker {
+    private var normal: CGPoint?
+    private var sign: CGFloat = 1
+    private var previous: PencilStroke.ArcFit?
+    private var candidate: PencilStroke.ArcFit?
+    private var closingReference: PencilStroke.ArcFit?
+    private(set) var result: PencilStroke?
+
+    mutating func update(_ ink: [CGPoint], start: CGPoint, tip: CGPoint) {
+        guard ink.count >= 2 else { return }
+        let dx = tip.x-start.x, dy = tip.y-start.y
+        let chord = hypot(dx,dy)
+        if normal == nil {
+            let shape = PencilStroke.recognize(ink)
+            guard case let .arc(fit)? = shape else {
+                candidate = nil
+                result = shape
+                return
+            }
+            let bend = fit.radius*(1-cos(fit.sweep/2))
+            result = .line
+            guard bend >= 4, abs(fit.sweep) >= 0.32 else { candidate = nil; return }
+            defer { candidate = fit }
+            if let old = candidate, old.sweep.sign == fit.sweep.sign {
+                guard hypot(fit.end.x-old.end.x,fit.end.y-old.end.y) >= 1 || bend >= 6 else { return }
+            } else if bend < 6 { return }
+            sign = fit.sweep < 0 ? -1 : 1
+            normal = CGPoint(x:-cos(fit.angle),y:-sin(fit.angle))
+        }
+        guard let n = normal else { return }
+        let inward = dx*n.x+dy*n.y
+        let forward = sign*(dx*n.y-dy*n.x)
+        // The tangent solution becomes ill-conditioned near a full turn.
+        // Keep the last stable radius and solve the chord bisector instead.
+        if let old = previous, abs(old.sweep) > 4.7, closingReference == nil { closingReference = old }
+        if let ref = closingReference {
+            let r = ref.radius
+            if chord < min(14,max(5,r*0.18)) {
+                result = .circle(ref.center,r)
+                return
+            }
+            if chord < r*0.85 && forward < 0 {
+                let h = sqrt(r*r-chord*chord/4) * sign/chord
+                let center = CGPoint(x:start.x+dx/2+dy*h,y:start.y+dy/2-dx*h)
+                let sweep = sign*(2*CGFloat.pi-2*asin(chord/(2*r)))
+                result = .arc(.init(start:start,center:center,end:tip,sweep:sweep))
+                return
+            }
+            closingReference = nil
+        }
+        guard chord > 3, inward > 0.001 else {
+            result = chord > 3 ? .line : nil
+            return
+        }
+        let sweep = sign*2*atan2(inward,forward)
+        let radius = chord*chord/(2*inward)
+        guard abs(sweep) > 0.06, radius >= 2, radius.isFinite else { result = .line; return }
+        let center = CGPoint(x:start.x+radius*n.x,y:start.y+radius*n.y)
+        let arc = PencilStroke.ArcFit(start:start,center:center,end:tip,sweep:sweep)
+        previous = arc
+        result = .arc(arc)
     }
 }
 
