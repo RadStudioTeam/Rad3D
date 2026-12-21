@@ -67,39 +67,69 @@ enum PencilStroke {
         }
         let dx = b.x-a.x, dy = b.y-a.y, chord = hypot(dx,dy)
 
-        // Least squares circle in centered coordinates.  Only a strong,
-        // monotonic arc/circle fit is allowed to beat the line fallback.  A
-        // hand-drawn line that wobbles a little can always be fitted by a huge
-        // circle, so a small sweep or a weak radial fit is still a line.
-        let mx = points.reduce(CGFloat.zero) { $0+$1.x }/49
-        let my = points.reduce(CGFloat.zero) { $0+$1.y }/49
+        // Smooth the resampled path with two gentle [1,2,1]/4 passes. This
+        // removes Pencil jitter without changing the pen-down / current-point
+        // endpoints of the resulting two-point line.
+        var smoothed = points
+        for _ in 0..<2 {
+            var next = smoothed
+            for i in 1..<(smoothed.count-1) {
+                next[i] = CGPoint(x: (smoothed[i-1].x + 2*smoothed[i].x + smoothed[i+1].x) / 4,
+                                  y: (smoothed[i-1].y + 2*smoothed[i].y + smoothed[i+1].y) / 4)
+            }
+            smoothed = next
+        }
+
+        // Measure visible bend from the chord and compare with the residual
+        // of a least-squares circle. A real arc fits the circle much better
+        // than the chord; a shaky but straight line does not.
+        let chordDenominator = max(1, chord)
+        let deviations = smoothed.map { point in
+            abs((point.x-a.x)*dy - (point.y-a.y)*dx) / chordDenominator
+        }
+        let maxDeviation = deviations.max() ?? 0
+        let lineRMS = (deviations.reduce(0) { $0 + $1*$1 } / CGFloat(deviations.count)).squareRoot()
+        let lineComparable = chord >= max(6, total*0.20)
+        if lineComparable, maxDeviation <= max(3.0, chord*0.035) {
+            return .line
+        }
+
+        // Least squares circle in centered coordinates, on the de-jittered
+        // path. Only a coherent, low-residual fit is allowed to beat the line
+        // fallback; everything else returns a line from start to end.
+        let mx = smoothed.reduce(CGFloat.zero) { $0+$1.x }/49
+        let my = smoothed.reduce(CGFloat.zero) { $0+$1.y }/49
         var xx: CGFloat = 0, yy: CGFloat = 0, xy: CGFloat = 0, xr: CGFloat = 0, yr: CGFloat = 0
-        for p in points {
+        for p in smoothed {
             let x = p.x-mx, y = p.y-my, r = x*x+y*y
             xx += x*x; yy += y*y; xy += x*y; xr += x*r; yr += y*r
         }
         let det = 2*(xx*yy-xy*xy)
         if det > 0.001 {
             let c = CGPoint(x:mx+(xr*yy-yr*xy)/det,y:my+(yr*xx-xr*xy)/det)
-            let radii = points.map { hypot($0.x-c.x,$0.y-c.y) }
+            let radii = smoothed.map { hypot($0.x-c.x,$0.y-c.y) }
             let r = radii.reduce(0,+)/49
-            let maxError = radii.map { abs($0-r) }.max() ?? .infinity
+            let circleRMS = (radii.reduce(CGFloat.zero) { $0 + ($1-r)*($1-r) } / 49).squareRoot()
             if r >= 4 {
-                let angles = points.map { atan2($0.y-c.y,$0.x-c.x) }
+                let angles = smoothed.map { atan2($0.y-c.y,$0.x-c.x) }
                 var sweep: CGFloat = 0, travel: CGFloat = 0
                 for (u,v) in zip(angles,angles.dropFirst()) {
                     let step = atan2(sin(v-u),cos(v-u))
                     sweep += step; travel += abs(step)
                 }
-                let coherent = abs(sweep) > travel*0.92
-                if coherent, abs(sweep) >= 5.7, abs(sweep) <= 6.9,
-                   chord < max(8, r*0.55), maxError <= max(4, r*0.18) {
+                let coherent = abs(sweep) > travel*0.78
+                let betterThanLine = !lineComparable || circleRMS <= lineRMS*0.60
+                if coherent, betterThanLine,
+                   abs(sweep) >= 5.55, abs(sweep) <= 6.9,
+                   chord < max(12, r*0.80), circleRMS <= max(3.5, r*0.16) {
                     return .circle(c,r)
                 }
-                // About 49 degrees is the minimum visible arc.  Shallower
-                // curves are intentionally treated as two-point lines.
-                if coherent, abs(sweep) >= 0.85, abs(sweep) < 5.85,
-                   maxError <= max(2.5, r*0.10) {
+                // Use visible bend rather than a large absolute sweep: a
+                // shallow but clearly curved 30-degree arc should work, while
+                // a nearly straight wobble above fails the bend test.
+                if coherent, betterThanLine,
+                   abs(sweep) >= 0.25, abs(sweep) < 5.85,
+                   circleRMS <= max(2.5, r*0.10) {
                     let mid = angles[0]+sweep/2
                     return .arc(CGPoint(x:c.x+r*cos(mid),y:c.y+r*sin(mid)))
                 }

@@ -320,10 +320,17 @@ private actor PlateSession {
                 return CGPoint(x:40*cos(a),y:40*sin(a))
             }
         }
+        let noisyArc = (0...80).map { i -> CGPoint in
+            let a = Double(i)*1.2/80
+            let radius = 40 + 1.5*sin(Double(i)*2.7) + 1.2*sin(Double(i)*4.1)
+            return CGPoint(x: radius*cos(a) + 1.3*sin(Double(i)*3.1),
+                           y: radius*sin(a) + 1.3*cos(Double(i)*2.3))
+        }
         guard case .line? = PencilStroke.recognize(line),
               case .line? = PencilStroke.recognize(arcTrace(0.6)),
               case .circle? = PencilStroke.recognize(trace(-2 * .pi)),
               case .arc? = PencilStroke.recognize(arcTrace(1.2)),
+              case .arc? = PencilStroke.recognize(noisyArc),
               case .arc? = PencilStroke.recognize(trace(.pi)),
               PencilStroke.recognize([.zero,.zero]) == nil else { return "FAIL stroke recognition" }
         var chain = Draft()
