@@ -600,11 +600,30 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             test(a, "端点"); test(b, "端点")
             test(SketchUV(u: (a.u + b.u) / 2, v: (a.v + b.v) / 2), "中点")
         }
-        if !tip.isEmpty { return nearest }
-        let unit: CGFloat = scale > 14 ? 1 : 5
-        tip = "网格"
-        return CGPoint(x: (q.x / unit).rounded() * unit, y: (q.y / unit).rounded() * unit)
+        // Grid lines are visual references only.
+        return nearest
     }
+
+    private func lineGeometry(_ first: CGPoint, _ last: CGPoint) -> (CGPoint, CGPoint, SketchConstraintKind?) {
+        let a = world(first)
+        let b = world(last)
+        guard d.snap, tip.isEmpty else { return (a,b,nil) }
+        let dx = abs(b.x-a.x), dy = abs(b.y-a.y)
+        // Limit alignment to three screen points, even on long strokes.
+        if dx < min(3/scale,dy*0.035) { return (a,CGPoint(x:a.x,y:b.y),.vertical) }
+        if dy < min(3/scale,dx*0.035) { return (a,CGPoint(x:b.x,y:a.y),.horizontal) }
+        return (a,b,nil)
+    }
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+    func verifyLinePlacement() -> Bool {
+        let a = CGPoint(x:7.21,y:13.72), b = CGPoint(x:48.61,y:21.38)
+        let (start,end,kind) = lineGeometry(screen(a),screen(b))
+        let (_,sloped,_) = lineGeometry(screen(a),screen(CGPoint(x:90.3,y:17.72)))
+        let (_,origin,_) = lineGeometry(screen(a),screen(CGPoint(x:0.1,y:0.1)))
+        return hypot(start.x-a.x,start.y-a.y)<1e-7 && hypot(end.x-b.x,end.y-b.y)<1e-7 &&
+            kind == nil && abs(sloped.y-17.72)<1e-7 && origin == .zero
+    }
+#endif
     private func unsnappedWorld(_ p: CGPoint) -> CGPoint {
         let local = localPoint(p)
         let ox = bounds.midX + d.offset.width, oy = bounds.midY + d.offset.height
@@ -852,7 +871,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         guard let stroke, touches.contains(stroke) else { return }
         // A lift sample may jump across the tangent or onto a nearby vertex.
         // Commit the curve that the user actually saw in the last frame.
-        if displayedCurve == nil { collect(stroke, event) }
+        if displayedCurve == nil, tracker.result == nil { collect(stroke, event) }
         defer { cancel() }
         var m = d
         var changed = false
@@ -886,34 +905,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             m.hint = String(format:"圆弧 · R %.2f mm · %.1f°",fit.radius/scale,abs(fit.sweep)*180/CGFloat.pi)
             return
         }
-        let a = world(first)
-        var b = world(last)
+        let (a,b,automatic) = lineGeometry(first,last)
         m.picks.removeAll()
-        // If the stroke's start lands on an existing vertex it may continue
-        // that open contour; otherwise it starts a new independent contour.
-        let startUV = SketchUV(a)
-        var closureStart: CGPoint?
-        if let current = m.activeContour, current < m.profiles.count, !m.profiles[current].closed,
-           m.profiles[current].end.distance(to: startUV) < 1e-7 {
-            closureStart = m.profiles[current].start.point
-        } else if let current = m.profiles.lastIndex(where: { !$0.closed && $0.end.distance(to: startUV) < 1e-7 }) {
-            m.activeContour = current
-            closureStart = m.profiles[current].start.point
-        } else {
-            closureStart = a
-        }
-        if let closureStart, hypot(localPoint(last).x - screen(closureStart).x, localPoint(last).y - screen(closureStart).y) < 14 {
-            b = closureStart
-        }
-        var automatic: SketchConstraintKind?
-        let dx = abs(b.x - a.x), dy = abs(b.y - a.y)
-        if let closureStart, b == closureStart {
-            // keep the endpoint exact
-        } else if m.snap && dy > 1e-7 && dx < dy * 0.08 {
-            b.x = a.x; automatic = .vertical
-        } else if m.snap && dx > 1e-7 && dy < dx * 0.08 {
-            b.y = a.y; automatic = .horizontal
-        }
         guard a != b else { m.hint = "两端吸附到了同一点，请放大或关闭吸附"; return }
         let start = SketchUV(a), end = SketchUV(b)
         if m.snap, let automatic {
@@ -1127,7 +1120,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 // "直线 / 弧" defaults to a true two-point line: pen-down start
                 // and current pen point as the live end.  The dimension updates
                 // continuously until lift-off.
-                let a = world(first), b = world(last)
+                let (a,b,_) = lineGeometry(first,last)
                 let start = screen(a), end = screen(b)
                 let pixelLength = hypot(end.x - start.x, end.y - start.y)
                 if pixelLength >= 3 {

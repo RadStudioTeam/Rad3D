@@ -306,6 +306,29 @@ private actor PlateSession {
         let reopened = PlateSession()
         let (state, _) = try await reopened.load(project)
         guard state.stage == 3, abs(state.volume-expected)<1e-5 else { return "FAIL reopen" }
+        let freePlacement = await MainActor.run {
+            SketchSurface(frame:CGRect(x:0,y:0,width:960,height:720)).verifyLinePlacement()
+        }
+        guard freePlacement else { return "FAIL line forced onto grid" }
+        for mode in 0...3 {
+            var tracker = PencilArcTracker()
+            var path = [CGPoint]()
+            for i in 0...100 {
+                let x = CGFloat(i)*2
+                let noise: CGFloat
+                switch mode {
+                case 0: noise = 3*sin(x*0.37)
+                case 1: noise = 7*exp(-pow((x-40)/8,2))
+                case 2: noise = 6*sin(x*CGFloat.pi/120)
+                default: noise = i == 35 ? 12 : 0
+                }
+                let p = CGPoint(x:x,y:x*0.3+noise)
+                path.append(p)
+                tracker.update(path,start:path[0],tip:p)
+                if case .arc? = tracker.result { return "FAIL false arc mode \(mode) sample \(i)" }
+            }
+            guard case .line? = tracker.result else { return "FAIL shaky line" }
+        }
         let line = (0...50).map { CGPoint(x:Double($0)*2,y:sin(Double($0))) }
         func trace(_ angle: Double) -> [CGPoint] {
             (0...80).map { i in
@@ -457,7 +480,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok liveArc=ok arcLift=ok mixed=ok sketch=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok mixed=ok sketch=ok"
     }
     #endif
 }

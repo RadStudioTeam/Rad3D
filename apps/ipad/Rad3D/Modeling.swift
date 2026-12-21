@@ -185,11 +185,23 @@ struct PencilArcTracker {
             }
             let bend = fit.radius*(1-cos(fit.sweep/2))
             result = .line
-            guard bend >= 4, abs(fit.sweep) >= 0.32 else { candidate = nil; return }
-            defer { candidate = fit }
-            if let old = candidate, old.sweep.sign == fit.sweep.sign {
-                guard hypot(fit.end.x-old.end.x,fit.end.y-old.end.y) >= 1 || bend >= 6 else { return }
-            } else if bend < 6 { return }
+            // A single kink can fit a circle. Require visible bow across the
+            // stroke and continued travel in the same turn before locking.
+            guard bend >= max(8,chord*0.065), abs(fit.sweep) >= 0.52 else {
+                candidate = nil
+                return
+            }
+            guard let old = candidate, old.sweep.sign == fit.sweep.sign else {
+                candidate = fit
+                return
+            }
+            let advance = hypot(fit.end.x-old.end.x,fit.end.y-old.end.y)
+            guard advance >= min(12,max(6,old.radius*0.09)) else { return }
+            guard abs(fit.sweep) >= abs(old.sweep)-0.05,
+                  abs(fit.radius-old.radius) <= old.radius*0.4 else {
+                candidate = fit
+                return
+            }
             sign = fit.sweep < 0 ? -1 : 1
             normal = CGPoint(x:-cos(fit.angle),y:-sin(fit.angle))
         }
