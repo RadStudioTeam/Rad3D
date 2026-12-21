@@ -169,7 +169,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     private var centerRadius = SIMD4<Float>.zero
 
     func prepare(_ scene: SceneMesh) throws {
-#if targetEnvironment(simulator)
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         if ProcessInfo.processInfo.arguments.contains("--verify-kernel") { testScene = scene }
 #endif
         let failure = NSError(domain: "Rad3D", code: 1,
@@ -371,7 +371,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         return hit
     }
 
-#if targetEnvironment(simulator)
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
     private var testScene: SceneMesh?
     private var checked = false
     private func verifyPicking() {
@@ -444,7 +444,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         encoder.endEncoding()
         cmd.present(drawable)
         cmd.commit()
-#if targetEnvironment(simulator)
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         verifyPicking()
 #endif
     }

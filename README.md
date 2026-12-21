@@ -1,6 +1,6 @@
 # Rad3D
 
-面向平板的开源 CAD 项目。iPad 已接入 Apple Pencil 和 OCCT 8.0.2，自由建模样件通过模拟器自检，笔触待真机验证，详见 [iPad 构建与开发计划](docs/05-ipad-plan.md)。Android 和 iPad 均未发布。
+面向平板的开源 CAD 项目。iPad 已接入 Apple Pencil 和 OCCT 8.0.2，自由建模样件通过模拟器和 iPad Air M4 真机自检，笔触待真机验证，详见 [iPad 构建与开发计划](docs/05-ipad-plan.md)。Android 和 iPad 均未发布。
 
 > Windows x64 的 1.0.0 仅为桌面开发基线记录。移动产品的版本与验收进度见 [STATUS.md](STATUS.md)。
 

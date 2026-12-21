@@ -1,0 +1,50 @@
+#!/bin/bash
+# This replaces the development build and restarts it. Save open work first.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $# != 2 || -z "$1" || -z "$2" ]]; then
+    echo 'Usage: test-ipad-device.sh DEVICE_UDID DEVELOPMENT_TEAM' >&2
+    exit 2
+fi
+device=$1
+team=$2
+bundle=org.rad3d.ipad
+app=build/iphoneos/apps/ipad/Debug-iphoneos/Rad3DiPad.app
+run=$(uuidgen)
+out="build/ipad-device/$run"
+mkdir -p "$out"
+xcodebuild -project build/iphoneos/Rad3D.xcodeproj -scheme Rad3DiPad \
+    -configuration Debug -destination "platform=iOS,id=$device" \
+    -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+    DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic \
+    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) RAD3D_DEVICE_TEST' -quiet build
+codesign --verify "$app"
+xcrun devicectl device install app --device "$device" "$app"
+launch_test() {
+    xcrun devicectl device process launch --device "$device" --terminate-existing \
+        --environment-variables "{\"RAD3D_RUN_ID\":\"$run\"}" "$bundle" "--verify-$1"
+}
+read_report() {
+    local name="$1" expected="$2" result
+    for ((attempt=0; attempt<30; ++attempt)); do
+        if xcrun devicectl device copy from --device "$device" \
+            --domain-type appDataContainer --domain-identifier "$bundle" \
+            --source "tmp/$name-$run.txt" --destination "$out/$name.txt" \
+            >"$out/$name.log" 2>&1; then
+            result=$(<"$out/$name.txt")
+            echo "$result"
+            [[ "$result" == "$expected"* ]] || exit 1
+            return 0
+        fi
+        sleep 1
+    done
+    cat "$out/$name.log" >&2
+    exit 1
+}
+launch_test kernel
+read_report kernel 'PASS sessions=10 bodies=1 volume_mm3='
+read_report pick 'PASS faces='
+launch_test reopen
+read_report reopen 'PASS reopen STEP STL'
+xcrun devicectl device process launch --device "$device" --terminate-existing "$bundle"
+echo "$out"

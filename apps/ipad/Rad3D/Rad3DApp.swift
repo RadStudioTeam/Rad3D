@@ -83,7 +83,7 @@ private actor PlateSession {
     private func directory() throws -> URL {
         var folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                 appropriateFor: nil, create: true).appendingPathComponent("Projects")
-#if targetEnvironment(simulator)
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         let process = ProcessInfo.processInfo
         if process.arguments.contains("--verify-kernel") || process.arguments.contains("--verify-reopen"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
@@ -204,7 +204,7 @@ private actor PlateSession {
         return state
     }
 
-    #if targetEnvironment(simulator)
+    #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
     func sample() throws -> PlateState {
         var sketch = Draft()
         sketch.accept(.zero,CGPoint(x:80,y:50))
@@ -897,7 +897,7 @@ struct ContentView: View {
         }.task {
             do { projects = try await session.projects(); recoveries = try await session.snapshots() }
             catch { failure = error.localizedDescription }
-#if targetEnvironment(simulator)
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
             let process = ProcessInfo.processInfo
             if process.arguments.contains("--show-free") {
                 do { committed = try await session.sample(); draft = nil; camera = Camera() }
