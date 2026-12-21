@@ -66,14 +66,11 @@ enum PencilStroke {
             points.append(CGPoint(x:p.x+(q.x-p.x)*t,y:p.y+(q.y-p.y)*t))
         }
         let dx = b.x-a.x, dy = b.y-a.y, chord = hypot(dx,dy)
-        var deviation: CGFloat = 0
-        for p in points {
-            let cross = (p.x-a.x)*dy - (p.y-a.y)*dx
-            deviation = max(deviation,abs(cross)/max(1,chord))
-        }
-        if chord >= total*0.86 && deviation <= max(3.5,chord*0.045) { return .line }
 
-        // Least squares circle in centered coordinates.
+        // Least squares circle in centered coordinates.  Only a strong,
+        // monotonic arc/circle fit is allowed to beat the line fallback.  A
+        // hand-drawn line that wobbles a little can always be fitted by a huge
+        // circle, so a small sweep or a weak radial fit is still a line.
         let mx = points.reduce(CGFloat.zero) { $0+$1.x }/49
         let my = points.reduce(CGFloat.zero) { $0+$1.y }/49
         var xx: CGFloat = 0, yy: CGFloat = 0, xy: CGFloat = 0, xr: CGFloat = 0, yr: CGFloat = 0
@@ -82,22 +79,36 @@ enum PencilStroke {
             xx += x*x; yy += y*y; xy += x*y; xr += x*r; yr += y*r
         }
         let det = 2*(xx*yy-xy*xy)
-        guard det > 0.001 else { return nil }
-        let c = CGPoint(x:mx+(xr*yy-yr*xy)/det,y:my+(yr*xx-xr*xy)/det)
-        let radii = points.map { hypot($0.x-c.x,$0.y-c.y) }
-        let r = radii.reduce(0,+)/49
-        guard r >= 4, radii.allSatisfy({ abs($0-r) < max(3.5,r*0.19) }) else { return nil }
-        let angles = points.map { atan2($0.y-c.y,$0.x-c.x) }
-        var sweep: CGFloat = 0, travel: CGFloat = 0
-        for (u,v) in zip(angles,angles.dropFirst()) {
-            let step = atan2(sin(v-u),cos(v-u))
-            sweep += step; travel += abs(step)
+        if det > 0.001 {
+            let c = CGPoint(x:mx+(xr*yy-yr*xy)/det,y:my+(yr*xx-xr*xy)/det)
+            let radii = points.map { hypot($0.x-c.x,$0.y-c.y) }
+            let r = radii.reduce(0,+)/49
+            let maxError = radii.map { abs($0-r) }.max() ?? .infinity
+            if r >= 4 {
+                let angles = points.map { atan2($0.y-c.y,$0.x-c.x) }
+                var sweep: CGFloat = 0, travel: CGFloat = 0
+                for (u,v) in zip(angles,angles.dropFirst()) {
+                    let step = atan2(sin(v-u),cos(v-u))
+                    sweep += step; travel += abs(step)
+                }
+                let coherent = abs(sweep) > travel*0.92
+                if coherent, abs(sweep) >= 5.7, abs(sweep) <= 6.9,
+                   chord < max(8, r*0.55), maxError <= max(4, r*0.18) {
+                    return .circle(c,r)
+                }
+                // About 49 degrees is the minimum visible arc.  Shallower
+                // curves are intentionally treated as two-point lines.
+                if coherent, abs(sweep) >= 0.85, abs(sweep) < 5.85,
+                   maxError <= max(2.5, r*0.10) {
+                    let mid = angles[0]+sweep/2
+                    return .arc(CGPoint(x:c.x+r*cos(mid),y:c.y+r*sin(mid)))
+                }
+            }
         }
-        guard abs(sweep) > travel*0.87 else { return nil }
-        if abs(sweep) > 5.75 && abs(sweep) < 6.85 && chord < max(7,r*0.48) { return .circle(c,r) }
-        guard abs(sweep) > 0.32, abs(sweep) < 6, chord > 6 else { return nil }
-        let mid = angles[0]+sweep/2
-        return .arc(CGPoint(x:c.x+r*cos(mid),y:c.y+r*sin(mid)))
+        // Line is the default for the "直线 / 弧" tool.  The segment is
+        // defined by the pen-down point and the current/end point, not by a
+        // fitted circle or the average of the raw samples.
+        return chord >= 3 ? .line : nil
     }
 }
 

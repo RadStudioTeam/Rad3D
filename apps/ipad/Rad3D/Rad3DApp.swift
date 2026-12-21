@@ -314,8 +314,16 @@ private actor PlateSession {
                 return CGPoint(x:r*cos(a),y:r*sin(a))
             }
         }
+        func arcTrace(_ angle: Double) -> [CGPoint] {
+            (0...80).map { i in
+                let a = Double(i)*angle/80
+                return CGPoint(x:40*cos(a),y:40*sin(a))
+            }
+        }
         guard case .line? = PencilStroke.recognize(line),
+              case .line? = PencilStroke.recognize(arcTrace(0.6)),
               case .circle? = PencilStroke.recognize(trace(-2 * .pi)),
+              case .arc? = PencilStroke.recognize(arcTrace(1.2)),
               case .arc? = PencilStroke.recognize(trace(.pi)),
               PencilStroke.recognize([.zero,.zero]) == nil else { return "FAIL stroke recognition" }
         var chain = Draft()
@@ -813,16 +821,37 @@ struct ContentView: View {
     }
 
     private func askDimension() {
-        guard let d = draft, let target = d.dimensionTarget else {
+        guard let target = draft?.dimensionTarget else {
             failure = "请先用 Apple Pencil 选中一条直线或一个圆"
             return
         }
-        let existing = d.dimensionValue(contour: target.contour, edge: target.edge)
-        pendingDimension = DimensionPrompt(title: target.title,
-                                           value: existing?.value ?? target.value,
-                                           contour: target.contour, edge: target.edge)
-        dimensionText = Self.numberText(existing?.value ?? target.value)
+        presentDimension(contour: target.contour, edge: target.edge)
+    }
+
+    private func dimensionTapped(contour: Int, edge: Int) {
+        presentDimension(contour: contour, edge: edge)
+    }
+
+    private func presentDimension(contour: Int, edge: Int) {
+        guard let d = draft, d.profiles.indices.contains(contour) else { return }
+        let profile = d.profiles[contour]
+        let isCircle = profile.isCircle
+        let targetEdge = isCircle ? 0 : edge
+        guard isCircle || (profile.chain.indices.contains(targetEdge) && profile.isStraight(targetEdge)) else {
+            failure = "当前尺寸只能标注直线段或圆"
+            return
+        }
+        draft?.picks = [SketchPick(kind: isCircle ? .circle : .edge,
+                                   contour: contour, index: targetEdge)]
+        let existing = d.dimensionValue(contour: contour, edge: targetEdge)
+        let measured = isCircle ? profile.radius
+            : profile.from(targetEdge).distance(to: profile.to(targetEdge))
+        let value = existing?.value ?? measured
+        pendingDimension = DimensionPrompt(title: isCircle ? "半径 R" : "长度",
+                                           value: value, contour: contour, edge: targetEdge)
+        dimensionText = Self.numberText(value)
         message = ""
+        failure = nil
         dimensionPrompt = true
     }
 
@@ -1481,7 +1510,8 @@ struct ContentView: View {
         ZStack {
             if let active = draft, edit == nil {
                 let binding = Binding<Draft>(get: { draft ?? active }, set: { if draft != nil { draft = $0 } })
-                SketchPad(draft: binding, shortcut: shortcut, onStroke: persistStroke)
+                SketchPad(draft: binding, shortcut: shortcut, onStroke: persistStroke,
+                          onDimensionTap: dimensionTapped)
                     .disabled(busy)
             } else if let mesh = viewportState.mesh {
                 Viewport(mesh: mesh, grid: grid, selection: $selection,
@@ -1697,8 +1727,9 @@ struct ContentView: View {
                 }
             }
 
-            draft?.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
-            askDimension()
+            // Direct dimension-label tap path (the sketch surface resolves the
+            // label hit and calls this same method).
+            dimensionTapped(contour: 0, edge: 0)
             guard dimensionPrompt, let requested = pendingDimension else {
                 throw fail("dimension prompt was not prepared")
             }

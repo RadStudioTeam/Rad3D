@@ -525,12 +525,14 @@ struct SketchPad: UIViewRepresentable {
     @Binding var draft: Draft
     var shortcut: (Bool) -> Void
     var onStroke: (Draft) -> Void
+    var onDimensionTap: (Int, Int) -> Void
 
     func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
     func updateUIView(_ view: SketchSurface, context: Context) {
         view.model = $draft
         view.shortcut = shortcut
         view.onStroke = onStroke
+        view.onDimensionTap = onDimensionTap
         view.setNeedsDisplay()
     }
 }
@@ -539,6 +541,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var model: Binding<Draft>?
     var shortcut: ((Bool) -> Void)?
     var onStroke: ((Draft) -> Void)?
+    var onDimensionTap: ((Int, Int) -> Void)?
     private weak var stroke: UITouch?
     private var ink: [CGPoint] = []
     private var tip = ""
@@ -560,10 +563,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         return CGPoint(x: pivot.x + dx * c - dy * s, y: pivot.y + dx * s + dy * c)
     }
     private func world(_ p: CGPoint, snap: Bool = true) -> CGPoint {
-        let local = localPoint(p)
-        let ox = bounds.midX + d.offset.width, oy = bounds.midY + d.offset.height
-        let q = CGPoint(x: d.center.x + (local.x - ox) / scale,
-                        y: d.center.y - (local.y - oy) / scale)
+        let q = unsnappedWorld(p)
         tip = ""
         guard snap && d.snap else { return q }
         var nearest = q
@@ -599,6 +599,12 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         tip = "网格"
         return CGPoint(x: (q.x / unit).rounded() * unit, y: (q.y / unit).rounded() * unit)
     }
+    private func unsnappedWorld(_ p: CGPoint) -> CGPoint {
+        let local = localPoint(p)
+        let ox = bounds.midX + d.offset.width, oy = bounds.midY + d.offset.height
+        return CGPoint(x: d.center.x + (local.x - ox) / scale,
+                       y: d.center.y - (local.y - oy) / scale)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -624,6 +630,11 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         select.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         select.cancelsTouchesInView = true
         addGestureRecognizer(select)
+        let fingerDimension = UITapGestureRecognizer(target: self, action: #selector(tapDimension(_:)))
+        fingerDimension.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        fingerDimension.cancelsTouchesInView = false
+        fingerDimension.require(toFail: pan)
+        addGestureRecognizer(fingerDimension)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -665,6 +676,14 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
 
     @objc private func selectSketch(_ tap: UITapGestureRecognizer) {
         guard !d.paused else { return }
+        let basePoint = localPoint(tap.location(in: self))
+        if let target = dimensionPick(at: basePoint) {
+            var m = d
+            m.hint = "点按尺寸修改"
+            model?.wrappedValue = m
+            onDimensionTap?(target.0, target.1)
+            return
+        }
         var m = d
         let hit = pick(at: tap.location(in: self))
         if let hit {
@@ -680,6 +699,63 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         m.hint = m.picks.isEmpty ? "" : "已选 \(m.picks.count) 项 · 右侧添加约束"
         model?.wrappedValue = m
+    }
+
+    @objc private func tapDimension(_ tap: UITapGestureRecognizer) {
+        guard !d.paused, let target = dimensionPick(at: localPoint(tap.location(in: self))) else { return }
+        var m = d
+        m.hint = "点按尺寸修改"
+        model?.wrappedValue = m
+        onDimensionTap?(target.0, target.1)
+    }
+
+    private func lengthDimensionGeometry(_ profile: SketchProfile, edge: Int)
+        -> (p0: CGPoint, p1: CGPoint, label: CGPoint, dx: CGFloat, dy: CGFloat)? {
+        guard profile.isStraight(edge) else { return nil }
+        let a = screen(profile.from(edge)), b = screen(profile.to(edge))
+        let dx = b.x - a.x, dy = b.y - a.y
+        let length = max(1, hypot(dx, dy))
+        let normal = CGPoint(x: -dy / length, y: dx / length)
+        let off: CGFloat = 22
+        let p0 = CGPoint(x: a.x + normal.x * off, y: a.y + normal.y * off)
+        let p1 = CGPoint(x: b.x + normal.x * off, y: b.y + normal.y * off)
+        return (p0, p1, CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2), dx, dy)
+    }
+
+    private func radiusDimensionGeometry(_ profile: SketchProfile)
+        -> (center: CGPoint, end: CGPoint, label: CGPoint, direction: CGPoint)? {
+        guard profile.isCircle else { return nil }
+        let center = screen(profile.start)
+        let direction = CGPoint(x: 0.70710678, y: -0.70710678)
+        let radius = CGFloat(profile.radius) * scale
+        return (center,
+                CGPoint(x: center.x + direction.x * radius, y: center.y + direction.y * radius),
+                CGPoint(x: center.x + direction.x * radius * 0.55, y: center.y + direction.y * radius * 0.55),
+                direction)
+    }
+
+    // Dimension labels are painted inside the rotated sketch context, so
+    // hit-testing happens in the same unrotated base coordinate space.
+    private func dimensionPick(at point: CGPoint) -> (Int, Int)? {
+        guard d.showDimensions else { return nil }
+        var best: ((Int, Int), CGFloat)?
+        func consider(_ target: (Int, Int), _ center: CGPoint) {
+            let dx = (point.x - center.x) / 31, dy = (point.y - center.y) / 20
+            let distance = dx * dx + dy * dy
+            if distance <= 1, best == nil || distance < best!.1 { best = (target, distance) }
+        }
+        for (ci, profile) in d.profiles.enumerated() {
+            if let geometry = radiusDimensionGeometry(profile) {
+                consider((ci, 0), geometry.label)
+            } else {
+                for edge in profile.chain.indices where profile.isStraight(edge) {
+                    if let geometry = lengthDimensionGeometry(profile, edge: edge) {
+                        consider((ci, edge), geometry.label)
+                    }
+                }
+            }
+        }
+        return best?.0
     }
 
     private func pick(at point: CGPoint) -> SketchPick? {
@@ -720,11 +796,10 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     private func collect(_ pen: UITouch, _ event: UIEvent?) {
         for touch in event?.coalescedTouches(for: pen) ?? [pen] {
             let p = touch.preciseLocation(in: self)
-            // Store ink in the unrotated base coordinate space so draw() can
-            // apply the same transform as geometry.
-            let local = localPoint(p)
-            if let last = ink.last, hypot(last.x - local.x, last.y - local.y) < 0.5 { continue }
-            ink.append(local)
+            // Keep ink in view coordinates; world(_:) inverts the canvas
+            // rotation, while draw() maps it into the rotated sketch context.
+            if let last = ink.last, hypot(last.x - p.x, last.y - p.y) < 0.5 { continue }
+            ink.append(p)
         }
         setNeedsDisplay()
     }
@@ -747,7 +822,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             if changed { onStroke?(m) }
         }
         guard let first = ink.first, let last = ink.last, let shape = PencilStroke.recognize(ink) else {
-            m.hint = "未识别，请一笔画一段直线、圆弧或圆"; return
+            m.hint = "轨迹太短，请拖动 Apple Pencil 绘制直线或弧"; return
         }
         if case let .circle(center, radius) = shape {
             let cg = world(center, snap: false)
@@ -973,10 +1048,49 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
 
         drawConstraints(ctx: ctx, draft: draft)
-        if ink.count > 1 {
-            ctx.setStrokeColor(UIColor.systemBlue.cgColor)
-            ctx.setLineWidth(2.5); ctx.setLineCap(.round)
-            ctx.addLines(between: ink); ctx.strokePath()
+        if ink.count > 1, let first = ink.first, let last = ink.last {
+            let candidate = PencilStroke.recognize(ink)
+            var clearlyCurved = false
+            if let candidate {
+                switch candidate {
+                case .arc, .circle: clearlyCurved = true
+                case .line: clearlyCurved = false
+                }
+            }
+            if clearlyCurved {
+                ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+                ctx.setLineWidth(2.5); ctx.setLineCap(.round)
+                ctx.addLines(between: ink.map(localPoint)); ctx.strokePath()
+            } else {
+                // "直线 / 弧" defaults to a true two-point line: pen-down start
+                // and current pen point as the live end.  The dimension updates
+                // continuously until lift-off.
+                let a = world(first), b = world(last)
+                let start = screen(a), end = screen(b)
+                let pixelLength = hypot(end.x - start.x, end.y - start.y)
+                if pixelLength >= 3 {
+                    let color = UIColor(red: 0.34, green: 0.76, blue: 1.0, alpha: 1)
+                    ctx.setStrokeColor(color.cgColor)
+                    ctx.setLineWidth(2.4); ctx.setLineCap(.round)
+                    ctx.move(to: start); ctx.addLine(to: end); ctx.strokePath()
+                    ctx.setFillColor(UIColor.systemOrange.cgColor)
+                    for p in [start, end] {
+                        ctx.fillEllipse(in: CGRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9))
+                    }
+                    let dx = end.x - start.x, dy = end.y - start.y
+                    let normal = CGPoint(x: -dy / max(1, pixelLength), y: dx / max(1, pixelLength))
+                    let length = hypot(b.x - a.x, b.y - a.y)
+                    let text = Double(length).formatted(.number.precision(.fractionLength(0...2))) + " mm"
+                    drawBadge(text,
+                              at: CGPoint(x: (start.x + end.x) / 2 + normal.x * 20,
+                                          y: (start.y + end.y) / 2 + normal.y * 20),
+                              background: color.withAlphaComponent(0.95))
+                } else {
+                    ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+                    ctx.setLineWidth(2.5); ctx.setLineCap(.round)
+                    ctx.addLines(between: ink.map(localPoint)); ctx.strokePath()
+                }
+            }
         }
         ctx.restoreGState()
     }
@@ -992,63 +1106,67 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
             let len = max(1, hypot(b.x - a.x, b.y - a.y))
             let n = CGPoint(x: -(b.y - a.y) / len, y: (b.x - a.x) / len)
-            drawBadge(c.kind.symbol, at: CGPoint(x: mid.x + n.x * 13, y: mid.y + n.y * 13),
+            drawBadge(c.kind.symbol, at: CGPoint(x: mid.x - n.x * 13, y: mid.y - n.y * 13),
                       background: UIColor(red: 0.08, green: 0.45, blue: 0.55, alpha: 0.92))
         }
         guard d.showDimensions else { return }
-        for c in d.constraints where c.kind == .length || c.kind == .radius {
+        let amber = UIColor(red: 0.98, green: 0.77, blue: 0.25, alpha: 1)
+        let dark = UIColor(white: 0.08, alpha: 0.94)
+
+        // Driving dimensions also draw the familiar extension lines and arrows.
+        for c in d.constraints {
             guard d.profiles.indices.contains(c.contour) else { continue }
             let p = d.profiles[c.contour]
-            let color = UIColor(red: 0.98, green: 0.77, blue: 0.25, alpha: 1)
             if c.kind == .radius, p.isCircle {
-                let center = screen(p.start)
-                let direction = CGPoint(x: 0.707, y: -0.707)
-                let end = CGPoint(x: center.x + direction.x * CGFloat(p.radius) * scale,
-                                  y: center.y + direction.y * CGFloat(p.radius) * scale)
-                ctx.setStrokeColor(color.cgColor); ctx.setLineWidth(1.2)
-                ctx.move(to: center); ctx.addLine(to: end); ctx.strokePath()
-                drawArrow(at: end, direction: direction, color: color)
+                guard let g = radiusDimensionGeometry(p) else { continue }
+                ctx.setStrokeColor(amber.cgColor); ctx.setLineWidth(1.2)
+                ctx.move(to: g.center); ctx.addLine(to: g.end); ctx.strokePath()
+                drawArrow(at: g.end, direction: g.direction, color: amber)
                 drawBadge("R" + c.value.formatted(.number.precision(.fractionLength(0...2))),
-                          at: CGPoint(x: center.x + direction.x * CGFloat(p.radius) * scale * 0.55,
-                                      y: center.y + direction.y * CGFloat(p.radius) * scale * 0.55),
-                          background: UIColor(white: 0.08, alpha: 0.92), foreground: color)
+                          at: g.label, background: dark, foreground: amber)
             } else if c.kind == .length, c.edge < p.edgeCount, p.isStraight(c.edge) {
+                guard let g = lengthDimensionGeometry(p, edge: c.edge) else { continue }
                 let a = screen(p.from(c.edge)), b = screen(p.to(c.edge))
-                let dx = b.x - a.x, dy = b.y - a.y
-                let len = max(1, hypot(dx, dy))
-                let n = CGPoint(x: -dy / len, y: dx / len)
+                let len = max(1, hypot(g.dx, g.dy))
+                let n = CGPoint(x: -g.dy / len, y: g.dx / len)
                 let off: CGFloat = 22
-                let p0 = CGPoint(x: a.x + n.x * off, y: a.y + n.y * off)
-                let p1 = CGPoint(x: b.x + n.x * off, y: b.y + n.y * off)
-                ctx.setStrokeColor(color.withAlphaComponent(0.9).cgColor); ctx.setLineWidth(1.2)
+                ctx.setStrokeColor(amber.withAlphaComponent(0.9).cgColor); ctx.setLineWidth(1.2)
                 ctx.move(to: CGPoint(x: a.x + n.x * 5, y: a.y + n.y * 5))
                 ctx.addLine(to: CGPoint(x: a.x + n.x * (off + 5), y: a.y + n.y * (off + 5)))
                 ctx.move(to: CGPoint(x: b.x + n.x * 5, y: b.y + n.y * 5))
                 ctx.addLine(to: CGPoint(x: b.x + n.x * (off + 5), y: b.y + n.y * (off + 5)))
-                ctx.move(to: p0); ctx.addLine(to: p1); ctx.strokePath()
-                drawArrow(at: p0, direction: CGPoint(x: -dx, y: -dy), color: color)
-                drawArrow(at: p1, direction: CGPoint(x: dx, y: dy), color: color)
+                ctx.move(to: g.p0); ctx.addLine(to: g.p1); ctx.strokePath()
+                drawArrow(at: g.p0, direction: CGPoint(x: -g.dx, y: -g.dy), color: amber)
+                drawArrow(at: g.p1, direction: CGPoint(x: g.dx, y: g.dy), color: amber)
                 drawBadge(c.value.formatted(.number.precision(.fractionLength(0...2))),
-                          at: CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2),
-                          background: UIColor(white: 0.08, alpha: 0.92), foreground: color)
+                          at: g.label, background: dark, foreground: amber)
             }
         }
-        // An unconstrained selection still gets a live measurement hint so
-        // dimensions are discoverable before a driving constraint is created.
-        if d.picks.count == 1, let target = d.dimensionTarget, d.dimensionValue(contour: target.contour, edge: target.edge) == nil {
-            guard d.profiles.indices.contains(target.contour) else { return }
-            let p = d.profiles[target.contour]
-            let a: CGPoint, b: CGPoint
-            if target.edge == 0, p.isCircle {
-                let c = screen(p.start); a = c
-                b = CGPoint(x: c.x + CGFloat(p.radius) * scale, y: c.y)
+
+        // Every finished straight edge and circle gets a visible measurement
+        // pill even before a driving dimension constraint is added.  Tapping
+        // this pill opens the size editor and creates/updates that constraint.
+        for (ci, p) in d.profiles.enumerated() {
+            if p.isCircle {
+                guard d.dimensionValue(contour: ci, edge: 0) == nil,
+                      let g = radiusDimensionGeometry(p) else { continue }
+                let selected = d.picks.contains(SketchPick(kind: .circle, contour: ci, index: 0))
+                drawBadge("R" + p.radius.formatted(.number.precision(.fractionLength(0...2))),
+                          at: g.label,
+                          background: selected ? UIColor.systemOrange : dark,
+                          foreground: selected ? .white : amber)
             } else {
-                a = screen(p.from(target.edge)); b = screen(p.to(target.edge))
+                for edge in p.chain.indices where p.isStraight(edge) {
+                    guard d.dimensionValue(contour: ci, edge: edge) == nil,
+                          let g = lengthDimensionGeometry(p, edge: edge) else { continue }
+                    let value = p.from(edge).distance(to: p.to(edge))
+                    let selected = d.picks.contains(SketchPick(kind: .edge, contour: ci, index: edge))
+                    drawBadge(value.formatted(.number.precision(.fractionLength(0...2))),
+                              at: g.label,
+                              background: selected ? UIColor.systemOrange : dark,
+                              foreground: selected ? .white : amber)
+                }
             }
-            drawBadge(target.title.hasPrefix("半径") ? "R" + target.value.formatted(.number.precision(.fractionLength(0...2)))
-                      : target.value.formatted(.number.precision(.fractionLength(0...2))),
-                      at: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 16),
-                      background: UIColor.systemOrange.withAlphaComponent(0.92))
         }
     }
 }
