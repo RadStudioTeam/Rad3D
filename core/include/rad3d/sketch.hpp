@@ -1,0 +1,66 @@
+#pragma once
+#include <rad3d/solid.hpp>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace rad3d {
+struct UV { double u=0,v=0; };
+struct Plane {
+    Point origin{}, normal{0,0,1}, right{1,0,0};
+    static Plane base(int index);
+};
+struct Segment {
+    UV end;
+    std::optional<UV> through;
+    std::optional<UV> restart; // start of a disconnected run after an edge is deleted
+};
+struct Profile {
+    UV start;
+    std::vector<Segment> chain;
+    double radius=0;
+    static Profile rectangle(UV a, UV b);
+    static Profile circle(UV center,double radius);
+    bool closed() const;
+    UV from(size_t i) const;
+    void erase(size_t i);
+    void movePoint(size_t vertex,UV position);
+    bool rectangleShape() const;
+    double dimension(size_t i) const;
+    void resizeElement(size_t i,double size);
+    // Constraint-facing vertex access. For a closed chain the last end point is
+    // the same vertex as the start, so it is not exposed twice.
+    size_t vertexCount() const;
+    UV vertex(size_t index) const;
+    void setVertex(size_t index,UV position);
+    // Maps an element endpoint (edge, end=false start / true end) to a vertex.
+    size_t vertexFromPoint(size_t edge,bool end) const;
+};
+enum class ConstraintKind {
+    Coincident, Horizontal, Vertical, Length,
+    Parallel, Perpendicular, EqualLength, Concentric, Tangent, Angle, Radius
+};
+struct PointRef { int contour=0; int vertex=0; };
+struct Constraint {
+    int id=0;
+    ConstraintKind kind=ConstraintKind::Horizontal;
+    PointRef a{};
+    PointRef b{};       // Coincident: second point; two-edge constraints: contour b
+    int edge=0;         // first edge on contour a (line-based constraints)
+    int edgeB=0;        // second edge on contour b (Parallel/Perpendicular/EqualLength/Angle)
+    // Length/Radius: millimetres. Angle: degrees, between the two line directions
+    // (0 < value < 180). Tangent: not used; a is a line and b a circle, or a and b
+    // are both circles (external tangency).
+    double value=0;
+};
+struct Sketch {
+    int id=0;
+    std::wstring name;
+    Plane plane;
+    std::vector<Profile> profiles;
+    std::vector<Constraint> constraints;
+    bool visible=true;
+    void validate() const;
+};
+enum class Form { Extrude, RevolveU, RevolveV };
+}

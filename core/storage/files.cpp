@@ -1,0 +1,1143 @@
+#include <rad3d/files.hpp>
+#include <rad3d/constraints.hpp>
+#include "archive.hpp"
+#include <rapidjson/document.h>
+#include <rapidjson/writer.h>
+#include <rapidjson/stringbuffer.h>
+#include <fstream>
+#include <sstream>
+#include <random>
+#include <algorithm>
+#include <cerrno>
+#include <cctype>
+#include <cmath>
+#include <limits>
+#include <string_view>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace rad3d::files {
+namespace {
+constexpr int kSchema=7;
+void check(bool ok) {
+    if (!ok) throw std::runtime_error("Invalid or unsupported file");
+}
+void check(bool ok,const char* what) {
+    if (!ok) throw std::runtime_error(std::string("Invalid or unsupported file: ")+what);
+}
+std::string extension(const Path& p) {
+    auto s=p.extension().string();
+    for (auto& c:s) c=char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+std::string read(const Path& path) {
+    auto n=std::filesystem::file_size(path);
+    check(n>0 && n<=archive::limit);
+    std::ifstream in(path,std::ios::binary);
+    in.exceptions(std::ios::failbit|std::ios::badbit);
+    std::string bytes(size_t(n),'\0');
+    in.read(bytes.data(),std::streamsize(n));
+    return bytes;
+}
+// Stage on the same volume. Never truncate an existing destination in place.
+void replace(const Path& path,const std::string& bytes) {
+    check(!bytes.empty() && bytes.size()<=archive::limit);
+    auto temp=path.parent_path()/("rad3d-"+std::to_string(std::random_device{}())+".tmp");
+#ifdef _WIN32
+    HANDLE f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if (f==INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot create staging file");
+    DWORD written=0;
+    bool ok=WriteFile(f,bytes.data(),DWORD(bytes.size()),&written,nullptr)
+        && written==bytes.size() && FlushFileBuffers(f);
+    CloseHandle(f);
+    if (!ok || !MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temp.c_str());
+        throw std::runtime_error("Cannot commit file");
+    }
+#else
+    if (!std::filesystem::create_directory(temp)) throw std::runtime_error("Staging failed");
+    auto file=temp/"data";
+    try {
+        std::ofstream out(file,std::ios::binary);
+        out.exceptions(std::ios::failbit|std::ios::badbit);
+        out.write(bytes.data(),bytes.size());
+        out.close();
+        std::filesystem::rename(file,path);
+    } catch (...) {
+        std::filesystem::remove(file);
+        std::filesystem::remove(temp);
+        throw;
+    }
+    std::filesystem::remove(temp);
+#endif
+}
+Path backupPath(const Path& path) {
+    auto backup=path;
+    backup+=L".bak";
+    return backup;
+}
+class SaveLock {
+public:
+    explicit SaveLock(const Path& target) {
+        auto lock=target;
+        lock+=L".lock";
+#ifdef _WIN32
+        handle=CreateFileW(lock.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,
+                           OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if (handle==INVALID_HANDLE_VALUE)
+            throw std::runtime_error("Another save is in progress or lock failed");
+#else
+        lockPath=lock;
+        if (std::filesystem::exists(lockPath)) throw std::runtime_error("Another save is in progress");
+        std::ofstream(lockPath)<<"lock";
+#endif
+    }
+    ~SaveLock() {
+#ifdef _WIN32
+        if (handle!=INVALID_HANDLE_VALUE) CloseHandle(handle);
+#else
+        std::error_code ec;
+        std::filesystem::remove(lockPath,ec);
+#endif
+    }
+    SaveLock(const SaveLock&)=delete;
+    SaveLock& operator=(const SaveLock&)=delete;
+private:
+#ifdef _WIN32
+    HANDLE handle=INVALID_HANDLE_VALUE;
+#else
+    Path lockPath;
+#endif
+};
+std::string entry(int id,bool mesh) {
+    return (mesh ? "meshes/" : "bodies/")+std::to_string(id)+(mesh ? ".stl" : ".brep");
+}
+std::wstring decode(const rapidjson::Value& s) {
+    check(s.IsString() && s.GetStringLength()>0 && s.GetStringLength()<=4096);
+    std::string name(s.GetString(),s.GetStringLength());
+    check(name.find('\0')==std::string::npos);
+    return Path(std::u8string(name.begin(),name.end())).wstring();
+}
+const rapidjson::Value& member(const rapidjson::Value& obj,const char* key) {
+    check(obj.IsObject() && obj.HasMember(key));
+    return obj[key];
+}
+int integer(const rapidjson::Value& obj,const char* key) {
+    auto& v=member(obj,key);
+    check(v.IsInt());
+    return v.GetInt();
+}
+std::string sketchEntry(int id) { return "sketches/"+std::to_string(id)+".json"; }
+
+// ---- R18 feature history helpers (schema 6+) ----
+constexpr size_t maxFeatureText=4096;
+constexpr size_t maxErrorText=65536;
+constexpr size_t maxFeatures=4096;
+constexpr size_t maxListItems=10000;
+
+std::wstring decodeText(const rapidjson::Value& s,bool allowEmpty) {
+    check(s.IsString());
+    const auto length=s.GetStringLength();
+    check((allowEmpty || length>0) && length<=maxFeatureText,"string length");
+    std::string name(s.GetString(),length);
+    check(name.find('\0')==std::string::npos,"string nul");
+    return Path(std::u8string(name.begin(),name.end())).wstring();
+}
+bool validUtf8(const std::string& text) {
+    size_t i=0;
+    while (i<text.size()) {
+        const auto c=static_cast<unsigned char>(text[i]);
+        if (c<0x80) { ++i; continue; }
+        size_t extra=0;
+        unsigned int code=0;
+        if ((c&0xE0)==0xC0) { extra=1; code=c&0x1Fu; }
+        else if ((c&0xF0)==0xE0) { extra=2; code=c&0x0Fu; }
+        else if ((c&0xF8)==0xF0) { extra=3; code=c&0x07u; }
+        else return false;
+        if (i+extra>=text.size()) return false;
+        for (size_t k=1;k<=extra;++k) {
+            const auto d=static_cast<unsigned char>(text[i+k]);
+            if ((d&0xC0)!=0x80) return false;
+            code=(code<<6)|(d&0x3Fu);
+        }
+        if ((extra==1 && code<0x80) || (extra==2 && code<0x800) ||
+            (extra==3 && code<0x10000) || code>0x10FFFF || (code>=0xD800 && code<=0xDFFF))
+            return false;
+        i+=extra+1;
+    }
+    return true;
+}
+std::string encodeText(const std::wstring& name,bool allowEmpty) {
+    const auto text=Path(name).u8string();
+    std::string result(text.begin(),text.end());
+    check((allowEmpty || !result.empty()) && result.size()<=maxFeatureText &&
+          result.find('\0')==std::string::npos && validUtf8(result),"feature name");
+    return result;
+}
+// ---- R20 appearance helpers (schema 7) ----
+// Canonical persisted form: color is uppercase "#RRGGBB"; material is trimmed
+// of leading/trailing ASCII whitespace and is 1..64 UTF-8 bytes without any
+// control characters (0x00..0x1F, 0x7F).
+constexpr size_t maxMaterialBytes=64;
+constexpr const char* legacyColor="#4A90D9";
+constexpr const char* legacyMaterial="ABS";
+bool hexUpper(char c) {
+    return (c>='0'&&c<='9')||(c>='A'&&c<='F');
+}
+bool hexAny(char c) {
+    return hexUpper(c)||(c>='a'&&c<='f');
+}
+// Writer-side canonicalization mirrors Document::setAppearance: hex digits are
+// accepted in either case and stored uppercase, material is trimmed and then
+// checked. Invalid metadata fails the save instead of producing an unreadable
+// v7 file.
+std::string canonicalColor(const std::string& value) {
+    check(value.size()==7 && value[0]=='#',"color format");
+    std::string text=value;
+    for (size_t i=1;i<text.size();++i) {
+        check(hexAny(text[i]),"color format");
+        if (text[i]>='a' && text[i]<='f') text[i]=char(text[i]-'a'+'A');
+    }
+    return text;
+}
+std::string canonicalMaterial(const std::string& value) {
+    const auto first=value.find_first_not_of(" \t\r\n");
+    check(first!=std::string::npos,"material empty");
+    const auto last=value.find_last_not_of(" \t\r\n");
+    auto text=value.substr(first,last-first+1);
+    check(text.size()<=maxMaterialBytes,"material length");
+    for (unsigned char c:text) check(c>=0x20 && c!=0x7f,"material control character");
+    check(validUtf8(text),"material utf8");
+    return text;
+}
+// Reader-side validation for v7 is strict: the manifest must already store the
+// canonical uppercase "#RRGGBB" spelling. Lowercase hex is rejected rather than
+// silently normalized; material is trimmed/validated like setAppearance.
+std::string readColor(const rapidjson::Value& obj,const char* key) {
+    auto& value=member(obj,key);
+    check(value.IsString(),"color string");
+    const std::string text(value.GetString(),value.GetStringLength());
+    check(text.size()==7 && text[0]=='#',"color format");
+    for (size_t i=1;i<text.size();++i) check(hexUpper(text[i]),"color format");
+    return text;
+}
+std::string readMaterial(const rapidjson::Value& obj,const char* key) {
+    auto& value=member(obj,key);
+    check(value.IsString(),"material string");
+    return canonicalMaterial(std::string(value.GetString(),value.GetStringLength()));
+}
+std::string featureBaseBodyEntry(int id,bool mesh) {
+    return "feature-base/bodies/"+std::to_string(id)+(mesh ? ".stl" : ".brep");
+}
+std::string featureBaseSketchEntry(int id) {
+    return "feature-base/sketches/"+std::to_string(id)+".json";
+}
+const char* featureKindName(FeatureKind kind) {
+    switch (kind) {
+    case FeatureKind::SketchForm: return "sketch_form";
+    case FeatureKind::ToolApply: return "tool_apply";
+    }
+    throw std::runtime_error("Invalid feature kind");
+}
+FeatureKind parseFeatureKind(const rapidjson::Value& value) {
+    check(value.IsString(),"feature kind");
+    const std::string_view text(value.GetString(),value.GetStringLength());
+    if (text=="sketch_form") return FeatureKind::SketchForm;
+    if (text=="tool_apply") return FeatureKind::ToolApply;
+    throw std::runtime_error("Unknown feature kind");
+}
+const char* featureOpName(FeatureOp op) {
+    switch (op) {
+    case FeatureOp::NewBody: return "new_body";
+    case FeatureOp::Merge: return "merge";
+    case FeatureOp::CutDepth: return "cut_depth";
+    case FeatureOp::ThroughCut: return "through_cut";
+    }
+    throw std::runtime_error("Invalid feature operation");
+}
+FeatureOp parseFeatureOp(const rapidjson::Value& value) {
+    check(value.IsString(),"feature operation");
+    const std::string_view text(value.GetString(),value.GetStringLength());
+    if (text=="new_body") return FeatureOp::NewBody;
+    if (text=="merge") return FeatureOp::Merge;
+    if (text=="cut_depth") return FeatureOp::CutDepth;
+    if (text=="through_cut") return FeatureOp::ThroughCut;
+    throw std::runtime_error("Unknown feature operation");
+}
+const char* toolKindName(ToolKind kind) {
+    switch (kind) {
+    case ToolKind::Move: return "move";
+    case ToolKind::Rotate: return "rotate";
+    case ToolKind::Copy: return "copy";
+    case ToolKind::Mirror: return "mirror";
+    case ToolKind::Linear: return "linear";
+    case ToolKind::Circular: return "circular";
+    case ToolKind::Fillet: return "fillet";
+    case ToolKind::Chamfer: return "chamfer";
+    case ToolKind::Shell: return "shell";
+    }
+    throw std::runtime_error("Invalid tool kind");
+}
+ToolKind parseToolKind(const rapidjson::Value& value) {
+    check(value.IsString(),"tool kind");
+    const std::string_view text(value.GetString(),value.GetStringLength());
+    if (text=="move") return ToolKind::Move;
+    if (text=="rotate") return ToolKind::Rotate;
+    if (text=="copy") return ToolKind::Copy;
+    if (text=="mirror") return ToolKind::Mirror;
+    if (text=="linear") return ToolKind::Linear;
+    if (text=="circular") return ToolKind::Circular;
+    if (text=="fillet") return ToolKind::Fillet;
+    if (text=="chamfer") return ToolKind::Chamfer;
+    if (text=="shell") return ToolKind::Shell;
+    throw std::runtime_error("Unknown tool kind");
+}
+bool flagField(const rapidjson::Value& obj,const char* key) {
+    auto& v=member(obj,key);
+    check(v.IsBool(),"boolean field");
+    return v.GetBool();
+}
+int rangedInt(const rapidjson::Value& obj,const char* key,int low,int high) {
+    auto& v=member(obj,key);
+    check(v.IsInt(),"integer field");
+    const int n=v.GetInt();
+    check(n>=low && n<=high,"integer range");
+    return n;
+}
+double finiteValue(const rapidjson::Value& v) {
+    check(v.IsNumber(),"number field");
+    const double d=v.GetDouble();
+    check(std::isfinite(d),"finite number");
+    return d;
+}
+double numberField(const rapidjson::Value& obj,const char* key) {
+    return finiteValue(member(obj,key));
+}
+Point pointValue(const rapidjson::Value& v) {
+    check(v.IsArray() && v.Size()==3,"point array");
+    return Point{finiteValue(v[0]),finiteValue(v[1]),finiteValue(v[2])};
+}
+Point pointField(const rapidjson::Value& obj,const char* key) {
+    return pointValue(member(obj,key));
+}
+template<class Writer> void writePoint(Writer& w,Point p) {
+    w.StartArray(); w.Double(p.x); w.Double(p.y); w.Double(p.z); w.EndArray();
+}
+
+std::string encodeSketch(const Sketch& s) {
+    s.validate();
+    rapidjson::StringBuffer buf;
+    rapidjson::Writer<rapidjson::StringBuffer> w(buf);
+    auto uv=[&](UV p){w.StartArray(); w.Double(p.u); w.Double(p.v); w.EndArray();};
+    auto xyz=[&](Point p){w.StartArray(); w.Double(p.x); w.Double(p.y); w.Double(p.z); w.EndArray();};
+    auto profile=[&](const Profile& p) {
+        w.StartObject();
+        w.Key("start"); uv(p.start);
+        w.Key("radius"); w.Double(p.radius);
+        w.Key("segments"); w.StartArray();
+        for (auto& e:p.chain) {
+            w.StartObject();
+            if (e.restart) { w.Key("restart"); uv(*e.restart); }
+            if (e.through) { w.Key("through"); uv(*e.through); }
+            w.Key("end"); uv(e.end);
+            w.EndObject();
+        }
+        w.EndArray(); w.EndObject();
+    };
+    auto point=[&](PointRef p){w.StartArray(); w.Int(p.contour); w.Int(p.vertex); w.EndArray();};
+    w.StartObject();
+    w.Key("origin"); xyz(s.plane.origin);
+    w.Key("normal"); xyz(s.plane.normal);
+    w.Key("right"); xyz(s.plane.right);
+    w.Key("profiles"); w.StartArray();
+    for (const auto& p:s.profiles) profile(p);
+    w.EndArray();
+    w.Key("constraints"); w.StartArray();
+    auto kindName=[](ConstraintKind k) -> const char* {
+        switch (k) {
+        case ConstraintKind::Coincident: return "coincident";
+        case ConstraintKind::Horizontal: return "horizontal";
+        case ConstraintKind::Vertical: return "vertical";
+        case ConstraintKind::Length: return "length";
+        case ConstraintKind::Parallel: return "parallel";
+        case ConstraintKind::Perpendicular: return "perpendicular";
+        case ConstraintKind::EqualLength: return "equal_length";
+        case ConstraintKind::Concentric: return "concentric";
+        case ConstraintKind::Tangent: return "tangent";
+        case ConstraintKind::Angle: return "angle";
+        case ConstraintKind::Radius: return "radius";
+        }
+        throw std::runtime_error("Unknown constraint");
+    };
+    for (const auto& c:s.constraints) {
+        w.StartObject();
+        w.Key("id"); w.Int(c.id);
+        w.Key("kind"); w.String(kindName(c.kind));
+        switch (c.kind) {
+        case ConstraintKind::Coincident:
+            w.Key("a"); point(c.a);
+            w.Key("b"); point(c.b);
+            break;
+        case ConstraintKind::Horizontal:
+        case ConstraintKind::Vertical:
+            w.Key("contour"); w.Int(c.a.contour);
+            w.Key("edge"); w.Int(c.edge);
+            break;
+        case ConstraintKind::Length:
+        case ConstraintKind::Radius:
+            w.Key("contour"); w.Int(c.a.contour);
+            w.Key("edge"); w.Int(c.edge);
+            w.Key("value"); w.Double(c.value);
+            break;
+        case ConstraintKind::Parallel:
+        case ConstraintKind::Perpendicular:
+        case ConstraintKind::EqualLength:
+            w.Key("contour"); w.Int(c.a.contour);
+            w.Key("edge"); w.Int(c.edge);
+            w.Key("contourB"); w.Int(c.b.contour);
+            w.Key("edgeB"); w.Int(c.edgeB);
+            break;
+        case ConstraintKind::Angle:
+            w.Key("contour"); w.Int(c.a.contour);
+            w.Key("edge"); w.Int(c.edge);
+            w.Key("contourB"); w.Int(c.b.contour);
+            w.Key("edgeB"); w.Int(c.edgeB);
+            w.Key("value"); w.Double(c.value);
+            break;
+        case ConstraintKind::Concentric:
+            w.Key("contour"); w.Int(c.a.contour);
+            w.Key("edge"); w.Int(0);
+            w.Key("contourB"); w.Int(c.b.contour);
+            w.Key("edgeB"); w.Int(0);
+            break;
+        case ConstraintKind::Tangent: {
+            // Circle-circle tangency has no line edge: always persist edge 0.
+            const bool bothCircles=c.a.contour>=0 && c.a.contour<int(s.profiles.size()) &&
+                c.b.contour>=0 && c.b.contour<int(s.profiles.size()) &&
+                s.profiles[size_t(c.a.contour)].radius>0 && s.profiles[size_t(c.b.contour)].radius>0;
+            w.Key("contour"); w.Int(c.a.contour);
+            w.Key("edge"); w.Int(bothCircles?0:c.edge);
+            w.Key("contourB"); w.Int(c.b.contour);
+            break;
+        }
+        }
+        w.EndObject();
+    }
+    w.EndArray(); w.EndObject();
+    return buf.GetString();
+}
+
+void checkFeatures(const rapidjson::Value& obj) {
+    check(obj.IsObject());
+    if (obj.HasMember("requiredFeatures"))
+        check(obj["requiredFeatures"].IsArray() && obj["requiredFeatures"].Empty());
+}
+
+struct Header {
+    int schema=0;
+    std::string documentId;
+    std::uint64_t revision=0;
+};
+Header header(const rapidjson::Document& json) {
+    check(!json.HasParseError() && json.IsObject() && member(json,"units")=="mm");
+    checkFeatures(json);
+    Header h;
+    h.schema=integer(json,"schemaVersion");
+    check(h.schema>=1 && h.schema<=kSchema);
+    // Feature history only exists in schema 6+; a v5 (or older) manifest that
+    // carries the key is malformed rather than something to silently ignore.
+    if (h.schema<6) check(!json.HasMember("featureHistory"),"featureHistory before schema 6");
+    // Appearance fields only exist in schema 7+. A legacy manifest that already
+    // carries color/material was not written by a valid v1..v6 producer, so it
+    // is rejected instead of silently dropping or reinterpreting the fields.
+    if (h.schema<7) {
+        auto rejectsAppearance=[](const rapidjson::Value& obj) {
+            return obj.IsObject() && (obj.HasMember("color") || obj.HasMember("material"));
+        };
+        if (json.HasMember("objects") && json["objects"].IsArray())
+            for (const auto& obj:json["objects"].GetArray())
+                check(!rejectsAppearance(obj),"appearance before schema 7");
+        if (json.HasMember("featureHistory") && json["featureHistory"].IsObject()) {
+            auto& history=json["featureHistory"];
+            if (history.HasMember("base") && history["base"].IsObject() &&
+                history["base"].HasMember("objects") && history["base"]["objects"].IsArray())
+                for (const auto& obj:history["base"]["objects"].GetArray())
+                    check(!rejectsAppearance(obj),"appearance before schema 7");
+        }
+    } else {
+        // Schema 7 appearance is header-level metadata: validate it while
+        // reading the header so inspect() and open() agree that a v7 project
+        // missing or misstating color/material is invalid.
+        auto checkAppearance=[](const rapidjson::Value& obj) {
+            if (!obj.IsObject()) return;
+            (void)readColor(obj,"color");
+            (void)readMaterial(obj,"material");
+        };
+        if (json.HasMember("objects") && json["objects"].IsArray())
+            for (const auto& obj:json["objects"].GetArray()) checkAppearance(obj);
+        if (json.HasMember("featureHistory") && json["featureHistory"].IsObject()) {
+            auto& history=json["featureHistory"];
+            if (history.HasMember("base") && history["base"].IsObject() &&
+                history["base"].HasMember("objects") && history["base"]["objects"].IsArray())
+                for (const auto& obj:history["base"]["objects"].GetArray()) checkAppearance(obj);
+        }
+    }
+    if (h.schema>=4) {
+        auto& id=member(json,"documentId");
+        check(id.IsString() && id.GetStringLength()>0 && id.GetStringLength()<=128);
+        std::string text(id.GetString(),id.GetStringLength());
+        check(std::ranges::all_of(text,[](char c){
+            return (c>='0'&&c<='9')||(c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='-'||c=='_';
+        }));
+        h.documentId=std::move(text);
+        auto& rev=member(json,"revision");
+        check(rev.IsUint64());
+        h.revision=rev.GetUint64();
+    }
+    return h;
+}
+rapidjson::Document manifest(const std::string& bytes) {
+    check(bytes.size()<=32*1024*1024);
+    rapidjson::Document json;
+    // Full precision keeps feature extents, tool values (radians) and edge
+    // fingerprints bit-exact across a save/open round trip.
+    json.Parse<rapidjson::kParseValidateEncodingFlag|rapidjson::kParseIterativeFlag|
+               rapidjson::kParseFullPrecisionFlag>(bytes.data(),bytes.size());
+    return json;
+}
+
+Feature readFeature(const rapidjson::Value& record) {
+    check(record.IsObject(),"feature object");
+    Feature f;
+    f.id=rangedInt(record,"id",1,std::numeric_limits<int>::max());
+    f.kind=parseFeatureKind(member(record,"kind"));
+    f.name=decodeText(member(record,"name"),true);
+    f.sketchId=rangedInt(record,"sketchId",0,std::numeric_limits<int>::max());
+    f.form=rangedInt(record,"form",0,2);
+    f.operation=parseFeatureOp(member(record,"operation"));
+    f.extent=numberField(record,"extent");
+    f.reverse=flagField(record,"reverse");
+    auto& regions=member(record,"regions");
+    check(regions.IsArray() && regions.Size()<=maxListItems,"feature regions");
+    for (const auto& region:regions.GetArray()) {
+        check(region.IsInt() && region.GetInt()>=0,"feature region");
+        f.regions.push_back(region.GetInt());
+    }
+    auto& tool=member(record,"tool");
+    check(tool.IsObject(),"feature tool");
+    f.tool.kind=parseToolKind(member(tool,"kind"));
+    f.tool.vector=pointField(tool,"vector");
+    f.tool.axis=rangedInt(tool,"axis",0,2);
+    f.tool.value=numberField(tool,"value");
+    // Array tools require 2..100 instances (Solid::evaluate); other tools
+    // ignore count, so allow 0..100 there instead of rejecting harmless values.
+    const bool arrayTool=f.tool.kind==ToolKind::Linear || f.tool.kind==ToolKind::Circular;
+    f.tool.count=rangedInt(tool,"count",arrayTool ? 2 : 0,100);
+    auto& elements=member(tool,"elements");
+    check(elements.IsArray() && elements.Size()<=100000,"tool elements");
+    for (const auto& element:elements.GetArray()) {
+        check(element.IsInt() && element.GetInt()>0,"tool element index");
+        f.tool.elements.push_back(element.GetInt());
+    }
+    f.tool.keep=flagField(tool,"keep");
+    auto& refs=member(record,"edgeRefs");
+    check(refs.IsArray() && refs.Size()<=100000,"edgeRefs");
+    for (const auto& ref:refs.GetArray()) {
+        check(ref.IsObject(),"edge reference object");
+        EdgeReference r;
+        r.originalIndex=rangedInt(ref,"originalIndex",1,std::numeric_limits<int>::max());
+        r.midpoint=pointField(ref,"midpoint");
+        r.length=numberField(ref,"length");
+        check(r.length>=0,"edge reference length");
+        r.start=pointField(ref,"start");
+        r.end=pointField(ref,"end");
+        r.straight=flagField(ref,"straight");
+        f.edgeRefs.push_back(r);
+    }
+    f.targetBodyId=rangedInt(record,"targetBodyId",0,std::numeric_limits<int>::max());
+    f.resultBodyId=rangedInt(record,"resultBodyId",0,std::numeric_limits<int>::max());
+    f.broken=flagField(record,"broken");
+    // A failed recipe may be stored before it ever produced a result body, so
+    // only a healthy feature must reference a real result body.
+    if (!f.broken) check(f.resultBodyId>0,"healthy feature resultBodyId");
+    if (record.HasMember("error")) {
+        auto& error=record["error"];
+        check(error.IsString() && error.GetStringLength()<=maxErrorText,"feature error");
+        f.error.assign(error.GetString(),error.GetStringLength());
+        check(f.error.find('\0')==std::string::npos,"feature error nul");
+    }
+    return f;
+}
+
+Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int schema) {
+    check(bytes.size()<=8*1024*1024);
+    rapidjson::Document json;
+    json.Parse<rapidjson::kParseValidateEncodingFlag|rapidjson::kParseIterativeFlag|
+               rapidjson::kParseFullPrecisionFlag>(bytes.data(),bytes.size());
+    check(!json.HasParseError());
+    checkFeatures(json);
+    auto number=[](const rapidjson::Value& a) {
+        check(a.IsNumber() && std::isfinite(a.GetDouble()));
+        return a.GetDouble();
+    };
+    auto xyz=[&](const char* key) {
+        auto& v=member(json,key);
+        check(v.IsArray() && v.Size()==3);
+        return Point{number(v[0]),number(v[1]),number(v[2])};
+    };
+    auto uv=[&](const rapidjson::Value& v) {
+        check(v.IsArray() && v.Size()==2);
+        return UV{number(v[0]),number(v[1])};
+    };
+    auto& visible=member(record,"visible");
+    check(visible.IsBool());
+    Sketch s{integer(record,"id"),decode(member(record,"name")),
+             {xyz("origin"),xyz("normal"),xyz("right")},{},{},visible.GetBool()};
+    auto parseProfile=[&](const rapidjson::Value& profile) {
+        checkFeatures(profile);
+        Profile p{uv(member(profile,"start")),{},number(member(profile,"radius"))};
+        auto& segments=member(profile,"segments");
+        check(segments.IsArray() && segments.Size()<=10000);
+        for (auto& e:segments.GetArray()) {
+            checkFeatures(e);
+            Segment seg{uv(member(e,"end"))};
+            if (e.HasMember("through")) seg.through=uv(e["through"]);
+            if (e.HasMember("restart")) seg.restart=uv(e["restart"]);
+            p.chain.push_back(seg);
+        }
+        return p;
+    };
+    if (schema==2) {
+        auto& profile=member(json,"profile");
+        if (!profile.IsNull()) s.profiles.push_back(parseProfile(profile));
+    } else {
+        auto& profiles=member(json,"profiles");
+        check(profiles.IsArray() && profiles.Size()<=1000);
+        for (auto& profile:profiles.GetArray()) s.profiles.push_back(parseProfile(profile));
+        auto& records=member(json,"constraints");
+        check(records.IsArray() && records.Size()<=10000);
+        for (auto& record:records.GetArray()) {
+            check(record.IsObject());
+            Constraint c;
+            c.id=integer(record,"id");
+            auto& kind=member(record,"kind");
+            check(kind.IsString());
+            auto text=std::string(kind.GetString(),kind.GetStringLength());
+            if (text=="coincident") c.kind=ConstraintKind::Coincident;
+            else if (text=="horizontal") c.kind=ConstraintKind::Horizontal;
+            else if (text=="vertical") c.kind=ConstraintKind::Vertical;
+            else if (text=="length") c.kind=ConstraintKind::Length;
+            else if (schema>=5 && text=="parallel") c.kind=ConstraintKind::Parallel;
+            else if (schema>=5 && text=="perpendicular") c.kind=ConstraintKind::Perpendicular;
+            else if (schema>=5 && text=="equal_length") c.kind=ConstraintKind::EqualLength;
+            else if (schema>=5 && text=="concentric") c.kind=ConstraintKind::Concentric;
+            else if (schema>=5 && text=="tangent") c.kind=ConstraintKind::Tangent;
+            else if (schema>=5 && text=="angle") c.kind=ConstraintKind::Angle;
+            else if (schema>=5 && text=="radius") c.kind=ConstraintKind::Radius;
+            else throw std::runtime_error("Unknown constraint");
+            auto ref=[&](const char* key) {
+                auto& value=member(record,key);
+                check(value.IsArray() && value.Size()==2 && value[0].IsInt() && value[1].IsInt());
+                return PointRef{value[0].GetInt(),value[1].GetInt()};
+            };
+            if (c.kind==ConstraintKind::Coincident) {
+                c.a=ref("a");
+                c.b=ref("b");
+            } else {
+                auto optionalInt=[&](const char* key,int fallback) {
+                    if (!record.HasMember(key)) return fallback;
+                    auto& value=record[key];
+                    check(value.IsInt());
+                    return value.GetInt();
+                };
+                c.a.contour=integer(record,"contour");
+                const bool edgeRequired=c.kind==ConstraintKind::Horizontal ||
+                    c.kind==ConstraintKind::Vertical || c.kind==ConstraintKind::Parallel ||
+                    c.kind==ConstraintKind::Perpendicular || c.kind==ConstraintKind::EqualLength ||
+                    c.kind==ConstraintKind::Angle;
+                const bool hasB=c.kind==ConstraintKind::Parallel ||
+                    c.kind==ConstraintKind::Perpendicular || c.kind==ConstraintKind::EqualLength ||
+                    c.kind==ConstraintKind::Concentric || c.kind==ConstraintKind::Tangent ||
+                    c.kind==ConstraintKind::Angle;
+                const bool edgeBRequired=c.kind==ConstraintKind::Parallel ||
+                    c.kind==ConstraintKind::Perpendicular || c.kind==ConstraintKind::EqualLength ||
+                    c.kind==ConstraintKind::Angle;
+                c.edge=edgeRequired ? integer(record,"edge") : optionalInt("edge",0);
+                if (hasB) c.b.contour=integer(record,"contourB");
+                c.edgeB=edgeBRequired ? integer(record,"edgeB") : optionalInt("edgeB",0);
+                if (c.kind==ConstraintKind::Length || c.kind==ConstraintKind::Radius ||
+                    c.kind==ConstraintKind::Angle)
+                    c.value=number(member(record,"value"));
+            }
+            s.constraints.push_back(c);
+        }
+    }
+    auto status=constraints::check(s);
+    check(status.ok());
+    return s;
+}
+
+const std::string& entryValue(const archive::Entries& entries,const std::string& key) {
+    auto it=entries.find(key);
+    check(it!=entries.end(),"missing archive entry");
+    return it->second;
+}
+
+FeatureHistory readFeatureHistory(const rapidjson::Value& record,const archive::Entries& entries,
+                                  size_t availableEntries,int schema) {
+    check(record.IsObject(),"featureHistory object");
+    FeatureHistory history;
+    history.nextFeatureId=rangedInt(record,"nextFeatureId",1,std::numeric_limits<int>::max());
+    history.detached=flagField(record,"detached");
+    if (record.HasMember("detachReason")) {
+        auto& reason=record["detachReason"];
+        check(reason.IsString() && reason.GetStringLength()<=maxErrorText,"detachReason");
+        history.detachReason.assign(reason.GetString(),reason.GetStringLength());
+        check(history.detachReason.find('\0')==std::string::npos,"detachReason nul");
+    }
+    history.needsRebuild=flagField(record,"needsRebuild");
+    auto& base=member(record,"base");
+    check(base.IsObject(),"featureHistory base");
+    history.baseNextId=rangedInt(base,"nextId",1,std::numeric_limits<int>::max());
+    history.baseNextSketchId=rangedInt(base,"nextSketchId",1,std::numeric_limits<int>::max());
+    auto& objects=member(base,"objects");
+    check(objects.IsArray() && objects.Size()<=4096,"base objects");
+    auto& sketches=member(base,"sketches");
+    check(sketches.IsArray() && sketches.Size()<=4096,"base sketches");
+    auto& features=member(record,"features");
+    check(features.IsArray() && features.Size()<=maxFeatures,"feature list");
+    // Every archive entry outside manifest/current objects/current sketches
+    // must belong to the base snapshot; nothing extra or missing is allowed.
+    check(objects.Size()+sketches.Size()==availableEntries,"base entry count");
+
+    std::vector<int> bodyIds;
+    for (const auto& obj:objects.GetArray()) {
+        check(obj.IsObject(),"base object metadata");
+        const int id=rangedInt(obj,"id",1,std::numeric_limits<int>::max());
+        check(std::ranges::find(bodyIds,id)==bodyIds.end(),"duplicate base body id");
+        bodyIds.push_back(id);
+        auto& mesh=member(obj,"mesh");
+        check(mesh.IsBool(),"base object mesh flag");
+        auto& visible=member(obj,"visible");
+        check(visible.IsBool(),"base object visible flag");
+        auto name=decode(member(obj,"name"));
+        std::istringstream in(entryValue(entries,featureBaseBodyEntry(id,mesh.GetBool())));
+        auto value=mesh.GetBool() ? Solid::readMesh(in) : Solid::readBrep(in);
+        Body body{id,std::move(name),std::move(value),visible.GetBool()};
+        // Schema 6 base objects predate appearance metadata and receive the
+        // historical defaults; schema 7 must store both fields explicitly.
+        if (schema>=7) {
+            body.color=readColor(obj,"color");
+            body.material=readMaterial(obj,"material");
+        } else {
+            body.color=legacyColor;
+            body.material=legacyMaterial;
+        }
+        history.baseBodies.push_back(std::move(body));
+    }
+    std::vector<int> sketchIds;
+    for (const auto& sk:sketches.GetArray()) {
+        check(sk.IsObject(),"base sketch metadata");
+        const int id=rangedInt(sk,"id",1,std::numeric_limits<int>::max());
+        check(std::ranges::find(sketchIds,id)==sketchIds.end(),"duplicate base sketch id");
+        sketchIds.push_back(id);
+        history.baseSketches.push_back(readSketch(sk,entryValue(entries,featureBaseSketchEntry(id)),schema));
+    }
+    std::vector<int> featureIds;
+    for (const auto& rec:features.GetArray()) {
+        auto feature=readFeature(rec);
+        check(std::ranges::find(featureIds,feature.id)==featureIds.end(),"duplicate feature id");
+        featureIds.push_back(feature.id);
+        history.list.push_back(std::move(feature));
+    }
+    return history;
+}
+}
+
+namespace {
+void checkText(const std::string& text,size_t limit,const char* what) {
+    check(text.size()<=limit && text.find('\0')==std::string::npos && validUtf8(text),what);
+}
+void validateFeature(const Feature& f) {
+    check(f.id>0,"feature id");
+    featureKindName(f.kind);
+    encodeText(f.name,true);
+    check(f.sketchId>=0,"feature sketchId");
+    check(f.form>=0 && f.form<=2,"feature form");
+    featureOpName(f.operation);
+    check(std::isfinite(f.extent),"feature extent");
+    check(f.regions.size()<=maxListItems,"feature regions");
+    for (int region:f.regions) check(region>=0,"feature region");
+    toolKindName(f.tool.kind);
+    check(std::isfinite(f.tool.vector.x) && std::isfinite(f.tool.vector.y) &&
+          std::isfinite(f.tool.vector.z),"tool vector");
+    check(f.tool.axis>=0 && f.tool.axis<=2,"tool axis");
+    check(std::isfinite(f.tool.value),"tool value");
+    const bool arrayTool=f.tool.kind==ToolKind::Linear || f.tool.kind==ToolKind::Circular;
+    check(f.tool.count>=(arrayTool ? 2 : 0) && f.tool.count<=100,"tool count");
+    check(f.tool.elements.size()<=100000,"tool elements");
+    for (int element:f.tool.elements) check(element>0,"tool element index");
+    check(f.edgeRefs.size()<=100000,"edgeRefs");
+    for (const auto& r:f.edgeRefs) {
+        check(r.originalIndex>0,"edge reference originalIndex");
+        check(std::isfinite(r.midpoint.x) && std::isfinite(r.midpoint.y) &&
+              std::isfinite(r.midpoint.z),"edge reference midpoint");
+        check(std::isfinite(r.length) && r.length>=0,"edge reference length");
+        check(std::isfinite(r.start.x) && std::isfinite(r.start.y) && std::isfinite(r.start.z) &&
+              std::isfinite(r.end.x) && std::isfinite(r.end.y) && std::isfinite(r.end.z),
+              "edge reference endpoints");
+    }
+    check(f.targetBodyId>=0,"feature targetBodyId");
+    check(f.resultBodyId>=0 && (f.broken || f.resultBodyId>0),"feature resultBodyId");
+    checkText(f.error,maxErrorText,"feature error");
+}
+bool hasHistoryRecord(const Document& doc) {
+    const auto& h=doc.featureHistory();
+    return doc.hasFeatureHistory() || h.detached || h.needsRebuild || !h.detachReason.empty() ||
+           !h.baseBodies.empty() || !h.baseSketches.empty() ||
+           h.nextFeatureId>1 || h.baseNextId>1 || h.baseNextSketchId>1;
+}
+void validateFeatureHistory(const FeatureHistory& h) {
+    check(h.nextFeatureId>=1,"nextFeatureId");
+    check(h.baseNextId>=1 && h.baseNextSketchId>=1,"base next ids");
+    checkText(h.detachReason,maxErrorText,"detachReason");
+    check(h.baseBodies.size()+h.baseSketches.size()<=4096,"base size");
+    check(h.list.size()<=maxFeatures,"feature count");
+    std::vector<int> bodyIds;
+    for (const auto& b:h.baseBodies) {
+        check(b.id>0,"base body id");
+        check(std::ranges::find(bodyIds,b.id)==bodyIds.end(),"duplicate base body id");
+        bodyIds.push_back(b.id);
+        const auto name=Path(b.name).u8string();
+        check(!name.empty() && name.size()<=4096 && name.find(u8'\0')==name.npos,"base body name");
+    }
+    std::vector<int> sketchIds;
+    for (const auto& s:h.baseSketches) {
+        check(s.id>0,"base sketch id");
+        check(std::ranges::find(sketchIds,s.id)==sketchIds.end(),"duplicate base sketch id");
+        sketchIds.push_back(s.id);
+        const auto name=Path(s.name).u8string();
+        check(!name.empty() && name.size()<=4096 && name.find(u8'\0')==name.npos,"base sketch name");
+    }
+    std::vector<int> featureIds;
+    for (const auto& f:h.list) {
+        validateFeature(f);
+        check(std::ranges::find(featureIds,f.id)==featureIds.end(),"duplicate feature id");
+        featureIds.push_back(f.id);
+    }
+}
+template<class Writer> void writeTool(Writer& w,const ToolParams& t) {
+    w.StartObject();
+    w.Key("kind"); w.String(toolKindName(t.kind));
+    w.Key("vector"); writePoint(w,t.vector);
+    w.Key("axis"); w.Int(t.axis);
+    w.Key("value"); w.Double(t.value);
+    w.Key("count"); w.Int(t.count);
+    w.Key("elements"); w.StartArray();
+    for (int element:t.elements) w.Int(element);
+    w.EndArray();
+    w.Key("keep"); w.Bool(t.keep);
+    w.EndObject();
+}
+template<class Writer> void writeFeature(Writer& w,const Feature& f) {
+    const auto name=Path(f.name).u8string();
+    w.StartObject();
+    w.Key("id"); w.Int(f.id);
+    w.Key("kind"); w.String(featureKindName(f.kind));
+    w.Key("name"); w.String(reinterpret_cast<const char*>(name.c_str()),rapidjson::SizeType(name.size()));
+    w.Key("sketchId"); w.Int(f.sketchId);
+    w.Key("form"); w.Int(f.form);
+    w.Key("operation"); w.String(featureOpName(f.operation));
+    w.Key("extent"); w.Double(f.extent);
+    w.Key("reverse"); w.Bool(f.reverse);
+    w.Key("regions"); w.StartArray();
+    for (int region:f.regions) w.Int(region);
+    w.EndArray();
+    w.Key("tool"); writeTool(w,f.tool);
+    w.Key("edgeRefs"); w.StartArray();
+    for (const auto& r:f.edgeRefs) {
+        w.StartObject();
+        w.Key("originalIndex"); w.Int(r.originalIndex);
+        w.Key("midpoint"); writePoint(w,r.midpoint);
+        w.Key("length"); w.Double(r.length);
+        w.Key("start"); writePoint(w,r.start);
+        w.Key("end"); writePoint(w,r.end);
+        w.Key("straight"); w.Bool(r.straight);
+        w.EndObject();
+    }
+    w.EndArray();
+    w.Key("targetBodyId"); w.Int(f.targetBodyId);
+    w.Key("resultBodyId"); w.Int(f.resultBodyId);
+    w.Key("broken"); w.Bool(f.broken);
+    if (!f.error.empty()) {
+        w.Key("error");
+        w.String(f.error.data(),rapidjson::SizeType(f.error.size()));
+    }
+    w.EndObject();
+}
+template<class Writer> void writeAppearance(Writer& w,const Body& b) {
+    const auto color=canonicalColor(b.color);
+    const auto material=canonicalMaterial(b.material);
+    w.Key("color"); w.String(color.data(),rapidjson::SizeType(color.size()));
+    w.Key("material"); w.String(material.data(),rapidjson::SizeType(material.size()));
+}
+std::string serialize(const Document& doc) {
+    check(!doc.documentId().empty());
+    archive::Entries entries;
+    rapidjson::StringBuffer buffer;
+    rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
+    json.StartObject();
+    json.Key("schemaVersion"); json.Int(kSchema);
+    json.Key("requiredFeatures"); json.StartArray(); json.EndArray();
+    json.Key("documentId"); json.String(doc.documentId().c_str(),rapidjson::SizeType(doc.documentId().size()));
+    json.Key("revision"); json.Uint64(doc.revision());
+    json.Key("nextSketchId"); json.Int(doc.nextSketchId());
+    json.Key("units"); json.String("mm");
+    json.Key("nextId"); json.Int(doc.nextBodyId());
+    json.Key("objects"); json.StartArray();
+    check(doc.bodies().size()+doc.sketches().size()<=4096);
+    size_t total=0;
+    for (auto& b:doc.bodies()) {
+        auto name=Path(b.name).u8string();
+        check(!name.empty() && name.size()<=4096 && name.find(u8'\0')==name.npos);
+        json.StartObject();
+        json.Key("id"); json.Int(b.id);
+        json.Key("name"); json.String(reinterpret_cast<const char*>(name.c_str()));
+        json.Key("visible"); json.Bool(b.visible);
+        json.Key("mesh"); json.Bool(b.solid.isMesh());
+        writeAppearance(json,b);
+        json.EndObject();
+        std::ostringstream out;
+        out.exceptions(std::ios::badbit|std::ios::failbit);
+        if (b.solid.isMesh()) Solid::exportStl(out,{b.solid},true);
+        else b.solid.writeBrep(out);
+        auto data=std::move(out).str();
+        total+=data.size();
+        check(!data.empty() && total<=archive::limit);
+        entries.emplace(entry(b.id,b.solid.isMesh()),std::move(data));
+    }
+    json.EndArray();
+    json.Key("sketches"); json.StartArray();
+    for (const auto& s:doc.sketches()) {
+        auto name=Path(s.name).u8string();
+        check(!name.empty() && name.size()<=4096 && name.find(u8'\0')==name.npos);
+        json.StartObject();
+        json.Key("id"); json.Int(s.id);
+        json.Key("name"); json.String(reinterpret_cast<const char*>(name.c_str()));
+        json.Key("visible"); json.Bool(s.visible);
+        json.EndObject();
+        auto data=encodeSketch(s);
+        total+=data.size();
+        check(total<=archive::limit);
+        entries.emplace(sketchEntry(s.id),std::move(data));
+    }
+    json.EndArray();
+    const auto& history=doc.featureHistory();
+    if (hasHistoryRecord(doc)) {
+        validateFeatureHistory(history);
+        json.Key("featureHistory"); json.StartObject();
+        json.Key("nextFeatureId"); json.Int(history.nextFeatureId);
+        json.Key("detached"); json.Bool(history.detached);
+        if (!history.detachReason.empty()) {
+            json.Key("detachReason");
+            json.String(history.detachReason.data(),rapidjson::SizeType(history.detachReason.size()));
+        }
+        json.Key("needsRebuild"); json.Bool(history.needsRebuild);
+        json.Key("base"); json.StartObject();
+        json.Key("nextId"); json.Int(history.baseNextId);
+        json.Key("nextSketchId"); json.Int(history.baseNextSketchId);
+        json.Key("objects"); json.StartArray();
+        for (const auto& b:history.baseBodies) {
+            auto name=Path(b.name).u8string();
+            check(!name.empty() && name.size()<=4096 && name.find(u8'\0')==name.npos);
+            json.StartObject();
+            json.Key("id"); json.Int(b.id);
+            json.Key("name"); json.String(reinterpret_cast<const char*>(name.c_str()));
+            json.Key("visible"); json.Bool(b.visible);
+            json.Key("mesh"); json.Bool(b.solid.isMesh());
+            writeAppearance(json,b);
+            json.EndObject();
+            std::ostringstream out;
+            out.exceptions(std::ios::badbit|std::ios::failbit);
+            if (b.solid.isMesh()) Solid::exportStl(out,{b.solid},true);
+            else b.solid.writeBrep(out);
+            auto data=std::move(out).str();
+            total+=data.size();
+            check(!data.empty() && total<=archive::limit);
+            check(entries.emplace(featureBaseBodyEntry(b.id,b.solid.isMesh()),std::move(data)).second,
+                  "duplicate base body entry");
+        }
+        json.EndArray();
+        json.Key("sketches"); json.StartArray();
+        for (const auto& s:history.baseSketches) {
+            auto name=Path(s.name).u8string();
+            check(!name.empty() && name.size()<=4096 && name.find(u8'\0')==name.npos);
+            json.StartObject();
+            json.Key("id"); json.Int(s.id);
+            json.Key("name"); json.String(reinterpret_cast<const char*>(name.c_str()));
+            json.Key("visible"); json.Bool(s.visible);
+            json.EndObject();
+            auto data=encodeSketch(s);
+            total+=data.size();
+            check(total<=archive::limit);
+            check(entries.emplace(featureBaseSketchEntry(s.id),std::move(data)).second,
+                  "duplicate base sketch entry");
+        }
+        json.EndArray();
+        json.EndObject();
+        json.Key("features"); json.StartArray();
+        for (const auto& f:history.list) writeFeature(json,f);
+        json.EndArray();
+        json.EndObject();
+    }
+    json.EndObject();
+    check(buffer.GetSize()<=32*1024*1024);
+    entries["manifest.json"]=buffer.GetString();
+    return archive::pack(entries);
+}
+}
+
+FileInfo inspect(const Path& path) {
+    FileInfo info;
+    std::error_code ec;
+    info.exists=std::filesystem::exists(path,ec);
+    if (!info.exists || ec) return info;
+    try {
+        info.bytes=std::filesystem::file_size(path,ec);
+        if (ec) throw std::runtime_error("Cannot read file size");
+        auto entries=archive::unpack(read(path));
+        auto it=entries.find("manifest.json");
+        check(it!=entries.end());
+        auto json=manifest(it->second);
+        auto h=header(json);
+        info.schemaVersion=h.schema;
+        info.documentId=std::move(h.documentId);
+        info.revision=h.revision;
+        info.valid=true;
+    } catch (const std::exception& error) {
+        info.valid=false;
+        info.error=error.what();
+    }
+    return info;
+}
+
+SaveReceipt save(const Document& doc,const Path& path,const SaveOptions& options) {
+    auto bytes=serialize(doc);
+    auto parent=path.parent_path();
+    if (parent.empty()) parent=L".";
+    std::error_code ec;
+    if (!std::filesystem::exists(parent,ec) || ec)
+        throw std::runtime_error("Destination directory does not exist");
+    SaveLock lock(path);
+    bool exists=std::filesystem::exists(path,ec);
+    if (ec) throw std::runtime_error("Cannot inspect destination");
+    if (options.mustNotExist && exists) throw std::runtime_error("Project name already exists");
+    bool backupWritten=false;
+    if (exists) {
+        if (options.expectedRevision || options.expectedDocumentId) {
+            auto existing=inspect(path);
+            if (!existing.valid)
+                throw std::runtime_error("Existing destination is not a valid project");
+            if (options.expectedDocumentId && existing.documentId!=*options.expectedDocumentId)
+                throw std::runtime_error("Stale save: document changed on disk");
+            if (options.expectedRevision && existing.revision!=*options.expectedRevision)
+                throw std::runtime_error("Stale save: revision changed on disk");
+        }
+        if (options.backup) {
+            auto previous=read(path);
+            replace(backupPath(path),previous);
+            backupWritten=true;
+        }
+    }
+    replace(path,bytes);
+    return {doc.revision(),doc.documentId(),backupWritten};
+}
+
+void writeAtomic(const Path& path,const std::string& bytes) {
+    replace(path,bytes);
+}
+
+Document open(const Path& path,int* version) {
+    auto entries=archive::unpack(read(path));
+    auto it=entries.find("manifest.json");
+    check(it!=entries.end());
+    auto json=manifest(it->second);
+    auto h=header(json);
+    int schema=h.schema;
+    Document::Sketches sketches;
+    int serial=1;
+    if (schema>=2) {
+        auto& records=member(json,"sketches");
+        check(records.IsArray() && records.Size()<=4096);
+        serial=integer(json,"nextSketchId");
+        for (auto& record:records.GetArray()) {
+            checkFeatures(record);
+            sketches.push_back(readSketch(record,entries.at(sketchEntry(integer(record,"id"))),schema));
+        }
+    }
+    auto& objects=member(json,"objects");
+    check(objects.IsArray() && objects.Size()<=4096);
+    const bool hasHistory=schema>=6 && json.HasMember("featureHistory");
+    const size_t fixedEntries=objects.Size()+sketches.size()+1;
+    check(entries.size()>=fixedEntries);
+    FeatureHistory history;
+    if (hasHistory)
+        history=readFeatureHistory(json["featureHistory"],entries,entries.size()-fixedEntries,schema);
+    else
+        check(fixedEntries==entries.size());
+    Document::Bodies bodies;
+    for (const auto& obj:objects.GetArray()) {
+        checkFeatures(obj);
+        int id=integer(obj,"id");
+        auto& mesh=member(obj,"mesh");
+        auto& visible=member(obj,"visible");
+        check(mesh.IsBool() && visible.IsBool() && id>0);
+        auto name=decode(member(obj,"name"));
+        std::istringstream in(entries.at(entry(id,mesh.GetBool())));
+        auto value=mesh.GetBool() ? Solid::readMesh(in) : Solid::readBrep(in);
+        Body body{id,std::move(name),std::move(value),visible.GetBool()};
+        // v1..v6 had no appearance metadata: objects always open with the
+        // default color/material. v7 requires both fields on every object.
+        if (schema>=7) {
+            body.color=readColor(obj,"color");
+            body.material=readMaterial(obj,"material");
+        } else {
+            body.color=legacyColor;
+            body.material=legacyMaterial;
+        }
+        bodies.push_back(std::move(body));
+    }
+    auto result=Document::restore(std::move(bodies),integer(json,"nextId"),std::move(sketches),serial,
+                                  std::move(h.documentId),h.revision);
+    if (hasHistory) result.setFeatureHistory(std::move(history));
+    if (version) *version=schema;
+    return result;
+}
+
+int importFile(Document& doc,const Path& path,double scale) {
+    auto ext=extension(path);
+    std::istringstream in(read(path));
+    if (ext==".stl") return doc.add(path.stem().wstring(),Solid::readMesh(in,scale));
+    check(ext==".step" || ext==".stp");
+    return doc.append(path.stem().wstring(),Solid::importStep(in));
+}
+void exportFile(const Document& doc,const Path& path,int id,bool fine) {
+    auto ext=extension(path);
+    std::vector<Solid> objects;
+    for (auto& b:doc.bodies())
+        if (id ? b.id==id : b.visible) objects.push_back(b.solid);
+    check(!objects.empty());
+    std::ostringstream out;
+    if (ext==".stl") Solid::exportStl(out,objects,fine);
+    else {
+        check(ext==".step" || ext==".stp");
+        Solid::exportStep(out,objects);
+    }
+    check(out.good());
+    replace(path,std::move(out).str());
+}
+}

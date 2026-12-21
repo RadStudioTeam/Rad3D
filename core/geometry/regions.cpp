@@ -1,0 +1,596 @@
+#include <rad3d/regions.hpp>
+
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Standard_Failure.hxx>
+#include <TopAbs_State.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
+#include <gp_Pnt.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace rad3d::regions {
+namespace {
+
+// Closure uses the same tolerance as Profile::closed() (Precision::Confusion).
+// Different contours, and non-adjacent edges of one contour, must keep a
+// clearance of at least kContactTol; anything closer counts as touching.
+constexpr double kCloseTol = 1e-7;
+constexpr double kContactTol = 1e-6;
+constexpr double kMinArea = 1e-12;
+constexpr double kPi = std::numbers::pi;
+
+struct Box {
+    double xmin = 0, ymin = 0, xmax = 0, ymax = 0;
+    bool valid = false;
+};
+
+void include(Box& box, double x, double y) {
+    if (!box.valid) {
+        box = {x, y, x, y, true};
+        return;
+    }
+    box.xmin = std::min(box.xmin, x);
+    box.xmax = std::max(box.xmax, x);
+    box.ymin = std::min(box.ymin, y);
+    box.ymax = std::max(box.ymax, y);
+}
+
+void merge(Box& into, const Box& other) {
+    if (!other.valid) return;
+    include(into, other.xmin, other.ymin);
+    include(into, other.xmax, other.ymax);
+}
+
+// True when the axis-aligned boxes are closer than (or overlap within) tol.
+bool boxesWithin(const Box& a, const Box& b, double tol) {
+    if (!a.valid || !b.valid) return false;
+    return !(a.xmax < b.xmin - tol || b.xmax < a.xmin - tol ||
+             a.ymax < b.ymin - tol || b.ymax < a.ymin - tol);
+}
+
+bool pointInBox(const UV& p, const Box& box, double tol) {
+    return box.valid && p.u >= box.xmin - tol && p.u <= box.xmax + tol &&
+           p.v >= box.ymin - tol && p.v <= box.ymax + tol;
+}
+
+double distance(const UV& a, const UV& b) {
+    return std::hypot(a.u - b.u, a.v - b.v);
+}
+
+bool finite(const UV& p) {
+    return std::isfinite(p.u) && std::isfinite(p.v);
+}
+
+double positiveAngle(double value) {
+    value = std::fmod(value, 2 * kPi);
+    if (value < 0) value += 2 * kPi;
+    return value;
+}
+
+// Circle through a (start), m (through) and b (end), with the signed sweep
+// from a to b that actually passes through m. sweep > 0 is counter-clockwise.
+struct Arc {
+    UV center{};
+    double radius = 0;
+    double start = 0;
+    double sweep = 0;
+    bool ok = false;
+};
+
+Arc arcThrough(const UV& a, const UV& m, const UV& b) {
+    Arc out;
+    const UV ab{b.u - a.u, b.v - a.v};
+    const UV amv{m.u - a.u, m.v - a.v};
+    const UV bmv{b.u - m.u, b.v - m.v};
+    const double lab = std::hypot(ab.u, ab.v);
+    const double lam = std::hypot(amv.u, amv.v);
+    const double lbm = std::hypot(bmv.u, bmv.v);
+    if (!(lab > kCloseTol) || !(lam > kCloseTol) || !(lbm > kCloseTol)) return out;
+    // Twice the signed area of triangle (a, m, b); zero means collinear.
+    const double cross = amv.u * ab.v - amv.v * ab.u;
+    if (!(std::abs(cross) > 1e-12 * lam * lab)) return out;
+    // Circumcenter relative to a, so shapes far from the origin do not lose
+    // precision by squaring large absolute coordinates.
+    const double u2 = amv.u * amv.u + amv.v * amv.v;
+    const double v2 = ab.u * ab.u + ab.v * ab.v;
+    const double denom = 2 * cross;
+    const UV offset{(u2 * ab.v - amv.v * v2) / denom,
+                    (amv.u * v2 - u2 * ab.u) / denom};
+    const UV center{a.u + offset.u, a.v + offset.v};
+    const double radius = std::hypot(offset.u, offset.v);
+    if (!std::isfinite(center.u) || !std::isfinite(center.v) ||
+        !std::isfinite(radius) || !(radius > kCloseTol))
+        return out;
+    const double a0 = std::atan2(a.v - center.v, a.u - center.u);
+    const double am = std::atan2(m.v - center.v, m.u - center.u);
+    const double a1 = std::atan2(b.v - center.v, b.u - center.u);
+    const double ccw = positiveAngle(a1 - a0);
+    const double through = positiveAngle(am - a0);
+    if (!(ccw > 1e-12) || !(through > 1e-12)) return out;
+    out.center = center;
+    out.radius = radius;
+    out.start = a0;
+    out.sweep = through < ccw ? ccw : ccw - 2 * kPi;
+    out.ok = std::abs(out.sweep) > 1e-12;
+    return out;
+}
+
+Box arcBox(const UV& a, const UV& b, const Arc& arc) {
+    Box box;
+    include(box, a.u, a.v);
+    include(box, b.u, b.v);
+    for (int k = 0; k < 4; ++k) {
+        const double t = k * (kPi / 2);
+        const double d = arc.sweep > 0 ? positiveAngle(t - arc.start)
+                                       : positiveAngle(arc.start - t);
+        if (d <= std::abs(arc.sweep) + 1e-12)
+            include(box, arc.center.u + arc.radius * std::cos(t),
+                   arc.center.v + arc.radius * std::sin(t));
+    }
+    return box;
+}
+
+// Green's theorem contribution of a circular arc, relative to origin.
+double arcArea(const UV& origin, const Arc& arc) {
+    const double cx = arc.center.u - origin.u;
+    const double cy = arc.center.v - origin.v;
+    const double s0 = std::sin(arc.start);
+    const double c0 = std::cos(arc.start);
+    const double s1 = std::sin(arc.start + arc.sweep);
+    const double c1 = std::cos(arc.start + arc.sweep);
+    return 0.5 * (arc.radius * arc.radius * arc.sweep +
+                  arc.radius * cx * (s1 - s0) - arc.radius * cy * (c1 - c0));
+}
+
+struct Piece {
+    UV a{}, b{}, through{};
+    bool arc = false;
+    Arc geom;
+    Box box;
+};
+
+struct Contour {
+    bool circle = false;
+    UV center{};
+    double radius = 0;
+    bool reversed = false; // chain was traced clockwise
+    std::vector<Piece> segments;
+    std::vector<TopoDS_Edge> edges;
+    std::vector<Box> boxes;
+    Box box;
+    double area = 0;
+    UV sample{};
+    TopoDS_Face face;
+};
+
+std::string label(int contour, int edge) {
+    std::string text = "contour " + std::to_string(contour);
+    if (edge >= 0) text += " edge " + std::to_string(edge);
+    return text;
+}
+
+Issue makeIssue(IssueKind kind, int contour, int edge, int otherContour,
+                int otherEdge, std::string message) {
+    Issue issue;
+    issue.kind = kind;
+    issue.contour = contour;
+    issue.edge = edge;
+    issue.otherContour = otherContour;
+    issue.otherEdge = otherEdge;
+    issue.message = std::move(message);
+    return issue;
+}
+
+Issue degenerate(int contour, int edge) {
+    return makeIssue(IssueKind::Degenerate, contour, edge, -1, -1,
+                     label(contour, edge) + " is degenerate");
+}
+
+Issue open(int contour, int edge) {
+    return makeIssue(IssueKind::Open, contour, edge, -1, -1,
+                     label(contour, edge) + " is open");
+}
+
+Issue invalid(int contour, int edge) {
+    return makeIssue(IssueKind::Invalid, contour, edge, -1, -1,
+                     label(contour, edge) + " is invalid");
+}
+
+// Validates one profile and constructs its curve edges (no wire/face yet, so
+// self-intersecting input can still be diagnosed geometrically).
+bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
+    const bool hasChain = !p.chain.empty();
+
+    // A circle is stored as radius != 0; radius == 0 with no chain is empty.
+    if (p.radius != 0.0 || !hasChain) {
+        c.circle = true;
+        if (hasChain) {
+            out = degenerate(ci, 0);
+            return false;
+        }
+        c.center = p.start;
+        c.radius = p.radius;
+        if (!finite(c.center) || !std::isfinite(c.radius) || !(c.radius > kCloseTol)) {
+            out = degenerate(ci, -1);
+            return false;
+        }
+        c.area = kPi * c.radius * c.radius;
+        c.sample = {c.center.u + c.radius, c.center.v};
+        include(c.box, c.center.u - c.radius, c.center.v - c.radius);
+        include(c.box, c.center.u + c.radius, c.center.v + c.radius);
+        try {
+            gp_Ax2 axes(gp_Pnt(c.center.u, c.center.v, 0.0), gp_Dir(0.0, 0.0, 1.0));
+            gp_Circ circle(axes, c.radius);
+            BRepBuilderAPI_MakeEdge edge(circle);
+            if (!edge.IsDone()) {
+                out = degenerate(ci, -1);
+                return false;
+            }
+            c.edges.push_back(edge.Edge());
+            c.boxes.push_back(c.box);
+        } catch (const Standard_Failure&) {
+            out = degenerate(ci, -1);
+            return false;
+        }
+        return true;
+    }
+
+    const int n = static_cast<int>(p.chain.size());
+    std::vector<UV> starts(n), ends(n), throughs(n);
+    std::vector<Arc> arcs(n);
+    std::vector<char> isArc(n, 0);
+
+    // Per-edge geometry validation and error localisation.
+    for (int i = 0; i < n; ++i) {
+        const rad3d::Segment& s = p.chain[i];
+        const UV a = s.restart.value_or(i ? p.chain[i - 1].end : p.start);
+        const UV b = s.end;
+        starts[i] = a;
+        ends[i] = b;
+        if (!finite(a) || !finite(b) || (s.through && !finite(*s.through))) {
+            out = degenerate(ci, i);
+            return false;
+        }
+        if (distance(a, b) <= kCloseTol) {
+            out = degenerate(ci, i);
+            return false;
+        }
+        if (s.through) {
+            isArc[i] = 1;
+            throughs[i] = *s.through;
+            if (distance(a, *s.through) <= kCloseTol ||
+                distance(b, *s.through) <= kCloseTol) {
+                out = degenerate(ci, i);
+                return false;
+            }
+            arcs[i] = arcThrough(a, *s.through, b);
+            if (!arcs[i].ok) {
+                out = degenerate(ci, i);
+                return false;
+            }
+        }
+    }
+
+    if (n < 2) {
+        out = open(ci, 0);
+        return false;
+    }
+    // A restart is the gap left behind by a removed edge: localise to the edge
+    // just before the break.
+    for (int i = 0; i < n; ++i) {
+        if (p.chain[i].restart) {
+            out = open(ci, i == 0 ? 0 : i - 1);
+            return false;
+        }
+    }
+    // Closing gap: localise to the last edge before the gap.
+    const double gap = distance(ends[n - 1], starts[0]);
+    if (gap > kCloseTol) {
+        out = open(ci, n - 1);
+        return false;
+    }
+    if (gap > 0.0) {
+        ends[n - 1] = starts[0];
+        if (isArc[n - 1]) {
+            arcs[n - 1] = arcThrough(starts[n - 1], throughs[n - 1], ends[n - 1]);
+            if (!arcs[n - 1].ok) {
+                out = degenerate(ci, n - 1);
+                return false;
+            }
+        }
+    }
+
+    // Build segment records, bounds and the exact enclosed area. Coordinates
+    // are taken relative to the first vertex so Green's theorem stays accurate
+    // for shapes far away from the origin.
+    c.segments.resize(n);
+    c.box = Box{};
+    const UV origin = starts[0];
+    double twiceArea = 0;
+    for (int i = 0; i < n; ++i) {
+        Piece& s = c.segments[i];
+        s.a = starts[i];
+        s.b = ends[i];
+        s.arc = isArc[i] != 0;
+        s.through = throughs[i];
+        if (s.arc) {
+            s.geom = arcs[i];
+            s.box = arcBox(s.a, s.b, s.geom);
+            twiceArea += 2 * arcArea(origin, s.geom);
+        } else {
+            s.box = Box{};
+            include(s.box, s.a.u, s.a.v);
+            include(s.box, s.b.u, s.b.v);
+            twiceArea += (s.a.u - origin.u) * (s.b.v - origin.v) -
+                         (s.b.u - origin.u) * (s.a.v - origin.v);
+        }
+        merge(c.box, s.box);
+    }
+    c.area = std::abs(0.5 * twiceArea);
+    c.reversed = twiceArea < 0;
+    // A closed 2- or 3-edge chain with no enclosed area is a folded-back
+    // degenerate (all pairs of such short chains count as adjacent).
+    if (n <= 3 && !(c.area > kMinArea)) {
+        out = degenerate(ci, -1);
+        return false;
+    }
+
+    // A point strictly on the boundary of this contour, used to test whether
+    // it lies inside the other contours. Pick the interior of the first edge.
+    const Piece& first = c.segments[0];
+    if (first.arc) {
+        const double t = first.geom.start + 0.5 * first.geom.sweep;
+        c.sample = {first.geom.center.u + first.geom.radius * std::cos(t),
+                    first.geom.center.v + first.geom.radius * std::sin(t)};
+    } else {
+        c.sample = {0.5 * (first.a.u + first.b.u), 0.5 * (first.a.v + first.b.v)};
+    }
+
+    // Build the OCCT edges used for distance queries and containment.
+    for (int i = 0; i < n; ++i) {
+        const Piece& s = c.segments[i];
+        try {
+            TopoDS_Edge edge;
+            if (s.arc) {
+                GC_MakeArcOfCircle arc(gp_Pnt(s.a.u, s.a.v, 0.0),
+                                       gp_Pnt(s.through.u, s.through.v, 0.0),
+                                       gp_Pnt(s.b.u, s.b.v, 0.0));
+                if (!arc.IsDone()) {
+                    out = degenerate(ci, i);
+                    return false;
+                }
+                BRepBuilderAPI_MakeEdge build(arc.Value());
+                if (!build.IsDone()) {
+                    out = degenerate(ci, i);
+                    return false;
+                }
+                edge = build.Edge();
+            } else {
+                BRepBuilderAPI_MakeEdge build(gp_Pnt(s.a.u, s.a.v, 0.0),
+                                              gp_Pnt(s.b.u, s.b.v, 0.0));
+                if (!build.IsDone()) {
+                    out = degenerate(ci, i);
+                    return false;
+                }
+                edge = build.Edge();
+            }
+            c.edges.push_back(edge);
+            c.boxes.push_back(s.box);
+        } catch (const Standard_Failure&) {
+            out = degenerate(ci, i);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool edgesWithin(const TopoDS_Edge& a, const TopoDS_Edge& b, double tol) {
+    try {
+        BRepExtrema_DistShapeShape dist(a, b);
+        if (dist.IsDone()) return dist.Value() <= tol;
+    } catch (const Standard_Failure&) {
+    }
+    return false;
+}
+
+bool selfIntersects(const Contour& c, int ci, Issue& out) {
+    const int m = static_cast<int>(c.edges.size());
+    if (c.circle || m < 3) return false;
+    for (int i = 0; i < m; ++i) {
+        for (int j = i + 1; j < m; ++j) {
+            // Adjacent edges (including the wrap-around pair) share a vertex by
+            // construction; only non-adjacent pairs reveal a self-intersection.
+            if (j == i + 1 || (i == 0 && j == m - 1)) continue;
+            if (!boxesWithin(c.boxes[i], c.boxes[j], kContactTol)) continue;
+            if (edgesWithin(c.edges[i], c.edges[j], kContactTol)) {
+                out = makeIssue(IssueKind::SelfIntersection, ci, i, ci, j,
+                                label(ci, i) + " self-intersects edge " + std::to_string(j));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool overlaps(const Contour& a, int ai, const Contour& b, int bi, Issue& out) {
+    if (!boxesWithin(a.box, b.box, kContactTol)) return false;
+    const int na = static_cast<int>(a.edges.size());
+    const int nb = static_cast<int>(b.edges.size());
+    for (int i = 0; i < na; ++i) {
+        if (!boxesWithin(a.boxes[i], b.box, kContactTol)) continue;
+        for (int j = 0; j < nb; ++j) {
+            if (!boxesWithin(a.boxes[i], b.boxes[j], kContactTol)) continue;
+            if (edgesWithin(a.edges[i], b.edges[j], kContactTol)) {
+                const int ae = a.circle ? -1 : i;
+                const int be = b.circle ? -1 : j;
+                out = makeIssue(IssueKind::Overlap, ai, ae, bi, be,
+                                label(ai, ae) + " overlaps " + label(bi, be));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool buildFace(Contour& c, int ci, Issue& out) {
+    try {
+        BRepBuilderAPI_MakeWire wireBuilder;
+        const int m = static_cast<int>(c.edges.size());
+        if (c.circle) {
+            wireBuilder.Add(c.edges[0]);
+        } else if (!c.reversed) {
+            wireBuilder.Add(c.edges[0]);
+            for (int i = 1; i < m && wireBuilder.IsDone(); ++i) wireBuilder.Add(c.edges[i]);
+        } else {
+            // Normalise clockwise chains to a counter-clockwise wire.
+            wireBuilder.Add(TopoDS::Edge(c.edges[m - 1].Reversed()));
+            for (int i = m - 2; i >= 0 && wireBuilder.IsDone(); --i)
+                wireBuilder.Add(TopoDS::Edge(c.edges[i].Reversed()));
+        }
+        if (!wireBuilder.IsDone()) {
+            out = invalid(ci, -1);
+            return false;
+        }
+        BRepBuilderAPI_MakeFace faceBuilder(gp_Pln(gp::XOY()), wireBuilder.Wire(), true);
+        if (!faceBuilder.IsDone() || faceBuilder.Face().IsNull()) {
+            out = invalid(ci, -1);
+            return false;
+        }
+        c.face = faceBuilder.Face();
+    } catch (const Standard_Failure&) {
+        out = invalid(ci, -1);
+        return false;
+    }
+    return true;
+}
+
+TopAbs_State classify(const TopoDS_Face& face, const UV& point, double tolerance) {
+    try {
+        BRepClass_FaceClassifier classifier(face, gp_Pnt(point.u, point.v, 0.0), tolerance);
+        return classifier.State();
+    } catch (const Standard_Failure&) {
+        return TopAbs_UNKNOWN;
+    }
+}
+
+} // namespace
+
+Result analyze(const std::vector<Profile>& profiles) {
+    Result result;
+    if (profiles.empty()) {
+        result.issues.push_back(makeIssue(IssueKind::Empty, -1, -1, -1, -1, "no profiles"));
+        return result;
+    }
+    const int count = static_cast<int>(profiles.size());
+    std::vector<Contour> contours(count);
+
+    // 1. Validate every contour and build its curve edges.
+    for (int i = 0; i < count; ++i) {
+        Issue problem;
+        if (!parseContour(profiles[i], i, contours[i], problem)) result.issues.push_back(std::move(problem));
+    }
+    if (!result.issues.empty()) return result;
+
+    // 2. Self-intersections inside each contour, in contour order.
+    for (int i = 0; i < count; ++i) {
+        Issue problem;
+        if (selfIntersects(contours[i], i, problem)) {
+            result.issues.push_back(std::move(problem));
+            return result;
+        }
+    }
+
+    // 3. Cross-contour intersections, overlaps and contacts.
+    for (int i = 0; i < count; ++i)
+        for (int j = i + 1; j < count; ++j) {
+            Issue problem;
+            if (overlaps(contours[i], i, contours[j], j, problem)) {
+                result.issues.push_back(std::move(problem));
+                return result;
+            }
+        }
+
+    // 4. Containment hierarchy. With pairwise-disjoint boundaries, a boundary
+    //    point of contour i is inside contour j iff the whole contour is.
+    for (int i = 0; i < count; ++i) {
+        Issue problem;
+        if (!buildFace(contours[i], i, problem)) {
+            result.issues.push_back(std::move(problem));
+            return result;
+        }
+    }
+    std::vector<int> depth(count, 0);
+    std::vector<char> inside(static_cast<size_t>(count) * count, 0); // [j][i]: i inside j
+    for (int i = 0; i < count; ++i) {
+        for (int j = 0; j < count; ++j) {
+            if (i == j || !pointInBox(contours[i].sample, contours[j].box, kContactTol)) continue;
+            TopAbs_State state = classify(contours[j].face, contours[i].sample, kCloseTol);
+            if (state != TopAbs_IN && state != TopAbs_OUT)
+                state = classify(contours[j].face, contours[i].sample, 0.0);
+            if (state == TopAbs_IN) {
+                inside[static_cast<size_t>(j) * count + i] = 1;
+                ++depth[i];
+            } else if (state != TopAbs_OUT) {
+                // Should be unreachable after the clearance checks above.
+                result.issues.push_back(makeIssue(IssueKind::Overlap, i, -1, j, -1,
+                                                  label(i, -1) + " overlaps " + label(j, -1)));
+                return result;
+            }
+        }
+    }
+
+    // 5. Immediate parent of each odd-depth contour (the innermost container).
+    std::vector<int> parent(count, -1);
+    for (int i = 0; i < count; ++i) {
+        if (depth[i] % 2 == 0) continue;
+        int best = -1;
+        for (int j = 0; j < count; ++j) {
+            if (!inside[static_cast<size_t>(j) * count + i]) continue;
+            if (best < 0 || depth[j] > depth[best]) best = j;
+        }
+        if (best < 0 || depth[best] != depth[i] - 1 || depth[best] % 2 != 0) {
+            result.issues.push_back(invalid(i, -1));
+            return result;
+        }
+        parent[i] = best;
+    }
+
+    // 6. Even-depth contours bound regions; their direct odd-depth children
+    //    are holes, and the region's net area removes each hole's full area.
+    std::vector<int> regionOf(count, -1);
+    for (int i = 0; i < count; ++i) {
+        if (depth[i] % 2 != 0) continue;
+        Region region;
+        region.outer = i;
+        region.area = contours[i].area;
+        regionOf[i] = static_cast<int>(result.regions.size());
+        result.regions.push_back(std::move(region));
+    }
+    for (int i = 0; i < count; ++i) {
+        if (depth[i] % 2 == 0) continue;
+        Region& region = result.regions[regionOf[parent[i]]];
+        region.holes.push_back(i);
+        region.area -= contours[i].area;
+    }
+    return result;
+}
+
+} // namespace rad3d::regions

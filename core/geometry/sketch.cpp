@@ -1,0 +1,474 @@
+#include "occt_display.hpp"
+#include <rad3d/regions.hpp>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeRevol.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
+#include <algorithm>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <TopExp.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Wire.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Pln.hxx>
+#include <gp_Trsf.hxx>
+#include <cmath>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+
+namespace rad3d {
+namespace {
+gp_Ax2 axes(const Plane& p) {
+    return {{p.origin.x,p.origin.y,p.origin.z},{p.normal.x,p.normal.y,p.normal.z},
+            {p.right.x,p.right.y,p.right.z}};
+}
+gp_Pnt point(const gp_Ax2& a,UV p) {
+    if (!std::isfinite(p.u) || !std::isfinite(p.v)) throw std::invalid_argument("Nonfinite point");
+    return a.Location().Translated(gp_Vec(a.XDirection())*p.u+gp_Vec(a.YDirection())*p.v);
+}
+TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
+    auto last=point(a,profile.start);
+    BRepBuilderAPI_MakeWire build;
+    if (profile.radius!=0) {
+        if (!profile.chain.empty() || !std::isfinite(profile.radius) || profile.radius<=Precision::Confusion())
+            throw std::invalid_argument("Invalid circle");
+        auto center=a;
+        center.SetLocation(last);
+        build.Add(BRepBuilderAPI_MakeEdge(gp_Circ(center,profile.radius)).Edge());
+    }
+    for (auto& segment:profile.chain) {
+        auto end=point(a,segment.end);
+        if (last.Distance(end)<=Precision::Confusion()) throw std::invalid_argument("Short edge");
+        if (segment.through) {
+            GC_MakeArcOfCircle arc(last,point(a,*segment.through),end);
+            if (!arc.IsDone()) throw std::invalid_argument("Invalid arc");
+            build.Add(BRepBuilderAPI_MakeEdge(arc.Value()).Edge());
+        } else build.Add(BRepBuilderAPI_MakeEdge(last,end).Edge());
+        if (!build.IsDone()) throw std::invalid_argument("Disconnected wire");
+        last=end;
+    }
+    return build.Wire();
+}
+
+double signedArea(const Profile& profile) {
+    constexpr double pi=std::numbers::pi;
+    if (profile.radius>0) return pi*profile.radius*profile.radius;
+    double area=0;
+    for (size_t i=0;i<profile.chain.size();++i) {
+        auto p0=profile.from(i),p1=profile.chain[i].end;
+        if (auto m=profile.chain[i].through) {
+            auto cross=[](UV a,UV b){return a.u*b.v-a.v*b.u;};
+            double d=2*(cross(p0,*m)+cross(*m,p1)+cross(p1,p0));
+            if (std::abs(d)<=1e-18) throw std::invalid_argument("Collinear arc");
+            auto sq=[](UV p){return p.u*p.u+p.v*p.v;};
+            double cx=(sq(p0)*(p1.v-m->v)+sq(p1)*(m->v-p0.v)+sq(*m)*(p0.v-p1.v))/d;
+            double cy=(sq(p0)*(m->u-p1.u)+sq(p1)*(p0.u-m->u)+sq(*m)*(p1.u-p0.u))/d;
+            double r=std::hypot(p0.u-cx,p0.v-cy);
+            auto angle=[&](UV p){return std::atan2(p.v-cy,p.u-cx);};
+            double a0=angle(p0),a1=angle(p1),am=angle(*m);
+            auto turn=[](double x){x=std::fmod(x,2*pi); return x<0?x+2*pi:x;};
+            double ccw=turn(a1-a0), through=turn(am-a0);
+            double sweep=through<=ccw+1e-12 ? ccw : -(2*pi-ccw);
+            area+=0.5*(r*cx*(std::sin(a1)-std::sin(a0))-r*cy*(std::cos(a1)-std::cos(a0))+r*r*sweep);
+        } else area+=0.5*(p0.u*p1.v-p1.u*p0.v);
+    }
+    return area;
+}
+
+void orient(TopoDS_Wire& w,double area,bool outer) {
+    if ((outer && area<0) || (!outer && area>0)) w.Reverse();
+}
+
+TopoDS_Face regionFace(const gp_Ax2& a,const std::vector<Profile>& profiles,
+                       const regions::Region& region) {
+    auto outer=wire(a,profiles.at(size_t(region.outer)));
+    orient(outer,signedArea(profiles.at(size_t(region.outer))),true);
+    BRepBuilderAPI_MakeFace make(gp_Pln(gp_Ax3(a)),outer,true);
+    if (!make.IsDone()) throw std::invalid_argument("Invalid outer boundary");
+    for (int index:region.holes) {
+        auto hole=wire(a,profiles.at(size_t(index)));
+        orient(hole,signedArea(profiles.at(size_t(index))),false);
+        make.Add(hole);
+        if (!make.IsDone()) throw std::invalid_argument("Invalid inner boundary");
+    }
+    auto face=make.Face();
+    if (!BRepCheck_Analyzer(face).IsValid()) throw std::invalid_argument("Invalid region face");
+    return face;
+}
+
+std::vector<int> selectedRegions(const regions::Result& analysis,const std::vector<int>& selected) {
+    if (!analysis.ok()) {
+        const auto& issue=analysis.issues.front();
+        throw std::invalid_argument(issue.message.empty()?"Invalid sketch region":issue.message);
+    }
+    std::vector<int> ids;
+    if (selected.empty()) {
+        ids.reserve(analysis.regions.size());
+        for (int i=0;i<int(analysis.regions.size());++i) ids.push_back(i);
+    } else {
+        for (int id:selected) {
+            if (id<0 || id>=int(analysis.regions.size()))
+                throw std::invalid_argument("Unknown sketch region");
+            if (std::ranges::find(ids,id)==ids.end()) ids.push_back(id);
+        }
+    }
+    if (ids.empty()) throw std::invalid_argument("No sketch region selected");
+    return ids;
+}
+
+TopoDS_Compound faces(const gp_Ax2& a,const std::vector<Profile>& profiles,
+                      const regions::Result& analysis,const std::vector<int>& ids) {
+    BRep_Builder builder;
+    TopoDS_Compound group;
+    builder.MakeCompound(group);
+    for (int id:ids) builder.Add(group,regionFace(a,profiles,analysis.regions.at(size_t(id))));
+    return group;
+}
+
+TopoDS_Shape prism(const gp_Ax2& a,const std::vector<Profile>& profiles,
+                   const std::vector<int>& selected,double signedLength,double startOffset) {
+    auto analysis=regions::analyze(profiles);
+    auto ids=selectedRegions(analysis,selected);
+    auto group=faces(a,profiles,analysis,ids);
+    auto shape=BRepPrimAPI_MakePrism(group,gp_Vec(a.Direction())*signedLength).Shape();
+    if (startOffset!=0) {
+        gp_Trsf tr;
+        tr.SetTranslation(gp_Vec(a.Direction())*startOffset);
+        shape=BRepBuilderAPI_Transform(shape,tr,false).Shape();
+    }
+    return shape;
+}
+}
+
+Plane Plane::base(int i) {
+    if (i==0) return {};
+    if (i==1) return {{},{0,-1,0},{1,0,0}};
+    if (i==2) return {{},{1,0,0},{0,1,0}};
+    throw std::invalid_argument("Unknown plane");
+}
+
+Plane Solid::facePlane(int face) const {
+    NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> map;
+    TopExp::MapShapes(OcctDisplay::shape(*this),TopAbs_FACE,map);
+    if (face<1 || face>map.Extent()) throw std::invalid_argument("Missing face");
+    auto f=TopoDS::Face(map(face));
+    BRepAdaptor_Surface surface(f);
+    if (surface.GetType()!=GeomAbs_Plane) throw std::invalid_argument("Select a flat face");
+    auto n=surface.Plane().Axis().Direction();
+    if (f.Orientation()==TopAbs_REVERSED) n.Reverse();
+    // Project the world origin and a stable world axis onto the support plane.
+    auto o=n.XYZ()*surface.Plane().Location().XYZ().Dot(n.XYZ());
+    gp_Dir x=std::abs(n.X())<0.99?gp::DX():gp::DY();
+    auto u=gp_Ax2(gp_Pnt(o),n,x).XDirection();
+    return {{o.X(),o.Y(),o.Z()},{n.X(),n.Y(),n.Z()},{u.X(),u.Y(),u.Z()}};
+}
+
+Profile Profile::rectangle(UV a,UV b) {
+    return {a,{{{b.u,a.v},{}},{b,{}},{{a.u,b.v},{}},{a,{}}}};
+}
+Profile Profile::circle(UV center,double r) {
+    if (!(r>Precision::Confusion()) || !std::isfinite(r)) throw std::invalid_argument("Bad radius");
+    return {center,{},r};
+}
+bool Profile::closed() const {
+    if (radius>0) return true;
+    if (chain.size()<2) return false;
+    for (const auto& e:chain) if (e.restart) return false;
+    auto end=chain.back().end;
+    return std::hypot(start.u-end.u,start.v-end.v)<=Precision::Confusion();
+}
+
+size_t Profile::vertexCount() const {
+    if (radius>0) return 1;
+    if (chain.empty()) return 0;
+    return closed() ? chain.size() : chain.size()+1;
+}
+
+UV Profile::vertex(size_t index) const {
+    if (radius>0) {
+        if (index) throw std::out_of_range("Vertex index");
+        return start;
+    }
+    if (index>=vertexCount()) throw std::out_of_range("Vertex index");
+    return index ? chain.at(index-1).end : start;
+}
+
+void Profile::setVertex(size_t index,UV position) {
+    if (!std::isfinite(position.u) || !std::isfinite(position.v))
+        throw std::invalid_argument("Nonfinite point");
+    if (radius>0) {
+        if (index) throw std::out_of_range("Vertex index");
+        start=position;
+        return;
+    }
+    if (index>=vertexCount()) throw std::out_of_range("Vertex index");
+    const bool wasClosed=closed();
+    if (!index) {
+        start=position;
+        if (wasClosed) chain.back().end=position;
+    } else chain.at(index-1).end=position;
+}
+
+size_t Profile::vertexFromPoint(size_t edge,bool end) const {
+    if (radius>0 || edge>=chain.size()) throw std::invalid_argument("Not an edge vertex");
+    if (!closed()) return edge+(end?1:0);
+    return end && edge+1==chain.size() ? 0 : edge+(end?1:0);
+}
+
+TopoDS_Shape OcctDisplay::outline(const Plane& p,const Profile& profile) {
+    if (std::ranges::any_of(profile.chain,[](auto& s){return s.restart.has_value();})) {
+        BRep_Builder b;
+        TopoDS_Compound compound;
+        b.MakeCompound(compound);
+        for (size_t i=0;i<profile.chain.size();++i) {
+            auto s=profile.chain[i];
+            s.restart.reset();
+            b.Add(compound,wire(axes(p),Profile{profile.from(i),{s}}));
+        }
+        return compound;
+    }
+    return wire(axes(p),profile);
+}
+
+void Sketch::validate() const {
+    auto valid=[](Point a) { return std::isfinite(a.x)&&std::isfinite(a.y)&&std::isfinite(a.z); };
+    auto finite=[](UV p) { return std::isfinite(p.u)&&std::isfinite(p.v); };
+    auto dot=[](Point a,Point b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+    auto n=plane.normal,u=plane.right;
+    if (name.find_first_not_of(L" \t\r\n")==name.npos || !valid(plane.origin) || !valid(n) || !valid(u)
+        || std::abs(dot(n,n)-1)>1e-8 || std::abs(dot(u,u)-1)>1e-8 || std::abs(dot(n,u))>1e-8)
+        throw std::invalid_argument("Invalid sketch");
+    if (profiles.size()>1000 || constraints.size()>10000)
+        throw std::invalid_argument("Sketch is too large");
+    for (const auto& profile:profiles) {
+        if (!finite(profile.start) || !std::isfinite(profile.radius) || profile.chain.size()>10000)
+            throw std::invalid_argument("Invalid profile");
+        if (profile.radius!=0) {
+            if (!profile.chain.empty() || !(profile.radius>Precision::Confusion()))
+                throw std::invalid_argument("Invalid circle");
+        } else {
+            if (profile.chain.empty() || profile.chain.front().restart)
+                throw std::invalid_argument("Invalid profile");
+            for (const auto& segment:profile.chain) {
+                if (!finite(segment.end)) throw std::invalid_argument("Invalid point");
+                if (segment.through && !finite(*segment.through)) throw std::invalid_argument("Invalid arc point");
+                if (segment.restart && !finite(*segment.restart)) throw std::invalid_argument("Invalid restart");
+            }
+        }
+        try { OcctDisplay::outline(plane,profile); }
+        catch (const std::invalid_argument&) { throw; }
+        catch (const std::exception&) { throw std::invalid_argument("Invalid profile geometry"); }
+    }
+    std::vector<int> ids;
+    for (const auto& constraint:constraints) {
+        if (constraint.id<=0 || std::ranges::find(ids,constraint.id)!=ids.end())
+            throw std::invalid_argument("Invalid constraint id");
+        ids.push_back(constraint.id);
+        auto ref=[&](PointRef p) {
+            return p.contour>=0 && p.contour<int(profiles.size()) &&
+                   p.vertex>=0 && size_t(p.vertex)<profiles[size_t(p.contour)].vertexCount();
+        };
+        if (!ref(constraint.a)) throw std::invalid_argument("Invalid constraint point");
+        if (constraint.kind==ConstraintKind::Coincident) {
+            if (!ref(constraint.b) ||
+                (constraint.a.contour==constraint.b.contour && constraint.a.vertex==constraint.b.vertex))
+                throw std::invalid_argument("Invalid coincidence");
+            continue;
+        }
+        auto straight=[&](int contour,int edge) {
+            if (contour<0 || contour>=int(profiles.size())) return false;
+            const auto& p=profiles[size_t(contour)];
+            return p.radius<=0 && edge>=0 && size_t(edge)<p.chain.size() && !p.chain[size_t(edge)].through;
+        };
+        auto circle=[&](int contour) {
+            return contour>=0 && contour<int(profiles.size()) && profiles[size_t(contour)].radius>0;
+        };
+        switch (constraint.kind) {
+        case ConstraintKind::Coincident:
+            break;
+        case ConstraintKind::Horizontal:
+        case ConstraintKind::Vertical:
+            if (!straight(constraint.a.contour,constraint.edge))
+                throw std::invalid_argument("Constraint requires a straight edge");
+            break;
+        case ConstraintKind::Length:
+            if (!straight(constraint.a.contour,constraint.edge))
+                throw std::invalid_argument("Constraint requires a straight edge");
+            if (!std::isfinite(constraint.value) || !(constraint.value>Precision::Confusion()))
+                throw std::invalid_argument("Invalid length constraint");
+            break;
+        case ConstraintKind::Parallel:
+        case ConstraintKind::Perpendicular:
+        case ConstraintKind::EqualLength:
+            if (!straight(constraint.a.contour,constraint.edge) ||
+                !straight(constraint.b.contour,constraint.edgeB))
+                throw std::invalid_argument("Constraint requires two straight edges");
+            break;
+        case ConstraintKind::Angle:
+            if (!straight(constraint.a.contour,constraint.edge) ||
+                !straight(constraint.b.contour,constraint.edgeB))
+                throw std::invalid_argument("Angle requires two straight edges");
+            if (!std::isfinite(constraint.value) || !(constraint.value>0 && constraint.value<180))
+                throw std::invalid_argument("Invalid angle constraint");
+            break;
+        case ConstraintKind::Radius:
+            if (!circle(constraint.a.contour))
+                throw std::invalid_argument("Radius requires a circle");
+            if (!std::isfinite(constraint.value) || !(constraint.value>Precision::Confusion()))
+                throw std::invalid_argument("Invalid radius constraint");
+            break;
+        case ConstraintKind::Concentric:
+            if (!circle(constraint.a.contour) || !circle(constraint.b.contour))
+                throw std::invalid_argument("Concentric requires two circles");
+            break;
+        case ConstraintKind::Tangent:
+            if (!((circle(constraint.a.contour) && circle(constraint.b.contour)) ||
+                  (straight(constraint.a.contour,constraint.edge) && circle(constraint.b.contour))))
+                throw std::invalid_argument("Tangent requires a line and a circle or two circles");
+            break;
+        }
+    }
+}
+
+UV Profile::from(size_t i) const {
+    return chain.at(i).restart.value_or(i?chain[i-1].end:start);
+}
+
+void Profile::erase(size_t i) {
+    const UV after=chain.at(i).end;
+    if (closed()) {
+        std::rotate(chain.begin(),chain.begin()+i+1,chain.end());
+        chain.pop_back();
+        start=after;
+    } else {
+        chain.erase(chain.begin()+i);
+        if (!chain.empty() && !i) {
+            start=chain.front().restart.value_or(after);
+            chain.front().restart.reset();
+        } else if (i<chain.size() && !chain[i].restart) chain[i].restart=after;
+    }
+}
+
+void Profile::movePoint(size_t vertex,UV pos) {
+    bool seam=closed() && !radius && (vertex==0 || vertex==chain.size());
+    if (vertex==0 || seam) start=pos;
+    if (seam) chain.back().end=pos;
+    else if (vertex) chain.at(vertex-1).end=pos;
+}
+
+bool Profile::rectangleShape() const {
+    if (chain.size()!=4 || !closed()) return false;
+    for (auto& e:chain) if (e.through) return false;
+    auto same=[](double a,double b){return std::abs(a-b)<=Precision::Confusion();};
+    return same(start.v,chain[0].end.v) && same(chain[0].end.u,chain[1].end.u) &&
+           same(chain[1].end.v,chain[2].end.v) && same(chain[2].end.u,start.u);
+}
+
+double Profile::dimension(size_t i) const {
+    if (radius) return radius;
+    auto a=from(i),b=chain.at(i).end;
+    if (auto m=chain[i].through) {
+        auto length=[](UV p,UV q){return std::hypot(p.u-q.u,p.v-q.v);};
+        double cross=(b.u-a.u)*(m->v-a.v)-(b.v-a.v)*(m->u-a.u);
+        if (!cross) throw std::invalid_argument("Collinear arc");
+        return length(a,b)*length(a,*m)*length(*m,b)/(2*std::abs(cross));
+    }
+    return std::hypot(b.u-a.u,b.v-a.v);
+}
+
+void Profile::resizeElement(size_t i,double size) {
+    if (!(size>Precision::Confusion()) || !std::isfinite(size)) throw std::invalid_argument("Invalid size");
+    if (radius) { radius=size; return; }
+    auto a=from(i),b=chain.at(i).end;
+    double x=b.u-a.u,y=b.v-a.v,len=std::hypot(x,y);
+    if (auto m=chain[i].through) {
+        if (size<len/2) throw std::invalid_argument("Radius below half chord");
+        double offset=(x*(m->v-a.v)-y*(m->u-a.u))/len;
+        double h=std::sqrt((size-len/2)*(size+len/2));
+        bool major=(m->u-a.u)*(m->u-b.u)+(m->v-a.v)*(m->v-b.v)>0;
+        double sag=std::copysign(major ? size+h : (len*len/4)/(size+h),offset);
+        chain[i].through=UV{(a.u+b.u)/2-y*sag/len,(a.v+b.v)/2+x*sag/len};
+    } else if (rectangleShape()) {
+        auto opposite=chain[1].end;
+        if (i%2==0) opposite.u=start.u+std::copysign(size,opposite.u-start.u);
+        else opposite.v=start.v+std::copysign(size,opposite.v-start.v);
+        *this=rectangle(start,opposite);
+    } else movePoint(i+1,{a.u+x*size/len,a.v+y*size/len});
+}
+
+Solid Solid::form(const Plane& p,const Profile& profile,Form mode,double amount) {
+    return form(p,std::vector<Profile>{profile},mode,amount);
+}
+
+Solid Solid::form(const Plane& p,const std::vector<Profile>& profiles,Form mode,double amount,
+                  const std::vector<int>& selected) {
+    if (!std::isfinite(amount) || std::abs(amount)<1e-7)
+        throw std::invalid_argument("Zero or nonfinite extent");
+    auto a=axes(p);
+    auto analysis=regions::analyze(profiles);
+    auto ids=selectedRegions(analysis,selected);
+    if (mode==Form::Extrude)
+        return checked(prism(a,profiles,selected,amount,0));
+    if (std::abs(amount)>360) throw std::invalid_argument("Angle exceeds one turn");
+    if (ids.size()!=1) throw std::invalid_argument("Revolve supports one region");
+    // Test the full curve bounds, including arc extrema, in sketch coordinates.
+    Bnd_Box bounds;
+    auto& outline=profiles.at(size_t(analysis.regions.at(size_t(ids.front())).outer));
+    BRepBndLib::AddOptimal(wire(gp::XOY(),outline),bounds,false,false);
+    int transverse=mode==Form::RevolveU ? 2:1;
+    if (bounds.CornerMin().Coord(transverse)<-1e-7 && bounds.CornerMax().Coord(transverse)>1e-7)
+        throw std::invalid_argument("Profile crosses rotation axis");
+    auto group=faces(a,profiles,analysis,ids);
+    gp_Ax1 axis(a.Location(),mode==Form::RevolveU?a.XDirection():a.YDirection());
+    return checked(BRepPrimAPI_MakeRevol(group,axis,amount*std::numbers::pi/180.).Shape());
+}
+
+Solid Solid::formThrough(const Plane& p,const std::vector<Profile>& profiles,int direction,
+                        const Solid& target,const std::vector<int>& selected) {
+    if (target.isMesh()) throw std::invalid_argument("Through cut requires an exact target");
+    if (direction!=1 && direction!=-1) throw std::invalid_argument("Direction must be +1 or -1");
+    auto analysis=regions::analyze(profiles);
+    selectedRegions(analysis,selected);
+    auto a=axes(p);
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(OcctDisplay::shape(target),box,false,false);
+    auto lo=box.CornerMin(),hi=box.CornerMax();
+    double tmin=std::numeric_limits<double>::infinity(),tmax=-std::numeric_limits<double>::infinity();
+    for (int i=0;i<8;++i) {
+        gp_Pnt corner((i&1)?hi.X():lo.X(),(i&2)?hi.Y():lo.Y(),(i&4)?hi.Z():lo.Z());
+        double t=gp_Vec(a.Location(),corner).Dot(gp_Vec(a.Direction()));
+        tmin=std::min(tmin,t); tmax=std::max(tmax,t);
+    }
+    if (!std::isfinite(tmin) || !std::isfinite(tmax)) throw std::runtime_error("Invalid target bounds");
+    constexpr double tol=1e-7;
+    if (direction>0 && tmax<=tol)
+        throw std::invalid_argument("Through direction does not pass through the target; reverse it");
+    if (direction<0 && tmin>=-tol)
+        throw std::invalid_argument("Through direction does not pass through the target; reverse it");
+    double margin=std::max(0.1,(tmax-tmin)*1e-3);
+    const bool straddles=tmin<-tol && tmax>tol;
+    double start{},signedLength{};
+    if (straddles) {
+        start=tmin-margin;
+        signedLength=tmax-tmin+2*margin;
+    } else if (direction>0) {
+        start=-margin;
+        signedLength=tmax+2*margin;
+    } else {
+        start=margin;
+        signedLength=-(-tmin+2*margin);
+    }
+    return checked(prism(a,profiles,selected,signedLength,start));
+}
+}

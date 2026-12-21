@@ -1,0 +1,1561 @@
+#include <rad3d/constraints.hpp>
+#include <rad3d/document.hpp>
+#include <rad3d/files.hpp>
+#include <rad3d/projects.hpp>
+#include <rad3d/sketch.hpp>
+#include "../core/storage/archive.hpp"
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <numbers>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+using namespace rad3d;
+
+namespace {
+int passed=0;
+void check(bool ok,const std::string& what) {
+    if (!ok) throw std::runtime_error(what);
+    ++passed;
+    std::cout<<"PASS "<<what<<std::endl;
+}
+bool contains(const std::string& text,const std::string& part) {
+    return text.find(part)!=std::string::npos;
+}
+std::string narrow(const std::wstring& text) {
+    auto bytes=files::Path(text).u8string();
+    return {bytes.begin(),bytes.end()};
+}
+std::string readBytes(const files::Path& path) {
+    std::ifstream in(path,std::ios::binary);
+    if (!in) throw std::runtime_error("Cannot read file");
+    return {std::istreambuf_iterator<char>(in),{}};
+}
+void writeBytes(const files::Path& path,const std::string& bytes) {
+    std::ofstream out(path,std::ios::binary|std::ios::trunc);
+    out.exceptions(std::ios::failbit|std::ios::badbit);
+    out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+    out.close();
+}
+struct TempDir {
+    files::Path path;
+    TempDir() {
+        auto base=std::filesystem::temp_directory_path();
+        for (int attempt=0; attempt<100; ++attempt) {
+            auto candidate=base/("rad3d-features-io-"+std::to_string(std::random_device{}()));
+            std::error_code ec;
+            if (std::filesystem::create_directories(candidate,ec) && !ec) {
+                path=candidate;
+                return;
+            }
+        }
+        throw std::runtime_error("Cannot create temporary directory");
+    }
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path,ec);
+    }
+    TempDir(const TempDir&)=delete;
+    TempDir& operator=(const TempDir&)=delete;
+};
+template<class F> bool rejects(F action,const std::string& needle={}) {
+    try {
+        action();
+    } catch (const std::exception& error) {
+        return needle.empty() || contains(error.what(),needle);
+    }
+    return false;
+}
+
+double closeTo(double actual,double expected,double eps=1e-5) {
+    return std::abs(actual-expected)<=eps;
+}
+double totalVolume(const Document& doc) {
+    double volume=0;
+    for (const auto& body:doc.bodies()) volume+=body.solid.metrics().volume_mm3;
+    return volume;
+}
+bool samePoint(Point a,Point b) {
+    return a.x==b.x && a.y==b.y && a.z==b.z;
+}
+bool sameTool(const ToolParams& a,const ToolParams& b) {
+    return a.kind==b.kind && samePoint(a.vector,b.vector) && a.axis==b.axis && a.value==b.value &&
+           a.count==b.count && a.elements==b.elements && a.keep==b.keep;
+}
+bool sameEdgeRef(const EdgeReference& a,const EdgeReference& b) {
+    return a.originalIndex==b.originalIndex && samePoint(a.midpoint,b.midpoint) && a.length==b.length &&
+           samePoint(a.start,b.start) && samePoint(a.end,b.end) && a.straight==b.straight;
+}
+bool sameFeature(const Feature& a,const Feature& b) {
+    if (a.id!=b.id || a.kind!=b.kind || a.name!=b.name || a.sketchId!=b.sketchId || a.form!=b.form ||
+        a.operation!=b.operation || a.extent!=b.extent || a.reverse!=b.reverse || a.regions!=b.regions ||
+        !sameTool(a.tool,b.tool) || a.edgeRefs.size()!=b.edgeRefs.size() ||
+        a.targetBodyId!=b.targetBodyId || a.resultBodyId!=b.resultBodyId ||
+        a.broken!=b.broken || a.error!=b.error)
+        return false;
+    for (size_t i=0;i<a.edgeRefs.size();++i)
+        if (!sameEdgeRef(a.edgeRefs[i],b.edgeRefs[i])) return false;
+    return true;
+}
+bool sameConstraint(const Constraint& expected,const Constraint& actual) {
+    if (expected.id!=actual.id || expected.kind!=actual.kind) return false;
+    if (expected.a.contour!=actual.a.contour || expected.a.vertex!=actual.a.vertex) return false;
+    if (expected.b.contour!=actual.b.contour || expected.b.vertex!=actual.b.vertex) return false;
+    if (expected.edge!=actual.edge || expected.edgeB!=actual.edgeB) return false;
+    return std::abs(expected.value-actual.value)<=1e-12;
+}
+
+// ---- small JSON-text mutation helpers for the rejection matrix ----
+// The manifest written by files.cpp is compact and deterministic, so the tests
+// locate a key's value token and replace it with a deliberately bad token.
+size_t valueEnd(const std::string& json,size_t start) {
+    if (start>=json.size()) throw std::runtime_error("test mutation: value out of range");
+    const char first=json[start];
+    if (first=='"') {
+        size_t i=start+1;
+        while (i<json.size()) {
+            if (json[i]=='\\') { i+=2; continue; }
+            if (json[i]=='"') return i+1;
+            ++i;
+        }
+        throw std::runtime_error("test mutation: unterminated string");
+    }
+    if (first=='{' || first=='[') {
+        int depth=0;
+        bool inString=false;
+        size_t i=start;
+        while (i<json.size()) {
+            const char c=json[i];
+            if (inString) {
+                if (c=='\\') { i+=2; continue; }
+                if (c=='"') inString=false;
+            } else if (c=='"') {
+                inString=true;
+            } else if (c=='{' || c=='[') {
+                ++depth;
+            } else if (c=='}' || c==']') {
+                --depth;
+                if (depth==0) return i+1;
+            }
+            ++i;
+        }
+        throw std::runtime_error("test mutation: unterminated container");
+    }
+    size_t i=start;
+    while (i<json.size() && json[i]!=',' && json[i]!='}' && json[i]!=']') ++i;
+    return i;
+}
+size_t keyPosition(const std::string& json,const std::string& key,int occurrence) {
+    const std::string needle="\""+key+"\":";
+    size_t pos=0,at=std::string::npos;
+    for (int i=0;i<=occurrence;++i) {
+        at=json.find(needle,pos);
+        if (at==std::string::npos) throw std::runtime_error("test mutation: key not found: "+key);
+        pos=at+needle.size();
+    }
+    return pos; // start of the value token
+}
+std::string setKeyValue(std::string json,const std::string& key,int occurrence,const std::string& replacement) {
+    const auto start=keyPosition(json,key,occurrence);
+    const auto end=valueEnd(json,start);
+    json.replace(start,end-start,replacement);
+    return json;
+}
+std::string removeKeyValue(std::string json,const std::string& key,int occurrence) {
+    const auto start=keyPosition(json,key,occurrence);
+    const auto end=valueEnd(json,start);
+    const auto keyStart=json.rfind("\""+key+"\":",start);
+    size_t eraseBegin=keyStart, eraseEnd=end;
+    if (eraseEnd<json.size() && json[eraseEnd]==',') ++eraseEnd;
+    else if (eraseBegin>0 && json[eraseBegin-1]==',') --eraseBegin;
+    json.erase(eraseBegin,eraseEnd-eraseBegin);
+    return json;
+}
+std::string editFeaturesSection(std::string json,const std::function<std::string(std::string)>& edit) {
+    const std::string marker="\"features\":[";
+    const auto at=json.find(marker);
+    if (at==std::string::npos) throw std::runtime_error("test mutation: features array not found");
+    const auto start=at+marker.size()-1;
+    const auto end=valueEnd(json,start);
+    auto modified=edit(json.substr(start,end-start));
+    json.replace(start,end-start,modified);
+    return json;
+}
+std::string editNamedObject(std::string json,const std::string& key,const std::function<std::string(std::string)>& edit) {
+    const std::string marker="\""+key+"\":{";
+    const auto at=json.find(marker);
+    if (at==std::string::npos) throw std::runtime_error("test mutation: object not found: "+key);
+    const auto start=at+marker.size()-1;
+    const auto end=valueEnd(json,start);
+    auto modified=edit(json.substr(start,end-start));
+    json.replace(start,end-start,modified);
+    return json;
+}
+
+// ---- scenario: base box + extruded body + through-hole cut + fillet ----
+struct Scenario {
+    Document doc;
+    int baseBody=0;
+    int extrudedBody=0;
+    int seedSketch=0;
+    int extrudeSketch=0;
+    int cutSketch=0;
+    int filletEdge=0;
+    double filletRadius=1.2345678901234567;
+};
+
+// Volume of the scenario model for an extruded height and circular hole radius.
+double expectedTotal(double height,double filletRadius,double holeRadius=4.0) {
+    constexpr double pi=std::numbers::pi;
+    const double base=40.0*30.0*10.0 - pi*holeRadius*holeRadius*10.0;
+    const double fillet=filletRadius*filletRadius*(1.0-pi/4.0)*height;
+    return base + 20.0*12.0*height - fillet;
+}
+
+Scenario buildScenario() {
+    Scenario s;
+    s.baseBody=s.doc.add(L"底板",Solid::box(40,30,10));
+    Sketch seed;
+    seed.name=L"基准草图";
+    seed.plane=Plane::base(0);
+    seed.profiles.push_back(Profile::rectangle({0,0},{10,5}));
+    seed.visible=false;
+    s.seedSketch=s.doc.putSketch(seed);
+    check(s.baseBody==1 && s.seedSketch==1,"scenario: base box is body 1 and the seed sketch is sketch 1");
+
+    Plane top=Plane::base(0);
+    top.origin={0,0,10};
+
+    SketchFeatureRequest extrude;
+    extrude.sketch={0,L"拉伸轮廓",top,{Profile::rectangle({10,9},{30,21})},{},false};
+    extrude.operation=FeatureOp::NewBody;
+    extrude.form=0;
+    extrude.extent=8;
+    extrude.reverse=true; // recorded for every SketchForm even when Extrude does not use it
+    extrude.regions={0};
+    extrude.name=L"拉伸凸台";
+    s.extrudedBody=s.doc.applySketchFeature(extrude);
+    check(s.extrudedBody==2 && s.doc.sketches().size()==2 && s.doc.sketches()[1].id==2,
+          "scenario: extrude adds body 2 and sketch 2");
+
+    SketchFeatureRequest hole;
+    hole.sketch={0,L"切孔轮廓",top,{Profile::circle({20,15},4)},{},false};
+    hole.operation=FeatureOp::ThroughCut;
+    hole.form=0;
+    hole.extent=0;
+    hole.reverse=false; // cut along -normal, i.e. down through the base box
+    hole.regions={0};
+    hole.targetBodyId=s.baseBody;
+    hole.name=L"切孔";
+    const int cutResult=s.doc.applySketchFeature(hole);
+    s.cutSketch=3;
+    check(cutResult==s.baseBody && s.doc.sketches().size()==3 && s.doc.sketches()[2].id==3,
+          "scenario: through cut modifies body 1 and adds sketch 3");
+
+    const Solid& solid=s.doc.get(s.extrudedBody).solid;
+    for (int i=1;i<=solid.edgeCount();++i) {
+        const EdgeFingerprint fp=solid.edgeFingerprint(i);
+        if (fp.straight && std::abs(fp.length-8.0)<1e-9 &&
+            std::abs(fp.start.z-fp.end.z)>7.5 && std::abs(fp.start.z-fp.end.z)<8.5) {
+            s.filletEdge=i;
+            break;
+        }
+    }
+    check(s.filletEdge>0,"scenario: the extruded body has a straight vertical edge to fillet");
+
+    ToolParams fillet;
+    fillet.kind=ToolKind::Fillet;
+    fillet.vector={1.25,-2.5,3.75};
+    fillet.axis=1;
+    fillet.value=s.filletRadius;
+    fillet.count=7;
+    fillet.elements={s.filletEdge};
+    fillet.keep=false;
+    const int filletResult=s.doc.applyToolFeature(s.extrudedBody,fillet);
+    check(filletResult==s.extrudedBody && s.doc.bodies().size()==2,
+          "scenario: fillet modifies body 2 and records a ToolApply feature");
+
+    const auto& history=s.doc.featureHistory();
+    check(history.list.size()==3 && history.list[0].kind==FeatureKind::SketchForm &&
+          history.list[1].kind==FeatureKind::SketchForm && history.list[2].kind==FeatureKind::ToolApply &&
+          history.nextFeatureId==4,"scenario: three features are recorded with nextFeatureId 4");
+    check(history.baseBodies.size()==1 && history.baseBodies[0].id==1 && history.baseSketches.size()==1 &&
+          history.baseSketches[0].id==1 && history.baseNextId==2 && history.baseNextSketchId==2,
+          "scenario: base snapshot is the pre-feature box, seed sketch, and next ids");
+    check(closeTo(totalVolume(s.doc),expectedTotal(8,s.filletRadius)),
+          "scenario: base minus hole plus filleted extrusion has the analytical volume");
+    return s;
+}
+
+// ---- v5 fixtures: read-only migration to the current schema (v7) ----
+void verifyV5Fixtures(const TempDir& temp) {
+    const auto fixtures=files::Path(RAD3D_FIXTURES)/"v5";
+    const auto samplePath=fixtures/"sample-a.rad3d";
+    const auto constrainedPath=fixtures/"constrained.rad3d";
+    const auto sampleBytes=readBytes(samplePath);
+    const auto constrainedBytes=readBytes(constrainedPath);
+    check(sampleBytes.size()==9000 && constrainedBytes.size()==1028,"v5 fixtures exist with 9000/1028 bytes");
+
+    int version=0;
+    auto sample=files::open(samplePath,&version);
+    check(version==5,"v5 sample-a fixture opens and reports schema version 5");
+    check(sample.documentId()=="002354cdac1c670c04ff084626969fc7" && sample.revision()==0,
+          "v5 sample-a retains its documentId and revision");
+    check(sample.bodies().size()==1 && sample.sketches().size()==2 &&
+          sample.nextBodyId()==2 && sample.nextSketchId()==3,
+          "v5 sample-a contains one body, two sketches, and its counters");
+    check(sample.get(1).name==L"草图拉伸" && sample.get(1).visible,
+          "v5 sample-a body keeps its name and visibility");
+    check(closeTo(totalVolume(sample),23482.4071053,1e-6),
+          "v5 sample-a body volume is 23482.4071053 mm3");
+    const auto& rect=sample.sketch(1);
+    check(rect.name==L"草图 1" && !rect.visible && rect.profiles.size()==1 &&
+          rect.profiles[0].rectangleShape() && rect.constraints.empty() &&
+          std::abs(rect.profiles[0].dimension(0)-80)<1e-9 &&
+          std::abs(rect.profiles[0].dimension(1)-50)<1e-9,
+          "v5 sample-a sketch 1 is a hidden 80x50 rectangle without constraints");
+    const auto& circle=sample.sketch(2);
+    check(circle.name==L"草图 2" && !circle.visible && circle.profiles.size()==1 &&
+          circle.profiles[0].radius==5 && circle.profiles[0].start.u==40 &&
+          circle.profiles[0].start.v==25 && circle.profiles[0].chain.empty() &&
+          circle.constraints.empty(),
+          "v5 sample-a sketch 2 is a hidden radius-5 circle at (40,25)");
+    check(!sample.hasFeatureHistory() && sample.featureHistory().list.empty() &&
+          sample.featureHistory().baseBodies.empty() && sample.featureHistory().baseSketches.empty(),
+          "a v5 project has no feature history after opening");
+    const auto sampleInfo=files::inspect(samplePath);
+    check(sampleInfo.valid && sampleInfo.schemaVersion==5 && sampleInfo.documentId==sample.documentId() &&
+          sampleInfo.revision==0 && sampleInfo.bytes==sampleBytes.size(),
+          "inspect reports schema 5 for the v5 sample-a fixture");
+
+    const auto sampleV7=temp.path/"fixture-sample-a-v7.rad3d";
+    files::save(sample,sampleV7);
+    const auto sampleV7Info=files::inspect(sampleV7);
+    check(sampleV7Info.valid && sampleV7Info.schemaVersion==7 &&
+          sampleV7Info.documentId==sample.documentId() && sampleV7Info.revision==0,
+          "re-saving the opened v5 sample writes schema 7 with identity and revision retained");
+    const auto sampleEntries=archive::unpack(readBytes(sampleV7));
+    check(contains(sampleEntries.at("manifest.json"),"\"schemaVersion\":7") &&
+          !contains(sampleEntries.at("manifest.json"),"\"featureHistory\""),
+          "ordinary v7 sample-a manifest declares schemaVersion 7 and omits featureHistory");
+    check(sampleEntries.size()==4,
+          "ordinary v7 sample-a archive holds manifest + one body + two sketches only");
+    auto sampleAgain=files::open(sampleV7,&version);
+    check(version==7 && sampleAgain.documentId()==sample.documentId() && sampleAgain.revision()==0 &&
+          sampleAgain.bodies().size()==1 && sampleAgain.sketches().size()==2 &&
+          sampleAgain.get(1).color=="#4A90D9" && sampleAgain.get(1).material=="ABS",
+          "migrated sample-a reopens as v7 with its identity, revision, content, and default appearance retained");
+    check(closeTo(totalVolume(sampleAgain),23482.4071053,1e-6),
+          "migrated sample-a keeps its body volume");
+    check(sampleAgain.sketch(1).profiles.size()==1 && sampleAgain.sketch(1).profiles[0].rectangleShape() &&
+          sampleAgain.sketch(2).profiles.size()==1 && sampleAgain.sketch(2).profiles[0].radius==5,
+          "migrated sample-a keeps its rectangle and circle sketches");
+    check(!sampleAgain.hasFeatureHistory() && sampleAgain.featureHistory().list.empty() &&
+          sampleAgain.featureHistory().baseBodies.empty() && sampleAgain.featureHistory().baseSketches.empty(),
+          "v5-origin sample re-saved as v7 opens with an empty feature history");
+
+    projects::Library library(temp.path/"fixture-library");
+    library.ensure();
+    const auto sampleCopy=library.copy(samplePath,L"SampleCopy");
+    const auto copyInfo=files::inspect(sampleCopy);
+    check(copyInfo.valid && copyInfo.schemaVersion==7 && copyInfo.documentId!=sample.documentId() &&
+          copyInfo.revision==0,"copying the v5 fixture writes a fresh v7 project");
+    auto copied=files::open(sampleCopy,&version);
+    check(version==7 && copied.documentId()==copyInfo.documentId &&
+          closeTo(totalVolume(copied),23482.4071053,1e-6) && copied.sketches().size()==2 &&
+          !copied.hasFeatureHistory() && copied.get(1).color=="#4A90D9" && copied.get(1).material=="ABS",
+          "copied v5 content opens as v7 without a feature history and keeps default appearance");
+    check(readBytes(samplePath)==sampleBytes,"copying the v5 fixture leaves the source byte-identical");
+
+    auto constrained=files::open(constrainedPath,&version);
+    check(version==5,"v5 constrained fixture opens and reports schema version 5");
+    check(constrained.documentId()=="c90fb5750f6823d0e136f0c4779146d1" && constrained.revision()==0 &&
+          constrained.bodies().empty() && constrained.sketches().size()==1,
+          "v5 constrained retains its documentId, revision, and single sketch");
+    const auto& cs=constrained.sketch(1);
+    check(cs.name==L"约束矩形" && cs.visible && cs.profiles.size()==2 &&
+          cs.profiles[0].chain.size()==4 && cs.profiles[0].rectangleShape() &&
+          std::abs(cs.profiles[0].dimension(0)-80)<1e-9 &&
+          std::abs(cs.profiles[0].dimension(1)-50)<1e-9,
+          "v5 constrained profile 0 is an 80x50 rectangle");
+    check(cs.profiles[1].radius==5 && cs.profiles[1].start.u==40 && cs.profiles[1].start.v==25 &&
+          cs.profiles[1].chain.empty(),"v5 constrained profile 1 is a radius-5 circle at (40,25)");
+    check(cs.constraints.size()==6,"v5 constrained retains six constraints");
+    bool constraintsMatch=cs.constraints.size()==6;
+    if (constraintsMatch) {
+        const ConstraintKind kinds[6]={ConstraintKind::Horizontal,ConstraintKind::Horizontal,
+            ConstraintKind::Vertical,ConstraintKind::Vertical,ConstraintKind::Length,ConstraintKind::Length};
+        const int edges[6]={0,2,1,3,0,1};
+        for (int i=0;i<6;++i) {
+            const auto& c=cs.constraints[size_t(i)];
+            constraintsMatch=constraintsMatch && c.id==i+1 && c.kind==kinds[i] &&
+                c.a.contour==0 && c.edge==edges[i] && c.edgeB==0 && c.b.contour==0;
+        }
+        constraintsMatch=constraintsMatch && cs.constraints[4].value==80 && cs.constraints[5].value==50;
+    }
+    check(constraintsMatch,"v5 constrained constraints decode as H/H/V/V/Length(80)/Length(50)");
+    check(constraints::check(cs).ok(),"v5 constrained sketch passes constraints::check after opening");
+    check(!constrained.hasFeatureHistory() && constrained.featureHistory().list.empty(),
+          "v5 constrained carries no feature history");
+    const auto constrainedInfo=files::inspect(constrainedPath);
+    check(constrainedInfo.valid && constrainedInfo.schemaVersion==5 &&
+          constrainedInfo.documentId==constrained.documentId() && constrainedInfo.revision==0,
+          "inspect reports schema 5 for the v5 constrained fixture");
+
+    const auto constrainedV7=temp.path/"fixture-constrained-v7.rad3d";
+    files::save(constrained,constrainedV7);
+    const auto cInfo=files::inspect(constrainedV7);
+    check(cInfo.valid && cInfo.schemaVersion==7 &&
+          cInfo.documentId==constrained.documentId() && cInfo.revision==0,
+          "re-saving the opened v5 constrained fixture writes schema 7 with identity and revision retained");
+    auto constrainedAgain=files::open(constrainedV7,&version);
+    check(version==7 && constrainedAgain.documentId()==constrained.documentId() &&
+          constrainedAgain.revision()==0 && constrainedAgain.bodies().empty() &&
+          constrainedAgain.sketches().size()==1,
+          "migrated constrained fixture reopens as v7 with identity, revision, and counts retained");
+    const auto& csAgain=constrainedAgain.sketch(1);
+    check(csAgain.profiles.size()==2 && csAgain.profiles[0].rectangleShape() &&
+          csAgain.profiles[0].dimension(0)==80 && csAgain.profiles[0].dimension(1)==50 &&
+          csAgain.profiles[1].radius==5 && csAgain.profiles[1].start.u==40 && csAgain.profiles[1].start.v==25,
+          "migrated constrained fixture keeps its rectangle and circle geometry");
+    bool sameConstraints=csAgain.constraints.size()==cs.constraints.size();
+    for (size_t i=0; sameConstraints && i<cs.constraints.size(); ++i)
+        sameConstraints=sameConstraint(cs.constraints[i],csAgain.constraints[i]);
+    check(sameConstraints,"migrated constrained fixture keeps all six constraints and values");
+    check(constraints::check(csAgain).ok(),"migrated constrained sketch passes constraints::check");
+    check(readBytes(samplePath)==sampleBytes && readBytes(constrainedPath)==constrainedBytes,
+          "v5 fixture originals remain byte-identical after migration saves");
+}
+
+// ---- v6 fixtures: read-only compatibility, then re-save as v7 ----
+void verifyV6Fixtures(const TempDir& temp) {
+    const auto fixtures=files::Path(RAD3D_FIXTURES)/"v6";
+    const auto samplePath=fixtures/"sample-a.rad3d";
+    const auto constrainedPath=fixtures/"constrained.rad3d";
+    const auto sampleBytes=readBytes(samplePath);
+    const auto constrainedBytes=readBytes(constrainedPath);
+    check(sampleBytes.size()==10554 && constrainedBytes.size()==1028,
+          "v6 fixtures exist with 10554/1028 bytes");
+
+    int version=0;
+    auto sample=files::open(samplePath,&version);
+    check(version==6,"v6 sample-a fixture opens and reports schema version 6");
+    check(sample.documentId()=="941783b3223f4f0ed082ee76cc22ae57" && sample.revision()==3 &&
+          sample.bodies().size()==1 && sample.sketches().size()==2 && sample.nextBodyId()==2 &&
+          sample.nextSketchId()==3,
+          "v6 sample-a retains its identity, revision, counters, one body, and two sketches");
+    check(sample.get(1).name==L"草图拉伸" && sample.get(1).visible &&
+          sample.get(1).color=="#4A90D9" && sample.get(1).material=="ABS",
+          "v6 sample-a body receives the default color #4A90D9 and material ABS");
+    check(sample.hasFeatureHistory() && sample.featureHistory().list.size()==3 &&
+          sample.featureHistory().nextFeatureId==4 && sample.featureHistory().baseBodies.empty() &&
+          sample.featureHistory().baseSketches.empty() && sample.featureHistory().baseNextId==1 &&
+          sample.featureHistory().baseNextSketchId==1,
+          "v6 sample-a carries its three-feature history and empty base snapshot");
+    check(sample.feature(1).kind==FeatureKind::SketchForm && sample.feature(1).operation==FeatureOp::NewBody &&
+          sample.feature(1).extent==6.0 && sample.feature(1).resultBodyId==1 &&
+          sample.feature(2).operation==FeatureOp::ThroughCut && sample.feature(2).targetBodyId==1 &&
+          sample.feature(3).kind==FeatureKind::ToolApply && sample.feature(3).tool.kind==ToolKind::Fillet &&
+          sample.feature(3).tool.value==3.0 && sample.feature(3).edgeRefs.size()==4,
+          "v6 sample-a feature recipes decode (extrude, through cut, 4-edge fillet)");
+    const double sampleVolume=totalVolume(sample);
+    const auto sampleInfo=files::inspect(samplePath);
+    check(sampleInfo.valid && sampleInfo.schemaVersion==6 && sampleInfo.revision==3 &&
+          sampleInfo.documentId==sample.documentId() && sampleInfo.bytes==sampleBytes.size(),
+          "inspect reports schema 6 for the v6 sample-a fixture");
+    const auto sampleV7=temp.path/"fixture-sample-a-from-v6-v7.rad3d";
+    files::save(sample,sampleV7);
+    const auto sampleV7Info=files::inspect(sampleV7);
+    check(sampleV7Info.valid && sampleV7Info.schemaVersion==7 &&
+          sampleV7Info.documentId==sample.documentId() && sampleV7Info.revision==3,
+          "re-saving the opened v6 sample writes schema 7 with identity and revision retained");
+    const auto sampleEntries=archive::unpack(readBytes(sampleV7));
+    const auto& sampleManifest=sampleEntries.at("manifest.json");
+    check(contains(sampleManifest,"\"schemaVersion\":7") &&
+          contains(sampleManifest,"{\"id\":1,\"name\":\""+narrow(L"草图拉伸")+
+                   "\",\"visible\":true,\"mesh\":false,\"color\":\"#4A90D9\",\"material\":\"ABS\"}") &&
+          contains(sampleManifest,"\"featureHistory\":{"),
+          "v6-origin v7 manifest stores schemaVersion 7, default appearance, and the history");
+    std::string rebuildError="stale";
+    check(sample.rebuildFeatureHistory(rebuildError) && rebuildError.empty() &&
+          closeTo(totalVolume(sample),sampleVolume,1e-6) && sample.bodies().size()==1 &&
+          sample.get(1).color=="#4A90D9" && sample.get(1).material=="ABS",
+          "v6 sample-a rebuilds from its recipes and keeps the default appearance");
+    check(readBytes(samplePath)==sampleBytes,"opening, saving, and rebuilding v6 sample-a leaves the fixture byte-identical");
+    auto sampleAgain=files::open(sampleV7,&version);
+    check(version==7 && sampleAgain.documentId()==sample.documentId() && sampleAgain.revision()==3 &&
+          sampleAgain.bodies().size()==1 && sampleAgain.sketches().size()==2 &&
+          sampleAgain.get(1).color=="#4A90D9" && sampleAgain.get(1).material=="ABS" &&
+          sampleAgain.featureHistory().list.size()==3 && sampleAgain.feature(3).edgeRefs.size()==4,
+          "v6-origin sample reopens as v7 with its body, sketches, features, and default appearance");
+    check(closeTo(totalVolume(sampleAgain),sampleVolume,1e-6),
+          "v6-origin sample keeps its volume across the v6 to v7 migration");
+    std::string againError="stale";
+    check(sampleAgain.rebuildFeatureHistory(againError) && againError.empty() &&
+          closeTo(totalVolume(sampleAgain),sampleVolume,1e-6) &&
+          sampleAgain.get(1).color=="#4A90D9" && sampleAgain.get(1).material=="ABS",
+          "the migrated v7 sample still rebuilds its history and keeps the default appearance");
+
+    auto constrained=files::open(constrainedPath,&version);
+    check(version==6,"v6 constrained fixture opens and reports schema version 6");
+    check(constrained.documentId()=="0b88ed071821bf461d135ac86cb11f75" && constrained.revision()==1 &&
+          constrained.bodies().empty() && constrained.sketches().size()==1 &&
+          constrained.sketch(1).name==L"约束矩形" && constrained.sketch(1).constraints.size()==6 &&
+          constraints::check(constrained.sketch(1)).ok() && !constrained.hasFeatureHistory(),
+          "v6 constrained retains its identity, revision, sketch, and six constraints");
+    const auto constrainedInfo=files::inspect(constrainedPath);
+    check(constrainedInfo.valid && constrainedInfo.schemaVersion==6 && constrainedInfo.revision==1,
+          "inspect reports schema 6 for the v6 constrained fixture");
+    const auto constrainedV7=temp.path/"fixture-constrained-from-v6-v7.rad3d";
+    files::save(constrained,constrainedV7);
+    auto constrainedAgain=files::open(constrainedV7,&version);
+    check(version==7 && files::inspect(constrainedV7).schemaVersion==7 &&
+          constrainedAgain.documentId()==constrained.documentId() && constrainedAgain.revision()==1 &&
+          constrainedAgain.bodies().empty() && constrainedAgain.sketches().size()==1 &&
+          constrainedAgain.sketch(1).constraints.size()==6 &&
+          constraints::check(constrainedAgain.sketch(1)).ok(),
+          "v6 constrained re-saves and reopens as v7 with all constraints retained");
+    check(readBytes(samplePath)==sampleBytes && readBytes(constrainedPath)==constrainedBytes,
+          "v6 fixture originals remain byte-identical after v7 migration saves");
+}
+
+// ---- v5 project carrying R17 constraint kinds (built by downgrading an ordinary v7 save) ----
+Constraint constrain(int id,ConstraintKind kind,int contour,int edge,int contourB,int edgeB,double value=0) {
+    Constraint c;
+    c.id=id;
+    c.kind=kind;
+    c.a=PointRef{contour,0};
+    c.b=PointRef{contourB,0};
+    c.edge=edge;
+    c.edgeB=edgeB;
+    c.value=value;
+    return c;
+}
+Sketch allKindsSketch() {
+    Sketch s;
+    s.id=0;
+    s.name=L"all-constraints";
+    s.plane=Plane::base(0);
+    s.visible=true;
+    s.profiles.push_back(Profile::rectangle({0,0},{80,50}));
+    s.profiles.push_back(Profile::rectangle({80,20},{0,0}));
+    s.profiles.push_back(Profile::circle({40,5},5));
+    s.profiles.push_back(Profile::circle({40,5},3));
+    s.profiles.push_back(Profile::circle({50,5},5));
+    Constraint coincident;
+    coincident.id=1;
+    coincident.kind=ConstraintKind::Coincident;
+    coincident.a=PointRef{0,1};
+    coincident.b=PointRef{1,3};
+    s.constraints.push_back(coincident);
+    int id=1;
+    auto add=[&](ConstraintKind kind,int contour,int edge,int contourB,int edgeB,double value=0) {
+        s.constraints.push_back(constrain(++id,kind,contour,edge,contourB,edgeB,value));
+    };
+    add(ConstraintKind::Horizontal,0,0,0,0);
+    add(ConstraintKind::Vertical,0,1,0,0);
+    add(ConstraintKind::Length,0,0,0,0,80.0);
+    add(ConstraintKind::Parallel,0,0,1,2);
+    add(ConstraintKind::Perpendicular,0,0,1,3);
+    add(ConstraintKind::EqualLength,0,0,1,2);
+    add(ConstraintKind::Concentric,2,0,3,0);
+    add(ConstraintKind::Tangent,0,0,2,0);
+    add(ConstraintKind::Angle,0,0,1,3,90.0);
+    add(ConstraintKind::Radius,2,0,0,0,5.0);
+    add(ConstraintKind::Tangent,2,0,4,0);
+    return s;
+}
+void verifyV5NewConstraints(const TempDir& temp) {
+    Document doc;
+    doc.add(L"块",Solid::box(10,10,10));
+    const auto all=allKindsSketch();
+    const int sketchId=doc.putSketch(all);
+    const auto current=temp.path/"new-constraints-current.rad3d";
+    files::save(doc,current);
+    auto entries=archive::unpack(readBytes(current));
+    auto& manifest=entries.at("manifest.json");
+    check(!contains(manifest,"\"featureHistory\""),"the ordinary document used for the v5 downgrade has no featureHistory");
+    // A v5 manifest predates appearance metadata, so the downgrade drops the
+    // v7 color/material fields before relabelling the schema.
+    manifest=removeKeyValue(std::move(manifest),"material",0);
+    manifest=removeKeyValue(std::move(manifest),"color",0);
+    manifest=setKeyValue(std::move(manifest),"schemaVersion",0,"5");
+    check(contains(manifest,"\"schemaVersion\":5"),"the downgraded manifest declares schemaVersion 5");
+    const auto v5=temp.path/"new-constraints-v5.rad3d";
+    writeBytes(v5,archive::pack(entries));
+
+    int version=0;
+    auto legacy=files::open(v5,&version);
+    check(version==5 && legacy.sketches().size()==1 && legacy.sketch(sketchId).constraints.size()==all.constraints.size(),
+          "a v5 project carrying R17 constraint kinds opens and reports schema version 5");
+    bool same=legacy.sketch(sketchId).constraints.size()==all.constraints.size();
+    for (size_t i=0; same && i<all.constraints.size(); ++i)
+        same=sameConstraint(all.constraints[i],legacy.sketch(sketchId).constraints[i]);
+    check(same,"v5 preserves all 12 R17 constraints of the 11 kinds");
+    check(constraints::check(legacy.sketch(sketchId)).ok(),"the v5 R17 sketch passes constraints::check");
+    check(!legacy.hasFeatureHistory(),"a v5 project carrying R17 constraints still has no feature history");
+
+    const auto resaved=temp.path/"new-constraints-resaved.rad3d";
+    files::save(legacy,resaved);
+    check(files::inspect(resaved).schemaVersion==7,"re-saving the v5 R17 project writes schema 7");
+    auto again=files::open(resaved,&version);
+    check(version==7 && again.sketches().size()==1 && again.sketch(sketchId).constraints.size()==all.constraints.size(),
+          "the v7 round trip keeps all R17 constraints");
+    same=again.sketch(sketchId).constraints.size()==all.constraints.size();
+    for (size_t i=0; same && i<all.constraints.size(); ++i)
+        same=sameConstraint(all.constraints[i],again.sketch(sketchId).constraints[i]);
+    check(same,"v7 round trip preserves every R17 constraint kind, reference, and value");
+    check(constraints::check(again.sketch(sketchId)).ok(),"the reopened v7 R17 sketch passes constraints::check");
+    check(closeTo(totalVolume(again),1000.0,1e-6),"the v7 R17 round trip keeps the body geometry");
+}
+
+// ---- v7 feature history round trip, rebuild, and extent update ----
+void verifyHistoryRoundTrip(const TempDir& temp,const Scenario& scenario) {
+    const Document& doc=scenario.doc;
+    const double radius=scenario.filletRadius;
+    const auto path=temp.path/"history.rad3d";
+    const auto receipt=files::save(doc,path);
+    check(receipt.revision==doc.revision() && receipt.documentId==doc.documentId() && !receipt.backupWritten,
+          "saving a feature history document returns its identity and revision");
+    const auto info=files::inspect(path);
+    check(info.exists && info.valid && info.schemaVersion==7 && info.documentId==doc.documentId() &&
+          info.revision==doc.revision() && info.bytes==readBytes(path).size(),
+          "inspect reports schema 7 for a feature history project");
+
+    const auto entries=archive::unpack(readBytes(path));
+    const auto& manifest=entries.at("manifest.json");
+    check(contains(manifest,"\"schemaVersion\":7") && contains(manifest,"\"featureHistory\":{"),
+          "the v7 manifest stores schemaVersion 7 and a featureHistory object");
+    const std::string baseMetadata=
+        "\"base\":{\"nextId\":2,\"nextSketchId\":2,\"objects\":[{\"id\":1,\"name\":\""+narrow(L"底板")+
+        "\",\"visible\":true,\"mesh\":false,\"color\":\"#4A90D9\",\"material\":\"ABS\"}],\"sketches\":[{\"id\":1,\"name\":\""+narrow(L"基准草图")+
+        "\",\"visible\":false}]}";
+    check(contains(manifest,baseMetadata),
+          "featureHistory.base stores next ids and the base body/sketch metadata with default appearance");
+    check(contains(manifest,"\"nextFeatureId\":4,\"detached\":false,\"needsRebuild\":false") &&
+          !contains(manifest,"\"detachReason\""),
+          "featureHistory header stores nextFeatureId and false flags without an empty detachReason");
+    check(contains(manifest,"\"features\":[{\"id\":1,\"kind\":\"sketch_form\"") &&
+          contains(manifest,"\"kind\":\"tool_apply\"") && contains(manifest,"\"operation\":\"new_body\"") &&
+          contains(manifest,"\"operation\":\"through_cut\"") &&
+          contains(manifest,"\"edgeRefs\":[{\"originalIndex\":") && contains(manifest,"\"straight\":true") &&
+          !contains(manifest,"\"error\":\"\""),
+          "the manifest always writes full feature objects (tool, edgeRefs, state) and omits empty error text");
+    check(entries.count("bodies/1.brep")==1 && entries.count("bodies/2.brep")==1 &&
+          entries.count("feature-base/bodies/1.brep")==1 && entries.count("feature-base/bodies/2.brep")==0 &&
+          entries.count("feature-base/sketches/1.json")==1 && entries.count("feature-base/sketches/2.json")==0,
+          "base geometry lives under feature-base/ without clobbering current bodies/sketches");
+    check(entries.size()==8,
+          "archive entry count equals manifest + 2 current bodies + 3 sketches + 1 base body + 1 base sketch");
+    check(entries.at("feature-base/bodies/1.brep")!=entries.at("bodies/1.brep") &&
+          entries.at("feature-base/sketches/1.json")==entries.at("sketches/1.json"),
+          "the base body is the pre-feature box (different from the holed current body) and the base sketch matches sketch 1");
+
+    int version=0;
+    auto opened=files::open(path,&version);
+    check(version==7,"opening a v7 feature history project reports version 7");
+    check(opened.documentId()==doc.documentId() && opened.revision()==doc.revision() &&
+          opened.nextBodyId()==doc.nextBodyId() && opened.nextSketchId()==doc.nextSketchId(),
+          "v7 open preserves documentId, revision, nextBodyId, and nextSketchId");
+    check(opened.bodies().size()==2 && opened.sketches().size()==3 &&
+          !opened.canUndo() && !opened.canRedo(),
+          "v7 open restores current bodies and sketches with a fresh undo stack");
+    const auto& history=opened.featureHistory();
+    check(opened.hasFeatureHistory() && history.list.size()==3,"v7 open restores the three-feature history");
+    check(history.nextFeatureId==4 && history.baseNextId==2 && history.baseNextSketchId==2 &&
+          !history.detached && !history.needsRebuild && history.detachReason.empty(),
+          "feature history counters and flags round-trip (nextFeatureId/baseNextId/baseNextSketchId)");
+    check(history.baseBodies.size()==1 && history.baseBodies[0].id==1 &&
+          history.baseBodies[0].name==L"底板" && history.baseBodies[0].visible &&
+          !history.baseBodies[0].solid.isMesh(),
+          "base body id, name, visibility, and BREP kind round-trip");
+    const auto baseMetrics=history.baseBodies[0].solid.metrics();
+    check(closeTo(baseMetrics.volume_mm3,12000.0,1e-6) &&
+          closeTo(baseMetrics.size_mm[0],40.0,1e-6) && closeTo(baseMetrics.size_mm[1],30.0,1e-6) &&
+          closeTo(baseMetrics.size_mm[2],10.0,1e-6),
+          "the base body BREP is the pre-feature 40x30x10 box");
+    check(history.baseSketches.size()==1 && history.baseSketches[0].id==1 &&
+          history.baseSketches[0].name==L"基准草图" && !history.baseSketches[0].visible &&
+          history.baseSketches[0].profiles.size()==1 && history.baseSketches[0].profiles[0].rectangleShape() &&
+          history.baseSketches[0].profiles[0].dimension(0)==10 && history.baseSketches[0].profiles[0].dimension(1)==5 &&
+          constraints::check(history.baseSketches[0]).ok(),
+          "base sketch metadata and JSON geometry round-trip like a regular sketch");
+
+    bool everyFeature=history.list.size()==doc.featureHistory().list.size();
+    for (size_t i=0; everyFeature && i<history.list.size(); ++i)
+        everyFeature=sameFeature(doc.featureHistory().list[i],history.list[i]);
+    check(everyFeature,
+          "all three features round-trip every field (kind/name/sketchId/form/operation/extent/reverse/regions/tool/edgeRefs/target/result/broken)");
+    const auto& openedFillet=opened.feature(3);
+    const auto& savedFillet=doc.feature(3);
+    check(openedFillet.kind==FeatureKind::ToolApply && openedFillet.name==L"圆角 #3" &&
+          openedFillet.sketchId==0 && openedFillet.form==0 && openedFillet.operation==FeatureOp::NewBody &&
+          openedFillet.extent==0 && !openedFillet.reverse && openedFillet.regions.empty(),
+          "a ToolApply feature round-trips its default sketch-side fields");
+    check(openedFillet.tool.kind==ToolKind::Fillet && openedFillet.tool.value==savedFillet.tool.value &&
+          openedFillet.tool.value==radius && openedFillet.tool.vector.x==1.25 &&
+          openedFillet.tool.vector.y==-2.5 && openedFillet.tool.vector.z==3.75 &&
+          openedFillet.tool.axis==1 && openedFillet.tool.count==7 && openedFillet.tool.keep==false &&
+          openedFillet.tool.elements==savedFillet.tool.elements,
+          "Fillet ToolParams round-trip exactly (vector, axis, radians value, count, elements, keep)");
+    check(openedFillet.edgeRefs.size()==1 && sameEdgeRef(savedFillet.edgeRefs[0],openedFillet.edgeRefs[0]) &&
+          openedFillet.edgeRefs[0].straight && openedFillet.edgeRefs[0].originalIndex==scenario.filletEdge &&
+          openedFillet.edgeRefs[0].length==8.0,
+          "the stable edge reference round-trips originalIndex, midpoint, length, start, end, and straight");
+    check(openedFillet.targetBodyId==2 && openedFillet.resultBodyId==2 && !openedFillet.broken &&
+          openedFillet.error.empty(),"the Fillet feature round-trips targetBodyId/resultBodyId and healthy state");
+
+    check(closeTo(totalVolume(opened),expectedTotal(8,radius)),
+          "the reopened model has the analytical volume (base hole + filleted extrusion)");
+    check(closeTo(opened.get(scenario.baseBody).solid.metrics().volume_mm3,
+                  40.0*30.0*10.0-std::numbers::pi*16.0*10.0,1e-5),
+          "the current base body is the box with its through-hole");
+    check(closeTo(opened.get(scenario.extrudedBody).solid.metrics().volume_mm3,
+                  20.0*12.0*8.0-radius*radius*(1.0-std::numbers::pi/4.0)*8.0,1e-5),
+          "the current extruded body is the 8 mm box with its filleted vertical edge");
+    check(opened.get(1).name==L"底板" && opened.get(2).name==L"拉伸凸台" &&
+          opened.sketch(2).name==L"拉伸轮廓" && opened.sketch(3).name==L"切孔轮廓" &&
+          opened.sketch(3).profiles.size()==1 && opened.sketch(3).profiles[0].radius==4,
+          "current body and sketch metadata/geometry round-trip alongside the history");
+
+    std::string error="stale";
+    check(opened.rebuildFeatureHistory(error) && error.empty(),
+          "the reopened history rebuilds from its base snapshot and edge references");
+    check(closeTo(totalVolume(opened),expectedTotal(8,radius)) && opened.bodies().size()==2 &&
+          opened.sketches().size()==3,
+          "rebuilding the reopened history reproduces the same volume and object counts");
+    check(!opened.feature(3).broken && opened.feature(3).error.empty() &&
+          opened.featureHistory().nextFeatureId==4 && opened.featureHistory().baseBodies.size()==1,
+          "a successful rebuild clears diagnostics and keeps the base snapshot and counters");
+
+    Feature updated=opened.feature(1);
+    updated.extent=12;
+    check(opened.updateFeature(1,updated,error) && error.empty(),
+          "updateFeature accepts a new extrude extent and rebuilds the reopened history");
+    check(opened.feature(1).extent==12 && opened.featureHistory().list.size()==3 &&
+          !opened.feature(1).broken && opened.feature(1).error.empty(),
+          "the updated extent is stored and the healthy state is restored");
+    check(closeTo(totalVolume(opened),expectedTotal(12,radius)),
+          "changing the extrude extent from 8 to 12 changes the rebuilt volume to the analytical value");
+    const auto tall=opened.get(scenario.extrudedBody).solid.metrics();
+    check(closeTo(tall.size_mm[2],12.0,1e-6) &&
+          closeTo(tall.volume_mm3,20.0*12.0*12.0-radius*radius*(1.0-std::numbers::pi/4.0)*12.0,1e-5),
+          "the rebuilt extruded body is 12 mm tall and keeps its fillet");
+    check(closeTo(opened.get(scenario.baseBody).solid.metrics().volume_mm3,
+                  40.0*30.0*10.0-std::numbers::pi*16.0*10.0,1e-5) &&
+          sameEdgeRef(opened.feature(3).edgeRefs[0],doc.feature(3).edgeRefs[0]) &&
+          opened.feature(3).resultBodyId==2,
+          "the upstream extent update keeps the through-hole and the stored edge reference");
+    const auto updatedPath=temp.path/"history-updated.rad3d";
+    files::save(opened,updatedPath);
+    auto again=files::open(updatedPath,&version);
+    check(version==7 && again.featureHistory().list.size()==3 && again.feature(1).extent==12 &&
+          closeTo(totalVolume(again),expectedTotal(12,radius)),
+          "the updated extent and rebuilt geometry survive another v7 save/open round trip");
+    check(again.rebuildFeatureHistory(error) && error.empty() &&
+          closeTo(totalVolume(again),expectedTotal(12,radius)),
+          "the updated extent history still rebuilds after reopening");
+}
+
+// ---- broken state, detach, and needsRebuild round trips ----
+void verifyBrokenAndFlags(const TempDir& temp,const Scenario& scenario) {
+    const double radius=scenario.filletRadius;
+    const auto startPath=temp.path/"broken-start.rad3d";
+    files::save(scenario.doc,startPath);
+    int version=0;
+    auto doc=files::open(startPath,&version);
+    const double goodVolume=totalVolume(doc);
+    const double goodBodyVolume=doc.get(scenario.extrudedBody).solid.metrics().volume_mm3;
+    const auto goodRefs=doc.feature(3).edgeRefs;
+    const auto goodRevision=doc.revision();
+    const auto goodTotal=expectedTotal(8,radius);
+    check(version==7 && doc.featureHistory().list.size()==3 && closeTo(goodVolume,goodTotal),
+          "broken-state setup reopens the saved v7 history");
+
+    Feature bad=doc.feature(3);
+    bad.edgeRefs[0].originalIndex=9999;
+    bad.edgeRefs[0].midpoint={999,999,999};
+    bad.edgeRefs[0].start={999,999,999};
+    bad.edgeRefs[0].end={998,998,999};
+    bad.edgeRefs[0].length=1.0;
+    bad.edgeRefs[0].straight=false;
+    std::string error;
+    check(!doc.updateFeature(3,bad,error) && contains(error,"Edge reference"),
+          "updateFeature with an invalid edge reference fails and reports the edge reference");
+    const auto& failed=doc.feature(3);
+    check(failed.broken && failed.error==error && !failed.error.empty(),
+          "a failed update stores the broken marker and the error message on the feature");
+    check(doc.revision()==goodRevision && closeTo(totalVolume(doc),goodVolume) &&
+          closeTo(doc.get(scenario.extrudedBody).solid.metrics().volume_mm3,goodBodyVolume),
+          "a failed update keeps the current model and revision unchanged");
+    check(doc.featureHistory().list.size()==3 && !doc.feature(1).broken && !doc.feature(2).broken &&
+          doc.featureHistory().baseBodies.size()==1 && doc.featureHistory().baseSketches.size()==1 &&
+          doc.featureHistory().nextFeatureId==4,
+          "a failed update keeps the other features, base snapshot, and feature counter");
+
+    const auto brokenPath=temp.path/"history-broken.rad3d";
+    files::save(doc,brokenPath);
+    const auto brokenInfo=files::inspect(brokenPath);
+    check(brokenInfo.valid && brokenInfo.schemaVersion==7,
+          "a history containing a broken feature can still be saved as v7");
+    auto reopened=files::open(brokenPath,&version);
+    check(version==7 && reopened.featureHistory().list.size()==3,
+          "v7 open restores a history containing a broken feature");
+    const auto& reopenedBad=reopened.feature(3);
+    check(reopenedBad.broken && reopenedBad.error==error && !reopenedBad.error.empty(),
+          "the broken flag and error text survive the save/open round trip");
+    check(reopenedBad.edgeRefs.size()==1 && sameEdgeRef(reopenedBad.edgeRefs[0],bad.edgeRefs[0]),
+          "the broken feature's invalid edge references, including straight, round-trip unchanged");
+    bool sameAll=reopened.featureHistory().list.size()==3;
+    for (size_t i=0; sameAll && i<3; ++i)
+        sameAll=sameFeature(doc.featureHistory().list[i],reopened.featureHistory().list[i]);
+    check(sameAll,"all feature fields round-trip while the history is broken");
+    check(closeTo(totalVolume(reopened),goodVolume) && reopened.revision()==goodRevision,
+          "the reopened broken history still holds the last good model and revision");
+    std::string retryError;
+    check(!reopened.rebuildFeatureHistory(retryError) && contains(retryError,"Edge reference"),
+          "rebuilding the reopened broken history fails for the same lost edge reference");
+    check(reopened.feature(3).broken && !reopened.feature(3).error.empty() &&
+          closeTo(totalVolume(reopened),goodVolume) && reopened.featureHistory().list.size()==3,
+          "the failed rebuild keeps the broken marker, error, current model, and feature count");
+
+    Feature fixed=reopened.feature(3);
+    fixed.edgeRefs=goodRefs;
+    std::string fixError;
+    check(reopened.updateFeature(3,fixed,fixError) && fixError.empty(),
+          "reselecting the original edge references repairs the reopened history");
+    check(!reopened.feature(3).broken && reopened.feature(3).error.empty() &&
+          sameEdgeRef(reopened.feature(3).edgeRefs[0],goodRefs[0]) &&
+          closeTo(totalVolume(reopened),goodVolume),
+          "the repaired history rebuilds the filleted model and clears the diagnostics");
+    check(reopened.rebuildFeatureHistory(fixError) && fixError.empty() &&
+          closeTo(totalVolume(reopened),goodVolume),
+          "the repaired history rebuilds repeatedly from the persisted base and edge references");
+
+    // detach on a direct edit, then persist and reopen
+    Document detached=reopened;
+    detached.add(L"直接新增",Solid::box(2,2,2,{100,0,0}));
+    check(detached.featureHistory().detached && detached.featureHistory().detachReason=="Add body" &&
+          detached.featureHistory().list.size()==3,
+          "a direct edit marks the live history detached with a reason and keeps the feature list");
+    check(detached.bodies().size()==3,"the directly added body is present in the detached document");
+    const auto detachedPath=temp.path/"history-detached.rad3d";
+    files::save(detached,detachedPath);
+    auto detachedAgain=files::open(detachedPath,&version);
+    const auto& detachedHistory=detachedAgain.featureHistory();
+    check(version==7 && detachedHistory.detached && detachedHistory.detachReason=="Add body" &&
+          detachedHistory.list.size()==3 && !detachedHistory.needsRebuild,
+          "the detached flag and detachReason round-trip through v7");
+    check(detachedAgain.bodies().size()==3 && closeTo(totalVolume(detachedAgain),goodVolume+8.0) &&
+          detachedHistory.baseBodies.size()==1 && detachedHistory.nextFeatureId==4,
+          "the detached document keeps its directly edited bodies, base snapshot, and counter");
+    check(!detachedAgain.rebuildFeatureHistory(error) && contains(error,"detached") &&
+          detachedAgain.featureHistory().detached && detachedAgain.featureHistory().list.size()==3,
+          "a reopened detached history refuses to rebuild and stays detached");
+    ToolParams moveTool;
+    moveTool.kind=ToolKind::Move;
+    moveTool.vector={1,0,0};
+    check(rejects([&]{ detachedAgain.applyToolFeature(scenario.extrudedBody,moveTool); },"detached"),
+          "a reopened detached history rejects newly applied features");
+
+    // needsRebuild after editing a referenced sketch, then rebuild with the new radius
+    Document edited=reopened;
+    auto changed=edited.sketch(scenario.cutSketch);
+    changed.profiles[0].radius=5.0;
+    edited.putSketch(changed);
+    check(edited.featureHistory().needsRebuild && !edited.featureHistory().detached &&
+          edited.featureHistory().list.size()==3,
+          "editing a referenced sketch flags needsRebuild without detaching");
+    const auto needsPath=temp.path/"history-needs-rebuild.rad3d";
+    files::save(edited,needsPath);
+    auto needsAgain=files::open(needsPath,&version);
+    check(version==7 && needsAgain.featureHistory().needsRebuild && !needsAgain.featureHistory().detached &&
+          needsAgain.featureHistory().list.size()==3,
+          "the needsRebuild flag round-trips through v7 without detaching");
+    check(needsAgain.featureHistory().baseSketches.size()==1 &&
+          needsAgain.sketch(scenario.cutSketch).profiles[0].radius==5,
+          "the edited sketch geometry is saved alongside the original base sketch");
+    check(closeTo(totalVolume(needsAgain),goodVolume),
+          "before rebuilding, the reopened needsRebuild document still holds the old geometry");
+    std::string rebuildError;
+    check(needsAgain.rebuildFeatureHistory(rebuildError) && rebuildError.empty(),
+          "the reopened needsRebuild history rebuilds with the edited sketch");
+    check(!needsAgain.featureHistory().needsRebuild && !needsAgain.featureHistory().detached,
+          "a successful rebuild clears needsRebuild");
+    check(closeTo(totalVolume(needsAgain),expectedTotal(8,radius,5.0)),
+          "the rebuild applies the edited radius-5 hole and keeps the extrusion and fillet");
+    const double newBase=40.0*30.0*10.0-std::numbers::pi*25.0*10.0;
+    check(closeTo(needsAgain.get(scenario.baseBody).solid.metrics().volume_mm3,newBase,1e-5),
+          "the rebuilt base body uses the new radius-5 hole sketch");
+    const auto rebuiltPath=temp.path/"history-rebuilt.rad3d";
+    files::save(needsAgain,rebuiltPath);
+    auto rebuiltAgain=files::open(rebuiltPath,&version);
+    check(version==7 && !rebuiltAgain.featureHistory().needsRebuild &&
+          closeTo(totalVolume(rebuiltAgain),expectedTotal(8,radius,5.0)),
+          "the rebuilt state round-trips as a clean v7 history");
+    check(rebuiltAgain.rebuildFeatureHistory(rebuildError) && rebuildError.empty() &&
+          closeTo(totalVolume(rebuiltAgain),expectedTotal(8,radius,5.0)),
+          "the saved rebuilt history rebuilds again to the same radius-5 volume");
+}
+
+// ---- synthetic histories: every enum spelling, broken records, empty base, base-only ----
+EdgeReference syntheticRef(int original,double x,bool straight) {
+    EdgeReference r;
+    r.originalIndex=original;
+    r.midpoint={x,x+1.5,-x};
+    r.length=straight ? 12.5 : 3.25;
+    r.start={x,x,0};
+    r.end={x,x,straight ? 12.5 : 3.25};
+    r.straight=straight;
+    return r;
+}
+void verifySyntheticHistories(const TempDir& temp,const Scenario& scenario) {
+    FeatureHistory h=scenario.doc.featureHistory();
+    h.list.clear();
+    h.detached=true;
+    h.detachReason=narrow(L"直接编辑");
+    h.needsRebuild=true;
+    h.nextFeatureId=1;
+    h.baseNextId=5;
+    h.baseNextSketchId=7;
+    auto addSketch=[&](FeatureOp op,int form,std::wstring name,double extent,bool reverse,
+                       std::vector<int> regions,int target) {
+        Feature f;
+        f.id=h.nextFeatureId++;
+        f.kind=FeatureKind::SketchForm;
+        f.name=std::move(name);
+        f.sketchId=1;
+        f.form=form;
+        f.operation=op;
+        f.extent=extent;
+        f.reverse=reverse;
+        f.regions=std::move(regions);
+        // A non-default tool on a SketchForm proves the common feature object is
+        // always fully written and read, even for fields the core leaves default.
+        f.tool.kind=ToolKind::Move;
+        f.tool.vector={0.5,-0.25,1.5};
+        f.tool.axis=0;
+        f.tool.value=0.125;
+        f.tool.count=3;
+        f.tool.keep=true;
+        f.targetBodyId=target;
+        f.resultBodyId=1;
+        h.list.push_back(std::move(f));
+    };
+    addSketch(FeatureOp::NewBody,0,L"new-body-extrude",1.5,false,{0,1},0);
+    addSketch(FeatureOp::Merge,1,L"merge-revolve-u",90.0,false,{2},1);
+    addSketch(FeatureOp::CutDepth,2,L"cut-revolve-v",-2.25,false,{},1);
+    addSketch(FeatureOp::ThroughCut,0,L"through-cut",0.0,true,{0},1);
+
+    const ToolKind kinds[9]={ToolKind::Move,ToolKind::Rotate,ToolKind::Copy,ToolKind::Mirror,
+        ToolKind::Linear,ToolKind::Circular,ToolKind::Fillet,ToolKind::Chamfer,ToolKind::Shell};
+    const wchar_t* kindNames[9]={L"move",L"rotate",L"copy",L"mirror",L"linear",L"circular",
+        L"fillet",L"chamfer",L"shell"};
+    for (int i=0;i<9;++i) {
+        Feature f;
+        f.id=h.nextFeatureId++;
+        f.kind=FeatureKind::ToolApply;
+        f.name=std::wstring(L"tool-")+kindNames[i];
+        f.sketchId=99;        // non-default values in fields unused by ToolApply
+        f.form=2;
+        f.operation=FeatureOp::CutDepth;
+        f.extent=-4.5;
+        f.reverse=true;
+        f.regions={3,4};
+        f.tool.kind=kinds[i];
+        f.tool.vector={1.0+i,-2.0-i,0.25*i};
+        f.tool.axis=i%3;
+        f.tool.value=0.5+i*0.25;
+        const bool arrayTool=kinds[i]==ToolKind::Linear || kinds[i]==ToolKind::Circular;
+        f.tool.count=arrayTool ? 2+i%3 : (i==0 ? 0 : 7);
+        f.tool.keep=(i%2)==0;
+        if (kinds[i]==ToolKind::Fillet || kinds[i]==ToolKind::Chamfer) {
+            f.tool.elements={1+i,2+i};
+            f.edgeRefs.push_back(syntheticRef(10+i,0.5+i,true));
+            f.edgeRefs.push_back(syntheticRef(20+i,1.5+i,false));
+        } else if (kinds[i]==ToolKind::Shell) {
+            f.tool.elements={1,2};       // face indices; Shell keeps edgeRefs empty
+        }
+        f.targetBodyId=1;
+        f.resultBodyId=2;
+        h.list.push_back(std::move(f));
+    }
+    Feature broken=[] {
+        Feature f;
+        f.kind=FeatureKind::ToolApply;
+        f.name=L"";
+        f.tool.kind=ToolKind::Fillet;
+        f.tool.value=2.0;
+        f.tool.elements={1};
+        f.edgeRefs.push_back(syntheticRef(1,0.0,true));
+        f.targetBodyId=1;
+        f.resultBodyId=0; // a failed recipe stored before it produced a result body
+        f.broken=true;
+        return f;
+    }();
+    broken.id=h.nextFeatureId++;
+    const int brokenEmptyIndex=int(h.list.size());
+    h.list.push_back(broken);
+    Feature withError=broken;
+    withError.id=h.nextFeatureId++;
+    withError.name=L"失败特征";
+    withError.error=narrow(L"Feature #8 '失败特征': Edge reference lost (référence perdue)");
+    const int brokenErrorIndex=int(h.list.size());
+    h.list.push_back(withError);
+    Feature healthyEmptyName;
+    healthyEmptyName.id=h.nextFeatureId++;
+    healthyEmptyName.kind=FeatureKind::SketchForm;
+    healthyEmptyName.name=L"";
+    healthyEmptyName.operation=FeatureOp::NewBody;
+    healthyEmptyName.extent=2.0;
+    healthyEmptyName.targetBodyId=0;
+    healthyEmptyName.resultBodyId=1;
+    const int emptyNameIndex=int(h.list.size());
+    h.list.push_back(healthyEmptyName);
+
+    Document doc=scenario.doc;
+    doc.setFeatureHistory(h);
+    const auto path=temp.path/"synthetic-history.rad3d";
+    files::save(doc,path);
+    int version=0;
+    auto opened=files::open(path,&version);
+    check(version==7 && opened.featureHistory().list.size()==h.list.size(),
+          "a synthetic history covering every enum kind and broken record saves and opens as v7");
+    const auto& got=opened.featureHistory();
+    check(got.nextFeatureId==h.nextFeatureId && got.baseNextId==5 && got.baseNextSketchId==7 &&
+          got.detached && got.detachReason==h.detachReason && got.needsRebuild,
+          "the synthetic history header, detached/needsRebuild flags, UTF-8 reason, and counters round-trip");
+    check(got.baseBodies.size()==1 && got.baseSketches.size()==1 &&
+          got.baseBodies[0].id==1 && got.baseSketches[0].id==1,
+          "the synthetic history keeps the scenario base snapshot and base ids");
+    bool every=sameFeature(h.list.front(),got.list.front());
+    for (size_t i=0; every && i<h.list.size(); ++i) every=sameFeature(h.list[i],got.list[i]);
+    check(every,
+          "every synthetic feature round-trips every field (all 9 tools, 4 operations, 3 forms, ToolApply sketch-side defaults)");
+    const auto& gotBroken=got.list[size_t(brokenEmptyIndex)];
+    check(gotBroken.broken && gotBroken.resultBodyId==0 && gotBroken.name.empty() && gotBroken.error.empty() &&
+          gotBroken.edgeRefs.size()==1 && gotBroken.edgeRefs[0].straight,
+          "a broken feature may store resultBodyId 0, an empty name, and an absent error (defaults to empty)");
+    const auto& gotError=got.list[size_t(brokenErrorIndex)];
+    check(gotError.broken && gotError.resultBodyId==0 && gotError.error==withError.error &&
+          gotError.error.find("référence perdue")!=std::string::npos,
+          "a broken feature's UTF-8 error string round-trips exactly");
+    check(!got.list[size_t(emptyNameIndex)].broken && got.list[size_t(emptyNameIndex)].name.empty() &&
+          got.list[size_t(emptyNameIndex)].error.empty(),
+          "a healthy feature with an empty name round-trips");
+    check(opened.hasFeatureHistory(),"the synthetic history with features reports hasFeatureHistory");
+
+    const auto entries=archive::unpack(readBytes(path));
+    const auto& manifest=entries.at("manifest.json");
+    check(contains(manifest,"\"name\":\"\"") && !contains(manifest,"\"error\":\"\""),
+          "empty feature names are written as empty strings while empty error strings are omitted");
+    check(contains(manifest,"\"kind\":\"sketch_form\"") && contains(manifest,"\"kind\":\"tool_apply\"") &&
+          contains(manifest,"\"operation\":\"new_body\"") && contains(manifest,"\"operation\":\"merge\"") &&
+          contains(manifest,"\"operation\":\"cut_depth\"") && contains(manifest,"\"operation\":\"through_cut\"") &&
+          contains(manifest,"\"form\":1") && contains(manifest,"\"form\":2") && contains(manifest,"\"reverse\":true"),
+          "the manifest spells all FeatureKind, FeatureOp, and form values explicitly");
+    for (const char* spelling : {"\"kind\":\"move\"","\"kind\":\"rotate\"","\"kind\":\"copy\"","\"kind\":\"mirror\"",
+                                 "\"kind\":\"linear\"","\"kind\":\"circular\"","\"kind\":\"fillet\"",
+                                 "\"kind\":\"chamfer\"","\"kind\":\"shell\""})
+        check(contains(manifest,spelling),std::string("the manifest spells tool kind ")+spelling);
+    check(contains(manifest,"\"keep\":true") && contains(manifest,"\"keep\":false") &&
+          contains(manifest,"\"count\":0") && contains(manifest,"\"elements\":[]"),
+          "tool fields cover keep true/false, zero count, and empty element lists");
+
+    // Defensive: features recorded without a captured base snapshot.
+    FeatureHistory headless=h;
+    headless.baseBodies.clear();
+    headless.baseSketches.clear();
+    headless.baseNextId=1;
+    headless.baseNextSketchId=1;
+    headless.detached=false;
+    headless.detachReason.clear();
+    headless.needsRebuild=false;
+    Document headDoc=scenario.doc;
+    headDoc.setFeatureHistory(headless);
+    const auto headPath=temp.path/"history-no-base.rad3d";
+    files::save(headDoc,headPath);
+    const auto headEntries=archive::unpack(readBytes(headPath));
+    check(headEntries.size()==1+2+3,
+          "a history with features but no base snapshot writes no feature-base entries");
+    auto headOpened=files::open(headPath,&version);
+    check(version==7 && headOpened.featureHistory().list.size()==h.list.size() &&
+          headOpened.featureHistory().baseBodies.empty() && headOpened.featureHistory().baseSketches.empty() &&
+          headOpened.featureHistory().nextFeatureId==h.nextFeatureId &&
+          headOpened.featureHistory().list[size_t(brokenEmptyIndex)].broken,
+          "a history with features and an empty base snapshot round-trips defensively");
+
+    // Defensive: a base snapshot with no features still round-trips.
+    FeatureHistory baseOnly=h;
+    baseOnly.list.clear();
+    baseOnly.detached=false;
+    baseOnly.detachReason.clear();
+    baseOnly.needsRebuild=false;
+    baseOnly.nextFeatureId=9;
+    Document baseDoc=scenario.doc;
+    baseDoc.setFeatureHistory(baseOnly);
+    const auto baseOnlyPath=temp.path/"history-base-only.rad3d";
+    files::save(baseDoc,baseOnlyPath);
+    check(archive::unpack(readBytes(baseOnlyPath)).size()==1+2+3+2,
+          "a base-only history still stores its base body and sketch entries");
+    auto baseOpened=files::open(baseOnlyPath,&version);
+    check(version==7 && !baseOpened.hasFeatureHistory() && baseOpened.featureHistory().list.empty() &&
+          baseOpened.featureHistory().baseBodies.size()==1 && baseOpened.featureHistory().baseSketches.size()==1 &&
+          baseOpened.featureHistory().nextFeatureId==9 && !baseOpened.featureHistory().detached,
+          "a history with an empty feature list but a base snapshot round-trips");
+
+    // A non-default nextFeatureId alone keeps the counter (the shape left behind
+    // when a feature list is cleared) without inventing a feature history.
+    FeatureHistory counterOnly;
+    counterOnly.nextFeatureId=6;
+    Document counterDoc;
+    counterDoc.add(L"X",Solid::box(2,2,2));
+    counterDoc.setFeatureHistory(counterOnly);
+    const auto counterPath=temp.path/"history-counter-only.rad3d";
+    files::save(counterDoc,counterPath);
+    auto counterOpened=files::open(counterPath,&version);
+    check(version==7 && counterOpened.featureHistory().list.empty() &&
+          counterOpened.featureHistory().baseBodies.empty() && counterOpened.featureHistory().nextFeatureId==6,
+          "a non-default nextFeatureId alone round-trips without creating a base snapshot");
+    check(!counterOpened.hasFeatureHistory(),"an empty feature list still reports hasFeatureHistory false");
+}
+
+// ---- rejection matrix: malformed v7 manifests, missing base entries, future versions ----
+void verifyRejections(const TempDir& temp,const Scenario& scenario) {
+    const auto validPath=temp.path/"rejections-valid.rad3d";
+    files::save(scenario.doc,validPath);
+    const auto validBytes=readBytes(validPath);
+    const auto validEntries=archive::unpack(validBytes);
+    check(validEntries.size()==8,
+          "the rejection baseline is a v7 archive with manifest, 2 bodies, 3 sketches, and 2 base entries");
+
+    auto mutate=[&](const std::string& name,const std::function<std::string(std::string)>& edit,
+                    const std::function<void(archive::Entries&)>& editEntries={}) {
+        auto entries=archive::unpack(validBytes);
+        entries["manifest.json"]=edit(entries.at("manifest.json"));
+        if (editEntries) editEntries(entries);
+        auto path=temp.path/name;
+        writeBytes(path,archive::pack(entries));
+        return path;
+    };
+    auto expectOpenRejected=[&](const files::Path& path,const std::string& what) {
+        const auto before=readBytes(path);
+        check(rejects([&]{ files::open(path); }),what);
+        check(readBytes(path)==before,what+" leaves the original bytes unchanged");
+    };
+    auto editFeatures=[&](const std::function<std::string(std::string)>& edit) {
+        return [edit](std::string manifest) { return editFeaturesSection(std::move(manifest),edit); };
+    };
+    auto editBase=[&](const std::function<std::string(std::string)>& edit) {
+        return [edit](std::string manifest) {
+            return editNamedObject(std::move(manifest),"base",edit);
+        };
+    };
+    auto withoutHistory=[&](std::string manifest) {
+        const auto at=manifest.find(",\"featureHistory\":");
+        if (at==std::string::npos) throw std::runtime_error("test mutation: featureHistory key not found");
+        manifest.resize(at);
+        manifest.push_back('}');
+        return manifest;
+    };
+    int version=0;
+
+    // schema / future-version gating
+    auto schema8=mutate("reject-schema-8.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"schemaVersion",0,"8");
+    });
+    const auto schema8Info=files::inspect(schema8);
+    check(!schema8Info.valid && schema8Info.schemaVersion==0 && !schema8Info.error.empty(),
+          "inspect reports a schema-8 feature history project as invalid");
+    expectOpenRejected(schema8,"schema 8 is rejected by open");
+    auto futureFeature=mutate("reject-future-feature.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"requiredFeatures",0,"[\"future-geometry\"]");
+    });
+    expectOpenRejected(futureFeature,"v7 with an unknown required feature is rejected");
+    auto v5History=mutate("reject-v5-feature-history.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"schemaVersion",0,"5");
+    });
+    check(!files::inspect(v5History).valid,
+          "inspect rejects a v5 manifest that carries featureHistory");
+    expectOpenRejected(v5History,"a v5 manifest carrying featureHistory is rejected instead of silently dropping it");
+    auto noHistoryKey=mutate("reject-history-key-removed.rad3d",withoutHistory);
+    expectOpenRejected(noHistoryKey,"v7 base entries without a featureHistory key are rejected by the entry count");
+
+    // featureHistory / base / features container shape
+    expectOpenRejected(mutate("reject-fh-number.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"featureHistory",0,"42");
+    }),"a non-object featureHistory is rejected");
+    expectOpenRejected(mutate("reject-fh-array.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"featureHistory",0,"[]");
+    }),"an array featureHistory is rejected");
+    expectOpenRejected(mutate("reject-fh-missing-base.rad3d",[](std::string m){
+        return removeKeyValue(std::move(m),"base",0);
+    }),"featureHistory without base is rejected");
+    expectOpenRejected(mutate("reject-fh-null-base.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"base",0,"null");
+    }),"a null featureHistory.base is rejected");
+    expectOpenRejected(mutate("reject-fh-missing-features.rad3d",[](std::string m){
+        return removeKeyValue(std::move(m),"features",0);
+    }),"featureHistory without features is rejected");
+    expectOpenRejected(mutate("reject-fh-features-number.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"features",0,"7");
+    }),"a non-array features list is rejected");
+    expectOpenRejected(mutate("reject-fh-missing-next.rad3d",[](std::string m){
+        return removeKeyValue(std::move(m),"nextFeatureId",0);
+    }),"featureHistory without nextFeatureId is rejected");
+    expectOpenRejected(mutate("reject-fh-next-zero.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"nextFeatureId",0,"0");
+    }),"nextFeatureId 0 is rejected");
+    expectOpenRejected(mutate("reject-fh-next-string.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"nextFeatureId",0,"\"4\"");
+    }),"a string nextFeatureId is rejected");
+    expectOpenRejected(mutate("reject-fh-detached-number.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"detached",0,"0");
+    }),"a non-boolean detached flag is rejected");
+    expectOpenRejected(mutate("reject-fh-needsrebuild-number.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"needsRebuild",0,"0");
+    }),"a non-boolean needsRebuild flag is rejected");
+    expectOpenRejected(mutate("reject-fh-missing-detached.rad3d",[](std::string m){
+        return removeKeyValue(std::move(m),"detached",0);
+    }),"featureHistory without detached is rejected");
+    expectOpenRejected(mutate("reject-fh-missing-needsrebuild.rad3d",[](std::string m){
+        return removeKeyValue(std::move(m),"needsRebuild",0);
+    }),"featureHistory without needsRebuild is rejected");
+    expectOpenRejected(mutate("reject-fh-detachreason-number.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"needsRebuild",0,"false,\"detachReason\":7");
+    }),"a non-string detachReason is rejected");
+    auto detachedReason=mutate("positive-detach-reason.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"detached",0,"true,\"detachReason\":\""+narrow(L"手动分离")+"\"");
+    });
+    auto detachedOpened=files::open(detachedReason,&version);
+    check(version==7 && detachedOpened.featureHistory().detached &&
+          detachedOpened.featureHistory().detachReason==narrow(L"手动分离") &&
+          detachedOpened.featureHistory().list.size()==3,
+          "an explicit detachReason string round-trips through the optional field");
+
+    // feature object fields
+    expectOpenRejected(mutate("reject-feature-number.rad3d",[](std::string m){
+        return setKeyValue(std::move(m),"features",0,"[42]");
+    }),"a non-object feature entry is rejected");
+    expectOpenRejected(mutate("reject-feature-kind-bad.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"kind",0,"\"bogus\"");
+    })),"an unknown feature kind is rejected");
+    expectOpenRejected(mutate("reject-feature-kind-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"kind",0);
+    })),"a feature without kind is rejected");
+    expectOpenRejected(mutate("reject-feature-kind-number.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"kind",0,"0");
+    })),"a numeric feature kind is rejected");
+    expectOpenRejected(mutate("reject-feature-op-bad.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"operation",1,"\"bogus\"");
+    })),"an unknown feature operation is rejected");
+    expectOpenRejected(mutate("reject-feature-op-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"operation",0);
+    })),"a feature without operation is rejected");
+    expectOpenRejected(mutate("reject-feature-id-negative.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"id",0,"-1");
+    })),"a negative feature id is rejected");
+    expectOpenRejected(mutate("reject-feature-id-zero.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"id",0,"0");
+    })),"feature id 0 is rejected");
+    expectOpenRejected(mutate("reject-feature-id-duplicate.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"id",1,"1");
+    })),"duplicate feature ids are rejected");
+    expectOpenRejected(mutate("reject-feature-id-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"id",0,"\"1\"");
+    })),"a string feature id is rejected");
+    expectOpenRejected(mutate("reject-feature-name-number.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"name",0,"42");
+    })),"a non-string feature name is rejected");
+    expectOpenRejected(mutate("reject-feature-name-long.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"name",0,"\""+std::string(4097,'x')+"\"");
+    })),"a feature name longer than 4096 bytes is rejected");
+    expectOpenRejected(mutate("reject-feature-sketch-negative.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"sketchId",0,"-1");
+    })),"a negative sketchId is rejected");
+    expectOpenRejected(mutate("reject-feature-form-high.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"form",0,"3");
+    })),"form outside 0..2 is rejected");
+    expectOpenRejected(mutate("reject-feature-form-negative.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"form",0,"-1");
+    })),"a negative form is rejected");
+    expectOpenRejected(mutate("reject-feature-extent-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"extent",0,"\"8\"");
+    })),"a string extent is rejected");
+    expectOpenRejected(mutate("reject-feature-extent-huge.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"extent",0,"1e400");
+    })),"a non-finite/overflowing extent is rejected");
+    expectOpenRejected(mutate("reject-feature-reverse-number.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"reverse",0,"1");
+    })),"a non-boolean reverse flag is rejected");
+    expectOpenRejected(mutate("reject-feature-regions-negative.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"regions",0,"[-1]");
+    })),"a negative region index is rejected");
+    expectOpenRejected(mutate("reject-feature-regions-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"regions",0,"[\"0\"]");
+    })),"a string region index is rejected");
+    expectOpenRejected(mutate("reject-feature-regions-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"regions",0);
+    })),"a feature without regions is rejected");
+    expectOpenRejected(mutate("reject-feature-target-negative.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"targetBodyId",0,"-1");
+    })),"a negative targetBodyId is rejected");
+    expectOpenRejected(mutate("reject-feature-result-zero.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"resultBodyId",0,"0");
+    })),"a healthy feature with resultBodyId 0 is rejected");
+    expectOpenRejected(mutate("reject-feature-result-negative.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"resultBodyId",2,"-3");
+    })),"a negative resultBodyId is rejected even for a broken feature");
+    expectOpenRejected(mutate("reject-feature-broken-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"broken",0,"\"false\"");
+    })),"a non-boolean broken flag is rejected");
+    expectOpenRejected(mutate("reject-feature-broken-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"broken",0);
+    })),"a feature without broken is rejected");
+    expectOpenRejected(mutate("reject-feature-error-number.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"broken",0,"false,\"error\":42");
+    })),"a non-string feature error is rejected");
+    auto errorNote=mutate("positive-feature-error-note.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"broken",0,"false,\"error\":\"note\"");
+    }));
+    auto noteOpened=files::open(errorNote,&version);
+    check(version==7 && !noteOpened.feature(1).broken && noteOpened.feature(1).error=="note",
+          "an optional error string on a healthy feature round-trips");
+    auto brokenNoResult=mutate("positive-broken-no-result.rad3d",editFeatures([](std::string f){
+        f=setKeyValue(std::move(f),"resultBodyId",0,"0");
+        return setKeyValue(std::move(f),"broken",0,"true");
+    }));
+    auto brokenOpened=files::open(brokenNoResult,&version);
+    check(version==7 && brokenOpened.feature(1).broken && brokenOpened.feature(1).resultBodyId==0 &&
+          brokenOpened.feature(1).error.empty(),
+          "a broken feature may store resultBodyId 0 and its missing error defaults to empty");
+
+    // tool fields (within the features section occurrences are per feature)
+    expectOpenRejected(mutate("reject-tool-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"tool",0);
+    })),"a feature without tool is rejected");
+    expectOpenRejected(mutate("reject-tool-kind-bad.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"kind",5,"\"bogus\"");
+    })),"an unknown tool kind is rejected");
+    expectOpenRejected(mutate("reject-tool-kind-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"kind",5);
+    })),"a tool without kind is rejected");
+    expectOpenRejected(mutate("reject-tool-vector-short.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"vector",2,"[1,2]");
+    })),"a tool vector with two coordinates is rejected");
+    expectOpenRejected(mutate("reject-tool-vector-long.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"vector",2,"[1,2,3,4]");
+    })),"a tool vector with four coordinates is rejected");
+    expectOpenRejected(mutate("reject-tool-vector-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"vector",2,"[\"1\",2,3]");
+    })),"a string tool vector coordinate is rejected");
+    expectOpenRejected(mutate("reject-tool-vector-huge.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"vector",2,"[1,2,1e400]");
+    })),"a non-finite tool vector coordinate is rejected");
+    expectOpenRejected(mutate("reject-tool-axis-high.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"axis",2,"7");
+    })),"a tool axis outside 0..2 is rejected");
+    expectOpenRejected(mutate("reject-tool-axis-fraction.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"axis",2,"1.5");
+    })),"a fractional tool axis is rejected");
+    expectOpenRejected(mutate("reject-tool-value-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"value",2,"\"1\"");
+    })),"a string tool value is rejected");
+    expectOpenRejected(mutate("reject-tool-value-huge.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"value",2,"1e400");
+    })),"a non-finite tool value is rejected");
+    expectOpenRejected(mutate("reject-tool-count-negative.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"count",2,"-1");
+    })),"a negative tool count is rejected");
+    expectOpenRejected(mutate("reject-tool-count-large.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"count",2,"1000");
+    })),"a tool count over 100 is rejected");
+    expectOpenRejected(mutate("reject-tool-count-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"count",2,"\"7\"");
+    })),"a string tool count is rejected");
+    expectOpenRejected(mutate("reject-tool-elements-zero.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"elements",2,"[0]");
+    })),"a zero tool element index is rejected");
+    expectOpenRejected(mutate("reject-tool-elements-negative.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"elements",2,"[-2]");
+    })),"a negative tool element index is rejected");
+    expectOpenRejected(mutate("reject-tool-elements-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"elements",2);
+    })),"a tool without elements is rejected");
+    expectOpenRejected(mutate("reject-tool-keep-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"keep",2,"\"false\"");
+    })),"a non-boolean tool keep flag is rejected");
+    expectOpenRejected(mutate("reject-tool-keep-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"keep",2);
+    })),"a tool without keep is rejected");
+
+    // stable edge references
+    expectOpenRejected(mutate("reject-edgerefs-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"edgeRefs",0);
+    })),"a feature without edgeRefs is rejected");
+    expectOpenRejected(mutate("reject-edgerefs-number.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"edgeRefs",2,"7");
+    })),"a non-array edgeRefs is rejected");
+    expectOpenRejected(mutate("reject-edgeref-number.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"edgeRefs",2,"[7]");
+    })),"a non-object edge reference entry is rejected");
+    expectOpenRejected(mutate("reject-edgeref-index-zero.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"originalIndex",0,"0");
+    })),"edge reference originalIndex 0 is rejected");
+    expectOpenRejected(mutate("reject-edgeref-index-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"originalIndex",0);
+    })),"an edge reference without originalIndex is rejected");
+    expectOpenRejected(mutate("reject-edgeref-midpoint-short.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"midpoint",0,"[1,2]");
+    })),"an edge reference midpoint with two coordinates is rejected");
+    expectOpenRejected(mutate("reject-edgeref-midpoint-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"midpoint",0,"[1,\"2\",3]");
+    })),"a string edge reference midpoint coordinate is rejected");
+    expectOpenRejected(mutate("reject-edgeref-start-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"start",0,"\"p\"");
+    })),"a string edge reference start is rejected");
+    expectOpenRejected(mutate("reject-edgeref-end-huge.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"end",0,"[1,2,1e400]");
+    })),"a non-finite edge reference end is rejected");
+    expectOpenRejected(mutate("reject-edgeref-length-negative.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"length",0,"-0.5");
+    })),"a negative edge reference length is rejected");
+    expectOpenRejected(mutate("reject-edgeref-length-string.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"length",0,"\"8\"");
+    })),"a string edge reference length is rejected");
+    expectOpenRejected(mutate("reject-edgeref-straight-number.rad3d",editFeatures([](std::string f){
+        return setKeyValue(std::move(f),"straight",0,"1");
+    })),"a non-boolean edge reference straight flag is rejected");
+    expectOpenRejected(mutate("reject-edgeref-straight-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"straight",0);
+    })),"an edge reference without straight is rejected");
+    expectOpenRejected(mutate("reject-edgeref-length-missing.rad3d",editFeatures([](std::string f){
+        return removeKeyValue(std::move(f),"length",0);
+    })),"an edge reference without length is rejected");
+
+    // base metadata
+    expectOpenRejected(mutate("reject-base-missing-next.rad3d",editBase([](std::string b){
+        return removeKeyValue(std::move(b),"nextId",0);
+    })),"base without nextId is rejected");
+    expectOpenRejected(mutate("reject-base-next-zero.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"nextId",0,"0");
+    })),"base nextId 0 is rejected");
+    expectOpenRejected(mutate("reject-base-next-sketch-zero.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"nextSketchId",0,"0");
+    })),"base nextSketchId 0 is rejected");
+    expectOpenRejected(mutate("reject-base-objects-missing.rad3d",editBase([](std::string b){
+        return removeKeyValue(std::move(b),"objects",0);
+    })),"base without objects is rejected");
+    expectOpenRejected(mutate("reject-base-sketches-missing.rad3d",editBase([](std::string b){
+        return removeKeyValue(std::move(b),"sketches",0);
+    })),"base without sketches is rejected");
+    expectOpenRejected(mutate("reject-base-objects-count.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"objects",0,"[]");
+    })),"base metadata listing fewer objects than archive entries is rejected");
+    expectOpenRejected(mutate("reject-base-sketches-count.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"sketches",0,"[]");
+    })),"base metadata listing fewer sketches than archive entries is rejected");
+    expectOpenRejected(mutate("reject-base-object-id-negative.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"id",0,"-1");
+    })),"a negative base body id is rejected");
+    expectOpenRejected(mutate("reject-base-sketch-id-zero.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"id",1,"0");
+    })),"a base sketch id 0 is rejected");
+    expectOpenRejected(mutate("reject-base-object-name-number.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"name",0,"7");
+    })),"a non-string base object name is rejected");
+    expectOpenRejected(mutate("reject-base-object-name-empty.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"name",0,"\"\"");
+    })),"an empty base object name is rejected");
+    expectOpenRejected(mutate("reject-base-sketch-name-empty.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"name",1,"\"\"");
+    })),"an empty base sketch name is rejected");
+    expectOpenRejected(mutate("reject-base-mesh-number.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"mesh",0,"0");
+    })),"a non-boolean base object mesh flag is rejected");
+    expectOpenRejected(mutate("reject-base-visible-number.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"visible",0,"1");
+    })),"a non-boolean base object visible flag is rejected");
+    expectOpenRejected(mutate("reject-base-missing-stl.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"mesh",0,"true");
+    })),"a base body whose mesh flag points at a missing STL entry is rejected");
+    auto fakeStl=mutate("reject-base-stl-junk.rad3d",editBase([](std::string b){
+        return setKeyValue(std::move(b),"mesh",0,"true");
+    }),[&](archive::Entries& e) {
+        e.emplace("feature-base/bodies/1.stl",std::string("junk"));
+        // swap the real BREP for a same-named junk STL: counts still match, data is corrupt
+        e.erase("feature-base/bodies/1.brep");
+    });
+    expectOpenRejected(fakeStl,"corrupt base body data is rejected");
+    expectOpenRejected(mutate("reject-base-sketch-json.rad3d",[](std::string m){ return m; },[&](archive::Entries& e) {
+        e["feature-base/sketches/1.json"]="{}";
+    }),"a malformed base sketch JSON entry is rejected");
+
+    // archive entry counts
+    expectOpenRejected(mutate("reject-archive-missing-base-body.rad3d",[](std::string m){ return m; },
+        [](archive::Entries& e){ e.erase("feature-base/bodies/1.brep"); }),
+        "a missing base body archive entry is rejected");
+    expectOpenRejected(mutate("reject-archive-missing-base-sketch.rad3d",[](std::string m){ return m; },
+        [](archive::Entries& e){ e.erase("feature-base/sketches/1.json"); }),
+        "a missing base sketch archive entry is rejected");
+    expectOpenRejected(mutate("reject-archive-extra-base-entry.rad3d",[](std::string m){ return m; },
+        [](archive::Entries& e){ e.emplace("feature-base/bodies/99.brep","extra"); }),
+        "an extra unreferenced base entry is rejected by the entry count");
+    expectOpenRejected(mutate("reject-archive-extra-sketch.rad3d",[](std::string m){ return m; },
+        [](archive::Entries& e){ e.emplace("sketches/99.json","{}"); }),
+        "an extra top-level sketch entry is rejected by the entry count");
+    expectOpenRejected(mutate("reject-archive-missing-current-body.rad3d",[](std::string m){ return m; },
+        [](archive::Entries& e){ e.erase("bodies/2.brep"); }),
+        "a missing current body entry is rejected");
+
+    // unknown extra fields are ignored for forward compatibility
+    auto extraFields=mutate("positive-unknown-fields.rad3d",[](std::string m){
+        m=setKeyValue(std::move(m),"units",0,"\"mm\",\"unknownMetadata\":{\"a\":[1,2]}");
+        return editFeaturesSection(std::move(m),[](std::string f){
+            return setKeyValue(std::move(f),"broken",0,"false,\"futureField\":[1,2,3]");
+        });
+    });
+    auto extraOpened=files::open(extraFields,&version);
+    check(version==7 && extraOpened.featureHistory().list.size()==3 && !extraOpened.feature(1).broken,
+          "unknown extra manifest and feature fields are ignored for forward compatibility");
+
+    // damaged archives keep failing like before
+    auto corrupt=temp.path/"reject-archive-corrupt.rad3d";
+    auto corruptBytes=validBytes;
+    corruptBytes[corruptBytes.size()/2]=static_cast<char>(corruptBytes[corruptBytes.size()/2]^0x5a);
+    writeBytes(corrupt,corruptBytes);
+    check(!files::inspect(corrupt).valid,"a corrupt v7 history archive is reported invalid by inspect");
+    expectOpenRejected(corrupt,"a corrupt v7 history archive cannot be opened");
+    auto truncated=temp.path/"reject-archive-truncated.rad3d";
+    writeBytes(truncated,validBytes.substr(0,validBytes.size()/2));
+    check(!files::inspect(truncated).valid,"a truncated v7 history archive is reported invalid by inspect");
+    expectOpenRejected(truncated,"a truncated v7 history archive cannot be opened");
+    check(readBytes(validPath)==validBytes,"the rejection baseline file is never modified");
+}
+} // namespace
+
+void verifyFeaturesIO() {
+    files::Path tempPath;
+    {
+        TempDir temp;
+        tempPath=temp.path;
+        auto scenario=buildScenario();
+        verifyV5Fixtures(temp);
+        verifyV6Fixtures(temp);
+        verifyV5NewConstraints(temp);
+        verifyHistoryRoundTrip(temp,scenario);
+        verifyBrokenAndFlags(temp,scenario);
+        verifySyntheticHistories(temp,scenario);
+        verifyRejections(temp,scenario);
+    }
+    check(!std::filesystem::exists(tempPath),"temporary features IO directory is removed");
+    std::cout<<"Features IO checks: PASS ("<<passed<<")"<<std::endl;
+}

@@ -1,0 +1,853 @@
+#include <rad3d/document.hpp>
+#include <algorithm>
+#include <cctype>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iomanip>
+#include <limits>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace rad3d {
+namespace {
+constexpr double kEdgeTolerance = 0.05;
+
+std::string toUtf8(std::wstring_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i=0;i<text.size();++i) {
+        std::uint32_t cp=static_cast<std::uint16_t>(text[i]);
+        if (cp>=0xD800 && cp<=0xDBFF && i+1<text.size()) {
+            const std::uint32_t low=static_cast<std::uint16_t>(text[i+1]);
+            if (low>=0xDC00 && low<=0xDFFF) {
+                ++i;
+                cp=0x10000+((cp-0xD800)<<10)+(low-0xDC00);
+            }
+        }
+        if (cp<0x80) out.push_back(static_cast<char>(cp));
+        else if (cp<0x800) {
+            out.push_back(static_cast<char>(0xC0|(cp>>6)));
+            out.push_back(static_cast<char>(0x80|(cp&0x3F)));
+        } else if (cp<0x10000) {
+            out.push_back(static_cast<char>(0xE0|(cp>>12)));
+            out.push_back(static_cast<char>(0x80|((cp>>6)&0x3F)));
+            out.push_back(static_cast<char>(0x80|(cp&0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0|(cp>>18)));
+            out.push_back(static_cast<char>(0x80|((cp>>12)&0x3F)));
+            out.push_back(static_cast<char>(0x80|((cp>>6)&0x3F)));
+            out.push_back(static_cast<char>(0x80|(cp&0x3F)));
+        }
+    }
+    return out;
+}
+
+bool finitePoint(Point p) { return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z); }
+Point subtract(Point a,Point b) { return {a.x-b.x,a.y-b.y,a.z-b.z}; }
+double dot(Point a,Point b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
+double lengthOf(Point a) { return std::sqrt(dot(a,a)); }
+double distanceBetween(Point a,Point b) { return lengthOf(subtract(a,b)); }
+
+Form formFromIndex(int form) {
+    switch (form) {
+    case 0: return Form::Extrude;
+    case 1: return Form::RevolveU;
+    case 2: return Form::RevolveV;
+    default: throw std::invalid_argument("Unknown form");
+    }
+}
+
+bool validSketchOperation(FeatureOp op) {
+    return op==FeatureOp::NewBody || op==FeatureOp::Merge ||
+           op==FeatureOp::CutDepth || op==FeatureOp::ThroughCut;
+}
+
+bool hasSketch(const Document& doc,int id) {
+    return std::ranges::any_of(doc.sketches(),[id](const Sketch& s){ return s.id==id; });
+}
+
+std::wstring toolBaseName(ToolKind kind) {
+    switch (kind) {
+    case ToolKind::Move: return L"移动";
+    case ToolKind::Rotate: return L"旋转";
+    case ToolKind::Copy: return L"复制";
+    case ToolKind::Mirror: return L"镜像";
+    case ToolKind::Linear: return L"线性阵列";
+    case ToolKind::Circular: return L"环形阵列";
+    case ToolKind::Fillet: return L"圆角";
+    case ToolKind::Chamfer: return L"倒角";
+    case ToolKind::Shell: return L"抽壳";
+    }
+    return L"工具";
+}
+
+// Builds the sweep solid for a sketch feature exactly as it is replayed later.
+Solid buildSketchTool(const Document& scratch,const Sketch& s,FeatureOp op,int form,
+                      double extent,bool reverse,const std::vector<int>& regions,int target) {
+    if (op==FeatureOp::ThroughCut) {
+        const Body& body=scratch.get(target);
+        if (!body.visible) throw std::invalid_argument("Hidden target");
+        if (body.solid.isMesh()) throw std::invalid_argument("Through cut requires an exact target");
+        return Solid::formThrough(s.plane,s.profiles,reverse?1:-1,body.solid,regions);
+    }
+    return Solid::form(s.plane,s.profiles,formFromIndex(form),extent,regions);
+}
+
+// Matches one captured edge reference against a candidate fingerprint on the
+// rebuilt target. Straight references are matched by support line (direction
+// plus infinite-line distance) so upstream height changes keep the reference
+// alive; curved references use midpoint and length within 0.05 mm.
+bool matchEdgeReference(const EdgeReference& ref,const EdgeFingerprint& cand,double& score) {
+    if (ref.straight!=cand.straight) return false;
+    if (!finitePoint(ref.midpoint)||!finitePoint(ref.start)||!finitePoint(ref.end)||
+        !std::isfinite(ref.length)||ref.length<0) return false;
+    if (!finitePoint(cand.midpoint)||!finitePoint(cand.start)||!finitePoint(cand.end)||
+        !std::isfinite(cand.length)) return false;
+    if (!(cand.length>1e-9)) return false;
+    if (ref.straight) {
+        const Point refDir=subtract(ref.end,ref.start);
+        const Point candDir=subtract(cand.end,cand.start);
+        const double refSpan=lengthOf(refDir);
+        const double candSpan=lengthOf(candDir);
+        if (!(refSpan>1e-9) || !(candSpan>1e-9)) return false;
+        // A captured straight reference stores length == endpoint distance.
+        if (std::abs(ref.length-refSpan)>1e-3*std::max(1.0,refSpan)) return false;
+        const Point rd{refDir.x/refSpan,refDir.y/refSpan,refDir.z/refSpan};
+        const Point cd{candDir.x/candSpan,candDir.y/candSpan,candDir.z/candSpan};
+        if (std::abs(dot(rd,cd))<1.0-1e-4) return false;
+        const Point samples[3]={
+            ref.start,
+            {(ref.start.x+ref.end.x)*0.5,(ref.start.y+ref.end.y)*0.5,(ref.start.z+ref.end.z)*0.5},
+            ref.end
+        };
+        double total=0;
+        for (const Point& p:samples) {
+            const Point rel=subtract(p,cand.start);
+            const double along=dot(rel,cd);
+            const Point perp=subtract(rel,{cd.x*along,cd.y*along,cd.z*along});
+            const double perpDistance=lengthOf(perp);
+            if (!(perpDistance<=kEdgeTolerance)) return false;
+            double overshoot=0;
+            if (along<0) overshoot=-along;
+            else if (along>cand.length) overshoot=along-cand.length;
+            total+=perpDistance+overshoot;
+        }
+        score=total;
+        return true;
+    }
+    const double midpointDistance=distanceBetween(ref.midpoint,cand.midpoint);
+    const double lengthDelta=std::abs(ref.length-cand.length);
+    if (!(midpointDistance<=kEdgeTolerance) || !(lengthDelta<=kEdgeTolerance)) return false;
+    score=midpointDistance+lengthDelta;
+    return true;
+}
+
+// Maps stored edge references to current one-based edge indices on `solid`.
+// Ties are broken deterministically toward the lower edge index.
+std::vector<int> mapEdgeReferences(const Solid& solid,const std::vector<EdgeReference>& refs) {
+    const int count=solid.edgeCount();
+    std::vector<int> mapped;
+    mapped.reserve(refs.size());
+    for (std::size_t index=0;index<refs.size();++index) {
+        const EdgeReference& ref=refs[index];
+        int best=0;
+        double bestScore=0;
+        for (int edge=1;edge<=count;++edge) {
+            const EdgeFingerprint candidate=solid.edgeFingerprint(edge);
+            double score=0;
+            if (!matchEdgeReference(ref,candidate,score)) continue;
+            if (best==0 || score<bestScore-1e-12) {
+                best=edge;
+                bestScore=score;
+            }
+        }
+        if (best==0) {
+            std::ostringstream message;
+    message<<"Edge reference lost: edgeRef["<<index<<"] originalIndex="
+                   <<ref.originalIndex<<" has no matching edge on the target body";
+            throw std::runtime_error(message.str());
+        }
+        mapped.push_back(best);
+    }
+    return mapped;
+}
+
+template<class T> auto findBody(T& bodies, int id) {
+    auto it = std::ranges::find(bodies,id,&Body::id);
+    if (it == bodies.end()) throw std::invalid_argument("Unknown body");
+    return it;
+}
+std::string makeIdentity() {
+    static std::atomic<std::uint64_t> sequence{0};
+    std::uint64_t high=0,low=0;
+    try {
+        std::random_device rd;
+        high=(std::uint64_t(rd())<<32)|rd();
+        low=(std::uint64_t(rd())<<32)|rd();
+    } catch (...) {
+        high=std::uint64_t(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    }
+    low^=++sequence*0x9e3779b97f4a7c15ULL;
+    std::ostringstream out;
+    out<<std::hex<<std::setfill('0')<<std::setw(16)<<high<<std::setw(16)<<low;
+    return out.str();
+}
+}
+
+Document::Document() : identity(makeIdentity()) {}
+
+const Body& Document::get(int id) const { return *findBody(current,id); }
+
+std::size_t Document::estimate(const Bodies& bodies,const Sketches& sketches) {
+    std::size_t total=64;
+    for (const auto& body:bodies)
+        total+=96+body.name.size()*2+body.solid.estimatedBytes();
+    for (const auto& sketch:sketches) {
+        total+=128+sketch.name.size()*2;
+        for (const auto& profile:sketch.profiles)
+            total+=64+sizeof(Profile)+profile.chain.size()*sizeof(Segment);
+        total+=sketch.constraints.size()*(sizeof(Constraint)+32);
+    }
+    return total;
+}
+
+void Document::commit(Bodies next) {
+    commit(std::move(next),drawings);
+}
+
+void Document::commit(Bodies next,Sketches sketches) {
+    auto bytes=estimate(current,drawings);
+    for (const auto& snapshot:future) historyMemory-=snapshot.bytes;
+    future.clear();
+    past.push_back({std::move(current),std::move(drawings),features,bytes});
+    historyMemory+=bytes;
+    trimHistory();
+    current = std::move(next);
+    drawings=std::move(sketches);
+    ++rev;
+}
+
+void Document::setHistoryBudget(std::size_t maxSteps,std::size_t maxBytes) {
+    if (maxSteps<1 || maxBytes<1) throw std::invalid_argument("Invalid history budget");
+    historyMaxSteps=maxSteps;
+    historyMaxBytes=maxBytes;
+    trimHistory();
+}
+
+void Document::trimHistory() {
+    while (historySteps()>historyMaxSteps ||
+           (historyMemory>historyMaxBytes && historySteps()>1)) {
+        if (!past.empty()) {
+            historyMemory-=past.front().bytes;
+            past.erase(past.begin());
+        } else if (future.size()>1) {
+            historyMemory-=future.front().bytes;
+            future.erase(future.begin());
+        } else break;
+    }
+}
+
+int Document::add(std::wstring name, Solid solid) {
+    return append(std::move(name),{std::move(solid)});
+}
+
+Document Document::restore(Bodies bodies,int next,Sketches sketches,int nextSketch,
+                           std::string documentId,std::uint64_t revision) {
+    int last=0;
+    for (const auto& b : bodies) {
+        if (b.id<=last || b.name.empty()) throw std::invalid_argument("Invalid body");
+        last=b.id;
+    }
+    if (next<=last) throw std::invalid_argument("Invalid ID sequence");
+    Document doc;
+    if (!documentId.empty()) {
+        if (documentId.size()>128 ||
+            !std::ranges::all_of(documentId,[](char c){
+                return (c>='0'&&c<='9')||(c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='-'||c=='_';
+            }))
+            throw std::invalid_argument("Invalid document id");
+        doc.identity=std::move(documentId);
+    }
+    doc.rev=revision;
+    doc.current=std::move(bodies);
+    doc.nextId=next;
+    last=0;
+    for (const auto& s:sketches) {
+        if (s.id<=last) throw std::invalid_argument("Invalid sketch id");
+        s.validate();
+        last=s.id;
+    }
+    if (nextSketch<=last) throw std::invalid_argument("Invalid sketch sequence");
+    doc.drawings=std::move(sketches);
+    doc.serial=nextSketch;
+    return doc;
+}
+
+int Document::append(std::wstring name, std::vector<Solid> shapes) {
+    if (shapes.empty() || name.empty() || shapes.size()>size_t(std::numeric_limits<int>::max()-nextId))
+        throw std::invalid_argument("Invalid import");
+    auto next = current;
+    int id=nextId;
+    for (auto& shape : shapes) {
+        auto label=shapes.size()==1 ? name : name+L" "+std::to_wstring(id-nextId+1);
+        next.push_back({id++,std::move(label),std::move(shape)});
+    }
+    commit(std::move(next));
+    nextId=id;
+    markDetachedIfActive("Add body");
+    return current.back().id;
+}
+
+void Document::rename(int id, std::wstring name) {
+    if (name.find_first_not_of(L" \t\r\n") == std::wstring::npos)
+        throw std::invalid_argument("Empty name");
+    auto next = current;
+    findBody(next,id)->name = std::move(name);
+    commit(std::move(next));
+}
+
+void Document::setAppearance(int id,std::string color,std::string material) {
+    if (color.size()!=7 || color[0]!='#')
+        throw std::invalid_argument("Color must be #RRGGBB");
+    for (size_t i=1;i<color.size();++i) {
+        const unsigned char c=static_cast<unsigned char>(color[i]);
+        if (!std::isxdigit(c)) throw std::invalid_argument("Color must be #RRGGBB");
+        color[i]=static_cast<char>(std::toupper(c));
+    }
+    const auto first=material.find_first_not_of(" \t\r\n");
+    if (first==std::string::npos) throw std::invalid_argument("Empty material");
+    const auto last=material.find_last_not_of(" \t\r\n");
+    material=material.substr(first,last-first+1);
+    if (material.size()>64) throw std::invalid_argument("Material name too long");
+    for (unsigned char c:material)
+        if (c<0x20 || c==0x7f) throw std::invalid_argument("Invalid material name");
+    auto next=current;
+    auto& body=*findBody(next,id);
+    if (body.color==color && body.material==material) return;
+    body.color=std::move(color);
+    body.material=std::move(material);
+    commit(std::move(next));
+}
+
+void Document::toggle(int id) {
+    auto next = current;
+    auto body = findBody(next,id);
+    body->visible = !body->visible;
+    commit(std::move(next));
+}
+
+void Document::remove(int id) {
+    auto next = current;
+    next.erase(findBody(next,id));
+    commit(std::move(next));
+    markDetachedIfActive("Remove body");
+}
+
+void Document::setVisibilities(const std::vector<int>& visibleBodies,const std::vector<int>& visibleSketches) {
+    auto next=current;
+    auto nextSketches=drawings;
+    for (int id:visibleBodies) (void)findBody(next,id);
+    for (int id:visibleSketches) {
+        if (std::ranges::find(nextSketches,id,&Sketch::id)==nextSketches.end())
+            throw std::invalid_argument("Unknown sketch");
+    }
+    bool changed=false;
+    for (auto& body:next) {
+        bool visible=std::ranges::find(visibleBodies,body.id)!=visibleBodies.end();
+        changed|=body.visible!=visible;
+        body.visible=visible;
+    }
+    for (auto& sketch:nextSketches) {
+        bool visible=std::ranges::find(visibleSketches,sketch.id)!=visibleSketches.end();
+        changed|=sketch.visible!=visible;
+        sketch.visible=visible;
+    }
+    if (changed) commit(std::move(next),std::move(nextSketches));
+}
+
+void Document::combine(int a, int b, BooleanOp op, bool keep) {
+    if (a == b) throw std::invalid_argument("Same operand");
+    auto next = current;
+    auto& target = *findBody(next,a);
+    auto tool = findBody(next,b);
+    if (!target.visible || !tool->visible) throw std::invalid_argument("Hidden operand");
+    auto result = target.solid.combine(op,tool->solid);
+    if (op == BooleanOp::Cut && result.metrics().volume_mm3 >= target.solid.metrics().volume_mm3)
+        throw std::runtime_error("Nothing removed");
+    target.solid = std::move(result);
+    if (keep) tool->visible = false;
+    else next.erase(tool);
+    commit(std::move(next));
+    markDetachedIfActive("Combine bodies");
+}
+
+void Document::cutProfile(int id,const Solid& cutter) {
+    auto next=current;
+    auto& target=*findBody(next,id);
+    if (!target.visible) throw std::invalid_argument("Hidden target");
+    auto result=target.solid.combine(BooleanOp::Cut,cutter);
+    if (!(result.metrics().volume_mm3<target.solid.metrics().volume_mm3-1e-9))
+        throw std::runtime_error("No intersection");
+    target.solid=std::move(result);
+    commit(std::move(next));
+    markDetachedIfActive("Profile cut");
+}
+
+int Document::apply(int id,const ToolParams& p) {
+    const auto& body=get(id);
+    if (!body.visible || body.solid.isMesh()) throw std::invalid_argument("Select a visible solid");
+    auto results=body.solid.evaluate(p);
+    if (p.kind==ToolKind::Copy || p.kind==ToolKind::Linear || p.kind==ToolKind::Circular ||
+        (p.kind==ToolKind::Mirror && p.keep))
+        return append(body.name+L" (copy)",std::move(results));
+    auto next=current;
+    findBody(next,id)->solid=std::move(results.at(0));
+    commit(std::move(next));
+    markDetachedIfActive("Apply tool");
+    return id;
+}
+
+const Sketch& Document::sketch(int id) const {
+    auto it=std::ranges::find(drawings,id,&Sketch::id);
+    if (it==drawings.end()) throw std::invalid_argument("Unknown sketch");
+    return *it;
+}
+
+int Document::putSketch(Sketch s) {
+    s.validate();
+    auto next=drawings;
+    const bool create=s.id==0;
+    if (create) {
+        if (serial==std::numeric_limits<int>::max()) throw std::overflow_error("Sketch ids exhausted");
+        s.id=serial;
+        next.push_back(s);
+    } else {
+        auto it=std::ranges::find(next,s.id,&Sketch::id);
+        if (it==next.end()) throw std::invalid_argument("Unknown sketch");
+        *it=s;
+    }
+    commit(current,std::move(next));
+    if (create) ++serial;
+    const bool referenced=std::ranges::any_of(features.list,[&](const Feature& f){
+        return f.kind==FeatureKind::SketchForm && f.sketchId==s.id;
+    });
+    if (referenced) {
+        if (!features.detached) features.needsRebuild=true;
+    } else {
+        markDetachedIfActive("Sketch edit");
+    }
+    return s.id;
+}
+
+int Document::copySketch(int id) {
+    auto s=sketch(id);
+    s.id=0;
+    s.name+=L" (copy)";
+    return putSketch(std::move(s));
+}
+
+void Document::removeSketch(int id) {
+    auto next=drawings;
+    if (!std::erase_if(next,[&](const Sketch& s){return s.id==id;}))
+        throw std::invalid_argument("Unknown sketch");
+    commit(current,std::move(next));
+    markDetachedIfActive("Sketch removed");
+}
+
+int Document::formSketch(Sketch s,Solid solid,std::wstring name,int target) {
+    // Stage both edits without publishing a temporary cutter or an extra undo step.
+    auto staged=restore(current,nextId,drawings,serial,identity,rev);
+    s.visible=false;
+    staged.putSketch(std::move(s));
+    if (target) staged.cutProfile(target,solid);
+    else target=staged.add(std::move(name),std::move(solid));
+    commit(std::move(staged.current),std::move(staged.drawings));
+    nextId=staged.nextId;
+    serial=staged.serial;
+    markDetachedIfActive("Sketch form");
+    return target;
+}
+
+int Document::mergeSketch(Sketch s,Solid tool,int target) {
+    auto staged=restore(current,nextId,drawings,serial,identity,rev);
+    s.visible=false;
+    staged.putSketch(std::move(s));
+    auto& body=*findBody(staged.current,target);
+    if (!body.visible || body.solid.isMesh() || tool.isMesh())
+        throw std::invalid_argument("Select a visible solid target");
+    auto result=body.solid.combine(BooleanOp::Fuse,tool);
+    const auto before=body.solid.metrics().volume_mm3;
+    if (!(result.metrics().volume_mm3>before+1e-9))
+        throw std::runtime_error("Merge adds no material or fails");
+    body.solid=std::move(result);
+    commit(std::move(staged.current),std::move(staged.drawings));
+    nextId=staged.nextId;
+    serial=staged.serial;
+    markDetachedIfActive("Sketch merge");
+    return target;
+}
+
+void Document::undo() {
+    if (!canUndo()) return;
+    auto bytes=estimate(current,drawings);
+    historyMemory+=bytes;
+    future.push_back({std::move(current),std::move(drawings),features,bytes});
+    historyMemory-=past.back().bytes;
+    current = std::move(past.back().bodies);
+    drawings=std::move(past.back().sketches);
+    features=std::move(past.back().features);
+    past.pop_back();
+    trimHistory();
+    ++rev;
+}
+void Document::redo() {
+    if (!canRedo()) return;
+    auto bytes=estimate(current,drawings);
+    historyMemory+=bytes;
+    past.push_back({std::move(current),std::move(drawings),features,bytes});
+    historyMemory-=future.back().bytes;
+    current = std::move(future.back().bodies);
+    drawings=std::move(future.back().sketches);
+    features=std::move(future.back().features);
+    future.pop_back();
+    trimHistory();
+    ++rev;
+}
+
+// ---- Parametric feature history (R18) ----
+
+void Document::markDetachedIfActive(const char* reason) {
+    if (features.list.empty() || features.detached) return;
+    features.detached=true;
+    features.detachReason=reason?reason:"Direct edit";
+}
+
+void Document::setFeatureHistory(FeatureHistory history) {
+    features=std::move(history);
+}
+
+const Feature& Document::feature(int id) const {
+    auto it=std::ranges::find(features.list,id,&Feature::id);
+    if (it==features.list.end()) throw std::invalid_argument("Unknown feature");
+    return *it;
+}
+
+std::vector<EdgeReference> Document::captureEdgeReferences(int bodyId,const std::vector<int>& elements) const {
+    const auto& body=get(bodyId);
+    if (body.solid.isMesh()) throw std::invalid_argument("Mesh has no exact edges");
+    const int count=body.solid.edgeCount();
+    std::vector<EdgeReference> refs;
+    refs.reserve(elements.size());
+    for (int index:elements) {
+        if (index<1 || index>count) throw std::invalid_argument("Edge index out of range");
+        const EdgeFingerprint fp=body.solid.edgeFingerprint(index);
+        EdgeReference ref;
+        ref.originalIndex=index;
+        ref.midpoint=fp.midpoint;
+        ref.length=fp.length;
+        ref.start=fp.start;
+        ref.end=fp.end;
+        ref.straight=fp.straight;
+        refs.push_back(ref);
+    }
+    return refs;
+}
+
+int Document::applySketchFeature(const SketchFeatureRequest& request) {
+    if (features.detached)
+        throw std::runtime_error("Feature history is detached: direct edits prevent parametric rebuild");
+    if (!validSketchOperation(request.operation))
+        throw std::invalid_argument("Unknown feature operation");
+    if (request.form<0 || request.form>2)
+        throw std::invalid_argument("Unknown form");
+    const bool newBody=request.operation==FeatureOp::NewBody;
+    const int target=newBody?0:request.targetBodyId;
+    if (!newBody && target<=0)
+        throw std::invalid_argument("Missing target body");
+    Document staged=restore(current,nextId,drawings,serial,identity,rev);
+    Sketch s=request.sketch;
+    const int sketchId=staged.putSketch(s);
+    s.id=sketchId;
+    Solid tool=buildSketchTool(staged,s,request.operation,request.form,request.extent,request.reverse,request.regions,target);
+    int result=0;
+    switch (request.operation) {
+    case FeatureOp::NewBody:
+        result=staged.formSketch(std::move(s),std::move(tool),request.name,0);
+        break;
+    case FeatureOp::Merge:
+        result=staged.mergeSketch(std::move(s),std::move(tool),target);
+        break;
+    case FeatureOp::CutDepth:
+    case FeatureOp::ThroughCut:
+        result=staged.formSketch(std::move(s),std::move(tool),request.name,target);
+        break;
+    default:
+        throw std::invalid_argument("Unknown feature operation");
+    }
+    FeatureHistory next=features;
+    if (next.list.empty()) {
+        next.baseBodies=current;
+        next.baseSketches=drawings;
+        next.baseNextId=nextId;
+        next.baseNextSketchId=serial;
+        if (next.nextFeatureId<1) next.nextFeatureId=1;
+    }
+    const int featureId=next.nextFeatureId;
+    Feature recorded;
+    recorded.id=featureId;
+    recorded.kind=FeatureKind::SketchForm;
+    recorded.name=request.name;
+    recorded.sketchId=sketchId;
+    recorded.form=request.form;
+    recorded.operation=request.operation;
+    recorded.extent=request.extent;
+    recorded.reverse=request.reverse;
+    recorded.regions=request.regions;
+    recorded.targetBodyId=target;
+    recorded.resultBodyId=result;
+    next.list.push_back(std::move(recorded));
+    next.nextFeatureId=featureId+1;
+    next.detached=false;
+    next.detachReason.clear();
+    next.needsRebuild=false;
+    auto nextBodies=std::move(staged.current);
+    auto nextSketches=std::move(staged.drawings);
+    const int newNextId=staged.nextId;
+    const int newSerial=staged.serial;
+    commit(std::move(nextBodies),std::move(nextSketches));
+    nextId=newNextId;
+    serial=newSerial;
+    features=std::move(next);
+    return result;
+}
+
+int Document::applyToolFeature(int target,const ToolParams& tool) {
+    if (features.detached)
+        throw std::runtime_error("Feature history is detached: direct edits prevent parametric rebuild");
+    const auto& body=get(target);
+    if (!body.visible || body.solid.isMesh()) throw std::invalid_argument("Select a visible solid");
+    std::vector<EdgeReference> edgeRefs;
+    if (tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer)
+        edgeRefs=captureEdgeReferences(target,tool.elements);
+    Document staged=restore(current,nextId,drawings,serial,identity,rev);
+    const int result=staged.apply(target,tool);
+    FeatureHistory next=features;
+    if (next.list.empty()) {
+        next.baseBodies=current;
+        next.baseSketches=drawings;
+        next.baseNextId=nextId;
+        next.baseNextSketchId=serial;
+        if (next.nextFeatureId<1) next.nextFeatureId=1;
+    }
+    const int featureId=next.nextFeatureId;
+    Feature recorded;
+    recorded.id=featureId;
+    recorded.kind=FeatureKind::ToolApply;
+    recorded.name=toolBaseName(tool.kind)+L" #"+std::to_wstring(featureId);
+    recorded.tool=tool;
+    recorded.edgeRefs=std::move(edgeRefs);
+    recorded.targetBodyId=target;
+    recorded.resultBodyId=result;
+    next.list.push_back(std::move(recorded));
+    next.nextFeatureId=featureId+1;
+    next.detached=false;
+    next.detachReason.clear();
+    next.needsRebuild=false;
+    auto nextBodies=std::move(staged.current);
+    auto nextSketches=std::move(staged.drawings);
+    const int newNextId=staged.nextId;
+    const int newSerial=staged.serial;
+    commit(std::move(nextBodies),std::move(nextSketches));
+    nextId=newNextId;
+    serial=newSerial;
+    features=std::move(next);
+    return result;
+}
+
+bool Document::updateFeature(int id,const Feature& updated,std::string& error) {
+    error.clear();
+    auto it=std::ranges::find(features.list,id,&Feature::id);
+    if (it==features.list.end()) {
+        error="Unknown feature #"+std::to_string(id);
+        return false;
+    }
+    if (features.detached) {
+        error="Feature history is detached: direct edits prevent parametric rebuild";
+        return false;
+    }
+    if (updated.id!=id) {
+        error="Feature id mismatch: expected #"+std::to_string(id)+", got #"+std::to_string(updated.id);
+        return false;
+    }
+    if (updated.kind!=it->kind) {
+        error="Feature kind cannot change for feature #"+std::to_string(id);
+        return false;
+    }
+    std::vector<Feature> recipe=features.list;
+    for (auto& f:recipe) {
+        if (f.id==id) {
+            f=updated;
+            f.broken=false;
+            f.error.clear();
+            break;
+        }
+    }
+    return rebuildFeatureRecipe(std::move(recipe),true,error);
+}
+
+bool Document::rebuildFeatureHistory(std::string& error) {
+    error.clear();
+    if (features.list.empty()) return true;
+    if (features.detached) {
+        error="Feature history is detached: direct edits prevent parametric rebuild";
+        return false;
+    }
+    return rebuildFeatureRecipe(features.list,true,error);
+}
+
+bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error) {
+    error.clear();
+    if (features.detached) {
+        error="Feature history is detached: direct edits prevent parametric rebuild";
+        return false;
+    }
+    for (auto& f:recipe) {
+        f.broken=false;
+        f.error.clear();
+    }
+    auto fail=[&](std::size_t index,const std::string& detail) {
+        Feature& failed=recipe[index];
+        failed.broken=true;
+        std::ostringstream message;
+        message<<"Feature #"<<failed.id<<" '"<<toUtf8(failed.name)<<"': "<<detail;
+        failed.error=message.str();
+        error=failed.error;
+        if (storeBroken) features.list=std::move(recipe);
+        return false;
+    };
+    Document scratch;
+    try {
+        scratch=restore(features.baseBodies,features.baseNextId,features.baseSketches,
+                        features.baseNextSketchId,identity,0);
+    } catch (const std::exception& e) {
+        error=std::string("Invalid feature base snapshot: ")+e.what();
+        return false;
+    }
+    for (std::size_t index=0;index<recipe.size();++index) {
+        Feature& f=recipe[index];
+        try {
+            if (f.kind==FeatureKind::SketchForm) {
+                if (!validSketchOperation(f.operation))
+                    throw std::invalid_argument("Unknown feature operation");
+                if (f.form<0 || f.form>2)
+                    throw std::invalid_argument("Unknown form");
+                if (f.sketchId<=0)
+                    throw std::runtime_error("Missing sketch #"+std::to_string(f.sketchId));
+                const Sketch* live=nullptr;
+                for (const auto& s:drawings) {
+                    if (s.id==f.sketchId) { live=&s; break; }
+                }
+                if (!live)
+                    throw std::runtime_error("Missing sketch #"+std::to_string(f.sketchId));
+                Sketch s=*live;
+                const bool exists=hasSketch(scratch,f.sketchId);
+                if (exists) {
+                    s.id=f.sketchId;
+                } else {
+                    s.id=0;
+                    if (scratch.nextSketchId()!=f.sketchId) {
+                        std::ostringstream message;
+                        message<<"Sketch id mismatch: expected #"<<f.sketchId
+                               <<" but the next free sketch id is #"<<scratch.nextSketchId();
+                        throw std::runtime_error(message.str());
+                    }
+                }
+                const int target=f.operation==FeatureOp::NewBody?0:f.targetBodyId;
+                if (f.operation!=FeatureOp::NewBody && target<=0)
+                    throw std::runtime_error("Missing target body #"+std::to_string(target));
+                Solid tool=buildSketchTool(scratch,s,f.operation,f.form,f.extent,f.reverse,f.regions,target);
+                int result=0;
+                if (f.operation==FeatureOp::NewBody)
+                    result=scratch.formSketch(std::move(s),std::move(tool),f.name,0);
+                else if (f.operation==FeatureOp::Merge)
+                    result=scratch.mergeSketch(std::move(s),std::move(tool),target);
+                else
+                    result=scratch.formSketch(std::move(s),std::move(tool),f.name,target);
+                if (!exists && !hasSketch(scratch,f.sketchId))
+                    throw std::runtime_error("Sketch id mismatch: sketch #"+std::to_string(f.sketchId)+" was not created");
+                if (result!=f.resultBodyId) {
+                    std::ostringstream message;
+                    message<<"Result body id mismatch: expected #"<<f.resultBodyId
+                           <<" but replay produced #"<<result;
+                    throw std::runtime_error(message.str());
+                }
+            } else if (f.kind==FeatureKind::ToolApply) {
+                const int target=f.targetBodyId;
+                const bool exists=std::ranges::any_of(scratch.bodies(),[target](const Body& b){ return b.id==target; });
+                if (!exists)
+                    throw std::runtime_error("Missing target body #"+std::to_string(target));
+                const Body& targetBody=scratch.get(target);
+                if (!targetBody.visible)
+                    throw std::runtime_error("Target body #"+std::to_string(target)+" is hidden");
+                if (targetBody.solid.isMesh())
+                    throw std::runtime_error("Target body #"+std::to_string(target)+" is a mesh");
+                ToolParams tool=f.tool;
+                const bool remap=(tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer) && !f.edgeRefs.empty();
+                if (remap) tool.elements=mapEdgeReferences(targetBody.solid,f.edgeRefs);
+                const int result=scratch.apply(target,tool);
+                if (result!=f.resultBodyId) {
+                    std::ostringstream message;
+                    message<<"Result body id mismatch: expected #"<<f.resultBodyId
+                           <<" but replay produced #"<<result;
+                    throw std::runtime_error(message.str());
+                }
+            } else {
+                throw std::invalid_argument("Unknown feature kind");
+            }
+            f.broken=false;
+            f.error.clear();
+        } catch (const std::exception& e) {
+            return fail(index,e.what());
+        }
+    }
+    // Keep user-visible metadata (renames, visibility) from the live document
+    // for every id that survives the replay.
+    for (auto& body:scratch.current) {
+        auto it=std::ranges::find(current,body.id,&Body::id);
+        if (it!=current.end()) {
+            body.name=it->name;
+            body.visible=it->visible;
+            body.color=it->color;
+            body.material=it->material;
+        }
+    }
+    for (auto& sketch:scratch.drawings) {
+        auto it=std::ranges::find(drawings,sketch.id,&Sketch::id);
+        if (it!=drawings.end()) {
+            sketch.name=it->name;
+            sketch.visible=it->visible;
+        }
+    }
+    FeatureHistory next=features;
+    next.list=std::move(recipe);
+    next.detached=false;
+    next.detachReason.clear();
+    next.needsRebuild=false;
+    auto nextBodies=std::move(scratch.current);
+    auto nextSketches=std::move(scratch.drawings);
+    const int newNextId=scratch.nextId;
+    const int newSerial=scratch.serial;
+    commit(std::move(nextBodies),std::move(nextSketches));
+    nextId=newNextId;
+    serial=newSerial;
+    features=std::move(next);
+    error.clear();
+    return true;
+}
+}

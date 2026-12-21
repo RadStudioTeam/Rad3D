@@ -1,0 +1,86 @@
+cmake_minimum_required(VERSION 3.25)
+project(Rad3D VERSION 1.0.0 LANGUAGES CXX)
+include(CTest)
+
+find_package(OpenCASCADE 8.0.2 EXACT CONFIG REQUIRED)
+message(STATUS "OCCT ${OpenCASCADE_VERSION} at ${OpenCASCADE_DIR}")
+
+find_package(ZLIB REQUIRED)
+find_path(RAPIDJSON_INCLUDE_DIR rapidjson/document.h REQUIRED)
+add_library(rad3d_core STATIC core/geometry/solid.cpp core/document/document.cpp
+  core/storage/files.cpp core/storage/archive.cpp core/geometry/sketch.cpp
+  core/sketch/constraints.cpp core/geometry/regions.cpp
+  core/storage/projects.cpp core/storage/recovery.cpp core/execution/preview_job.cpp
+  core/geometry/advanced.cpp core/exchange/threemf.cpp core/plugins/plugins.cpp core/i18n/i18n.cpp
+  core/i18n/strings_core.cpp core/i18n/strings_sketch.cpp core/i18n/strings_features.cpp core/i18n/strings_projects.cpp)
+add_library(Rad3D::Core ALIAS rad3d_core)
+target_include_directories(rad3d_core PUBLIC core/include)
+target_include_directories(rad3d_core SYSTEM PRIVATE "${OpenCASCADE_INCLUDE_DIR}")
+target_include_directories(rad3d_core SYSTEM PRIVATE "${RAPIDJSON_INCLUDE_DIR}")
+target_link_libraries(rad3d_core PRIVATE TKPrim TKBO TKFillet TKOffset TKDESTEP TKDESTL TKMesh ZLIB::ZLIB)
+target_compile_features(rad3d_core PUBLIC cxx_std_20)
+if(MSVC)
+  target_compile_options(rad3d_core PRIVATE /W4 /permissive- /utf-8)
+endif()
+
+# R21 restricted plugin API prototype: development-only example plugin DLL.
+# The plugin only includes core/include/rad3d/plugins.hpp (C ABI table) and does
+# not link rad3d_core. Built with the default ALL target into build/.../Release.
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
+  add_library(rad3d_example_plugin SHARED plugins/example/example_plugin.cpp)
+  target_include_directories(rad3d_example_plugin PRIVATE core/include)
+  target_compile_features(rad3d_example_plugin PRIVATE cxx_std_20)
+  target_compile_definitions(rad3d_example_plugin PRIVATE RAD3D_PLUGIN_BUILD)
+  set_target_properties(rad3d_example_plugin PROPERTIES
+      OUTPUT_NAME "rad3d_example_plugin"
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+      ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  if(MSVC)
+    target_compile_options(rad3d_example_plugin PRIVATE /W4 /permissive- /utf-8)
+  endif()
+endif()
+
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(rad3d_viewer WIN32 apps/windows/main.cpp apps/windows/viewport.cpp apps/windows/panel.cpp apps/windows/files.cpp)
+  set_target_properties(rad3d_viewer PROPERTIES OUTPUT_NAME Rad3D
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app/${PROJECT_VERSION}")
+  target_sources(rad3d_viewer PRIVATE apps/windows/tools.cpp apps/windows/sketch.cpp apps/windows/projects.cpp apps/windows/measure.cpp apps/windows/features.cpp apps/windows/appearance.cpp apps/windows/advanced.cpp apps/windows/i18n_check.cpp)
+  target_include_directories(rad3d_viewer PRIVATE core/geometry)
+  target_include_directories(rad3d_viewer SYSTEM PRIVATE "${OpenCASCADE_INCLUDE_DIR}")
+  target_compile_definitions(rad3d_viewer PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(rad3d_viewer PRIVATE Rad3D::Core TKV3d TKOpenGl comdlg32)
+  if(MSVC)
+    target_compile_options(rad3d_viewer PRIVATE /W4 /utf-8 /permissive-)
+    set_property(TARGET rad3d_viewer PROPERTY VS_DEBUGGER_ENVIRONMENT
+      "PATH=${OpenCASCADE_BINARY_DIR};%PATH%")
+  endif()
+endif()
+
+if(BUILD_TESTING)
+  option(RAD3D_VIEWER_TEST "Run the desktop OpenGL smoke test with CTest" OFF)
+  if(TARGET rad3d_viewer AND RAD3D_VIEWER_TEST)
+    add_test(NAME viewer.windows COMMAND rad3d_viewer --smoke)
+set_tests_properties(viewer.windows PROPERTIES TIMEOUT 120
+      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
+    add_test(NAME viewer.i18n COMMAND rad3d_viewer --verify-i18n)
+    set_tests_properties(viewer.i18n PROPERTIES TIMEOUT 60
+      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
+  endif()
+  add_executable(rad3d_verify tests/verify.cpp tests/files.cpp tests/tools.cpp tests/sketch.cpp tests/s3.cpp tests/s4.cpp tests/s5.cpp)
+  target_sources(rad3d_verify PRIVATE tests/sketch_objects.cpp tests/constraints.cpp tests/constraints_r17.cpp tests/constraints_io.cpp tests/features.cpp tests/features_io.cpp tests/features_projects.cpp tests/advanced.cpp tests/threemf.cpp tests/appearance_io.cpp tests/regions.cpp
+    tests/projects.cpp tests/recovery.cpp tests/preview.cpp tests/plugins.cpp tests/i18n.cpp)
+  target_compile_definitions(rad3d_verify PRIVATE RAD3D_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+    RAD3D_EXAMPLE_PLUGIN="${CMAKE_BINARY_DIR}/$<CONFIG>/rad3d_example_plugin.dll")
+  if(MSVC)
+    target_compile_options(rad3d_verify PRIVATE /utf-8)
+  endif()
+  target_link_libraries(rad3d_verify PRIVATE Rad3D::Core)
+  foreach(scenario IN ITEMS plate step invalid modeling files tools sketch sketch_objects constraints constraints_r17 constraints_io features features_io features_projects advanced threemf appearance_io regions s3 s4 s5 projects recovery preview plugins i18n)
+    add_test(NAME geometry.${scenario} COMMAND rad3d_verify ${scenario})
+    if(WIN32)
+      set_tests_properties(geometry.${scenario} PROPERTIES ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
+    endif()
+  endforeach()
+endif()

@@ -1,0 +1,64 @@
+#pragma once
+#include <rad3d/sketch.hpp>
+#include <rad3d/solid.hpp>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace rad3d {
+
+enum class FeatureKind : unsigned char { SketchForm=0, ToolApply=1 };
+enum class FeatureOp : unsigned char { NewBody=0, Merge=1, CutDepth=2, ThroughCut=3 };
+
+// Stable reference for a fillet/chamfer/shell edge. originalIndex is the
+// one-based TopExp edge index at feature creation; midpoint/length are the
+// geometric fingerprint used to remap the reference after upstream rebuilds.
+struct EdgeReference {
+    int originalIndex=0;
+    Point midpoint{};
+    double length=0;
+    Point start{};
+    Point end{};
+    bool straight=false;
+};
+
+struct Feature {
+    int id=0;
+    FeatureKind kind=FeatureKind::SketchForm;
+    std::wstring name;
+
+    // SketchForm: references a sketch (current geometry in Document::sketches())
+    // and records the operation that created/modified targetBodyId.
+    int sketchId=0;
+    int form=0;                    // 0 Extrude, 1 RevolveU, 2 RevolveV
+    FeatureOp operation=FeatureOp::NewBody;
+    double extent=0;               // signed mm (unused for ThroughCut)
+    bool reverse=false;            // ThroughCut direction
+    std::vector<int> regions;      // chosen region indices
+
+    // ToolApply: params applied to targetBodyId. For modifiers (Fillet,
+    // Chamfer, Shell), edgeRefs parallels tool.elements and is used to remap
+    // edges on rebuild; for other tools tool.elements is used as-is.
+    ToolParams tool{};
+    std::vector<EdgeReference> edgeRefs;
+
+    int targetBodyId=0;            // 0 for NewBody; target for merge/cut/tool
+    int resultBodyId=0;            // result body id (last created body for copies)
+
+    // Rebuild diagnostics. broken/error are updated by updateFeature/rebuild.
+    bool broken=false;
+    std::string error;
+};
+
+struct SketchFeatureRequest {
+    Sketch sketch;                 // id==0 creates a sketch; id>0 replaces that sketch
+    FeatureOp operation=FeatureOp::NewBody;
+    int form=0;
+    double extent=0;
+    bool reverse=false;
+    std::vector<int> regions;
+    int targetBodyId=0;
+    std::wstring name;
+};
+
+} // namespace rad3d
