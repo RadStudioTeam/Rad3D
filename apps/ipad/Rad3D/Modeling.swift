@@ -44,8 +44,13 @@ struct ModelEdit: Equatable {
 }
 
 enum PencilStroke {
+    struct ArcFit {
+        let start: CGPoint
+        let through: CGPoint
+        let end: CGPoint
+    }
     case line
-    case arc(CGPoint)
+    case arc(ArcFit)
     case circle(CGPoint,CGFloat)
 
     // Resample by travelled distance so a pause or a slow corner has no extra weight.
@@ -130,8 +135,18 @@ enum PencilStroke {
                 if coherent, betterThanLine,
                    abs(sweep) >= 0.25, abs(sweep) < 5.85,
                    circleRMS <= max(2.5, r*0.10) {
-                    let mid = angles[0]+sweep/2
-                    return .arc(CGPoint(x:c.x+r*cos(mid),y:c.y+r*sin(mid)))
+                    // Return all three points on the fitted circle, not raw
+                    // endpoints plus a fitted midpoint. Raw endpoints can be
+                    // off the circle by the fitting residual; three points
+                    // that do not share one circle would make the reconstructed
+                    // arc bulge in a visibly different place.
+                    func point(_ angle: CGFloat) -> CGPoint {
+                        CGPoint(x:c.x+r*cos(angle), y:c.y+r*sin(angle))
+                    }
+                    let startAngle = angles[0]
+                    return .arc(ArcFit(start: point(startAngle),
+                                       through: point(startAngle + sweep/2),
+                                       end: point(startAngle + sweep)))
                 }
             }
         }

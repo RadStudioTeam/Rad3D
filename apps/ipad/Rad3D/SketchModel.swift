@@ -758,6 +758,22 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         return best?.0
     }
 
+    private func nearestVertex(to target: SketchUV, within limit: Double) -> CGPoint? {
+        var best: CGPoint?
+        var bestDistance = limit
+        for profile in d.profiles {
+            for index in 0..<profile.vertexCount {
+                let vertex = profile.vertex(index)
+                let distance = vertex.distance(to: target)
+                if distance <= bestDistance {
+                    bestDistance = distance
+                    best = vertex.point
+                }
+            }
+        }
+        return best
+    }
+
     private func pick(at point: CGPoint) -> SketchPick? {
         let q = world(point, snap: false)
         let tolerance = Double(14 / scale)
@@ -834,6 +850,30 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             m.hint = "圆 · R" + r.formatted(.number.precision(.fractionLength(0...2)))
             return
         }
+        if case let .arc(fit) = shape {
+            m.picks.removeAll()
+            var start = world(fit.start, snap: false)
+            var through = world(fit.through, snap: false)
+            var end = world(fit.end, snap: false)
+            // Do not grid-snap the two ends independently: that would pull
+            // them off the fitted circle and make the three-point arc bulge
+            // somewhere else. If the stroke starts on an existing vertex,
+            // translate the whole fitted arc so the start meets it exactly.
+            if m.snap, let vertex = nearestVertex(to: SketchUV(start),
+                                                  within: Double(12 / scale)) {
+                let dx = vertex.x - start.x, dy = vertex.y - start.y
+                start = vertex
+                through.x += dx; through.y += dy
+                end.x += dx; end.y += dy
+            }
+            guard hypot(end.x - start.x, end.y - start.y) * scale > 2 else {
+                m.hint = "圆弧轨迹太短，请放大后重画"; return
+            }
+            m.addSegment(from: SketchUV(start), to: SketchUV(end), through: SketchUV(through))
+            changed = true
+            m.hint = "圆弧"
+            return
+        }
         let a = world(first)
         var b = world(last)
         m.picks.removeAll()
@@ -854,32 +894,24 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             b = closureStart
         }
         var automatic: SketchConstraintKind?
-        if case let .arc(p) = shape {
-            let mid = world(p, snap: false)
-            guard a != b else { m.hint = "两端吸附到了同一点，请放大后重画"; return }
-            m.addSegment(from: SketchUV(a), to: SketchUV(b), through: SketchUV(mid))
-            changed = true
-            m.hint = "圆弧"
-        } else {
-            let dx = abs(b.x - a.x), dy = abs(b.y - a.y)
-            if let closureStart, b == closureStart {
-                // keep the endpoint exact
-            } else if m.snap && dy > 1e-7 && dx < dy * 0.08 {
-                b.x = a.x; automatic = .vertical
-            } else if m.snap && dx > 1e-7 && dy < dx * 0.08 {
-                b.y = a.y; automatic = .horizontal
-            }
-            guard a != b else { m.hint = "两端吸附到了同一点，请放大或关闭吸附"; return }
-            let start = SketchUV(a), end = SketchUV(b)
-            if m.snap, let automatic {
-                m.hint = (automatic == .horizontal ? "水平线" : "竖直线") + " · 已自动约束"
-            } else {
-                m.hint = "直线"
-            }
-            m.addSegment(from: start, to: end, through: nil, automatic: automatic)
-            changed = true
-            if m.activeContour == nil { m.hint += " · 轮廓已闭合" }
+        let dx = abs(b.x - a.x), dy = abs(b.y - a.y)
+        if let closureStart, b == closureStart {
+            // keep the endpoint exact
+        } else if m.snap && dy > 1e-7 && dx < dy * 0.08 {
+            b.x = a.x; automatic = .vertical
+        } else if m.snap && dx > 1e-7 && dy < dx * 0.08 {
+            b.y = a.y; automatic = .horizontal
         }
+        guard a != b else { m.hint = "两端吸附到了同一点，请放大或关闭吸附"; return }
+        let start = SketchUV(a), end = SketchUV(b)
+        if m.snap, let automatic {
+            m.hint = (automatic == .horizontal ? "水平线" : "竖直线") + " · 已自动约束"
+        } else {
+            m.hint = "直线"
+        }
+        m.addSegment(from: start, to: end, through: nil, automatic: automatic)
+        changed = true
+        if m.activeContour == nil { m.hint += " · 轮廓已闭合" }
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let stroke, touches.contains(stroke) { cancel() }

@@ -333,6 +333,17 @@ private actor PlateSession {
               case .arc? = PencilStroke.recognize(noisyArc),
               case .arc? = PencilStroke.recognize(trace(.pi)),
               PencilStroke.recognize([.zero,.zero]) == nil else { return "FAIL stroke recognition" }
+        guard case let .arc(fitted)? = PencilStroke.recognize(arcTrace(1.2)) else {
+            return "FAIL arc fit"
+        }
+        let arcStart = CGPoint(x: 40, y: 0)
+        let arcEnd = CGPoint(x: 40*cos(1.2), y: 40*sin(1.2))
+        let arcThrough = CGPoint(x: 40*cos(0.6), y: 40*sin(0.6))
+        guard hypot(fitted.start.x-arcStart.x, fitted.start.y-arcStart.y) < 0.05,
+              hypot(fitted.end.x-arcEnd.x, fitted.end.y-arcEnd.y) < 0.05,
+              hypot(fitted.through.x-arcThrough.x, fitted.through.y-arcThrough.y) < 0.05 else {
+            return "FAIL arc geometry"
+        }
         var chain = Draft()
         chain.name = "弧测试"
         chain.addSegment(from: SketchUV(u:0,v:0), to: SketchUV(u:10,v:0), through: SketchUV(u:5,v:5))
