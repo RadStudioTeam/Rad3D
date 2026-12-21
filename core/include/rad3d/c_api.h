@@ -75,6 +75,34 @@ RAD3D_C_API int rad3d_export(rad3d_session* session, const char* path, int forma
 
 // format: 1 = STEP, 2 = STL. Return zero on success and a non-zero error code.
 
+// Independent sketch objects for the iPad workspace.  The returned JSON is an
+// array; every item has id, name, visible, feature, plane, profiles and
+// constraints.  The pointer is owned by the caller's thread and is valid only
+// until the next rad3d_sketches_json call.
+RAD3D_C_API const char* rad3d_sketches_json(const rad3d_session* session);
+// Applies one JSON sketch command and returns a separately owned candidate.
+// The command is an object with an "action" field:
+//   put        id (0 creates), name, visible, plane, profiles, constraints
+//   delete     id
+//   copy       id
+//   rename     id, name
+//   visibility id, visible
+//   constraint id, constraint (same object shape as the snapshot)
+//   dimension  id, contour, edge, value (adds or updates a driving dimension)
+//   move       id, contour, vertex, u, v
+//   erase      id, contour, edge
+//   removeConstraint id, constraintId
+// All actions honour the supplied base revision.  Null returns on failure;
+// rad3d_last_error explains why and the source session is unchanged.
+RAD3D_C_API rad3d_session* rad3d_sketch_next(const rad3d_session* source,
+    uint64_t revision, const char* json);
+// Forms a solid from an existing sketch without creating a duplicate sketch.
+// operation: 0 new body, 1 merge, 2 depth cut, 3 through cut.
+// form: 0 extrude, 1 revolve.  target_body is ignored for a new body.
+RAD3D_C_API rad3d_session* rad3d_sketch_form(const rad3d_session* source,
+    uint64_t revision, int sketch, int operation, int form, double amount,
+    int reverse, int target_body);
+
 #ifdef __cplusplus
 }
 #endif

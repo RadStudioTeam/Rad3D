@@ -420,7 +420,7 @@ const Sketch& Document::sketch(int id) const {
     return *it;
 }
 
-int Document::putSketch(Sketch s) {
+int Document::putSketch(Sketch s,bool independent) {
     s.validate();
     auto next=drawings;
     const bool create=s.id==0;
@@ -440,25 +440,26 @@ int Document::putSketch(Sketch s) {
     });
     if (referenced) {
         if (!features.detached) features.needsRebuild=true;
-    } else {
-        markDetachedIfActive("Sketch edit");
-    }
+    } else if (!independent) markDetachedIfActive("Sketch edit");
     return s.id;
 }
 
-int Document::copySketch(int id) {
+int Document::copySketch(int id,bool independent) {
     auto s=sketch(id);
     s.id=0;
     s.name+=L" (copy)";
-    return putSketch(std::move(s));
+    return putSketch(std::move(s),independent);
 }
 
-void Document::removeSketch(int id) {
+void Document::removeSketch(int id,bool independent) {
     auto next=drawings;
     if (!std::erase_if(next,[&](const Sketch& s){return s.id==id;}))
         throw std::invalid_argument("Unknown sketch");
+    const bool referenced=std::ranges::any_of(features.list,[&](const Feature& f){
+        return f.kind==FeatureKind::SketchForm && f.sketchId==id;
+    });
     commit(current,std::move(next));
-    markDetachedIfActive("Sketch removed");
+    if (!independent || referenced) markDetachedIfActive("Sketch removed");
 }
 
 int Document::formSketch(Sketch s,Solid solid,std::wstring name,int target) {
@@ -591,6 +592,8 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
     default:
         throw std::invalid_argument("Unknown feature operation");
     }
+    for (auto& sketch:staged.drawings)
+        if (sketch.id==sketchId) sketch.visible=request.keepSketchVisible;
     FeatureHistory next=features;
     if (next.list.empty()) {
         next.baseBodies=current;
@@ -720,6 +723,32 @@ bool Document::updateFeatureSketch(const Sketch& replacement,std::string& error)
     return rebuildFeatureRecipe(features.list,false,error,&replacement);
 }
 
+bool Document::replaceSketch(const Sketch& replacement,bool rebuildIfReferenced,std::string& error) {
+    error.clear();
+    replacement.validate();
+    const bool referenced=std::ranges::any_of(features.list,[&](const Feature& f) {
+        return f.kind==FeatureKind::SketchForm && f.sketchId==replacement.id;
+    });
+    if (!rebuildIfReferenced || !referenced || replacement.id==0 || features.detached) {
+        putSketch(replacement,true);
+        return true;
+    }
+    // putSketch records the pre-edit state and updateFeatureSketch records the
+    // intermediate state.  Drop the intermediate snapshot so one undo returns
+    // to both the previous geometry and its previous body.
+    Document before=*this;
+    putSketch(replacement,true);
+    if (!updateFeatureSketch(replacement,error)) {
+        *this=std::move(before);
+        return false;
+    }
+    if (!past.empty()) {
+        historyMemory-=past.back().bytes;
+        past.pop_back();
+    }
+    return true;
+}
+
 bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error,
                                     const Sketch* replacement) {
     error.clear();
@@ -749,6 +778,16 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
         error=std::string("Invalid feature base snapshot: ")+e.what();
         return false;
     }
+    // Independent sketches live in the same document as the feature history.
+    // A sketch created after the feature base (or an unrelated object edited
+    // while a parametric body exists) must remain available during replay.
+    // Start from the current sketch set instead of requiring every sketch to
+    // have been born from a feature in exact serial order, and keep the live
+    // sketch counter so ids are not reused after a rebuild.
+    for (const auto& live:drawings) {
+        if (!hasSketch(scratch,live.id)) scratch.drawings.push_back(live);
+    }
+    scratch.serial=std::max(scratch.serial,serial);
     for (std::size_t index=0;index<recipe.size();++index) {
         Feature& f=recipe[index];
         try {
@@ -825,6 +864,17 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
         } catch (const std::exception& e) {
             return fail(index,e.what());
         }
+    }
+    // Unreferenced independent sketches are not produced by the recipe, so
+    // replay must copy their latest geometry and keep them in the document.
+    for (const auto& live:drawings) {
+        const bool referenced=std::ranges::any_of(recipe,[&](const Feature& f){
+            return f.kind==FeatureKind::SketchForm && f.sketchId==live.id;
+        });
+        if (referenced) continue;
+        auto it=std::ranges::find(scratch.drawings,live.id,&Sketch::id);
+        if (it==scratch.drawings.end()) scratch.drawings.push_back(live);
+        else *it=live;
     }
     // Keep user-visible metadata (renames, visibility) from the live document
     // for every id that survives the replay.

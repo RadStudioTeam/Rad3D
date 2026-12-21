@@ -28,12 +28,27 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 check=$(<"$reopen")
                 echo "$check"
                 [[ "$check" == "PASS reopen STEP STL" ]] || exit 1
+                SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
+                    "$device" "$bundle" --verify-ui-flow
+                flow="$container/tmp/ui-flow-$run_id.txt"
+                for ((flowtry=0; flowtry<120; ++flowtry)); do
+                    if [[ -f "$flow" ]]; then break; fi
+                    sleep 0.5
+                done
+                if [[ ! -f "$flow" ]]; then
+                    echo "Missing UI flow report after 60 seconds" >&2
+                    exit 1
+                fi
+                flowResult=$(<"$flow")
+                echo "$flowResult"
+                [[ "$flowResult" == "PASS ui-flow "* ]] || exit 1
                 samples="build/ipad-samples/$run_id"
                 mkdir -p "$samples"
                 cp "$container/Library/Application Support/Projects/.tests/$run_id/自由建模验证.rad3d" "$samples/"
                 for ext in rad3d step stl; do
                     cp "$container/Library/Application Support/Projects/.tests/$run_id/安装板验证.$ext" "$samples/"
                 done
+                xcrun simctl launch --terminate-running-process "$device" "$bundle" >/dev/null
                 echo "$samples"
                 exit 0
             fi

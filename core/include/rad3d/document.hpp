@@ -39,9 +39,9 @@ public:
     const Sketches& sketches() const { return drawings; }
     const Sketch& sketch(int id) const;
     int nextSketchId() const { return serial; }
-    int putSketch(Sketch sketch);
-    int copySketch(int id);
-    void removeSketch(int id);
+    int putSketch(Sketch sketch,bool independent=false);
+    int copySketch(int id,bool independent=false);
+    void removeSketch(int id,bool independent=false);
     int formSketch(Sketch sketch,Solid solid,std::wstring name,int cutTarget=0);
     // Adds the sketch to the document hidden and fuses the tool into target in
     // the same undo step. The target must be visible and remain a larger solid.
@@ -96,6 +96,10 @@ public:
     // sketch was edited). Same failure semantics as updateFeature.
     bool rebuildFeatureHistory(std::string& error);
     bool updateFeatureSketch(const Sketch& replacement,std::string& error);
+    // Replaces an existing sketch (or creates one when id==0).  When
+    // rebuildIfReferenced is set, every feature referencing the sketch is
+    // replayed in the same undo step.  On failure the document is unchanged.
+    bool replaceSketch(const Sketch& replacement,bool rebuildIfReferenced,std::string& error);
     // Used by the persistence layer after open() to restore a saved feature
     // history. Does not change revision or create an undo step.
     void setFeatureHistory(FeatureHistory history);

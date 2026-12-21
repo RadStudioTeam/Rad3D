@@ -38,6 +38,7 @@ void verifyPreviewJob();
 void verifyPlugins();
 #endif
 void verifyI18n();
+void verifySketchAPI();
 
 void check(const Solid& shape, double tolerance, double relative_volume_error) {
     const auto [size, volume, count] = shape.metrics();
@@ -211,6 +212,8 @@ int main(int argc, char** argv) try {
                 rad3d_redo(s.get()) || rad3d_body_count(s.get()) != 1)
                 throw std::runtime_error("Mobile session regression");
         }
+    } else if (mode == "sketch_api") {
+        verifySketchAPI();
     } else if (mode == "i18n") {
         verifyI18n();
     } else if (mode == "advanced") {
@@ -299,4 +302,109 @@ int main(int argc, char** argv) try {
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
+}
+
+void verifySketchAPI() {
+    using Session = std::unique_ptr<rad3d_session,decltype(&rad3d_session_destroy)>;
+    auto send = [](const Session& base,const std::string& json) {
+        Session out(rad3d_sketch_next(base.get(),rad3d_revision(base.get()),json.c_str()),
+                    rad3d_session_destroy);
+        if (!out) throw std::runtime_error("sketch command failed: "+
+            std::string(rad3d_last_error()?rad3d_last_error():"unknown"));
+        return out;
+    };
+    auto sketches = [](const Session& session) {
+        const char* json=rad3d_sketches_json(session.get());
+        if (!json) throw std::runtime_error(rad3d_last_error());
+        return std::string(json);
+    };
+    auto volume = [](const Session& session) {
+        double value=0;
+        if (rad3d_volume_mm3(session.get(),&value)) throw std::runtime_error(rad3d_last_error());
+        return value;
+    };
+    const std::string rectangle=R"({"action":"put","id":0,"name":"草图 01","visible":true,
+        "plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},
+        "profiles":[{"start":[0,0],"radius":0,"chain":[
+            {"end":[80,0]},{"end":[80,50]},{"end":[0,50]},{"end":[0,0]}]},
+          {"start":[40,25],"radius":5,"chain":[]}],"constraints":[]})";
+    Session s(rad3d_session_create(),rad3d_session_destroy);
+    s=send(s,rectangle);
+    auto json=sketches(s);
+    if (json.find(R"("id":1)")==std::string::npos || json.find("草图 01")==std::string::npos ||
+        json.find("\"visible\":true")==std::string::npos || json.find("\"feature\":0")==std::string::npos)
+        throw std::runtime_error("sketch snapshot did not round trip");
+
+    s=send(s,R"({"action":"constraint","id":1,"constraint":{
+        "id":0,"kind":"horizontal","contour":0,"vertex":0,"edge":0,
+        "contourB":0,"vertexB":0,"edgeB":0,"value":0}})");
+    s=send(s,R"({"action":"dimension","id":1,"contour":0,"edge":0,"value":100})");
+    s=send(s,R"({"action":"dimension","id":1,"contour":1,"edge":0,"value":6})");
+    json=sketches(s);
+    if (json.find("\"kind\":\"horizontal\"")==std::string::npos ||
+        json.find("\"kind\":\"length\"")==std::string::npos ||
+        json.find("\"kind\":\"radius\"")==std::string::npos)
+        throw std::runtime_error("constraints or dimensions were not stored");
+
+    Session body(rad3d_sketch_form(s.get(),rad3d_revision(s.get()),1,0,0,8,0,0),
+                 rad3d_session_destroy);
+    if (!body) throw std::runtime_error("sketch form failed: "+std::string(rad3d_last_error()));
+    const double before=(100*50-std::numbers::pi*36)*8;
+    if (rad3d_body_count(body.get())!=1 || std::abs(volume(body)-before)>1e-4)
+        throw std::runtime_error("existing sketch did not form the expected solid: bodies="+
+            std::to_string(rad3d_body_count(body.get()))+" volume="+std::to_string(volume(body))+
+            " expected="+std::to_string(before)+" sketches="+sketches(s));
+    json=sketches(body);
+    if (json.find("\"visible\":true")==std::string::npos || json.find("\"feature\":1")==std::string::npos)
+        throw std::runtime_error("formed sketch was hidden or detached from its object");
+    if (rad3d_sketch_form(s.get(),rad3d_revision(s.get()),99,0,0,8,0,0)!=nullptr ||
+        std::string(rad3d_last_error()).empty())
+        throw std::runtime_error("missing sketch should be rejected");
+
+    auto resized=send(body,R"({"action":"dimension","id":1,"contour":0,"edge":0,"value":120})");
+    const double after=(120*50-std::numbers::pi*36)*8;
+    if (std::abs(volume(resized)-after)>1e-4)
+        throw std::runtime_error("editing a referenced dimension did not rebuild the body");
+    if (rad3d_undo(resized.get()) || std::abs(volume(resized)-before)>1e-4)
+        throw std::runtime_error("dimension rebuild was not one undo step");
+    if (sketches(resized).find("\"value\":100")==std::string::npos)
+        throw std::runtime_error("undo did not restore the previous sketch dimension");
+    if (rad3d_redo(resized.get()) || std::abs(volume(resized)-after)>1e-4)
+        throw std::runtime_error("redo did not restore the rebuilt body");
+
+    auto copied=send(resized,R"({"action":"copy","id":1})");
+    json=sketches(copied);
+    if (json.find("\"id\":2")==std::string::npos || json.find("(copy)")==std::string::npos)
+        throw std::runtime_error("sketch copy did not get an independent id");
+    copied=send(copied,R"({"action":"rename","id":2,"name":"辅助草图"})");
+    copied=send(copied,R"({"action":"visibility","id":2,"visible":false})");
+    json=sketches(copied);
+    if (json.find("辅助草图")==std::string::npos || json.find("\"visible\":false")==std::string::npos)
+        throw std::runtime_error("sketch metadata edits failed");
+    copied=send(copied,R"({"action":"delete","id":2})");
+    if (sketches(copied).find("辅助草图")!=std::string::npos)
+        throw std::runtime_error("unreferenced sketch could not be deleted");
+
+    Session rejected(rad3d_sketch_next(copied.get(),rad3d_revision(copied.get()),
+        R"({"action":"delete","id":1})"),rad3d_session_destroy);
+    if (rejected || std::string(rad3d_last_error()).empty())
+        throw std::runtime_error("referenced sketch must not be deleted independently");
+    Session conflict(rad3d_sketch_next(copied.get(),rad3d_revision(copied.get()),
+        R"({"action":"constraint","id":1,"constraint":{
+            "id":0,"kind":"vertical","contour":0,"vertex":0,"edge":0,
+            "contourB":0,"vertexB":0,"edgeB":0,"value":0}})"),rad3d_session_destroy);
+    if (conflict || std::string(rad3d_last_error()).empty())
+        throw std::runtime_error("conflicting constraint must be rejected without changing the sketch");
+
+    const auto project=std::filesystem::temp_directory_path()/"rad3d-sketch-api.rad3d";
+    std::filesystem::remove(project);
+    if (rad3d_save_project(copied.get(),project.string().c_str(),1,0))
+        throw std::runtime_error(rad3d_last_error());
+    Session reopened(rad3d_open_project(project.string().c_str()),rad3d_session_destroy);
+    if (!reopened || rad3d_body_count(reopened.get())!=1 ||
+        std::abs(volume(reopened)-after)>1e-4 ||
+        sketches(reopened).find("\"kind\":\"length\"")==std::string::npos)
+        throw std::runtime_error("sketch objects did not survive save and reopen");
+    std::filesystem::remove(project);
+    std::cout<<"PASS sketch api: objects, constraints, dimensions, rebuild and reopen\n";
 }

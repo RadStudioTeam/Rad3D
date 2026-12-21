@@ -1,0 +1,1054 @@
+import SwiftUI
+import simd
+
+// MARK: - Persisted sketch objects
+
+struct SketchUV: Codable, Equatable {
+    var u: Double
+    var v: Double
+    init(u: Double, v: Double) { self.u = u; self.v = v }
+    init(_ point: CGPoint) { self.u = Double(point.x); self.v = Double(point.y) }
+    var point: CGPoint { CGPoint(x: u, y: v) }
+    var simd: SIMD3<Double> { SIMD3(u, v, 0) }
+    func distance(to other: SketchUV) -> Double { hypot(u - other.u, v - other.v) }
+
+    init(from decoder: Decoder) throws {
+        var values = try decoder.unkeyedContainer()
+        u = try values.decode(Double.self)
+        v = try values.decode(Double.self)
+    }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.unkeyedContainer()
+        try values.encode(u)
+        try values.encode(v)
+    }
+}
+
+struct SketchSegment: Codable, Equatable {
+    var end: SketchUV
+    var through: SketchUV?
+    var restart: SketchUV?
+}
+
+struct SketchProfile: Codable, Equatable {
+    var start: SketchUV
+    var radius: Double = 0
+    var chain: [SketchSegment] = []
+
+    var isCircle: Bool { radius > 1e-9 }
+    var edgeCount: Int { isCircle ? 1 : chain.count }
+    var vertexCount: Int { isCircle ? 1 : (closed ? chain.count : chain.count + 1) }
+    var closed: Bool {
+        if isCircle { return radius > 0 }
+        guard chain.count >= 2, chain.allSatisfy({ $0.restart == nil }) else { return false }
+        return (chain.last?.end ?? start).distance(to: start) <= 1e-7
+    }
+    var end: SketchUV { isCircle ? start : (chain.last?.end ?? start) }
+    var isEmpty: Bool { !isCircle && chain.isEmpty }
+
+    func vertex(_ index: Int) -> SketchUV {
+        if isCircle { return start }
+        return index == 0 ? start : chain[index - 1].end
+    }
+    func from(_ index: Int) -> SketchUV {
+        if isCircle { return start }
+        if index == 0 { return start }
+        return chain[index].restart ?? chain[index - 1].end
+    }
+    func to(_ index: Int) -> SketchUV { chain[index].end }
+    func isStraight(_ index: Int) -> Bool { !isCircle && chain[index].through == nil && chain[index].restart == nil }
+    func length(of index: Int) -> Double {
+        if isCircle { return 2 * .pi * radius }
+        if chain[index].through != nil {
+            let pieces = arcSamples(edge: index, steps: 48)
+            return zip(pieces, pieces.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        }
+        return from(index).distance(to: to(index))
+    }
+    func midpoint(_ index: Int) -> SketchUV {
+        if isCircle { return SketchUV(u: start.u + radius, v: start.v) }
+        if chain[index].through != nil { return arcSamples(edge: index, steps: 2)[1] }
+        let a = from(index), b = to(index)
+        return SketchUV(u: (a.u + b.u) / 2, v: (a.v + b.v) / 2)
+    }
+
+    // Sample the circular arc that starts at `from(edge)`, passes through
+    // `through`, and ends at `to(edge)`. Using samples for both drawing and
+    // hit-testing keeps the UIKit y-down convention from flipping the sweep.
+    func arcSamples(edge: Int, steps: Int = 32) -> [SketchUV] {
+        let a = from(edge), b = to(edge)
+        guard let m = chain[edge].through else { return [a, b] }
+        let cross = { (p: SketchUV, q: SketchUV) in p.u * q.v - p.v * q.u }
+        let den = 2 * (cross(a, m) + cross(m, b) + cross(b, a))
+        guard abs(den) > 1e-12 else { return [a, b] }
+        let sq = { (p: SketchUV) in p.u * p.u + p.v * p.v }
+        let cx = (sq(a) * (b.v - m.v) + sq(b) * (m.v - a.v) + sq(m) * (a.v - b.v)) / den
+        let cy = (sq(a) * (m.u - b.u) + sq(b) * (a.u - m.u) + sq(m) * (b.u - a.u)) / den
+        let r = hypot(a.u - cx, a.v - cy)
+        guard r > 1e-9 else { return [a, b] }
+        let a0 = atan2(a.v - cy, a.u - cx)
+        let a1 = atan2(b.v - cy, b.u - cx)
+        let am = atan2(m.v - cy, m.u - cx)
+        func positive(_ value: Double) -> Double {
+            let wrapped = value.truncatingRemainder(dividingBy: 2 * .pi)
+            return wrapped < 0 ? wrapped + 2 * .pi : wrapped
+        }
+        let ccw = positive(a1 - a0)
+        let sweep = positive(am - a0) <= ccw + 1e-9 ? ccw : ccw - 2 * .pi
+        return (0...max(1, steps)).map { index in
+            let angle = a0 + sweep * Double(index) / Double(max(1, steps))
+            return SketchUV(u: cx + r * cos(angle), v: cy + r * sin(angle))
+        }
+    }
+
+    var samplePoints: [SketchUV] {
+        if isCircle {
+            return (0..<16).map { i in
+                let a = Double(i) * 2 * .pi / 16
+                return SketchUV(u: start.u + radius * cos(a), v: start.v + radius * sin(a))
+            }
+        }
+        var points: [SketchUV] = [start]
+        for index in chain.indices {
+            if chain[index].through != nil {
+                points.append(contentsOf: arcSamples(edge: index, steps: 12))
+            } else {
+                points.append(chain[index].end)
+            }
+        }
+        return points
+    }
+}
+
+enum SketchConstraintKind: String, Codable, CaseIterable {
+    case horizontal, vertical, length, parallel, perpendicular
+    case equalLength = "equal_length"
+    case concentric, tangent, angle, radius, coincident
+
+    var label: String {
+        switch self {
+        case .horizontal: return "水平"
+        case .vertical: return "竖直"
+        case .length: return "长度"
+        case .parallel: return "平行"
+        case .perpendicular: return "垂直"
+        case .equalLength: return "等长"
+        case .concentric: return "同心"
+        case .tangent: return "相切"
+        case .angle: return "角度"
+        case .radius: return "半径"
+        case .coincident: return "重合"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .horizontal: return "H"
+        case .vertical: return "V"
+        case .length: return "↔"
+        case .parallel: return "∥"
+        case .perpendicular: return "⊥"
+        case .equalLength: return "＝"
+        case .concentric: return "◎"
+        case .tangent: return "◠"
+        case .angle: return "∠"
+        case .radius: return "R"
+        case .coincident: return "●"
+        }
+    }
+    static let panelKinds: [SketchConstraintKind] =
+        [.horizontal, .vertical, .coincident, .equalLength, .parallel, .perpendicular, .concentric, .tangent]
+}
+
+struct SketchConstraint: Codable, Equatable, Identifiable {
+    var id: Int32
+    var kind: SketchConstraintKind
+    var contour: Int = 0
+    var vertex: Int = 0
+    var edge: Int = 0
+    var contourB: Int = 0
+    var vertexB: Int = 0
+    var edgeB: Int = 0
+    var value: Double = 0
+}
+
+struct SketchPlane: Codable, Equatable {
+    var origin: [Double]
+    var normal: [Double]
+    var right: [Double]
+    var originSIMD: SIMD3<Double> { SIMD3(origin[0], origin[1], origin[2]) }
+    var normalSIMD: SIMD3<Double> { SIMD3(normal[0], normal[1], normal[2]) }
+    var rightSIMD: SIMD3<Double> { SIMD3(right[0], right[1], right[2]) }
+    var upSIMD: SIMD3<Double> { simd_normalize(simd_cross(normalSIMD, rightSIMD)) }
+    func world(_ point: SketchUV) -> SIMD3<Double> {
+        originSIMD + rightSIMD * point.u + upSIMD * point.v
+    }
+}
+
+struct SketchSnapshot: Codable, Equatable, Identifiable {
+    var id: Int32
+    var name: String
+    var visible: Bool
+    var feature: Int32 = 0
+    var plane: SketchPlane
+    var profiles: [SketchProfile] = []
+    var constraints: [SketchConstraint] = []
+}
+
+enum SketchPickKind: String, Codable { case vertex, edge, circle }
+
+struct SketchPick: Codable, Equatable, Hashable {
+    var kind: SketchPickKind
+    var contour: Int
+    var index: Int
+}
+
+// MARK: - Editable sketch state
+
+struct Draft: Equatable {
+    var id: Int32 = 0
+    var name = ""
+    // 0 XY, 1 XZ, 2 YZ, 3 selected planar face.  This is only a UI label; the
+    // authoritative world-space plane is `plane` and is stored in the document.
+    var planeIndex: Int32 = 0
+    var support = PickID.zero
+    var plane = SketchPlane(origin: [0, 0, 0], normal: [0, 0, 1], right: [1, 0, 0])
+    var profiles: [SketchProfile] = []
+    var constraints: [SketchConstraint] = []
+    var picks: [SketchPick] = []
+    var activeContour: Int?
+    var snap = true
+    var showDimensions = true
+    var paused = false
+    var rotation: CGFloat = 0
+    var hint = ""
+    var outline: [CGPoint] = []
+    var center = CGPoint(x: 30, y: 20)
+    var scale: CGFloat = 1
+    var offset: CGSize = .zero
+
+    init() {}
+
+    init(plane: Int32 = 0, support: PickID = .zero, scene: SceneMesh? = nil) {
+        self.planeIndex = plane
+        self.support = support
+        var n = [SIMD3<Double>(0, 0, 1), SIMD3(0, -1, 0), SIMD3(1, 0, 0)][Int(min(max(plane, 0), 2))]
+        var elevation = 0.0
+        if plane == 3, let m = scene?.metrics.first(where: {
+            $0.kind == 0 && $0.body == support.x && $0.element == support.y
+        }) {
+            n = SIMD3(m.nx, m.ny, m.nz)
+            elevation = dot(n, SIMD3(m.x, m.y, m.z))
+        }
+        let right = abs(n.x) < 0.99 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)
+        let up = normalize(cross(n, right)), u = normalize(cross(up, n))
+        self.plane = SketchPlane(origin: (n * elevation).array, normal: n.array, right: u.array)
+        guard let scene, let lines = scene.buffers["segments"] else { return }
+        lines.withUnsafeBytes { raw in
+            let floats = raw.bindMemory(to: Float.self)
+            for i in stride(from: 0, to: floats.count, by: 6) {
+                let a = SIMD3(Double(floats[i]), Double(floats[i + 1]), Double(floats[i + 2]))
+                let b = SIMD3(Double(floats[i + 3]), Double(floats[i + 4]), Double(floats[i + 5]))
+                if plane == 3 && max(abs(dot(a, n) - elevation), abs(dot(b, n) - elevation)) > 0.0001 { continue }
+                for p in [a, b] { outline.append(CGPoint(x: dot(p, u), y: dot(p, up))) }
+            }
+        }
+        fitToContent()
+    }
+
+    init(snapshot: SketchSnapshot, planeIndex: Int32? = nil, scene: SceneMesh? = nil) {
+        id = snapshot.id
+        name = snapshot.name
+        plane = snapshot.plane
+        profiles = snapshot.profiles
+        constraints = snapshot.constraints
+        self.planeIndex = planeIndex ?? Self.inferPlaneIndex(snapshot.plane)
+        activeContour = profiles.lastIndex(where: { !$0.closed })
+        if let scene, let lines = scene.buffers["segments"] {
+            let n = snapshot.plane.normalSIMD, u = snapshot.plane.rightSIMD, up = snapshot.plane.upSIMD
+            let origin = snapshot.plane.originSIMD
+            lines.withUnsafeBytes { raw in
+                let floats = raw.bindMemory(to: Float.self)
+                for i in stride(from: 0, to: floats.count, by: 6) {
+                    let a = SIMD3(Double(floats[i]), Double(floats[i + 1]), Double(floats[i + 2])) - origin
+                    let b = SIMD3(Double(floats[i + 3]), Double(floats[i + 4]), Double(floats[i + 5])) - origin
+                    if self.planeIndex == 3 && max(abs(dot(a, n)), abs(dot(b, n))) > 0.0001 { continue }
+                    for p in [a, b] { outline.append(CGPoint(x: dot(p, u), y: dot(p, up))) }
+                }
+            }
+        }
+        fitToContent()
+    }
+
+    static func inferPlaneIndex(_ plane: SketchPlane) -> Int32 {
+        let n = plane.normalSIMD
+        if abs(n.z) > 0.999 { return 0 }
+        if abs(n.y + 1) < 0.001 { return 1 }
+        if abs(n.x - 1) < 0.001 { return 2 }
+        return 3
+    }
+
+    mutating func fitToContent() {
+        var points: [SketchUV] = []
+        for profile in profiles { points.append(contentsOf: profile.samplePoints) }
+        if let lowU = points.map(\.u).min(), let highU = points.map(\.u).max(),
+           let lowV = points.map(\.v).min(), let highV = points.map(\.v).max() {
+            center = CGPoint(x: (lowU + highU) / 2, y: (lowV + highV) / 2)
+            scale = min(10, 88 / max(1, max(highU - lowU, highV - lowV)))
+        } else if let lowX = outline.map(\.x).min(), let highX = outline.map(\.x).max(),
+                  let lowY = outline.map(\.y).min(), let highY = outline.map(\.y).max() {
+            center = CGPoint(x: (lowX + highX) / 2, y: (lowY + highY) / 2)
+            scale = min(10, 88 / max(1, max(highX - lowX, highY - lowY)))
+        }
+    }
+
+    var isEmpty: Bool { profiles.isEmpty }
+    var ready: Bool { !profiles.isEmpty && profiles.allSatisfy(\.closed) }
+    var openProfiles: Int { profiles.filter { !$0.closed }.count }
+    var planeLabel: String { ["XY", "XZ", "YZ", "面"][Int(min(max(planeIndex, 0), 3))] }
+    var nextConstraintID: Int32 { (constraints.map(\.id).max() ?? 0) + 1 }
+
+    mutating func apply(_ snapshot: SketchSnapshot) {
+        id = snapshot.id
+        name = snapshot.name
+        plane = snapshot.plane
+        profiles = snapshot.profiles
+        constraints = snapshot.constraints
+        picks = picks.filter { pick in
+            guard pick.contour < profiles.count else { return false }
+            let p = profiles[pick.contour]
+            switch pick.kind {
+            case .vertex: return pick.index < p.vertexCount
+            case .edge: return pick.index < p.edgeCount
+            case .circle: return p.isCircle
+            }
+        }
+        if let activeContour, activeContour < profiles.count, !profiles[activeContour].closed {
+            self.activeContour = activeContour
+        } else {
+            activeContour = profiles.lastIndex(where: { !$0.closed })
+        }
+    }
+
+    mutating func addCircle(center: SketchUV, radius: Double) {
+        guard radius > 1e-6 else { return }
+        let index = profiles.count
+        profiles.append(SketchProfile(start: center, radius: radius, chain: []))
+        constraints.append(SketchConstraint(id: nextConstraintID, kind: .radius, contour: index, value: radius))
+        activeContour = nil
+    }
+
+    // Continue the currently open contour when the stroke starts at its last
+    // point; otherwise start an independent contour. Axis snapping is recorded
+    // as an automatic H/V constraint, matching Shapr3D's draw-and-constrain flow.
+    @discardableResult
+    mutating func addSegment(from a: SketchUV, to b: SketchUV, through: SketchUV?,
+                             automatic: SketchConstraintKind? = nil) -> Int? {
+        guard a.distance(to: b) > 1e-7 else { return nil }
+        var index: Int
+        if let current = activeContour, current < profiles.count, !profiles[current].closed,
+           profiles[current].end.distance(to: a) <= 1e-7 {
+            index = current
+        } else if let current = profiles.lastIndex(where: { !$0.closed && $0.end.distance(to: a) <= 1e-7 }) {
+            index = current
+        } else {
+            profiles.append(SketchProfile(start: a))
+            index = profiles.count - 1
+        }
+        profiles[index].chain.append(SketchSegment(end: b, through: through))
+        let edge = profiles[index].chain.count - 1
+        if through == nil, let automatic, automatic == .horizontal || automatic == .vertical {
+            constraints.append(SketchConstraint(id: nextConstraintID, kind: automatic, contour: index, edge: edge))
+        }
+        activeContour = profiles[index].closed ? nil : index
+        return index
+    }
+}
+
+extension Array where Element == Double {
+    var simd3: SIMD3<Double> { SIMD3(self[0], self[1], self[2]) }
+}
+extension SIMD3 where Scalar == Double {
+    var array: [Double] { [x, y, z] }
+}
+
+// MARK: - Selection-to-constraint mapping
+
+extension Draft {
+    private func valid(_ index: Int) -> SketchProfile? {
+        profiles.indices.contains(index) ? profiles[index] : nil
+    }
+    private func straight(_ pick: SketchPick) -> Bool {
+        guard pick.kind == .edge, let p = valid(pick.contour) else { return false }
+        return p.isStraight(pick.index)
+    }
+    private func circle(_ pick: SketchPick) -> Bool {
+        pick.kind == .circle && valid(pick.contour)?.isCircle == true
+    }
+
+    func canAdd(_ kind: SketchConstraintKind) -> Bool {
+        switch kind {
+        case .horizontal, .vertical:
+            return picks.count == 1 && straight(picks[0])
+        case .equalLength, .parallel, .perpendicular:
+            return picks.count == 2 && straight(picks[0]) && straight(picks[1]) &&
+                !(picks[0].contour == picks[1].contour && picks[0].index == picks[1].index)
+        case .coincident:
+            return picks.count == 2 && picks[0].kind == .vertex && picks[1].kind == .vertex &&
+                !(picks[0].contour == picks[1].contour && picks[0].index == picks[1].index)
+        case .concentric:
+            return picks.count == 2 && circle(picks[0]) && circle(picks[1]) &&
+                picks[0].contour != picks[1].contour
+        case .tangent:
+            guard picks.count == 2 else { return false }
+            if circle(picks[0]) && circle(picks[1]) { return picks[0].contour != picks[1].contour }
+            return (straight(picks[0]) && circle(picks[1])) || (circle(picks[0]) && straight(picks[1]))
+        case .angle, .length, .radius:
+            return false
+        }
+    }
+
+    func makeConstraint(_ kind: SketchConstraintKind) -> SketchConstraint? {
+        guard canAdd(kind) else { return nil }
+        var c = SketchConstraint(id: 0, kind: kind)
+        switch kind {
+        case .horizontal, .vertical:
+            let a = picks[0]
+            c.contour = a.contour
+            c.edge = a.index
+        case .equalLength, .parallel, .perpendicular:
+            let a = picks[0], b = picks[1]
+            c.contour = a.contour; c.edge = a.index
+            c.contourB = b.contour; c.edgeB = b.index
+        case .coincident:
+            let a = picks[0], b = picks[1]
+            c.contour = a.contour; c.vertex = a.index
+            c.contourB = b.contour; c.vertexB = b.index
+        case .concentric:
+            let a = picks[0], b = picks[1]
+            c.contour = a.contour; c.contourB = b.contour
+        case .tangent:
+            let a = picks[0], b = picks[1]
+            if circle(a) && straight(b) {
+                c.contour = b.contour; c.edge = b.index; c.contourB = a.contour
+            } else if circle(a) && circle(b) {
+                c.contour = a.contour; c.contourB = b.contour
+            } else {
+                c.contour = a.contour; c.edge = a.index; c.contourB = b.contour
+            }
+        default:
+            return nil
+        }
+        return c
+    }
+
+    var dimensionTarget: (title: String, value: Double, contour: Int, edge: Int)? {
+        guard picks.count == 1 else { return nil }
+        let pick = picks[0]
+        guard let p = valid(pick.contour) else { return nil }
+        if pick.kind == .circle, p.isCircle {
+            return ("半径 R", p.radius, pick.contour, 0)
+        }
+        if pick.kind == .edge, p.isStraight(pick.index) {
+            let a = p.from(pick.index), b = p.to(pick.index)
+            return ("长度", a.distance(to: b), pick.contour, pick.index)
+        }
+        return nil
+    }
+
+    func dimensionValue(contour: Int, edge: Int) -> SketchConstraint? {
+        constraints.first { ($0.kind == .length && $0.contour == contour && $0.edge == edge) ||
+            ($0.kind == .radius && $0.contour == contour) }
+    }
+
+    func constraintCount(kind: SketchConstraintKind) -> Int {
+        constraints.filter { $0.kind == kind }.count
+    }
+}
+
+// MARK: - JSON bridge payloads
+
+struct SketchPlaneJSON: Codable {
+    var origin: [Double]
+    var normal: [Double]
+    var right: [Double]
+    init(_ plane: SketchPlane) {
+        origin = plane.origin; normal = plane.normal; right = plane.right
+    }
+}
+
+struct SketchCommand: Codable {
+    var action: String
+    var id: Int32
+    var name: String?
+    var visible: Bool?
+    var plane: SketchPlane?
+    var profiles: [SketchProfile]?
+    var constraints: [SketchConstraint]?
+    var constraint: SketchConstraint?
+    var contour: Int?
+    var edge: Int?
+    var value: Double?
+    var constraintId: Int32?
+    var vertex: Int?
+    var u: Double?
+    var v: Double?
+
+    static func put(_ draft: Draft) -> SketchCommand {
+        SketchCommand(action: "put", id: draft.id, name: draft.name, visible: true,
+                      plane: draft.plane, profiles: draft.profiles, constraints: draft.constraints)
+    }
+    static func delete(_ id: Int32) -> SketchCommand { SketchCommand(action: "delete", id: id) }
+    static func copy(_ id: Int32) -> SketchCommand { SketchCommand(action: "copy", id: id) }
+    static func rename(_ id: Int32, _ name: String) -> SketchCommand {
+        SketchCommand(action: "rename", id: id, name: name)
+    }
+    static func visibility(_ id: Int32, _ visible: Bool) -> SketchCommand {
+        SketchCommand(action: "visibility", id: id, visible: visible)
+    }
+    static func addConstraint(_ id: Int32, _ constraint: SketchConstraint) -> SketchCommand {
+        var c = constraint
+        c.id = 0
+        return SketchCommand(action: "constraint", id: id, constraint: c)
+    }
+    static func dimension(_ id: Int32, contour: Int, edge: Int, value: Double) -> SketchCommand {
+        SketchCommand(action: "dimension", id: id, contour: contour, edge: edge, value: value)
+    }
+    static func removeConstraint(_ id: Int32, constraint: Int32) -> SketchCommand {
+        SketchCommand(action: "removeConstraint", id: id, constraintId: constraint)
+    }
+    static func rebuild(_ id: Int32) -> SketchCommand { SketchCommand(action: "rebuild", id: id) }
+}
+
+// MARK: - Pencil-only sketch surface
+
+struct SketchPad: UIViewRepresentable {
+    @Binding var draft: Draft
+    var shortcut: (Bool) -> Void
+    var onStroke: (Draft) -> Void
+
+    func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
+    func updateUIView(_ view: SketchSurface, context: Context) {
+        view.model = $draft
+        view.shortcut = shortcut
+        view.onStroke = onStroke
+        view.setNeedsDisplay()
+    }
+}
+
+final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
+    var model: Binding<Draft>?
+    var shortcut: ((Bool) -> Void)?
+    var onStroke: ((Draft) -> Void)?
+    private weak var stroke: UITouch?
+    private var ink: [CGPoint] = []
+    private var tip = ""
+    private var d: Draft { model?.wrappedValue ?? Draft() }
+    private var scale: CGFloat { max(0.001, min(bounds.width, bounds.height) / 120 * d.scale) }
+    private var pivot: CGPoint { CGPoint(x: bounds.midX + d.offset.width, y: bounds.midY + d.offset.height) }
+
+    // Base (unrotated) screen point used while the drawing context is rotated.
+    private func screen(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: bounds.midX + d.offset.width + (p.x - d.center.x) * scale,
+                y: bounds.midY + d.offset.height - (p.y - d.center.y) * scale)
+    }
+    private func screen(_ p: SketchUV) -> CGPoint { screen(p.point) }
+
+    // Inverse of both the y flip and the canvas rotation.
+    private func localPoint(_ p: CGPoint) -> CGPoint {
+        let dx = p.x - pivot.x, dy = p.y - pivot.y
+        let c = CGFloat(cos(-d.rotation)), s = CGFloat(sin(-d.rotation))
+        return CGPoint(x: pivot.x + dx * c - dy * s, y: pivot.y + dx * s + dy * c)
+    }
+    private func world(_ p: CGPoint, snap: Bool = true) -> CGPoint {
+        let local = localPoint(p)
+        let ox = bounds.midX + d.offset.width, oy = bounds.midY + d.offset.height
+        let q = CGPoint(x: d.center.x + (local.x - ox) / scale,
+                        y: d.center.y - (local.y - oy) / scale)
+        tip = ""
+        guard snap && d.snap else { return q }
+        var nearest = q
+        var limit = 10 / scale
+        func test(_ v: SketchUV, _ label: String) {
+            let distance = hypot(v.u - Double(q.x), v.v - Double(q.y))
+            if distance < limit {
+                nearest = v.point
+                limit = CGFloat(distance)
+                tip = label
+            }
+        }
+        test(SketchUV(u: 0, v: 0), "原点")
+        for (ci, profile) in d.profiles.enumerated() {
+            for vi in 0..<profile.vertexCount { test(profile.vertex(vi), "端点") }
+            if profile.isCircle { test(profile.start, "圆心") }
+            if ci == 0, !d.outline.isEmpty { test(SketchUV(d.center), "中心") }
+            if !profile.isCircle {
+                for edge in profile.chain.indices where profile.isStraight(edge) {
+                    test(profile.midpoint(edge), "中点")
+                }
+            }
+        }
+        let outline = d.outline
+        for i in stride(from: 0, to: outline.count, by: 2) {
+            guard i + 1 < outline.count else { break }
+            let a = SketchUV(outline[i]), b = SketchUV(outline[i + 1])
+            test(a, "端点"); test(b, "端点")
+            test(SketchUV(u: (a.u + b.u) / 2, v: (a.v + b.v) / 2), "中点")
+        }
+        if !tip.isEmpty { return nearest }
+        let unit: CGFloat = scale > 14 ? 1 : 5
+        tip = "网格"
+        return CGPoint(x: (q.x / unit).rounded() * unit, y: (q.y / unit).rounded() * unit)
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+        overrideUserInterfaceStyle = .dark
+        contentMode = .redraw
+        backgroundColor = UIColor(white: 0.075, alpha: 1)
+        let pen = UIPencilInteraction()
+        pen.delegate = self
+        addInteraction(pen)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panCanvas))
+        pan.minimumNumberOfTouches = 1
+        pan.maximumNumberOfTouches = 2
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(zoom))
+        let turn = UIRotationGestureRecognizer(target: self, action: #selector(rotateCanvas))
+        for g in [pan, pinch, turn] as [UIGestureRecognizer] {
+            g.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            g.cancelsTouchesInView = false
+            g.delegate = self
+            addGestureRecognizer(g)
+        }
+        let select = UITapGestureRecognizer(target: self, action: #selector(selectSketch(_:)))
+        select.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        select.cancelsTouchesInView = true
+        addGestureRecognizer(select)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) { shortcut?(false) }
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) { shortcut?(false) }
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        if squeeze.phase == .ended { shortcut?(true) }
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        other.view === self
+    }
+    private func cancel() { stroke = nil; ink.removeAll(keepingCapacity: true); tip = ""; setNeedsDisplay() }
+
+    @objc private func panCanvas(_ g: UIPanGestureRecognizer) {
+        guard stroke?.type != .pencil else { g.setTranslation(.zero, in: self); return }
+        cancel()
+        let delta = g.translation(in: self)
+        g.setTranslation(.zero, in: self)
+        var m = d
+        m.offset.width += delta.x; m.offset.height += delta.y
+        model?.wrappedValue = m
+    }
+    @objc private func zoom(_ g: UIPinchGestureRecognizer) {
+        guard stroke?.type != .pencil else { g.scale = 1; return }
+        cancel()
+        model?.wrappedValue.scale = min(100, max(0.01, d.scale * g.scale))
+        g.scale = 1
+    }
+    @objc private func rotateCanvas(_ g: UIRotationGestureRecognizer) {
+        defer { g.rotation = 0 }
+        guard stroke == nil || stroke?.type != .pencil else { return }
+        var m = d
+        m.rotation += g.rotation
+        model?.wrappedValue = m
+    }
+
+    @objc private func selectSketch(_ tap: UITapGestureRecognizer) {
+        guard !d.paused else { return }
+        var m = d
+        let hit = pick(at: tap.location(in: self))
+        if let hit {
+            if let index = m.picks.firstIndex(of: hit) {
+                m.picks.remove(at: index)
+            } else if m.picks.count >= 2 {
+                m.picks = [hit]
+            } else {
+                m.picks.append(hit)
+            }
+        } else {
+            m.picks.removeAll()
+        }
+        m.hint = m.picks.isEmpty ? "" : "已选 \(m.picks.count) 项 · 右侧添加约束"
+        model?.wrappedValue = m
+    }
+
+    private func pick(at point: CGPoint) -> SketchPick? {
+        let q = world(point, snap: false)
+        let tolerance = Double(14 / scale)
+        var best: (SketchPick, Double)?
+        func consider(_ pick: SketchPick, _ distance: Double) {
+            guard distance <= tolerance else { return }
+            if best == nil || distance < best!.1 { best = (pick, distance) }
+        }
+        let target = SketchUV(q)
+        for (ci, p) in d.profiles.enumerated() {
+            for vi in 0..<p.vertexCount {
+                consider(SketchPick(kind: .vertex, contour: ci, index: vi), p.vertex(vi).distance(to: target))
+            }
+        }
+        if best != nil { return best?.0 }
+        for (ci, p) in d.profiles.enumerated() {
+            if p.isCircle {
+                let dist = abs(hypot(target.u - p.start.u, target.v - p.start.v) - p.radius)
+                consider(SketchPick(kind: .circle, contour: ci, index: 0), dist)
+                continue
+            }
+            for edge in p.chain.indices {
+                let samples = p.isStraight(edge) ? [p.from(edge), p.to(edge)] : p.arcSamples(edge: edge, steps: 32)
+                for (a, b) in zip(samples, samples.dropFirst()) {
+                    let dx = b.u - a.u, dy = b.v - a.v
+                    let len2 = dx * dx + dy * dy
+                    let t = len2 > 0 ? max(0, min(1, ((target.u - a.u) * dx + (target.v - a.v) * dy) / len2)) : 0
+                    let near = SketchUV(u: a.u + dx * t, v: a.v + dy * t)
+                    consider(SketchPick(kind: .edge, contour: ci, index: edge), near.distance(to: target))
+                }
+            }
+        }
+        return best?.0
+    }
+
+    private func collect(_ pen: UITouch, _ event: UIEvent?) {
+        for touch in event?.coalescedTouches(for: pen) ?? [pen] {
+            let p = touch.preciseLocation(in: self)
+            // Store ink in the unrotated base coordinate space so draw() can
+            // apply the same transform as geometry.
+            let local = localPoint(p)
+            if let last = ink.last, hypot(last.x - local.x, last.y - local.y) < 0.5 { continue }
+            ink.append(local)
+        }
+        setNeedsDisplay()
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !d.paused, let pen = touches.first(where: { $0.type == .pencil }), stroke == nil else { return }
+        cancel(); stroke = pen; collect(pen, event)
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let stroke, touches.contains(stroke) else { return }
+        collect(stroke, event)
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let stroke, touches.contains(stroke) else { return }
+        collect(stroke, event)
+        defer { cancel() }
+        var m = d
+        var changed = false
+        defer {
+            model?.wrappedValue = m
+            if changed { onStroke?(m) }
+        }
+        guard let first = ink.first, let last = ink.last, let shape = PencilStroke.recognize(ink) else {
+            m.hint = "未识别，请一笔画一段直线、圆弧或圆"; return
+        }
+        if case let .circle(center, radius) = shape {
+            let cg = world(center, snap: false)
+            let r = Double(radius / scale)
+            guard r > 0.05 else { m.hint = "圆太小，请放大后重画"; return }
+            m.picks.removeAll()
+            m.addCircle(center: SketchUV(cg), radius: r)
+            changed = true
+            m.hint = "圆 · R" + r.formatted(.number.precision(.fractionLength(0...2)))
+            return
+        }
+        let a = world(first)
+        var b = world(last)
+        m.picks.removeAll()
+        // If the stroke's start lands on an existing vertex it may continue
+        // that open contour; otherwise it starts a new independent contour.
+        let startUV = SketchUV(a)
+        var closureStart: CGPoint?
+        if let current = m.activeContour, current < m.profiles.count, !m.profiles[current].closed,
+           m.profiles[current].end.distance(to: startUV) < 1e-7 {
+            closureStart = m.profiles[current].start.point
+        } else if let current = m.profiles.lastIndex(where: { !$0.closed && $0.end.distance(to: startUV) < 1e-7 }) {
+            m.activeContour = current
+            closureStart = m.profiles[current].start.point
+        } else {
+            closureStart = a
+        }
+        if let closureStart, hypot(last.x - screen(closureStart).x, last.y - screen(closureStart).y) < 14 {
+            b = closureStart
+        }
+        var automatic: SketchConstraintKind?
+        if case let .arc(p) = shape {
+            let mid = world(p, snap: false)
+            guard a != b else { m.hint = "两端吸附到了同一点，请放大后重画"; return }
+            m.addSegment(from: SketchUV(a), to: SketchUV(b), through: SketchUV(mid))
+            changed = true
+            m.hint = "圆弧"
+        } else {
+            let dx = abs(b.x - a.x), dy = abs(b.y - a.y)
+            if let closureStart, b == closureStart {
+                // keep the endpoint exact
+            } else if m.snap && dy > 1e-7 && dx < dy * 0.08 {
+                b.x = a.x; automatic = .vertical
+            } else if m.snap && dx > 1e-7 && dy < dx * 0.08 {
+                b.y = a.y; automatic = .horizontal
+            }
+            guard a != b else { m.hint = "两端吸附到了同一点，请放大或关闭吸附"; return }
+            let start = SketchUV(a), end = SketchUV(b)
+            if m.snap, let automatic {
+                m.hint = (automatic == .horizontal ? "水平线" : "竖直线") + " · 已自动约束"
+            } else {
+                m.hint = "直线"
+            }
+            m.addSegment(from: start, to: end, through: nil, automatic: automatic)
+            changed = true
+            if m.activeContour == nil { m.hint += " · 轮廓已闭合" }
+        }
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let stroke, touches.contains(stroke) { cancel() }
+    }
+
+    // MARK: Drawing
+
+    private func profilePath(_ profile: SketchProfile) -> UIBezierPath {
+        let path = UIBezierPath()
+        if profile.isCircle {
+            path.addArc(withCenter: screen(profile.start), radius: CGFloat(profile.radius) * scale,
+                        startAngle: 0, endAngle: 2 * .pi, clockwise: true)
+            return path
+        }
+        guard !profile.chain.isEmpty else { return path }
+        path.move(to: screen(profile.start))
+        for edge in profile.chain.indices {
+            if profile.isStraight(edge) {
+                path.addLine(to: screen(profile.to(edge)))
+            } else {
+                for p in profile.arcSamples(edge: edge, steps: 32).dropFirst() { path.addLine(to: screen(p)) }
+            }
+        }
+        if profile.closed { path.close() }
+        return path
+    }
+
+    private func drawBadge(_ text: String, at point: CGPoint, background: UIColor, foreground: UIColor = .white) {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+            .foregroundColor: foreground
+        ]
+        let string = NSAttributedString(string: text, attributes: attributes)
+        let size = string.size()
+        let rect = CGRect(x: point.x - size.width / 2 - 5, y: point.y - size.height / 2 - 2,
+                          width: size.width + 10, height: size.height + 4)
+        background.setFill()
+        UIBezierPath(roundedRect: rect, cornerRadius: 4).fill()
+        string.draw(at: CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2))
+    }
+
+    private func drawArrow(at point: CGPoint, direction: CGPoint, color: UIColor) {
+        let len = hypot(direction.x, direction.y)
+        guard len > 0.001 else { return }
+        let unit = CGPoint(x: direction.x / len, y: direction.y / len)
+        let normal = CGPoint(x: -unit.y, y: unit.x)
+        let path = UIBezierPath()
+        path.move(to: point)
+        path.addLine(to: CGPoint(x: point.x - unit.x * 7 + normal.x * 3.5,
+                                 y: point.y - unit.y * 7 + normal.y * 3.5))
+        path.addLine(to: CGPoint(x: point.x - unit.x * 7 - normal.x * 3.5,
+                                 y: point.y - unit.y * 7 - normal.y * 3.5))
+        path.close()
+        color.setFill(); path.fill()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 0, bounds.height > 0 else { return }
+        let draft = d
+        let o = screen(.zero)
+        ctx.saveGState()
+        ctx.translateBy(x: pivot.x, y: pivot.y)
+        ctx.rotate(by: draft.rotation)
+        ctx.translateBy(x: -pivot.x, y: -pivot.y)
+        let area = ctx.boundingBoxOfClipPath
+
+        // Pad grid: 1 or 5 mm depending on zoom, plus the two axes.
+        let tick = (scale > 14 ? 1 : 5) * scale
+        let spacing = tick * max(1, ceil(10 / tick))
+        if !draft.paused {
+            ctx.setLineWidth(0.6)
+            ctx.setStrokeColor(UIColor.separator.cgColor)
+            for x in stride(from: area.minX + (o.x - area.minX).truncatingRemainder(dividingBy: spacing),
+                            to: area.maxX, by: spacing) {
+                ctx.move(to: CGPoint(x: x, y: area.minY)); ctx.addLine(to: CGPoint(x: x, y: area.maxY))
+            }
+            for y in stride(from: area.minY + (o.y - area.minY).truncatingRemainder(dividingBy: spacing),
+                            to: area.maxY, by: spacing) {
+                ctx.move(to: CGPoint(x: area.minX, y: y)); ctx.addLine(to: CGPoint(x: area.maxX, y: y))
+            }
+            ctx.strokePath()
+        }
+        ctx.setLineWidth(1.2)
+        ctx.setStrokeColor(UIColor.systemRed.withAlphaComponent(0.75).cgColor)
+        ctx.move(to: CGPoint(x: area.minX, y: o.y)); ctx.addLine(to: CGPoint(x: area.maxX, y: o.y)); ctx.strokePath()
+        ctx.setStrokeColor(UIColor.systemGreen.withAlphaComponent(0.75).cgColor)
+        ctx.move(to: CGPoint(x: o.x, y: area.minY)); ctx.addLine(to: CGPoint(x: o.x, y: area.maxY)); ctx.strokePath()
+
+        // Reference silhouettes from the solid, shown while a sketch is active.
+        if !draft.paused, !draft.outline.isEmpty {
+            ctx.setStrokeColor(UIColor.secondaryLabel.withAlphaComponent(0.35).cgColor)
+            ctx.setLineWidth(0.8)
+            for i in stride(from: 0, to: draft.outline.count, by: 2) where i + 1 < draft.outline.count {
+                ctx.move(to: screen(draft.outline[i])); ctx.addLine(to: screen(draft.outline[i + 1]))
+            }
+            ctx.strokePath()
+        }
+
+        // Sketch geometry. Closed profiles get a subtle translucent fill.
+        for profile in draft.profiles {
+            let path = profilePath(profile)
+            if profile.closed && !draft.paused {
+                UIColor.systemTeal.withAlphaComponent(0.10).setFill()
+                path.fill()
+            }
+            path.lineJoinStyle = .round
+            path.lineCapStyle = .round
+            path.lineWidth = 2.1
+            UIColor(red: 0.34, green: 0.76, blue: 1.0, alpha: 1).setStroke()
+            path.stroke()
+        }
+
+        // Selected edges and circles are orange, like a CAD selection.
+        for pick in draft.picks {
+            guard draft.profiles.indices.contains(pick.contour) else { continue }
+            let profile = draft.profiles[pick.contour]
+            let path = UIBezierPath()
+            if pick.kind == .circle, profile.isCircle {
+                path.append(profilePath(profile))
+            } else if pick.kind == .edge, pick.index < profile.edgeCount {
+                if profile.isStraight(pick.index) {
+                    path.move(to: screen(profile.from(pick.index)))
+                    path.addLine(to: screen(profile.to(pick.index)))
+                } else if !profile.isCircle {
+                    path.move(to: screen(profile.from(pick.index)))
+                    for p in profile.arcSamples(edge: pick.index, steps: 32).dropFirst() {
+                        path.addLine(to: screen(p))
+                    }
+                }
+            }
+            path.lineWidth = 4.2
+            path.lineCapStyle = .round
+            UIColor.systemOrange.setStroke()
+            path.stroke()
+        }
+
+        // Endpoint / center handles and straight-edge midpoints.
+        for (ci, profile) in draft.profiles.enumerated() {
+            if profile.isCircle {
+                let c = screen(profile.start)
+                ctx.setFillColor(UIColor.systemBlue.cgColor)
+                ctx.fillEllipse(in: CGRect(x: c.x - 3, y: c.y - 3, width: 6, height: 6))
+                continue
+            }
+            for vi in 0..<profile.vertexCount {
+                let p = screen(profile.vertex(vi))
+                let selected = draft.picks.contains(SketchPick(kind: .vertex, contour: ci, index: vi))
+                ctx.setFillColor((selected ? UIColor.systemOrange : UIColor.systemBlue).cgColor)
+                let r: CGFloat = selected ? 6.5 : 4.5
+                ctx.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+                ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.9).cgColor)
+                ctx.setLineWidth(1.2)
+                ctx.strokeEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+            }
+            for edge in profile.chain.indices where profile.isStraight(edge) {
+                let p = screen(profile.midpoint(edge))
+                ctx.setFillColor(UIColor.systemPurple.withAlphaComponent(0.8).cgColor)
+                ctx.fillEllipse(in: CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5))
+            }
+        }
+        if let active = draft.activeContour, draft.profiles.indices.contains(active), !draft.profiles[active].closed {
+            let p = screen(draft.profiles[active].end)
+            ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+            ctx.setLineWidth(2)
+            ctx.strokeEllipse(in: CGRect(x: p.x - 8, y: p.y - 8, width: 16, height: 16))
+        }
+
+        drawConstraints(ctx: ctx, draft: draft)
+        if ink.count > 1 {
+            ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+            ctx.setLineWidth(2.5); ctx.setLineCap(.round)
+            ctx.addLines(between: ink); ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawConstraints(ctx: CGContext, draft d: Draft) {
+        // Small H/V glyphs make automatic constraints visible without covering geometry.
+        for c in d.constraints {
+            guard c.kind == .horizontal || c.kind == .vertical,
+                  d.profiles.indices.contains(c.contour) else { continue }
+            let p = d.profiles[c.contour]
+            guard c.edge < p.edgeCount, p.isStraight(c.edge) else { continue }
+            let a = screen(p.from(c.edge)), b = screen(p.to(c.edge))
+            let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            let len = max(1, hypot(b.x - a.x, b.y - a.y))
+            let n = CGPoint(x: -(b.y - a.y) / len, y: (b.x - a.x) / len)
+            drawBadge(c.kind.symbol, at: CGPoint(x: mid.x + n.x * 13, y: mid.y + n.y * 13),
+                      background: UIColor(red: 0.08, green: 0.45, blue: 0.55, alpha: 0.92))
+        }
+        guard d.showDimensions else { return }
+        for c in d.constraints where c.kind == .length || c.kind == .radius {
+            guard d.profiles.indices.contains(c.contour) else { continue }
+            let p = d.profiles[c.contour]
+            let color = UIColor(red: 0.98, green: 0.77, blue: 0.25, alpha: 1)
+            if c.kind == .radius, p.isCircle {
+                let center = screen(p.start)
+                let direction = CGPoint(x: 0.707, y: -0.707)
+                let end = CGPoint(x: center.x + direction.x * CGFloat(p.radius) * scale,
+                                  y: center.y + direction.y * CGFloat(p.radius) * scale)
+                ctx.setStrokeColor(color.cgColor); ctx.setLineWidth(1.2)
+                ctx.move(to: center); ctx.addLine(to: end); ctx.strokePath()
+                drawArrow(at: end, direction: direction, color: color)
+                drawBadge("R" + c.value.formatted(.number.precision(.fractionLength(0...2))),
+                          at: CGPoint(x: center.x + direction.x * CGFloat(p.radius) * scale * 0.55,
+                                      y: center.y + direction.y * CGFloat(p.radius) * scale * 0.55),
+                          background: UIColor(white: 0.08, alpha: 0.92), foreground: color)
+            } else if c.kind == .length, c.edge < p.edgeCount, p.isStraight(c.edge) {
+                let a = screen(p.from(c.edge)), b = screen(p.to(c.edge))
+                let dx = b.x - a.x, dy = b.y - a.y
+                let len = max(1, hypot(dx, dy))
+                let n = CGPoint(x: -dy / len, y: dx / len)
+                let off: CGFloat = 22
+                let p0 = CGPoint(x: a.x + n.x * off, y: a.y + n.y * off)
+                let p1 = CGPoint(x: b.x + n.x * off, y: b.y + n.y * off)
+                ctx.setStrokeColor(color.withAlphaComponent(0.9).cgColor); ctx.setLineWidth(1.2)
+                ctx.move(to: CGPoint(x: a.x + n.x * 5, y: a.y + n.y * 5))
+                ctx.addLine(to: CGPoint(x: a.x + n.x * (off + 5), y: a.y + n.y * (off + 5)))
+                ctx.move(to: CGPoint(x: b.x + n.x * 5, y: b.y + n.y * 5))
+                ctx.addLine(to: CGPoint(x: b.x + n.x * (off + 5), y: b.y + n.y * (off + 5)))
+                ctx.move(to: p0); ctx.addLine(to: p1); ctx.strokePath()
+                drawArrow(at: p0, direction: CGPoint(x: -dx, y: -dy), color: color)
+                drawArrow(at: p1, direction: CGPoint(x: dx, y: dy), color: color)
+                drawBadge(c.value.formatted(.number.precision(.fractionLength(0...2))),
+                          at: CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2),
+                          background: UIColor(white: 0.08, alpha: 0.92), foreground: color)
+            }
+        }
+        // An unconstrained selection still gets a live measurement hint so
+        // dimensions are discoverable before a driving constraint is created.
+        if d.picks.count == 1, let target = d.dimensionTarget, d.dimensionValue(contour: target.contour, edge: target.edge) == nil {
+            guard d.profiles.indices.contains(target.contour) else { return }
+            let p = d.profiles[target.contour]
+            let a: CGPoint, b: CGPoint
+            if target.edge == 0, p.isCircle {
+                let c = screen(p.start); a = c
+                b = CGPoint(x: c.x + CGFloat(p.radius) * scale, y: c.y)
+            } else {
+                a = screen(p.from(target.edge)); b = screen(p.to(target.edge))
+            }
+            drawBadge(target.title.hasPrefix("半径") ? "R" + target.value.formatted(.number.precision(.fractionLength(0...2)))
+                      : target.value.formatted(.number.precision(.fractionLength(0...2))),
+                      at: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 16),
+                      background: UIColor.systemOrange.withAlphaComponent(0.92))
+        }
+    }
+}

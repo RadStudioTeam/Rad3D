@@ -42,6 +42,7 @@ private struct PlateState {
     var volume = 0.0
     var dimensions = ""
     var items: [ModelItem] = []
+    var sketches: [SketchSnapshot] = []
     var bodies: [ModelItem] { items.filter { $0.feature == 0 } }
     let id = UUID()
 }
@@ -60,24 +61,59 @@ private actor PlateSession {
     private var candidate: (ModelEdit, Rad3DCoreBridge, PlateState)?
     func discard() { pending = nil; candidate = nil }
 
+    private func sketchSnapshots(_ bridge: Rad3DCoreBridge) throws -> [SketchSnapshot] {
+        let json = try bridge.sketchesJSON()
+        return try JSONDecoder().decode([SketchSnapshot].self, from: Data(json.utf8))
+    }
+
     private func snapshot(_ next: Rad3DCoreBridge) throws -> PlateState {
         let items = try next.items().map(ModelItem.init)
         let visible = items.contains { $0.feature == 0 && $0.amount != 0 }
+        let sketches = try sketchSnapshots(next)
         return PlateState(revision: next.revision(), canRedo: next.canRedo, canUndo: next.canUndo,
                           mesh: visible ? SceneMesh(revision: next.revision(), buffers: try next.scene()) : nil,
-                          volume: try next.volume().doubleValue, dimensions: "\(next.bodyCount()) 个实体", items: items)
+                          volume: try next.volume().doubleValue, dimensions: "\(next.bodyCount()) 个实体",
+                          items: items, sketches: sketches)
     }
 
     func apply(_ edit: ModelEdit, revision: UInt64, preview: Bool = false) throws -> PlateState {
         try Task.checkCancellation()
         guard revision == core.revision() else { throw CocoaError(.fileWriteFileExists) }
         if candidate?.0 != edit {
-            let next = try core.edit(edit.native, revision: revision, values: edit.data.map { NSNumber(value:$0) })
+            let next: Rad3DCoreBridge
+            if edit.sketchId != 0 {
+                let operation: Int32
+                switch edit.op {
+                case .extrude, .revolve: operation = 0
+                case .join: operation = 1
+                case .cut: operation = 2
+                case .through: operation = 3
+                default: throw NSError(domain: "Rad3D", code: 4,
+                    userInfo: [NSLocalizedDescriptionKey: "此操作不能使用草图对象"])
+                }
+                next = try core.formSketch(NSInteger(edit.sketchId), operation: NSInteger(operation),
+                                           form: edit.op == .revolve ? 1 : 0, amount: edit.amount,
+                                           reverse: edit.amount < 0, body: NSInteger(edit.body),
+                                           revision: revision)
+            } else {
+                next = try core.edit(edit.native, revision: revision, values: edit.data.map { NSNumber(value:$0) })
+            }
             candidate = (edit, next, try snapshot(next))
         }
         try Task.checkCancellation()
         guard let (_, next, state) = candidate else { throw CancellationError() }
         if !preview { core = next; discard() }
+        return state
+    }
+
+    func applySketch(_ command: SketchCommand) throws -> PlateState {
+        try Task.checkCancellation()
+        let data = try JSONEncoder().encode(command)
+        guard let json = String(data: data, encoding: .utf8) else { throw CocoaError(.coderInvalidValue) }
+        let next = try core.sketchCommand(json, revision: core.revision())
+        let state = try snapshot(next)
+        core = next
+        discard()
         return state
     }
 
@@ -207,20 +243,14 @@ private actor PlateSession {
 
     #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
     func sample() throws -> PlateState {
-        var sketch = Draft()
-        let vertices = [CGPoint.zero,CGPoint(x:80,y:0),CGPoint(x:80,y:50),CGPoint(x:0,y:50),CGPoint.zero]
-        for (a,b) in zip(vertices,vertices.dropFirst()) { sketch.append(a,b,via:nil) }
-        guard sketch.tool == .rectangle else { throw CocoaError(.coderInvalidValue) }
-        let block = ModelEdit(op:.extrude,data:sketch.data)
+        let block = ModelEdit(op:.extrude,data:[0,0,80,50])
         let staged = try apply(block,revision:0,preview:true)
         let base = try apply(block,revision:0)
         guard staged.id == base.id, let scene = base.mesh,
               let top = scene.metrics.first(where:{ $0.kind == 0 && $0.nz > 0.999 }) else { throw CocoaError(.coderInvalidValue) }
         let id = PickID(UInt32(top.body),UInt32(top.element))
-        var circle = Draft(plane:3,support:id,scene:scene)
-        circle.reset(.circle)
-        circle.accept(circle.center,CGPoint(x:45,y:25))
-        let hole = ModelEdit(op:.through,body:Int32(id.x),face:Int32(id.y),plane:3,profile:1,data:circle.data)
+        let hole = ModelEdit(op:.through,body:Int32(id.x),face:Int32(id.y),plane:3,
+                             profile:1,data:[40,25,10])
         let cut = try apply(hole,revision:base.revision)
         guard let mesh = cut.mesh, let lines = mesh.buffers["segments"], let refs = mesh.buffers["edges"]
             else { throw CocoaError(.coderInvalidValue) }
@@ -289,12 +319,48 @@ private actor PlateSession {
               case .arc? = PencilStroke.recognize(trace(.pi)),
               PencilStroke.recognize([.zero,.zero]) == nil else { return "FAIL stroke recognition" }
         var chain = Draft()
-        chain.append(.zero,CGPoint(x:10,y:0),via:CGPoint(x:5,y:5))
+        chain.name = "弧测试"
+        chain.addSegment(from: SketchUV(u:0,v:0), to: SketchUV(u:10,v:0), through: SketchUV(u:5,v:5))
         guard !chain.ready else { return "FAIL open arc" }
-        chain.append(CGPoint(x:10,y:0),.zero,via:nil)
-        let mixed = try await PlateSession().apply(ModelEdit(op:.extrude,profile:4,amount:2,data:chain.data),revision:0)
-        chain.undoStroke()
-        guard !chain.ready, abs(mixed.volume-25*Double.pi)<1e-5 else { return "FAIL arc profile" }
+        chain.addSegment(from: SketchUV(u:10,v:0), to: SketchUV(u:0,v:0), through: nil)
+        guard chain.ready, chain.profiles.first != nil else { return "FAIL arc profile" }
+        let arcSession = PlateSession()
+        let storedArc = try await arcSession.applySketch(SketchCommand.put(chain))
+        guard let storedArcID = storedArc.sketches.last?.id else { return "FAIL arc storage" }
+        let mixed = try await arcSession.apply(
+            ModelEdit(op:.extrude,sketchId:storedArcID,amount:2), revision: storedArc.revision)
+        guard abs(mixed.volume-25*Double.pi)<1e-5 else { return "FAIL arc profile" }
+        let constraintSession = PlateSession()
+        var constrained = Draft()
+        constrained.name = "约束验证"
+        let rect = [SketchUV(u:0,v:0), SketchUV(u:80,v:0), SketchUV(u:80,v:50),
+                    SketchUV(u:0,v:50), SketchUV(u:0,v:0)]
+        let auto: [SketchConstraintKind] = [.horizontal, .vertical, .horizontal, .vertical]
+        for (index, (a, b)) in zip(rect, rect.dropFirst()).enumerated() {
+            constrained.addSegment(from: a, to: b, through: nil, automatic: auto[index])
+        }
+        guard constrained.ready, constrained.profiles.count == 1,
+              constrained.constraints.count == 4 else { return "FAIL sketch constraints" }
+        let storedConstraints = try await constraintSession.applySketch(SketchCommand.put(constrained))
+        guard let constrainedID = storedConstraints.sketches.last?.id else { return "FAIL sketch storage" }
+        let sized = try await constraintSession.applySketch(
+            .dimension(constrainedID, contour: 0, edge: 0, value: 100))
+        guard let sizedSketch = sized.sketches.first(where: { $0.id == constrainedID }),
+              sizedSketch.constraints.contains(where: { $0.kind == .length && $0.value == 100 }),
+              abs(sizedSketch.profiles[0].from(0).u - 0) < 1e-6,
+              abs(sizedSketch.profiles[0].from(2).u - 100) < 1e-6 else { return "FAIL sketch dimension" }
+        let built = try await constraintSession.apply(
+            ModelEdit(op:.extrude, sketchId: constrainedID, amount: 2), revision: sized.revision)
+        guard abs(built.volume - 100*50*2) < 1e-4,
+              built.sketches.first(where: { $0.id == constrainedID })?.visible == true else {
+            return "FAIL constrained extrude"
+        }
+        let resized = try await constraintSession.applySketch(
+            .dimension(constrainedID, contour: 0, edge: 0, value: 120))
+        guard abs(resized.volume - 120*50*2) < 1e-4 else { return "FAIL sketch rebuild" }
+        let resizedUndo = try await constraintSession.apply(
+            ModelEdit(op:.undo), revision: resized.revision)
+        guard abs(resizedUndo.volume - 100*50*2) < 1e-4 else { return "FAIL sketch undo" }
         let model = PlateSession()
         let original = try await model.sample()
         let copies = try await model.checkpoint("自由建模验证")
@@ -311,7 +377,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok mixed=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok mixed=ok sketch=ok"
     }
     #endif
 }
@@ -322,6 +388,13 @@ struct ContentView: View {
     var body: some View { Text("界面预览 · 未链接几何内核") }
 }
 #else
+private struct DimensionPrompt: Equatable {
+    let title: String
+    let value: Double
+    let contour: Int
+    let edge: Int
+}
+
 struct ContentView: View {
     @State private var session = PlateSession()
     @State private var committed = PlateState()
@@ -342,10 +415,6 @@ struct ContentView: View {
     @State private var diskRevision: UInt64?
     @State private var projects: [URL] = []
     @State private var recoveries: [URL] = []
-    private func checkpoint() async {
-        do { recoveries = try await session.checkpoint(title) }
-        catch { message = "恢复副本写入失败，请手动保存"; failure = error.localizedDescription }
-    }
     @State private var name = ""
     @State private var naming = false
     @State private var discardWarning = false
@@ -353,23 +422,52 @@ struct ContentView: View {
     @State private var exporting: ExportItem?
     @State private var message = ""
     @State private var free = true
-    @State private var draft: Draft? = Draft()
+    @State private var draft: Draft? = ContentView.starterDraft()
+    @State private var lastStableDraft: Draft? = ContentView.starterDraft()
     @State private var edit: ModelEdit?
     @State private var pulling = false
     @State private var dragCommand: ModelEdit?
     @State private var dragState: PlateState?
     @State private var dragTask: Task<Void,Never>?
-    private var pullResult: PlateState? { pulling ? dragState : (edit?.op == .pushPull ? preview : nil) }
-    private var viewportState: PlateState { edit?.op == .pushPull ? committed : shown }
     @State private var target: Int32 = 0
     @State private var palette = false
-    @State private var numbers = false
-    @State private var dims = ["0","0","80","50"]
+    @State private var showLibrary = false
+    @State private var showConstraintList = false
+    @State private var dimensionPrompt = false
+    @State private var pendingDimension: DimensionPrompt?
+    @State private var dimensionText = ""
+    @State private var renamePrompt = false
+    @State private var renameTarget: Int32?
+    @State private var renameText = ""
     @AppStorage("pencilOnly") private var penOnly = false
     @AppStorage("leftHand") private var leftHand = false
+
+    private var pullResult: PlateState? { pulling ? dragState : (edit?.op == .pushPull ? preview : nil) }
+    private var viewportState: PlateState { edit?.op == .pushPull ? committed : shown }
     private var title: String { file?.deletingPathExtension().lastPathComponent ?? (free ? "未命名零件" : "传感器安装板") }
     private var empty: Bool { step == 0 && committed.bodies.isEmpty }
     private var dirty: Bool { committed.revision != (diskRevision ?? 0) }
+    private var showingSketch: Bool { draft != nil && edit == nil }
+
+    private static func starterDraft(plane: Int32 = 0) -> Draft {
+        var d = Draft(plane: plane)
+        d.name = "草图 01"
+        return d
+    }
+
+    private static func sketchName(_ sketches: [SketchSnapshot]) -> String {
+        let used = Set(sketches.map(\.name))
+        var n = (sketches.map(\.id).max() ?? 0) + 1
+        while used.contains("草图 " + String(format: "%02d", n)) { n += 1 }
+        return "草图 " + String(format: "%02d", n)
+    }
+
+    private func makeDraft(plane: Int32, support: PickID = .zero,
+                           sketches: [SketchSnapshot]? = nil) -> Draft {
+        var d = Draft(plane: plane, support: support, scene: committed.mesh)
+        d.name = Self.sketchName(sketches ?? committed.sketches)
+        return d
+    }
 
     private func performFile(_ work: @escaping @MainActor () async throws -> Void) {
         guard !busy, preview == nil else { return }
@@ -381,6 +479,11 @@ struct ContentView: View {
             do { try await work() }
             catch { message = ""; failure = error.localizedDescription }
         }
+    }
+
+    private func checkpoint() async {
+        do { recoveries = try await session.checkpoint(title) }
+        catch { message = "恢复副本写入失败，请手动保存"; failure = error.localizedDescription }
     }
 
     private func save(_ filename: String, updating: Bool) {
@@ -398,14 +501,22 @@ struct ContentView: View {
             let state: PlateState
             let values: [[String]]
             if let url {
-                (state,values) = try await session.load(url)
+                (state, values) = try await session.load(url)
             } else {
                 session = PlateSession()
                 state = PlateState()
                 values = [["80","50","6"],["40","25","10"],["3"]]
             }
             free = state.stage == 0
-            draft = url == nil ? Draft() : nil
+            if url == nil {
+                var fresh = Draft()
+                fresh.name = Self.sketchName(state.sketches)
+                draft = fresh
+                lastStableDraft = fresh
+            } else {
+                draft = nil
+                lastStableDraft = nil
+            }
             target = 0
             let recovering = url?.deletingLastPathComponent().lastPathComponent == ".recovery"
             file = recovering ? nil : url
@@ -415,6 +526,11 @@ struct ContentView: View {
             recipes = values
             inputs = state.stage < 3 ? values[state.stage] : []
             camera = url == nil ? Direction.top.camera : Camera()
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            failure = nil
             message = ""
         }
     }
@@ -429,7 +545,7 @@ struct ContentView: View {
             Button("新建工程") { requestSwitch(nil) }
             if !recoveries.isEmpty {
                 Menu("恢复副本 · 打开后另存") {
-                    ForEach(recoveries,id:\.self) { url in
+                    ForEach(recoveries, id: \.self) { url in
                         Button(url.deletingPathExtension().lastPathComponent) { requestSwitch(url) }
                     }
                 }
@@ -457,7 +573,7 @@ struct ContentView: View {
                 }.disabled(empty)
             }
         } label: { Label("文件", systemImage: "folder") }
-        .disabled(pulling || busy || preview != nil || edit != nil || draft?.points.isEmpty == false)
+        .disabled(pulling || busy || preview != nil || edit != nil)
         .alert("保存到本地工程", isPresented: $naming) {
             TextField("工程名称", text: $name)
             Button("取消", role: .cancel) {}
@@ -489,6 +605,16 @@ struct ContentView: View {
         failure = nil
         selection.ids.removeAll()
         Task { await session.discard() }
+    }
+
+    private func cancelEditCommand() {
+        if edit?.op == .pushPull {
+            pullFace(nil, finished: true)
+        } else {
+            cancelPreview()
+            Task { await session.discard() }
+        }
+        edit = nil
     }
 
     private func execute(_ action: Int, asPreview: Bool = false) {
@@ -581,7 +707,6 @@ struct ContentView: View {
                 Text(committed.canUndo ? "板坯、贯穿孔与四角圆角已提交。撤销可返回上一步修改参数。" : "工程已重开，可测量或导出 STEP / STL。")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
-            if let failure { Text(failure).foregroundStyle(.red).font(.subheadline) }
         }.padding()
     }
 
@@ -591,34 +716,306 @@ struct ContentView: View {
         return visible.first(where: { $0.body == target })?.body ?? visible.last?.body ?? 0
     }
 
+    // MARK: Sketch objects and persistence
+
+    private func newSketch(plane: Int32, support: PickID = .zero) {
+        guard free, !busy, !pulling, edit == nil else { return }
+        let fresh = makeDraft(plane: plane, support: support)
+        draft = fresh
+        lastStableDraft = fresh
+        selection.ids.removeAll()
+        failure = nil
+        field = nil
+    }
+
     private func startFace(_ id: PickID) {
         guard free, !busy, !pulling, edit == nil else { return }
         guard let m = committed.mesh?.metrics.first(where: { $0.kind == 0 && $0.body == id.x && $0.element == id.y }),
               m.nx*m.nx + m.ny*m.ny + m.nz*m.nz > 0.99 else { failure = "请选取一个平面"; return }
         target = Int32(id.x)
-        draft = Draft(plane: 3, support: id, scene: committed.mesh)
+        newSketch(plane: 3, support: id)
+    }
+
+    private func editSketch(_ snapshot: SketchSnapshot) {
+        guard !busy, !pulling, edit == nil else { return }
+        draft = Draft(snapshot: snapshot, scene: committed.mesh)
+        lastStableDraft = draft
+        showLibrary = false
+        selection.ids.removeAll()
         failure = nil
+        field = nil
+    }
+
+    private func persistStroke(_ proposed: Draft) {
+        guard !busy else { return }
+        let command = SketchCommand.put(proposed)
+        busy = true
+        failure = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let state = try await session.applySketch(command)
+                committed = state
+                preview = nil
+                let snapshot: SketchSnapshot?
+                if proposed.id != 0 {
+                    snapshot = state.sketches.first(where: { $0.id == proposed.id })
+                } else {
+                    snapshot = state.sketches.first(where: { $0.name == proposed.name }) ??
+                        state.sketches.max(by: { $0.id < $1.id })
+                }
+                if var updated = draft, let snapshot {
+                    updated.apply(snapshot)
+                    updated.hint = proposed.hint
+                    draft = updated
+                    lastStableDraft = updated
+                }
+                await checkpoint()
+            } catch {
+                failure = error.localizedDescription
+                if let stable = lastStableDraft { draft = stable }
+            }
+        }
+    }
+
+    private func editActiveSketch(_ command: SketchCommand, hint: String? = nil,
+                                  clearPicks: Bool = true) {
+        guard !busy, let before = draft, before.id != 0 else { return }
+        busy = true
+        failure = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let state = try await session.applySketch(command)
+                committed = state
+                preview = nil
+                if var updated = draft, let snapshot = state.sketches.first(where: { $0.id == before.id }) {
+                    updated.apply(snapshot)
+                    if clearPicks { updated.picks.removeAll() }
+                    if let hint { updated.hint = hint }
+                    draft = updated
+                    lastStableDraft = updated
+                }
+                await checkpoint()
+            } catch {
+                failure = error.localizedDescription
+                if let stable = lastStableDraft { draft = stable }
+            }
+        }
+    }
+
+    private func addConstraint(_ kind: SketchConstraintKind) {
+        guard let d = draft, d.id != 0, let constraint = d.makeConstraint(kind) else {
+            failure = "请选择 \(kind.label) 约束需要的直线、圆或端点"
+            return
+        }
+        editActiveSketch(.addConstraint(d.id, constraint), hint: "已添加\(kind.label)约束")
+    }
+
+    private func askDimension() {
+        guard let d = draft, let target = d.dimensionTarget else {
+            failure = "请先用 Apple Pencil 选中一条直线或一个圆"
+            return
+        }
+        let existing = d.dimensionValue(contour: target.contour, edge: target.edge)
+        pendingDimension = DimensionPrompt(title: target.title,
+                                           value: existing?.value ?? target.value,
+                                           contour: target.contour, edge: target.edge)
+        dimensionText = Self.numberText(existing?.value ?? target.value)
+        message = ""
+        dimensionPrompt = true
+    }
+
+    private func applyDimension() {
+        guard let d = draft, let target = pendingDimension else { return }
+        let value = Double(dimensionText.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: ",", with: "."))
+        guard let value, value.isFinite, value > 0, value <= 100000 else {
+            failure = "请输入大于 0 的毫米数值"
+            return
+        }
+        let kindLabel = target.title.hasPrefix("半径") ? "半径 R" : "长度"
+        editActiveSketch(.dimension(d.id, contour: target.contour, edge: target.edge, value: value),
+                         hint: "\(kindLabel) \(Self.numberText(value)) mm")
+    }
+
+    private static func numberText(_ value: Double) -> String {
+        let text = value.formatted(.number.precision(.fractionLength(0...3)))
+        return text.replacingOccurrences(of: ",", with: "")
+    }
+
+    private func removeConstraint(_ constraint: SketchConstraint) {
+        guard let d = draft else { return }
+        showConstraintList = false
+        editActiveSketch(.removeConstraint(d.id, constraint: constraint.id), hint: "已移除约束")
+    }
+
+    private func modifySketchObject(_ command: SketchCommand) {
+        guard !busy else { return }
+        busy = true
+        failure = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let state = try await session.applySketch(command)
+                committed = state
+                preview = nil
+                if command.action == "delete", draft?.id == command.id {
+                    draft = nil
+                    lastStableDraft = nil
+                } else if let active = draft, let snapshot = state.sketches.first(where: { $0.id == active.id }) {
+                    var updated = active
+                    updated.apply(snapshot)
+                    draft = updated
+                    lastStableDraft = updated
+                }
+                await checkpoint()
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+
+    private func toggleSketchVisibility(_ snapshot: SketchSnapshot) {
+        modifySketchObject(.visibility(snapshot.id, !snapshot.visible))
+    }
+
+    private func copySketch(_ snapshot: SketchSnapshot) {
+        modifySketchObject(.copy(snapshot.id))
+    }
+
+    private func deleteSketch(_ snapshot: SketchSnapshot) {
+        guard snapshot.feature == 0 else {
+            failure = "此草图已用于建模，不能单独删除；请先撤销对应特征"
+            return
+        }
+        modifySketchObject(.delete(snapshot.id))
+    }
+
+    private func beginRename(_ snapshot: SketchSnapshot) {
+        renameTarget = snapshot.id
+        renameText = snapshot.name
+        renamePrompt = true
+    }
+
+    private func confirmRename() {
+        let text = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let renameTarget, !text.isEmpty else { failure = "请输入有效的草图名称"; return }
+        modifySketchObject(.rename(renameTarget, text))
+        renamePrompt = false
+    }
+
+    private func undoSketch(redo: Bool = false) {
+        guard !busy, let active = draft else { return }
+        guard active.id != 0 else {
+            failure = "当前草图还没有可撤销的操作"
+            return
+        }
+        guard redo ? committed.canRedo : committed.canUndo else { return }
+        busy = true
+        failure = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let state = try await session.apply(ModelEdit(op: redo ? .redo : .undo), revision: committed.revision)
+                committed = state
+                preview = nil
+                if let current = draft, let snapshot = state.sketches.first(where: { $0.id == current.id }) {
+                    var updated = current
+                    updated.apply(snapshot)
+                    updated.picks.removeAll()
+                    draft = updated
+                    lastStableDraft = updated
+                } else {
+                    draft = nil
+                    lastStableDraft = nil
+                }
+                selection.ids.removeAll()
+                await checkpoint()
+            } catch { failure = error.localizedDescription }
+        }
+    }
+
+    private func exitSketch() {
+        draft?.paused = true
+        draft?.picks.removeAll()
+        lastStableDraft = draft
+        failure = nil
+    }
+
+    private func resumeSketch() {
+        draft?.paused = false
+        lastStableDraft = draft
+        failure = nil
+    }
+
+    private func completeSketch() {
+        draft = nil
+        lastStableDraft = nil
+        selection.ids.removeAll()
+        failure = nil
+        camera = Camera()
     }
 
     private func shortcut(_ squeeze: Bool) {
         guard !busy, !pulling, edit == nil else { return }
         if squeeze && free { palette = true }
-        else if let active = draft {
-            if !active.paused { draft?.undoStroke() }
-        } else { selection.kind = selection.kind == .face ? .edge : .face }
+        else if draft != nil { undoSketch() }
+        else { selection.kind = selection.kind == .face ? .edge : .face }
     }
 
-    private var settings: some View {
-        Menu {
-            Toggle("三维视图仅用 Apple Pencil 点选", isOn: $penOnly)
-            Toggle("左手工具布局", isOn: $leftHand)
-            if empty && !committed.canRedo && draft?.points.isEmpty != false {
-                Button(free ? "使用安装板向导" : "自由建模") {
-                    free.toggle(); draft = free ? Draft() : nil; failure = nil
+    // MARK: Modeling commands
+
+    private func runModel(_ command: ModelEdit, testing: Bool = false) {
+        guard !busy else { return }
+        busy = true; failure = nil; message = ""
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let state = try await session.apply(command, revision: committed.revision, preview: testing)
+                if testing { preview = state; return }
+                committed = state
+                if command.op == .extrude || command.op == .revolve || command.op == .join {
+                    target = state.bodies.last?.body ?? 0
                 }
+                selection.ids = []
+                preview = nil
+                if command.sketchId != 0 || command.op == .extrude || command.op == .revolve {
+                    draft = nil
+                    lastStableDraft = nil
+                }
+                edit = nil
+                await checkpoint()
+            } catch { failure = error.localizedDescription }
+        }
+    }
+
+    private func begin(_ op: Operation) {
+        failure = nil
+        var cmd = ModelEdit(op: op, body: currentBody)
+        if let d = draft {
+            guard d.id != 0 else { failure = "请先用 Apple Pencil 绘制草图"; return }
+            guard d.ready else { failure = "请先闭合全部草图轮廓"; return }
+            cmd.sketchId = d.id
+            if d.planeIndex == 3, d.support.x != 0 {
+                cmd.body = Int32(d.support.x)
+                cmd.face = Int32(d.support.y)
             }
-        } label: { Label("输入", systemImage: penOnly ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle") }
-        .disabled(pulling || busy || edit != nil || preview != nil)
+            if op == .revolve { cmd.amount = 360 }
+            camera = Camera()
+        } else {
+            cmd.amount = op == .rotate ? 45 : 1
+            if [.move,.copy,.array].contains(op) { cmd.vector.x = 20 }
+            if [.fillet,.chamfer,.shell].contains(op) {
+                guard selection.ids.allSatisfy({ $0.x == UInt32(cmd.body) }) else { failure = "请选择同一实体上的元素"; return }
+                cmd.data = selection.ids.map { Double($0.y) }.sorted()
+            }
+            if op.boolean {
+                cmd.face = committed.bodies.first { $0.body != cmd.body }?.body ?? 0
+                cmd.copies = 0
+            }
+        }
+        edit = cmd
     }
 
     private func pullFace(_ command: ModelEdit?, finished: Bool) {
@@ -642,14 +1039,14 @@ struct ContentView: View {
         if command?.amount.sign != dragCommand?.amount.sign { dragState = nil }
         dragCommand = command
         guard dragTask == nil else { return }
-        // Only one OCCT job at a time. Consume the newest distance, skip intermediate samples.
+        // One OCCT job at a time: skip intermediate distances, keep the newest.
         dragTask = Task { @MainActor in
             var previous: ModelEdit?
             while !Task.isCancelled && pulling {
                 let latest = dragCommand
                 if let latest, latest != previous {
                     do {
-                        let result = try await session.apply(latest,revision:committed.revision,preview:true)
+                        let result = try await session.apply(latest, revision: committed.revision, preview: true)
                         guard !Task.isCancelled, pulling else { return }
                         if let now = dragCommand, now.amount.sign == latest.amount.sign { dragState = result }
                     } catch {
@@ -657,254 +1054,247 @@ struct ContentView: View {
                     }
                 }
                 previous = latest
-                try? await Task.sleep(nanoseconds:32_000_000)
+                try? await Task.sleep(nanoseconds: 32_000_000)
             }
         }
     }
 
-    private func runModel(_ command: ModelEdit, testing: Bool = false) {
-        guard !busy else { return }
-        busy = true; failure = nil; message = ""
-        Task { @MainActor in
-            defer { busy = false }
-            do {
-                let state = try await session.apply(command, revision: committed.revision, preview: testing)
-                if testing { preview = state; return }
-                committed = state
-                if command.op == .extrude || command.op == .revolve { target = state.bodies.last?.body ?? 0 }
-                selection.ids = []
-                preview = nil; draft = nil; edit = nil
-                await checkpoint()
-            } catch { failure = error.localizedDescription }
+    private func editFeature(_ item: ModelItem) {
+        guard let op = item.operation,
+              [Operation.extrude,.join,.cut,.chamfer,.fillet,.width,.height,.diameter,.pushPull].contains(op) else { return }
+        showLibrary = false
+        preview = nil
+        edit = ModelEdit(op: [.width,.height,.diameter].contains(op) ? op : .update,
+                         face: item.feature, amount: item.amount)
+    }
+
+    // MARK: Tool rails
+
+    @ViewBuilder private var sketchPlaneButtons: some View {
+        if selection.kind == .face, let id = selection.ids.last {
+            Button("在所选面上绘制") { startFace(id) }
+        }
+        ForEach(0..<3, id: \.self) { i in
+            Button(["XY 顶面", "XZ 前面", "YZ 侧面"][i]) { newSketch(plane: Int32(i)) }
         }
     }
 
-    private func begin(_ op: Operation) {
-        failure = nil
-        var cmd = ModelEdit(op: op, body: currentBody)
-        if let d = draft {
-            if d.plane == 3 { cmd.body = Int32(d.support.x); cmd.face = Int32(d.support.y) }
-            cmd.plane = d.plane; cmd.profile = d.tool.rawValue; cmd.data = d.data
-            if op == .revolve { cmd.amount = 360 }
-            camera = Camera()
-        } else {
-            cmd.amount = op == .rotate ? 45 : 1
-            if [.move,.copy,.array].contains(op) { cmd.vector.x = 20 }
-            if [.fillet,.chamfer,.shell].contains(op) {
-                guard selection.ids.allSatisfy({ $0.x == UInt32(cmd.body) }) else { failure = "请选择同一实体上的元素"; return }
-                cmd.data = selection.ids.map { Double($0.y) }.sorted()
-            }
-            if op.boolean {
-                cmd.face = committed.bodies.first { $0.body != cmd.body }?.body ?? 0
-                cmd.copies = 0
-            }
-        }
-        edit = cmd
-    }
-
-    private var planes: some View {
-        Menu("新建草图") {
-            if selection.kind == .face, let id = selection.ids.last {
-                Button("在所选面上绘制") { startFace(id) }
-            }
-            ForEach(0..<3, id: \.self) { i in
-                Button(["XY 顶面","XZ 前面","YZ 侧面"][i]) {
-                    draft = Draft(plane: Int32(i), scene: committed.mesh); failure = nil
+    private var leftRail: some View {
+        RailPanel {
+            if showingSketch, let active = draft {
+                if active.paused {
+                    RailButton(title: "继续", systemImage: "pencil.tip", active: true) { resumeSketch() }
+                    RailButton(title: "完成", systemImage: "checkmark") { completeSketch() }
+                } else {
+                    RailButton(title: "退出草图", systemImage: "xmark") { exitSketch() }
                 }
-            }
-        }
-    }
-
-    private var tree: some View {
-        Menu("对象与历史") {
-            Section("当前实体 \(currentBody)") {
-                ForEach(committed.bodies) { item in
-                    Menu("实体 \(item.body)" + (item.amount == 0 ? " · 隐藏" : "")) {
-                        Button("设为当前实体") { selection.ids = []; target = item.body }.disabled(item.amount == 0)
-                        Button(item.amount == 0 ? "显示" : "隐藏") { runModel(ModelEdit(op:.visibility,body:item.body)) }
+                if active.isEmpty {
+                    Menu { sketchPlaneButtons } label: {
+                        RailLabel(title: "平面", systemImage: "square.on.square")
                     }
                 }
-            }
-            Section("特征 · 点按修改") {
-                ForEach(committed.items.filter { $0.feature != 0 }) { item in
-                    if let op = item.operation {
-                        let editable = [Operation.extrude,.join,.cut,.chamfer,.fillet,.width,.height,.diameter,.pushPull].contains(op)
-                        Button("\(item.feature)  \(op.label)" + (editable ? "  \(item.amount.formatted()) mm" : "")) {
-                            edit = ModelEdit(op:[Operation.width,.height,.diameter].contains(op) ? op : .update, face:item.feature, amount:item.amount)
-                        }.disabled(!editable)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var tools: some View {
-        Button { runModel(ModelEdit(op:.undo)) } label: { Image(systemName:"arrow.uturn.backward") }.disabled(!committed.canUndo)
-        Button { runModel(ModelEdit(op:.redo)) } label: { Image(systemName:"arrow.uturn.forward") }.disabled(!committed.canRedo)
-        planes
-        if !empty { tree }
-        if currentBody > 0 {
-            if selection.kind == .face, selection.ids.count == 1 {
-                Button("面上草图") { if let id = selection.ids.first { startFace(id) } }
-                Button("推拉面") {
-                    if let id = selection.ids.first {
-                        pullFace(ModelEdit(op:.pushPull,body:Int32(id.x),face:Int32(id.y),amount:1),finished:true)
-                    }
-                }
-                Button("抽壳") { begin(.shell) }
-            }
-            if selection.kind == .edge && !selection.ids.isEmpty {
-                Button("圆角") { begin(.fillet) }
-                Button("倒角") { begin(.chamfer) }
-            }
-            Menu("变换 · 实体 \(currentBody)") {
-                ForEach([Operation.move,.copy,.rotate,.mirror,.array],id:\.self) { op in
-                    Button(op.label) { begin(op) }
-                }
-            }
-            if committed.bodies.count > 1 {
-                Menu("布尔") {
-                    ForEach([Operation.union,.subtract,.intersect],id:\.self) { op in Button(op.label) { begin(op) } }
-                }
-            }
-        }
-    }
-
-    private func askDimensions(_ d: Draft) {
-        let defaults: [Double] = d.tool == .circle ? [d.center.x,d.center.y,10] : [0,0,80,50]
-        dims = (d.ready ? d.data : defaults).map { String($0) }
-        numbers = true
-    }
-    private func applyDimensions() {
-        let a = dims.compactMap { Double($0.replacingOccurrences(of:",", with:".")) }
-        guard a.count == dims.count, a.allSatisfy({ $0.isFinite && abs($0) <= 100000 }),
-              a.dropFirst(2).allSatisfy({ $0 > 0 }) else { failure = "请输入有效坐标和正尺寸"; return }
-        let p = CGPoint(x:a[0],y:a[1])
-        let q = a.count == 3 ? CGPoint(x:a[0]+a[2]/2,y:a[1]) : CGPoint(x:a[0]+a[2],y:a[1]+a[3])
-        draft?.accept(p,q); failure = nil
-    }
-
-    private func sketchWorkspace(_ d: Draft, _ binding: Binding<Draft>) -> some View {
-        SketchPad(draft:binding,shortcut:shortcut)
-            .overlay(alignment:.top) {
-                Text(d.paused ? "建模" : "直线 / 弧 · 自动")
-                    .font(.subheadline.bold()).padding(.horizontal,16).padding(.vertical,9)
-                    .background(.regularMaterial,in:Capsule()).padding(12).allowsHitTesting(false)
-            }
-            .overlay(alignment:leftHand ? .topTrailing : .topLeading) {
-                VStack(alignment:.leading,spacing:12) {
-                    Button { draft?.paused.toggle() } label: {
-                        Label(d.paused ? "继续草图" : "退出草图",systemImage:d.paused ? "pencil" : "xmark")
-                    }
-                    if d.points.isEmpty { planes }
-                    if d.ready {
-                        Button("拉伸") { begin(.extrude) }.buttonStyle(.borderedProminent).tint(.blue)
-                        if currentBody > 0 {
-                            Button("贯穿切除") { begin(.through) }
-                            Button("定深切除") { begin(.cut) }
-                            Button("合并") { begin(.join) }
-                        }
+                RailLabel(title: "直线/弧", systemImage: "scribble.variable", active: !active.paused)
+                RailButton(title: "尺寸", systemImage: "ruler") { askDimension() }
+                    .disabled(active.paused || active.dimensionTarget == nil)
+                if active.ready {
+                    RailButton(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) { begin(.extrude) }
+                    Menu {
                         Button("旋转成型") { begin(.revolve) }
+                        if currentBody > 0 {
+                            Divider()
+                            Button("合并拉伸") { begin(.join) }
+                            Button("定深切除") { begin(.cut) }
+                            Button("贯穿切除") { begin(.through) }
+                        }
+                    } label: {
+                        RailLabel(title: "成型", systemImage: "cube")
                     }
-                    if d.paused {
-                        Button("放弃草图",role:.destructive) { draft = nil; failure = nil }
-                    }
-                }.padding(12)
-            }
-            .overlay(alignment:leftHand ? .topLeading : .topTrailing) {
-                VStack(spacing:12) {
-                    Button(["XY","XZ","YZ","面"][Int(d.plane)]) {
-                        draft?.rotation = 0; draft?.offset = .zero; draft?.scale = 1
-                    }
-                    if !d.paused {
-                        Toggle("吸附",isOn:Binding(get:{d.snap},set:{draft?.snap = $0})).toggleStyle(.button)
-                        if d.ready && d.tool != .chain { Button("尺寸") { askDimensions(d) } }
-                        if !d.points.isEmpty { Button("重绘") { draft?.reset() } }
-                    }
-                }.padding(12)
-            }
-            .overlay(alignment:leftHand ? .bottomTrailing : .bottomLeading) {
-                if !d.paused {
-                    Button { draft?.undoStroke() } label: { Image(systemName:"arrow.uturn.backward").frame(width:30,height:32) }
-                        .accessibilityLabel("撤销一笔").disabled(d.points.isEmpty).padding(12)
+                } else {
+                    RailLabel(title: "待闭合", systemImage: "lock.open")
                 }
+                Divider().frame(width: 38)
+                RailButton(title: "撤销", systemImage: "arrow.uturn.backward") { undoSketch() }
+                    .disabled(active.id == 0 || !committed.canUndo)
+                if committed.canRedo, active.id != 0 {
+                    RailButton(title: "重做", systemImage: "arrow.uturn.forward") { undoSketch(redo: true) }
+                }
+                RailButton(title: "对象", systemImage: "square.stack.3d.up") { showLibrary = true }
+            } else if free && edit == nil {
+                Menu { sketchPlaneButtons } label: {
+                    RailLabel(title: "草图", systemImage: "square.and.pencil")
+                }
+                if selection.kind == .face, selection.ids.count == 1, currentBody > 0 {
+                    RailButton(title: "推拉", systemImage: "arrow.up.and.down.and.arrow.left.and.right") {
+                        if let id = selection.ids.first {
+                            pullFace(ModelEdit(op: .pushPull, body: Int32(id.x), face: Int32(id.y), amount: 1), finished: true)
+                        }
+                    }
+                    RailButton(title: "抽壳", systemImage: "cube.transparent") { begin(.shell) }
+                }
+                if selection.kind == .edge, !selection.ids.isEmpty, currentBody > 0 {
+                    RailButton(title: "圆角", systemImage: "capsule") { begin(.fillet) }
+                    RailButton(title: "倒角", systemImage: "square.bottomleft") { begin(.chamfer) }
+                }
+                if currentBody > 0 {
+                    Menu {
+                        ForEach([Operation.move,.copy,.rotate,.mirror,.array], id: \.self) { op in
+                            Button(op.label) { begin(op) }
+                        }
+                    } label: { RailLabel(title: "变换", systemImage: "move.3d") }
+                    if committed.bodies.count > 1 {
+                        Menu {
+                            ForEach([Operation.union,.subtract,.intersect], id: \.self) { op in
+                                Button(op.label) { begin(op) }
+                            }
+                        } label: { RailLabel(title: "布尔", systemImage: "circle.circle") }
+                    }
+                }
+                Divider().frame(width: 38)
+                RailButton(title: "撤销", systemImage: "arrow.uturn.backward") { runModel(ModelEdit(op: .undo)) }
+                    .disabled(!committed.canUndo)
+                RailButton(title: "重做", systemImage: "arrow.uturn.forward") { runModel(ModelEdit(op: .redo)) }
+                    .disabled(!committed.canRedo)
+                RailButton(title: "对象", systemImage: "square.stack.3d.up") { showLibrary = true }
             }
-            .overlay(alignment:.bottom) {
-                Text(failure ?? (d.paused ? "草图保留在当前画布" : d.ready ? "已闭合 · 可拉伸或切除" :
-                    (d.hint.isEmpty ? "Apple Pencil 绘制 · 单指平移 · 双指旋转或缩放" : d.hint)))
-                    .font(.footnote).padding(10).background(.thinMaterial,in:Capsule())
-                    .padding(.horizontal,80).padding(.bottom,12).allowsHitTesting(false)
-            }
-            .buttonStyle(.bordered).tint(.white).environment(\.colorScheme,.dark)
+        }
     }
 
-    private var modeling: some View {
-        VStack(spacing:0) {
-        if draft == nil || edit != nil {
-        VStack(spacing: 4) {
-            if let failure { Text(failure).foregroundStyle(.red).font(.subheadline) }
-            if preview != nil { Text("预览中 · 尚未提交").font(.caption.bold()).foregroundStyle(.orange) }
-            ScrollView(.horizontal, showsIndicators:false) {
-                HStack(spacing:12) {
-                    if let active = edit {
-                        let binding = Binding(get:{ edit ?? active },set:{ if edit != nil { edit = $0 } })
-                        EditFields(cmd:binding, bodies:committed.bodies)
-                        Button("取消") { cancelPreview(); edit = nil }
-                        Button("预览") { if let edit { runModel(edit,testing:true) } }
-                        Button("确认") { if let edit { runModel(edit) } }.buttonStyle(.borderedProminent)
-                    } else { tools }
-                    if busy { ProgressView() }
-                }.buttonStyle(.bordered).padding(.horizontal).frame(height:56)
-            }.frame(height:56)
-        }.padding(.vertical,6).disabled(busy || pulling)
-        }
-        }
-        .onChange(of:edit) { _ in preview = nil }
-        .task(id:edit) {
-            guard let active = edit else { return }
-            do {
-                if active.op != .pushPull { try await Task.sleep(nanoseconds:220_000_000) }
-                guard !busy, edit == active, preview == nil else { return }
-                let state = try await session.apply(active,revision:committed.revision,preview:true)
-                guard !Task.isCancelled, edit == active, !busy else { return }
-                failure = nil; preview = state
-            } catch {
-                if !Task.isCancelled && edit == active && !busy { failure = error.localizedDescription }
+    private var rightRail: some View {
+        RailPanel {
+            ViewCube(camera: camera) { direction in
+                selectView(direction)
             }
-        }
-        .alert("草图尺寸 · mm",isPresented:$numbers) {
-            TextField("X",text:$dims[0])
-            TextField("Y",text:$dims[1])
-            TextField(dims.count == 3 ? "直径" : "宽度",text:$dims[2])
-            if dims.count == 4 { TextField("高度",text:Binding(get:{ dims.last ?? "" },set:{ if dims.count == 4 { dims[3] = $0 } })) }
-            Button("确定") { applyDimensions() }
-            Button("取消",role:.cancel) {}
-        }
-        .confirmationDialog("Apple Pencil 快捷操作",isPresented:$palette) {
-            if let d = draft {
-                if d.ready { Button("拉伸") { begin(.extrude) } }
-                if d.ready && (d.tool == .circle || d.tool == .rectangle) { Button("尺寸") { askDimensions(d) } }
-                Button("重绘", role:.destructive) { draft?.reset() }
+            Menu {
+                ForEach(Direction.allCases, id: \.self) { direction in
+                    Button(direction.rawValue) { selectView(direction) }
+                }
+            } label: {
+                Text("六个方向").font(.system(size: 10, weight: .semibold)).padding(.vertical, 3)
+            }
+            Divider().frame(width: 40)
+            if showingSketch, let active = draft {
+                RailToggle(title: "标注", systemImage: "ruler", isOn: active.showDimensions) {
+                    draft?.showDimensions.toggle()
+                }
+                RailToggle(title: "吸附", systemImage: "scope", isOn: active.snap) {
+                    draft?.snap.toggle()
+                }
+                Button {
+                    showConstraintList = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "gearshape.2")
+                        Text("约束 \(active.constraints.count)")
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 66, height: 24)
+                }
+                .buttonStyle(.plain)
+                .disabled(active.paused)
+                ForEach(SketchConstraintKind.panelKinds, id: \.self) { kind in
+                    ConstraintRailButton(kind: kind,
+                                         enabled: !active.paused && active.canAdd(kind)) {
+                        addConstraint(kind)
+                    }
+                }
+                Divider().frame(width: 40)
+                RailButton(title: "适配", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    var updated = active
+                    updated.rotation = 0
+                    updated.offset = .zero
+                    updated.scale = 1
+                    updated.fitToContent()
+                    draft = updated
+                    lastStableDraft = updated
+                }
             } else {
-                Button("选面") { selection.kind = .face }
-                Button("选边") { selection.kind = .edge }
-                Button("复位视图") { camera = Camera() }
+                HStack(spacing: 4) {
+                    Button { camera.zoom(0.8) } label: { Image(systemName: "minus.magnifyingglass").frame(width: 28, height: 28) }
+                        .accessibilityLabel("缩小")
+                    Text(camera.scale, format: .percent.precision(.fractionLength(0)))
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit()).frame(width: 37)
+                    Button { camera.zoom(1.25) } label: { Image(systemName: "plus.magnifyingglass").frame(width: 28, height: 28) }
+                        .accessibilityLabel("放大")
+                }.buttonStyle(.plain)
+                RailToggle(title: "网格", systemImage: "grid", isOn: grid) { grid.toggle() }
+                RailButton(title: "适配", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    camera = Camera()
+                }
+                if free {
+                    RailToggle(title: "平移", systemImage: "hand.draw", isOn: panMode) { panMode.toggle() }
+                }
             }
         }
+        .alert(pendingDimension?.title ?? "草图尺寸", isPresented: $dimensionPrompt) {
+            TextField("毫米", text: $dimensionText)
+                .keyboardType(.decimalPad)
+            Button("取消", role: .cancel) { pendingDimension = nil }
+            Button("确定") { applyDimension(); pendingDimension = nil }
+        } message: {
+            Text("输入正尺寸（mm）；约束求解后几何会同步更新。")
+        }
+    }
+
+    // MARK: Edit bar and canvas overlays
+
+    @ViewBuilder private var editBar: some View {
+        if let activeEdit = edit {
+            let binding = Binding<ModelEdit>(
+                get: { edit ?? activeEdit },
+                set: { if edit != nil { edit = $0 } })
+            Divider()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    EditFields(cmd: binding, bodies: committed.bodies)
+                    Button("取消") { cancelEditCommand() }
+                    Button("预览") { if let edit { runModel(edit, testing: true) } }
+                    Button("确认") { if let edit { runModel(edit) } }
+                        .buttonStyle(.borderedProminent)
+                    if busy { ProgressView() }
+                }.buttonStyle(.bordered).padding(.horizontal).frame(height: 62)
+            }.frame(height: 62)
+        }
+    }
+
+    private var statusText: String? {
+        if let failure { return failure }
+        if !message.isEmpty { return message }
+        if let active = draft, edit == nil {
+            if active.paused { return "草图已保留 · \(active.name) · 点「继续」编辑，或「完成」返回三维" }
+            return active.hint.isEmpty
+                ? "Apple Pencil 绘制 · 单指平移 · 双指旋转或缩放 · 笔杆双击撤销"
+                : active.hint
+        }
+        if pulling { return "拖动平面推拉 · 抬笔后输入精确距离" }
+        if free && selection.kind == .face && !selection.multiple && edit == nil && !pulling,
+           viewportState.mesh != nil {
+            return "用笔拖动平面推拉 · 正视时向上拉伸、向下切除"
+        }
+        return nil
+    }
+
+    private var headerDetail: String {
+        if !free && !shown.dimensions.isEmpty { return shown.dimensions }
+        if let active = draft, edit == nil {
+            return active.name + " · " + active.planeLabel + " 平面"
+        }
+        if committed.bodies.isEmpty && committed.sketches.isEmpty { return "新建工程 · XY 平面" }
+        let bodyCount = committed.bodies.filter { $0.amount != 0 }.count
+        return "\(bodyCount) 个实体 · \(committed.sketches.count) 个草图"
     }
 
     private func selectionTools(_ scene: SceneMesh) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
                 Picker("选择类型", selection: $selection.kind) {
                     ForEach(PickKind.allCases, id: \.self) { kind in
                         Text("选" + kind.label).tag(kind)
                     }
-                }.pickerStyle(.segmented).frame(width: 192)
+                }.pickerStyle(.segmented).frame(width: 174)
                 Toggle("多选", isOn: $selection.multiple).toggleStyle(.button)
             }
             if !selection.ids.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("已选 \(selection.ids.count) 个\(selection.kind.label)")
                         Menu("精度 \(digits) 位") {
@@ -918,10 +1308,246 @@ struct ContentView: View {
                         .joined(separator: "，") + (selection.ids.count > 4 ? "…" : ""))
                         .foregroundStyle(.secondary)
                     Text(scene.measurement(selection, digits: digits)).monospacedDigit().bold()
-                }.font(.subheadline).padding(12).frame(maxWidth: 310, alignment: .leading)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }.font(.subheadline)
             }
-        }.padding()
+        }
+        .padding(10)
+        .frame(maxWidth: 330, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(.white.opacity(0.16), lineWidth: 0.8))
+        .buttonStyle(.bordered)
+    }
+
+    private var objectLibrary: some View {
+        NavigationView {
+            List {
+                if let failure {
+                    Section { Text(failure).foregroundStyle(.red) }
+                }
+                Section("草图对象") {
+                    if committed.sketches.isEmpty {
+                        Text("尚无草图对象").foregroundStyle(.secondary)
+                    }
+                    ForEach(committed.sketches) { snapshot in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Image(systemName: snapshot.visible ? "square.dashed" : "eye.slash")
+                                    .foregroundStyle(snapshot.visible ? Color.accentColor : .secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(snapshot.name).font(.headline)
+                                    Text("\(sketchPlaneLabel(snapshot)) · \(snapshot.profiles.count) 个轮廓 · \(snapshot.constraints.count) 个约束" +
+                                         (snapshot.feature > 0 ? " · 已建模" : ""))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("编辑") { editSketch(snapshot) }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                Menu {
+                                    Button(snapshot.visible ? "隐藏" : "显示") { toggleSketchVisibility(snapshot) }
+                                    Button("复制为独立草图") { copySketch(snapshot) }
+                                    Button("重命名…") { beginRename(snapshot) }
+                                    Divider()
+                                    Button("删除", role: .destructive) { deleteSketch(snapshot) }
+                                        .disabled(snapshot.feature > 0)
+                                } label: {
+                                    Image(systemName: "ellipsis.circle").font(.title3)
+                                }
+                            }
+                            if snapshot.feature > 0 {
+                                Text("此草图由其拉伸/切除特征引用，可独立编辑并重建实体。").font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }.padding(.vertical, 3)
+                    }
+                    Button {
+                        showLibrary = false
+                        newSketch(plane: 0)
+                    } label: { Label("新建 XY 草图", systemImage: "plus.square.on.square") }
+                }
+                Section("实体") {
+                    if committed.bodies.isEmpty { Text("尚无实体").foregroundStyle(.secondary) }
+                    ForEach(committed.bodies) { item in
+                        HStack {
+                            Text("实体 \(item.body)").font(.headline)
+                            if item.amount == 0 { Text("已隐藏").font(.caption).foregroundStyle(.secondary) }
+                            Spacer()
+                            Button("设为当前") { selection.ids = []; target = item.body }
+                                .buttonStyle(.bordered).controlSize(.small)
+                            Button { runModel(ModelEdit(op: .visibility, body: item.body)) } label: {
+                                Image(systemName: item.amount == 0 ? "eye.slash" : "eye")
+                            }.buttonStyle(.borderless)
+                        }
+                    }
+                }
+                Section("特征历史 · 点按修改") {
+                    if committed.items.filter({ $0.feature != 0 }).isEmpty {
+                        Text("尚无建模特征").foregroundStyle(.secondary)
+                    }
+                    ForEach(committed.items.filter { $0.feature != 0 }) { item in
+                        if let op = item.operation {
+                            let editable = [Operation.extrude,.join,.cut,.chamfer,.fillet,.width,.height,.diameter,.pushPull].contains(op)
+                            Button {
+                                editFeature(item)
+                            } label: {
+                                HStack {
+                                    Text("\(item.feature)  \(op.label)").font(.subheadline)
+                                    Spacer()
+                                    if editable { Text(item.amount.formatted(.number.precision(.fractionLength(0...3)))) .monospacedDigit() }
+                                    if editable { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
+                                }
+                            }.disabled(!editable)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("对象与历史")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { showLibrary = false }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showLibrary = false
+                        newSketch(plane: 0)
+                    } label: { Label("新建草图", systemImage: "plus") }
+                }
+            }
+            .alert("重命名草图", isPresented: $renamePrompt) {
+                TextField("草图名称", text: $renameText)
+                Button("取消", role: .cancel) { renameTarget = nil }
+                Button("确定") { confirmRename() }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func sketchPlaneLabel(_ snapshot: SketchSnapshot) -> String {
+        ["XY", "XZ", "YZ", "面"][Int(Draft.inferPlaneIndex(snapshot.plane))]
+    }
+
+    private var constraintListSheet: some View {
+        NavigationView {
+            List {
+                if let active = draft {
+                    if active.constraints.isEmpty { Text("尚无约束").foregroundStyle(.secondary) }
+                    ForEach(active.constraints) { constraint in
+                        HStack {
+                            Text(constraint.kind.symbol).font(.title3).frame(width: 30)
+                            VStack(alignment: .leading) {
+                                Text(constraint.kind.label + " #\(constraint.id)").font(.headline)
+                                Text(constraintDetail(constraint, draft: active))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) { removeConstraint(constraint) } label: {
+                                Image(systemName: "trash")
+                            }.buttonStyle(.borderless)
+                        }
+                    }
+                } else {
+                    Text("当前没有活动草图").foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("草图约束")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { showConstraintList = false }
+                }
+            }
+        }.preferredColorScheme(.dark)
+    }
+
+    private func constraintDetail(_ c: SketchConstraint, draft: Draft) -> String {
+        func value() -> String { Self.numberText(c.value) + " mm" }
+        switch c.kind {
+        case .length, .radius: return "尺寸 \(value())"
+        case .angle: return "角度 \(Self.numberText(c.value))°"
+        case .horizontal, .vertical: return "轮廓 \(c.contour + 1) · 边 \(c.edge + 1)"
+        case .coincident: return "点(\(c.contour + 1),\(c.vertex + 1)) ↔ 点(\(c.contourB + 1),\(c.vertexB + 1))"
+        case .concentric: return "轮廓 \(c.contour + 1) ↔ 轮廓 \(c.contourB + 1)"
+        case .tangent: return "轮廓 \(c.contour + 1) ↔ 轮廓 \(c.contourB + 1)"
+        case .parallel, .perpendicular, .equalLength:
+            return "轮廓 \(c.contour + 1) · 边 \(c.edge + 1) ↔ 轮廓 \(c.contourB + 1) · 边 \(c.edgeB + 1)"
+        }
+    }
+
+    private func selectView(_ direction: Direction) {
+        camera.yaw = direction.camera.yaw
+        camera.tilt = direction.camera.tilt
+        camera.offset = .zero
+    }
+
+    private var canvas: some View {
+        ZStack {
+            if let active = draft, edit == nil {
+                let binding = Binding<Draft>(get: { draft ?? active }, set: { if draft != nil { draft = $0 } })
+                SketchPad(draft: binding, shortcut: shortcut, onStroke: persistStroke)
+                    .disabled(busy)
+            } else if let mesh = viewportState.mesh {
+                Viewport(mesh: mesh, grid: grid, selection: $selection,
+                         camera: $camera, panMode: panMode, pencilOnly: penOnly,
+                         onPlane: startFace, onShortcut: shortcut,
+                         allowPull: free && !busy && edit == nil, onPull: pullFace,
+                         pullPreview: pullResult?.mesh, pullPreviewID: pullResult?.id,
+                         onFailure: { failure = $0 })
+                    .id(viewportState.id)
+                if draft == nil {
+                    SketchOverlay(sketches: committed.sketches, camera: camera, mesh: mesh)
+                        .allowsHitTesting(false)
+                }
+            } else {
+                ZStack {
+                    Color(uiColor: .secondarySystemBackground)
+                    VStack(spacing: 12) {
+                        Image(systemName: "square.dashed").font(.largeTitle).foregroundStyle(.blue)
+                        Text(free ? (empty ? "新建草图" : "实体已隐藏") : "从板坯开始").font(.title2.bold())
+                        Text(free ? (edit != nil ? "点击预览查看实体" : "从左侧新建草图，或用 Apple Pencil 直接在 XY 平面起笔")
+                             : "输入长、宽和厚度，然后预览或确认创建。").foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if edit == nil {
+                leftRail
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topTrailing : .topLeading)
+                    .padding(8)
+                rightRail
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topLeading : .topTrailing)
+                    .padding(8)
+                selectionToolsCard
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 8)
+                    .padding(.horizontal, 130)
+            } else {
+                rightRail
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topLeading : .topTrailing)
+                    .padding(8)
+                selectionToolsCard
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 8)
+                    .padding(.horizontal, 130)
+            }
+
+            if let statusText {
+                Text(statusText)
+                    .font(.footnote.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.6))
+                    .padding(.horizontal, 76).padding(.bottom, 10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    @ViewBuilder private var selectionToolsCard: some View {
+        if !showingSketch, edit == nil, let scene = viewportState.mesh {
+            selectionTools(scene)
+        }
     }
 
     var body: some View {
@@ -931,179 +1557,393 @@ struct ContentView: View {
                 settings
                 VStack(alignment: .leading) {
                     Text(title).font(.headline).lineLimit(1)
-                    Text(shown.dimensions.isEmpty ? "新建工程 · XY 平面" : shown.dimensions)
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text(headerDetail).font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(message.isEmpty ? (dirty ? "未保存" : (file == nil ? "" : "已保存")) : message)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                if busy { ProgressView() }
+                if preview != nil { Text("预览 · 未提交").font(.caption).foregroundStyle(.orange) }
                 if shown.stage > 0 || !shown.bodies.isEmpty {
                     Text("体积 \(shown.volume.formatted(.number.precision(.fractionLength(3)))) mm³")
                         .font(.subheadline).monospacedDigit()
                 }
-            }.padding()
+            }.padding(.horizontal).frame(height: 52)
             Divider()
-            ZStack {
-                if let active = draft, edit == nil {
-                    let binding = Binding(get:{ draft ?? active },set:{ if draft != nil { draft = $0 } })
-                    sketchWorkspace(active,binding)
-                } else if let mesh = viewportState.mesh {
-                    Viewport(mesh: mesh, grid: grid, selection: $selection,
-                             camera: $camera, panMode: panMode, pencilOnly: penOnly,
-                             onPlane: startFace, onShortcut: shortcut,
-                             allowPull: free && !busy && edit == nil, onPull: pullFace,
-                             pullPreview:pullResult?.mesh, pullPreviewID:pullResult?.id,
-                             onFailure: { failure = $0 })
-                        .id(viewportState.id)
-                        .overlay(alignment:.bottom) {
-                            if free && selection.kind == .face && !selection.multiple && edit == nil && !pulling {
-                                Text("用笔拖动平面推拉 · 正视时上拉下切")
-                                    .font(.footnote).padding(9).background(.thinMaterial,in:Capsule()).padding(10)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .overlay(alignment: leftHand ? .topLeading : .topTrailing) {
-                            AxisIndicator(camera: camera).allowsHitTesting(false)
-                        }
-                        .overlay(alignment: leftHand ? .topTrailing : .topLeading) {
-                            if edit == nil { selectionTools(mesh).disabled(pulling) }
-                        }
-                } else {
-                    ZStack {
-                        Color(uiColor: .secondarySystemBackground)
-                        VStack(spacing: 12) {
-                            Image(systemName: "square.dashed").font(.largeTitle).foregroundStyle(.blue)
-                            Text(free ? (empty ? "新建草图" : "实体已隐藏") : "从板坯开始").font(.title2.bold())
-                            Text(free ? (edit != nil ? "点击预览查看实体" : "从下方选择草图平面或查看对象列表") : "输入长、宽和厚度，然后预览或确认创建。").foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            if free { modeling } else { parameters }
-            if draft == nil || edit != nil {
-            Divider()
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 16) {
-                    Picker("拖动模式", selection: $panMode) {
-                        Text("旋转").tag(false)
-                        Text("平移").tag(true)
-                    }.pickerStyle(.segmented).frame(width: 150)
-                    Button { camera.zoom(0.8) } label: { Image(systemName: "minus.magnifyingglass") }
-                        .accessibilityLabel("缩小")
-                    Text(camera.scale, format: .percent.precision(.fractionLength(0)))
-                        .monospacedDigit().frame(width: 68)
-                    Button { camera.zoom(1.25) } label: { Image(systemName: "plus.magnifyingglass") }
-                        .accessibilityLabel("放大")
-                    Divider().frame(height: 28)
-                    Menu("六向视图") {
-                        ForEach(Direction.allCases, id: \.self) { direction in
-                            Button(direction.rawValue) { camera = direction.camera }
-                        }
-                    }
-                    Toggle("XY 网格 · 10 mm", isOn: $grid).toggleStyle(.button)
-                    Button("复位") { camera = Camera() }
-                }.buttonStyle(.bordered).padding(.horizontal).frame(height: 68)
-            }.frame(height: 68).disabled(pulling)
-            }
-        }.toolbar {
+            canvas
+            if !free { parameters }
+            editBar
+        }
+        .preferredColorScheme(.dark)
+        .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
                 Button("完成") { field = nil }
             }
-        }.task {
-            do { projects = try await session.projects(); recoveries = try await session.snapshots() }
-            catch { failure = error.localizedDescription }
-#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
-            let process = ProcessInfo.processInfo
-            if process.arguments.contains("--show-ink") {
-                draft?.append(CGPoint(x:5,y:3),CGPoint(x:54,y:40),via:nil)
-                return
+        }
+        .sheet(isPresented: $showLibrary) { objectLibrary }
+        .sheet(isPresented: $showConstraintList) { constraintListSheet }
+        .onChange(of: edit) { _ in preview = nil }
+        .task(id: edit) {
+            guard let active = edit else { return }
+            do {
+                if active.op != .pushPull { try await Task.sleep(nanoseconds: 220_000_000) }
+                guard !busy, edit == active, preview == nil else { return }
+                let state = try await session.apply(active, revision: committed.revision, preview: true)
+                guard !Task.isCancelled, edit == active, !busy else { return }
+                failure = nil
+                preview = state
+            } catch {
+                if !Task.isCancelled && edit == active && !busy { failure = error.localizedDescription }
             }
-            if process.arguments.contains("--show-free") {
-                do {
-                    committed = try await session.sample(); draft = nil; camera = Camera()
-                    if process.arguments.contains("--show-pull"),
-                       let top = committed.mesh?.metrics.first(where:{ $0.kind == 0 && $0.nz > 0.99 }) {
-                        pullFace(ModelEdit(op:.pushPull,body:Int32(top.body),face:Int32(top.element),amount:8),finished:true)
+        }
+        .confirmationDialog("Apple Pencil 快捷操作", isPresented: $palette) {
+            if let active = draft {
+                if active.ready { Button("拉伸") { begin(.extrude) } }
+                if active.dimensionTarget != nil { Button("尺寸") { askDimension() } }
+                Button("清空选择") { draft?.picks.removeAll() }
+            } else {
+                Button("选面模式") { selection.kind = .face }
+                Button("选边模式") { selection.kind = .edge }
+                Button("复位视图") { camera = Camera() }
+            }
+        }
+        .task { await startupTasks() }
+    }
+
+    private var settings: some View {
+        Menu {
+            Toggle("三维视图仅用 Apple Pencil 点选", isOn: $penOnly)
+            Toggle("左手工具布局", isOn: $leftHand)
+            if committed.bodies.isEmpty && committed.sketches.isEmpty && (draft?.isEmpty ?? true), !committed.canRedo {
+                Button(free ? "使用安装板向导" : "自由建模") {
+                    free.toggle()
+                    if free {
+                        var fresh = Draft()
+                        fresh.name = Self.sketchName(committed.sketches)
+                        draft = fresh
+                        lastStableDraft = fresh
+                    } else {
+                        draft = nil
+                        lastStableDraft = nil
                     }
+                    failure = nil
                 }
-                catch { failure = error.localizedDescription }
-                return
             }
-            if process.arguments.contains("--show-edges") { selection.kind = .edge }
-            guard let token = process.environment["RAD3D_RUN_ID"],
-                  let run = UUID(uuidString: token) else { return }
-            free = false; draft = nil
-            if process.arguments.contains("--verify-reopen") {
-                let result = FileManager.default.temporaryDirectory.appendingPathComponent("reopen-\(run.uuidString).txt")
-                do {
-                    guard let sample = projects.first(where: { $0.lastPathComponent == "自由建模验证.rad3d" }) else { throw CocoaError(.fileNoSuchFile) }
-                    let model = PlateSession()
-                    guard let copy = recoveries.first else { throw CocoaError(.fileNoSuchFile) }
-                    let (recovered,_) = try await model.load(copy)
-                    guard abs(recovered.volume-23482.407105255374)<1e-5 else { throw CocoaError(.fileReadCorruptFile) }
-                    guard let saved = projects.first(where: { $0.lastPathComponent == "推拉验证.rad3d" }) else {
-                        throw CocoaError(.fileNoSuchFile)
-                    }
-                    let (tall,_) = try await model.load(saved)
-                    guard let feature = tall.items.last, feature.operation == .pushPull else { throw CocoaError(.fileReadCorruptFile) }
-                    let shorter = try await model.apply(ModelEdit(op:.update,face:feature.feature,amount:-1),revision:tall.revision)
-                    guard abs(shorter.volume-23482.407105255374*5/6)<1e-5 else { throw CocoaError(.coderInvalidValue) }
-                    let (snapshot,_) = try await model.load(sample)
-                    guard snapshot.items.count == 7, abs(snapshot.volume-23482.407105255374)<1e-5,
-                          let last = snapshot.items.last else { throw CocoaError(.fileReadCorruptFile) }
-                    let changed = try await model.apply(ModelEdit(op:.update,face:last.feature,amount:2),revision:snapshot.revision)
-                    let resized = try await model.apply(ModelEdit(op:.diameter,face:2,amount:12),revision:changed.revision)
-                    let undone = try await model.apply(ModelEdit(op:.undo),revision:resized.revision)
-                    guard abs(undone.volume-changed.volume)<1e-5,
-                          abs(changed.volume-resized.volume-66*Double.pi)<1e-5,
-                          changed.volume > snapshot.volume else { throw CocoaError(.coderInvalidValue) }
-                    guard let project = projects.first(where: { $0.lastPathComponent == "安装板验证.rad3d" }) else { throw CocoaError(.fileNoSuchFile) }
-                    let (state, values) = try await session.load(project)
-                    guard state.stage == 3, abs(state.volume-23482.407105255374)<1e-5 else {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
-                    file = project
-                    diskRevision = state.revision
-                    committed = state
-                    recipes = values
+        } label: { Label("输入", systemImage: penOnly ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle") }
+        .disabled(pulling || busy || edit != nil || preview != nil)
+    }
+
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+    private func waitForIdle(_ timeout: TimeInterval = 12) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !busy { return true }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        return !busy
+    }
+
+    private func writeUIFlowReport(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ui-flow-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    // Exercises the same ContentView state transitions used by the rails and
+    // object sheet: persist a Pencil-recognized contour, constrain it, drive a
+    // dimension, form a solid, manage another sketch object, and edit the
+    // referenced sketch back through the parametric rebuild.
+    private func uiFlowSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.UIFlow", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        do {
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            committed = PlateState()
+            session = PlateSession()
+            busy = false
+            failure = nil
+            target = 0
+            selection = Selection()
+
+            var rectangle = makeDraft(plane: 0)
+            let points = [SketchUV(u: 0, v: 0), SketchUV(u: 80, v: 0),
+                          SketchUV(u: 80, v: 50), SketchUV(u: 0, v: 50),
+                          SketchUV(u: 0, v: 0)]
+            for (a, b) in zip(points, points.dropFirst()) {
+                rectangle.addSegment(from: a, to: b, through: nil)
+            }
+            guard rectangle.ready, rectangle.constraints.isEmpty else {
+                throw fail("freehand rectangle was not closed")
+            }
+            draft = rectangle
+            lastStableDraft = rectangle
+            persistStroke(rectangle)
+            guard await waitForIdle(), failure == nil, let stored = draft, stored.id != 0 else {
+                throw fail("persisting the drawn sketch failed: \(failure ?? "no id")")
+            }
+
+            let firstID = stored.id
+            for (edge, kind) in [(0, SketchConstraintKind.horizontal), (1, .vertical),
+                                 (2, .horizontal), (3, .vertical)] {
+                draft?.picks = [SketchPick(kind: .edge, contour: 0, index: edge)]
+                guard draft?.canAdd(kind) == true else { throw fail("\(kind.label) should be enabled") }
+                addConstraint(kind)
+                guard await waitForIdle(), failure == nil, draft?.constraints.count == edge + 1 else {
+                    throw fail("adding \(kind.label) failed: \(failure ?? "count mismatch")")
+                }
+            }
+
+            draft?.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
+            askDimension()
+            guard dimensionPrompt, let requested = pendingDimension else {
+                throw fail("dimension prompt was not prepared")
+            }
+            dimensionText = "100"
+            applyDimension()
+            dimensionPrompt = false
+            pendingDimension = nil
+            guard await waitForIdle(), failure == nil,
+                  let sized = draft,
+                  sized.constraints.contains(where: { $0.kind == .length && abs($0.value - 100) < 1e-6 }),
+                  abs(sized.profiles[0].from(0).distance(to: sized.profiles[0].to(0)) - 100) < 1e-5 else {
+                throw fail("dimension \(requested.title) did not drive the rectangle")
+            }
+
+            selectView(.front)
+            guard abs(camera.tilt - Direction.front.camera.tilt) < 1e-6 else {
+                throw fail("view cube direction did not update the camera")
+            }
+            selectView(.top)
+            begin(.extrude)
+            guard let command = edit else { throw fail("extrude command was not prepared") }
+            runModel(command)
+            guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
+                  let firstSketch = committed.sketches.first(where: { $0.id == firstID }),
+                  firstSketch.feature > 0, firstSketch.visible else {
+                throw fail("constrained sketch did not form the solid: \(failure ?? "missing feature")")
+            }
+            let formedVolume = committed.volume
+            guard abs(formedVolume - 100 * 50 * 6) < 0.05 else {
+                throw fail("unexpected formed volume \(formedVolume)")
+            }
+
+            newSketch(plane: 0)
+            guard var second = draft, second.id == 0 else { throw fail("second sketch was not created") }
+            second.addCircle(center: SketchUV(u: 30, v: 25), radius: 8)
+            draft = second
+            lastStableDraft = second
+            persistStroke(second)
+            guard await waitForIdle(), failure == nil, let savedSecond = draft, savedSecond.id != 0,
+                  committed.sketches.count == 2 else {
+                throw fail("second sketch object was not persisted")
+            }
+
+            modifySketchObject(.copy(savedSecond.id))
+            guard await waitForIdle(), failure == nil, committed.sketches.count == 3,
+                  let copy = committed.sketches.max(by: { $0.id < $1.id }) else {
+                throw fail("sketch copy failed")
+            }
+            modifySketchObject(.rename(copy.id, "辅助草图"))
+            guard await waitForIdle(), failure == nil,
+                  committed.sketches.contains(where: { $0.id == copy.id && $0.name == "辅助草图" }) else {
+                throw fail("sketch rename failed")
+            }
+            if let copyNow = committed.sketches.first(where: { $0.id == copy.id }) {
+                toggleSketchVisibility(copyNow)
+            }
+            guard await waitForIdle(), failure == nil,
+                  committed.sketches.first(where: { $0.id == copy.id })?.visible == false else {
+                throw fail("sketch visibility failed")
+            }
+            if let copyNow = committed.sketches.first(where: { $0.id == copy.id }) {
+                deleteSketch(copyNow)
+            }
+            guard await waitForIdle(), failure == nil,
+                  !committed.sketches.contains(where: { $0.id == copy.id }) else {
+                throw fail("unreferenced sketch delete failed")
+            }
+
+            if let firstNow = committed.sketches.first(where: { $0.id == firstID }) {
+                editSketch(firstNow)
+            }
+            guard draft?.id == firstID else { throw fail("object sheet did not reopen the sketch") }
+            exitSketch()
+            guard draft?.paused == true else { throw fail("exit sketch did not pause drawing") }
+            resumeSketch()
+            guard draft?.paused == false else { throw fail("resume sketch failed") }
+            completeSketch()
+            guard draft == nil else { throw fail("finish sketch did not return to 3D") }
+
+            if let firstNow = committed.sketches.first(where: { $0.id == firstID }) {
+                editSketch(firstNow)
+            }
+            draft?.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
+            guard let target = draft?.dimensionTarget else { throw fail("dimension target missing") }
+            pendingDimension = DimensionPrompt(title: target.title, value: 100,
+                                               contour: target.contour, edge: target.edge)
+            dimensionText = "120"
+            applyDimension()
+            pendingDimension = nil
+            guard await waitForIdle(), failure == nil,
+                  abs(committed.volume - 120 * 50 * 6) < 0.05 else {
+                throw fail("editing a referenced dimension did not rebuild: \(failure ?? "\(committed.volume)")")
+            }
+            undoSketch()
+            guard await waitForIdle(), failure == nil,
+                  abs(committed.volume - formedVolume) < 0.05 else {
+                throw fail("sketch undo did not restore the solid")
+            }
+            if let firstNow = committed.sketches.first(where: { $0.id == firstID }) {
+                failure = nil
+                deleteSketch(firstNow)
+            }
+            guard failure != nil else { throw fail("referenced sketch delete must be refused") }
+            writeUIFlowReport("PASS ui-flow sketches=\(committed.sketches.count) objects=copy/rename/visibility/delete " +
+                              "constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok", run: run)
+        } catch {
+            writeUIFlowReport("FAIL ui-flow \(error.localizedDescription)", run: run)
+        }
+    }
+#endif
+
+    // MARK: Startup and self-check entry points
+
+    private func startupTasks() async {
+        do { projects = try await session.projects(); recoveries = try await session.snapshots() }
+        catch { failure = error.localizedDescription }
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        let process = ProcessInfo.processInfo
+        if process.arguments.contains("--show-ink") {
+            var d = Draft(plane: 0)
+            d.name = "草图 01"
+            d.addSegment(from: SketchUV(u: 5, v: 3), to: SketchUV(u: 54, v: 40), through: nil)
+            d.hint = "Apple Pencil 绘制"
+            draft = d
+            lastStableDraft = d
+            return
+        }
+        if process.arguments.contains("--show-constraints") {
+            var d = Draft(plane: 0)
+            d.name = "草图 01"
+            d.addSegment(from: SketchUV(u: 5, v: 8), to: SketchUV(u: 65, v: 8), through: nil, automatic: .horizontal)
+            d.addSegment(from: SketchUV(u: 65, v: 8), to: SketchUV(u: 65, v: 42), through: nil, automatic: .vertical)
+            d.addSegment(from: SketchUV(u: 65, v: 42), to: SketchUV(u: 5, v: 42), through: nil, automatic: .horizontal)
+            d.addSegment(from: SketchUV(u: 5, v: 42), to: SketchUV(u: 5, v: 8), through: nil, automatic: .vertical)
+            d.addCircle(center: SketchUV(u: 35, v: 25), radius: 9)
+            d.constraints.append(SketchConstraint(id: d.nextConstraintID, kind: .length,
+                                                   contour: 0, edge: 0, value: 60))
+            d.picks = [SketchPick(kind: .edge, contour: 0, index: 2)]
+            d.fitToContent()
+            d.hint = "直线 / 弧自动识别"
+            draft = d
+            lastStableDraft = d
+            if process.arguments.contains("--show-constraint-list") { showConstraintList = true }
+            return
+        }
+        if process.arguments.contains("--show-free") {
+            do {
+                committed = try await session.sample()
+                draft = nil
+                lastStableDraft = nil
+                camera = Camera()
+                if process.arguments.contains("--show-pull"),
+                   let top = committed.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) {
+                    pullFace(ModelEdit(op: .pushPull, body: Int32(top.body), face: Int32(top.element), amount: 8), finished: true)
+                }
+                if process.arguments.contains("--show-library") { showLibrary = true }
+            } catch { failure = error.localizedDescription }
+            return
+        }
+        if process.arguments.contains("--show-workspace") {
+            await uiFlowSelfCheck(UUID())
+            failure = nil
+            edit = nil
+            preview = nil
+            draft = nil
+            lastStableDraft = nil
+            camera = Camera()
+            showLibrary = process.arguments.contains("--show-library")
+            return
+        }
+        if process.arguments.contains("--verify-ui-flow") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await uiFlowSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--show-edges") { selection.kind = .edge }
+        guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+        free = false; draft = nil; lastStableDraft = nil
+        if process.arguments.contains("--verify-reopen") {
+            let result = FileManager.default.temporaryDirectory.appendingPathComponent("reopen-\(run.uuidString).txt")
+            do {
+                guard let sample = projects.first(where: { $0.lastPathComponent == "自由建模验证.rad3d" }) else { throw CocoaError(.fileNoSuchFile) }
+                let model = PlateSession()
+                guard let copy = recoveries.first else { throw CocoaError(.fileNoSuchFile) }
+                let (recovered,_) = try await model.load(copy)
+                guard abs(recovered.volume-23482.407105255374)<1e-5 else { throw CocoaError(.fileReadCorruptFile) }
+                guard let saved = projects.first(where: { $0.lastPathComponent == "推拉验证.rad3d" }) else {
+                    throw CocoaError(.fileNoSuchFile)
+                }
+                let (tall,_) = try await model.load(saved)
+                guard let feature = tall.items.last, feature.operation == .pushPull else { throw CocoaError(.fileReadCorruptFile) }
+                let shorter = try await model.apply(ModelEdit(op:.update,face:feature.feature,amount:-1),revision:tall.revision)
+                guard abs(shorter.volume-23482.407105255374*5/6)<1e-5 else { throw CocoaError(.coderInvalidValue) }
+                let (snapshot,_) = try await model.load(sample)
+                guard snapshot.items.count == 7, abs(snapshot.volume-23482.407105255374)<1e-5,
+                      let last = snapshot.items.last else { throw CocoaError(.fileReadCorruptFile) }
+                let changed = try await model.apply(ModelEdit(op:.update,face:last.feature,amount:2),revision:snapshot.revision)
+                let resized = try await model.apply(ModelEdit(op:.diameter,face:2,amount:12),revision:changed.revision)
+                let undone = try await model.apply(ModelEdit(op:.undo),revision:resized.revision)
+                guard abs(undone.volume-changed.volume)<1e-5,
+                      abs(changed.volume-resized.volume-66*Double.pi)<1e-5,
+                      changed.volume > snapshot.volume else { throw CocoaError(.coderInvalidValue) }
+                guard let project = projects.first(where: { $0.lastPathComponent == "安装板验证.rad3d" }) else { throw CocoaError(.fileNoSuchFile) }
+                let (state, values) = try await session.load(project)
+                guard state.stage == 3, abs(state.volume-23482.407105255374)<1e-5 else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                file = project
+                diskRevision = state.revision
+                committed = state
+                recipes = values
+                inputs = []
+                camera = Camera()
+                for format in ["step", "stl"] {
+                    let tmp = try await session.export("安装板验证", format: format)
+                    try FileManager.default.moveItem(at: tmp, to: project.deletingPathExtension().appendingPathExtension(format))
+                }
+                try "PASS reopen STEP STL".write(to: result, atomically: true, encoding: .utf8)
+            } catch {
+                try? "FAIL \(error.localizedDescription)".write(to: result, atomically: true, encoding: .utf8)
+            }
+            return
+        }
+        guard process.arguments.contains("--verify-kernel") else { return }
+        let report: String
+        do {
+            busy = true
+            defer { busy = false }
+            for (index, values) in recipes.enumerated() {
+                let cmd = PlateCommand(action: index+1, revision: UInt64(index),
+                                       values: values.compactMap { Double($0) })
+                let result = try await session.run(cmd, preview: false)
+                if index == 2 {
+                    committed = result
                     inputs = []
                     camera = Camera()
-                    for format in ["step", "stl"] {
-                        let tmp = try await session.export("安装板验证", format: format)
-                        try FileManager.default.moveItem(at: tmp, to: project.deletingPathExtension().appendingPathExtension(format))
-                    }
-                    try "PASS reopen STEP STL".write(to: result, atomically: true, encoding: .utf8)
-                } catch {
-                    try? "FAIL \(error.localizedDescription)".write(to: result, atomically: true, encoding: .utf8)
                 }
-                return
             }
-            guard process.arguments.contains("--verify-kernel") else { return }
-            let report: String
-            do {
-                busy = true
-                defer { busy = false }
-                for (index, values) in recipes.enumerated() {
-                    let cmd = PlateCommand(action: index+1, revision: UInt64(index),
-                                           values: values.compactMap { Double($0) })
-                    let result = try await session.run(cmd, preview: false)
-                    if index == 2 {
-                        committed = result
-                        inputs = []
-                        camera = Camera()
-                    }
-                }
-                report = try await session.verifyKernel()
-            }
-            catch { report = "FAIL \(error.localizedDescription)" }
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("kernel-\(run.uuidString).txt")
-            do { try report.write(to: url, atomically: true, encoding: .utf8) }
-            catch { failure = error.localizedDescription }
+            report = try await session.verifyKernel()
+        } catch { report = "FAIL \(error.localizedDescription)" }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kernel-\(run.uuidString).txt")
+        do { try report.write(to: url, atomically: true, encoding: .utf8) }
+        catch { failure = error.localizedDescription }
 #endif
-        }
     }
 }
 #endif

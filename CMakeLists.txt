@@ -97,7 +97,7 @@ set_tests_properties(viewer.windows PROPERTIES TIMEOUT 120
     target_compile_options(rad3d_verify PRIVATE /utf-8)
   endif()
   target_link_libraries(rad3d_verify PRIVATE Rad3D::Core)
-  foreach(scenario IN ITEMS mobile plate step invalid modeling files tools sketch sketch_objects constraints constraints_r17 constraints_io features features_io features_projects advanced threemf appearance_io regions s3 s4 s5 projects recovery preview ${plugin_scenario} i18n)
+  foreach(scenario IN ITEMS mobile sketch_api plate step invalid modeling files tools sketch sketch_objects constraints constraints_r17 constraints_io features features_io features_projects advanced threemf appearance_io regions s3 s4 s5 projects recovery preview ${plugin_scenario} i18n)
     add_test(NAME geometry.${scenario} COMMAND rad3d_verify ${scenario})
     if(WIN32)
       set_tests_properties(geometry.${scenario} PROPERTIES ENVIRONMENT_MODIFICATION

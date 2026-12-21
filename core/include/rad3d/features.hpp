@@ -59,6 +59,10 @@ struct SketchFeatureRequest {
     std::vector<int> regions;
     int targetBodyId=0;
     std::wstring name;
+    // Sketch objects are independent document objects.  Desktop preview tools
+    // hide the source sketch after forming; the iPad workspace keeps it
+    // editable and visible on the canvas after the feature is committed.
+    bool keepSketchVisible=false;
 };
 
 } // namespace rad3d

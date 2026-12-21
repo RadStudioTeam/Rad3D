@@ -1,10 +1,33 @@
 # Rad3D
 
-面向平板的开源 CAD 项目。iPad 已接入 Apple Pencil 和 OCCT 8.0.2，自由建模样件通过模拟器和 iPad Air M4 真机自检，笔触待真机验证，详见 [iPad 构建与开发计划](docs/05-ipad-plan.md)。Android 和 iPad 均未发布。
+面向平板的开源 CAD 项目。iPad 已接入 Apple Pencil 和 OCCT 8.0.2，画布中心工作区、视角立方体、草图约束、尺寸标注和独立草图对象已通过模拟器与 iPad Air M4 真机自检；实体笔手感与部分高级编辑待续，详见 [iPad 构建与开发计划](docs/05-ipad-plan.md) 与 [本轮报告](docs/reports/ipad-sketch-workspace.md)。Android 和 iPad 均未发布。
 
 > Windows x64 的 1.0.0 仅为桌面开发基线记录。移动产品的版本与验收进度见 [STATUS.md](STATUS.md)。
 
 [当前开发计划与验收进度](docs/04-development-plan.md) · [S9 最终报告](docs/reports/s9-windows.md) · [1.0.0 发布说明](docs/releases/1.0.0.md) · [S3](docs/reports/s3-windows.md) · [S4](docs/reports/s4-windows.md) · [S5](docs/reports/s5-windows.md) · [S6](docs/reports/s6-windows.md) · [S7](docs/reports/s7-windows.md) · [S8](docs/reports/s8-windows.md) · [S9 阶段 A](docs/reports/s9-prelim.md)
+
+## iPad 自由建模工作区（开发中，未发布）
+
+Rad3DiPad 的目标是 iPadOS 16+、仅 iPad 的 SwiftUI/UIKit/Metal 应用，经 Objective-C++ 桥接调用共享 C ABI 与 OCCT 8.0.2 内核。默认进入 XY 草图：**只有 Apple Pencil 可以绘制**，一笔自动识别直线、圆弧或整圆；手指单指平移、双指旋转/缩放。与 Shapr3D 参考图对应的本轮界面与功能：
+
+- **左右浮动工具栏**：草图模式左侧为退出/平面/自动直线弧/尺寸/拉伸/成型/撤销/对象，右侧为视角立方体、六向视图、标注/吸附开关和约束面板；三维模式为草图/推拉/圆角/倒角/抽壳/变换/布尔/对象。设置中可切换左右手布局。
+- **可点击视角立方体**：顶/底/前/后/左/右正视方向，点按可见面或使用「六个方向」；三维视口、网格和草图画布为统一深色主题。
+- **草图约束与标注**：吸附直线自动加水平/竖直约束，圆自动加半径约束；选中端点/边/圆后使用水平、竖直、重合、等长、平行、垂直、同心、相切；画布就地绘制长度/半径尺寸线，修改尺寸会驱动几何。被拉伸特征引用的草图尺寸可在同一撤销步骤内重建实体；约束面板可查看并移除约束。
+- **独立草图对象**：每个草图都有独立 id、名称、平面、轮廓和约束，可从「对象」面板编辑、复制、重命名、显隐、删除、新建；退出草图后可见线框保留叠加在三维画布上，已用于成型（拉伸/切除）的草图不能单独删除。核心 C ABI 新增 `rad3d_sketches_json`、`rad3d_sketch_next`、`rad3d_sketch_form`，由 `geometry.sketch_api` 与 iPad `--verify-ui-flow` 自检覆盖。
+- 仍支持 Apple Pencil 平面推拉、六向拾取/测量、自由草图拉伸/切除/圆角等既有工具，以及本地保存、重开、恢复副本和 STEP/STL 导出。安装板向导保留在「输入」菜单。
+
+复验命令（macOS 主机与已签名 iPad）：
+
+```sh
+cmake --build build/mac --target rad3d_verify -j 4
+ctest --test-dir build/mac --output-on-failure   # 27/27
+./scripts/build-ipad.sh iphonesimulator
+./scripts/build-ipad.sh iphoneos
+./scripts/test-ipad.sh
+./scripts/test-ipad-device.sh <设备 UDID> <开发团队 ID>
+```
+
+模拟器 Release 实测：内核 10 轮 23482.407 mm³、六向 Metal 拾取、板厚 6 mm、孔径 10 mm、74 mm 顶点距、中文工程重开/STEP/STL，以及独立草图约束/尺寸/对象管理和视角立方体状态均通过。iPad Air 11 英寸（M4，iPadOS 27.2.1）签名 Debug 版：同样全部通过；自检模型 100×50×6 mm＝30000 mm³，5 条约束与圆的半径约束，独立草图复制/重命名/显隐/删除、100→120 重建及撤销通过。实际真机画面：[约束草图](docs/references/device-constraints.png)、[三维工作区与草图叠加](docs/references/device-workspace.png)、[对象与历史](docs/references/device-library.png)。完整过程、限制和待人工验收项见 [阶段报告](docs/reports/ipad-sketch-workspace.md) 与 [STATUS](STATUS.md)。
 
 ## 三维工作窗口
 

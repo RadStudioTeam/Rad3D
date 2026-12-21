@@ -17,7 +17,8 @@ if(RAD3D_UI_PREVIEW)
     XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "org.rad3d.ipad.preview"
     XCODE_ATTRIBUTE_SWIFT_ACTIVE_COMPILATION_CONDITIONS "UI_PREVIEW")
 else()
-  target_sources(Rad3DiPad PRIVATE Bridge/Rad3DCoreBridge.mm Viewport/Viewport.swift Rad3D/Modeling.swift)
+  target_sources(Rad3DiPad PRIVATE Bridge/Rad3DCoreBridge.mm Viewport/Viewport.swift
+    Rad3D/Modeling.swift Rad3D/SketchModel.swift Rad3D/WorkspaceControls.swift)
   target_link_libraries(Rad3DiPad PRIVATE Rad3D::Core)
   set_target_properties(Rad3DiPad PROPERTIES
     XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES

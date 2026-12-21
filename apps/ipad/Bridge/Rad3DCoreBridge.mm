@@ -107,6 +107,31 @@ static NSError *Rad3DError(void) {
     if (error) *error = Rad3DError();
     return nil;
 }
+- (NSString *)sketchesJSONWithError:(NSError **)error {
+    const char *json = rad3d_sketches_json(_session);
+    if (!json) {
+        if (error) *error = Rad3DError();
+        return nil;
+    }
+    return [NSString stringWithUTF8String:json];
+}
+- (Rad3DCoreBridge *)sketchCommand:(NSString *)json revision:(uint64_t)revision
+                              error:(NSError **)error {
+    auto next = rad3d_sketch_next(_session,revision,json.UTF8String);
+    if (next) return [[Rad3DCoreBridge alloc] initWithSession:next];
+    if (error) *error = Rad3DError();
+    return nil;
+}
+- (Rad3DCoreBridge *)formSketch:(NSInteger)sketch operation:(NSInteger)operation
+                           form:(NSInteger)form amount:(double)amount
+                        reverse:(BOOL)reverse body:(NSInteger)body
+                       revision:(uint64_t)revision error:(NSError **)error {
+    auto next = rad3d_sketch_form(_session,revision,(int)sketch,(int)operation,
+                                  (int)form,amount,reverse?1:0,(int)body);
+    if (next) return [[Rad3DCoreBridge alloc] initWithSession:next];
+    if (error) *error = Rad3DError();
+    return nil;
+}
 - (unsigned long long)revision { return rad3d_revision(_session); }
 - (BOOL)undo:(NSError **)error { if (!rad3d_undo(_session)) return YES; if (error) *error = Rad3DError(); return NO; }
 - (BOOL)redo:(NSError **)error { if (!rad3d_redo(_session)) return YES; if (error) *error = Rad3DError(); return NO; }

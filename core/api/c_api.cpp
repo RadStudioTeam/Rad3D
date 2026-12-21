@@ -1,5 +1,6 @@
 #include <rad3d/c_api.h>
 #include <rad3d/document.hpp>
+#include <rad3d/constraints.hpp>
 #include <rad3d/files.hpp>
 #include <rad3d/solid.hpp>
 #include "../geometry/occt_display.hpp"
@@ -12,8 +13,12 @@
 #include <TopoDS.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_IndexedMap.hxx>
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 
 #include <memory>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <numbers>
@@ -475,4 +480,357 @@ extern "C" int rad3d_export(rad3d_session* s, const char* path, int format) {
                     throw std::runtime_error("STL 尺寸校验失败");
         }
     });
+}
+
+namespace {
+thread_local std::string sketchJsonBuffer;
+
+std::string sketchUtf8(const std::wstring& text) {
+    const auto value=std::filesystem::path(text).u8string();
+    return {value.begin(),value.end()};
+}
+std::wstring sketchWide(const rapidjson::Value& value) {
+    if (!value.IsString()) throw std::invalid_argument("Expected a string");
+    const std::string text(value.GetString(),value.GetStringLength());
+    return std::filesystem::path(std::u8string(text.begin(),text.end())).wstring();
+}
+const char* constraintKindText(rad3d::ConstraintKind kind) {
+    using rad3d::ConstraintKind;
+    switch (kind) {
+    case ConstraintKind::Coincident: return "coincident";
+    case ConstraintKind::Horizontal: return "horizontal";
+    case ConstraintKind::Vertical: return "vertical";
+    case ConstraintKind::Length: return "length";
+    case ConstraintKind::Parallel: return "parallel";
+    case ConstraintKind::Perpendicular: return "perpendicular";
+    case ConstraintKind::EqualLength: return "equal_length";
+    case ConstraintKind::Concentric: return "concentric";
+    case ConstraintKind::Tangent: return "tangent";
+    case ConstraintKind::Angle: return "angle";
+    case ConstraintKind::Radius: return "radius";
+    }
+    throw std::invalid_argument("Unknown constraint kind");
+}
+rad3d::ConstraintKind parseConstraintKind(const rapidjson::Value& value) {
+    using rad3d::ConstraintKind;
+    if (!value.IsString()) throw std::invalid_argument("Constraint kind must be a string");
+    const std::string text(value.GetString(),value.GetStringLength());
+    if (text=="coincident") return ConstraintKind::Coincident;
+    if (text=="horizontal") return ConstraintKind::Horizontal;
+    if (text=="vertical") return ConstraintKind::Vertical;
+    if (text=="length") return ConstraintKind::Length;
+    if (text=="parallel") return ConstraintKind::Parallel;
+    if (text=="perpendicular") return ConstraintKind::Perpendicular;
+    if (text=="equal_length") return ConstraintKind::EqualLength;
+    if (text=="concentric") return ConstraintKind::Concentric;
+    if (text=="tangent") return ConstraintKind::Tangent;
+    if (text=="angle") return ConstraintKind::Angle;
+    if (text=="radius") return ConstraintKind::Radius;
+    throw std::invalid_argument("Unknown constraint kind: "+text);
+}
+int jsonInt(const rapidjson::Value& object,const char* key,int fallback=0) {
+    if (!object.IsObject() || !object.HasMember(key) || object[key].IsNull()) return fallback;
+    const auto& value=object[key];
+    if (!value.IsInt()) throw std::invalid_argument(std::string("Expected integer field: ")+key);
+    return value.GetInt();
+}
+double jsonDouble(const rapidjson::Value& object,const char* key,double fallback=0) {
+    if (!object.IsObject() || !object.HasMember(key) || object[key].IsNull()) return fallback;
+    const auto& value=object[key];
+    if (!value.IsNumber() || !std::isfinite(value.GetDouble()))
+        throw std::invalid_argument(std::string("Expected finite numeric field: ")+key);
+    return value.GetDouble();
+}
+bool jsonBool(const rapidjson::Value& object,const char* key,bool fallback=false) {
+    if (!object.IsObject() || !object.HasMember(key) || object[key].IsNull()) return fallback;
+    if (!object[key].IsBool()) throw std::invalid_argument(std::string("Expected boolean field: ")+key);
+    return object[key].GetBool();
+}
+const rapidjson::Value& jsonObject(const rapidjson::Value& object,const char* key) {
+    if (!object.IsObject() || !object.HasMember(key) || !object[key].IsObject())
+        throw std::invalid_argument(std::string("Expected object field: ")+key);
+    return object[key];
+}
+const rapidjson::Value& jsonArray(const rapidjson::Value& object,const char* key) {
+    if (!object.IsObject() || !object.HasMember(key) || !object[key].IsArray())
+        throw std::invalid_argument(std::string("Expected array field: ")+key);
+    return object[key];
+}
+rad3d::UV jsonUV(const rapidjson::Value& value) {
+    if (!value.IsArray() || value.Size()!=2 || !value[0].IsNumber() || !value[1].IsNumber())
+        throw std::invalid_argument("Expected a two-number sketch coordinate");
+    const double u=value[0].GetDouble(), v=value[1].GetDouble();
+    if (!std::isfinite(u) || !std::isfinite(v)) throw std::invalid_argument("Nonfinite sketch coordinate");
+    return {u,v};
+}
+rad3d::Point jsonPoint(const rapidjson::Value& value) {
+    if (!value.IsArray() || value.Size()!=3 || !value[0].IsNumber() || !value[1].IsNumber() ||
+        !value[2].IsNumber()) throw std::invalid_argument("Expected a three-number vector");
+    const double x=value[0].GetDouble(), y=value[1].GetDouble(), z=value[2].GetDouble();
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+        throw std::invalid_argument("Nonfinite vector");
+    return {x,y,z};
+}
+void writeUV(rapidjson::Writer<rapidjson::StringBuffer>& w,rad3d::UV point) {
+    w.StartArray(); w.Double(point.u); w.Double(point.v); w.EndArray();
+}
+void writePoint(rapidjson::Writer<rapidjson::StringBuffer>& w,rad3d::Point point) {
+    w.StartArray(); w.Double(point.x); w.Double(point.y); w.Double(point.z); w.EndArray();
+}
+rad3d::Constraint readConstraintJSON(const rapidjson::Value& record) {
+    using namespace rad3d;
+    if (!record.IsObject()) throw std::invalid_argument("Constraint must be an object");
+    if (!record.HasMember("kind")) throw std::invalid_argument("Constraint kind is missing");
+    Constraint c;
+    c.id=jsonInt(record,"id");
+    c.kind=parseConstraintKind(record["kind"]);
+    c.a.contour=jsonInt(record,"contour");
+    c.a.vertex=jsonInt(record,"vertex");
+    c.b.contour=jsonInt(record,"contourB");
+    c.b.vertex=jsonInt(record,"vertexB");
+    c.edge=jsonInt(record,"edge");
+    c.edgeB=jsonInt(record,"edgeB");
+    c.value=jsonDouble(record,"value");
+    return c;
+}
+rad3d::Sketch readSketchJSON(const rapidjson::Value& record) {
+    using namespace rad3d;
+    if (!record.IsObject()) throw std::invalid_argument("Sketch payload must be an object");
+    Sketch s;
+    s.id=jsonInt(record,"id");
+    if (!record.HasMember("name") || !record["name"].IsString())
+        throw std::invalid_argument("Sketch name is missing");
+    s.name=sketchWide(record["name"]);
+    s.visible=jsonBool(record,"visible",true);
+    const auto& plane=jsonObject(record,"plane");
+    if (!plane.HasMember("origin") || !plane.HasMember("normal") || !plane.HasMember("right"))
+        throw std::invalid_argument("Sketch plane is incomplete");
+    s.plane.origin=jsonPoint(plane["origin"]);
+    s.plane.normal=jsonPoint(plane["normal"]);
+    s.plane.right=jsonPoint(plane["right"]);
+    for (const auto& item:jsonArray(record,"profiles").GetArray()) {
+        if (!item.IsObject() || !item.HasMember("start") || !item.HasMember("chain"))
+            throw std::invalid_argument("Invalid sketch profile");
+        Profile p;
+        p.start=jsonUV(item["start"]);
+        p.radius=jsonDouble(item,"radius");
+        if (!item["chain"].IsArray()) throw std::invalid_argument("Invalid sketch chain");
+        for (const auto& raw:item["chain"].GetArray()) {
+            if (!raw.IsObject() || !raw.HasMember("end")) throw std::invalid_argument("Invalid segment");
+            Segment segment;
+            segment.end=jsonUV(raw["end"]);
+            if (raw.HasMember("through") && !raw["through"].IsNull()) segment.through=jsonUV(raw["through"]);
+            if (raw.HasMember("restart") && !raw["restart"].IsNull()) segment.restart=jsonUV(raw["restart"]);
+            p.chain.push_back(segment);
+        }
+        s.profiles.push_back(std::move(p));
+    }
+    if (record.HasMember("constraints")) {
+        for (const auto& item:jsonArray(record,"constraints").GetArray())
+            s.constraints.push_back(readConstraintJSON(item));
+    }
+    s.validate();
+    return s;
+}
+void writeConstraint(rapidjson::Writer<rapidjson::StringBuffer>& w,const rad3d::Constraint& c) {
+    using namespace rad3d;
+    w.StartObject();
+    w.Key("id"); w.Int(c.id);
+    w.Key("kind"); w.String(constraintKindText(c.kind));
+    w.Key("contour"); w.Int(c.a.contour);
+    w.Key("vertex"); w.Int(c.a.vertex);
+    w.Key("edge"); w.Int(c.edge);
+    w.Key("contourB"); w.Int(c.b.contour);
+    w.Key("vertexB"); w.Int(c.b.vertex);
+    w.Key("edgeB"); w.Int(c.edgeB);
+    w.Key("value"); w.Double(c.value);
+    w.EndObject();
+}
+}
+
+extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
+    sketchJsonBuffer.clear();
+    if (!s) { error="Null session"; return nullptr; }
+    try {
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> w(buffer);
+        w.StartArray();
+        for (const auto& sketch:s->document.sketches()) {
+            w.StartObject();
+            w.Key("id"); w.Int(sketch.id);
+            w.Key("name"); w.String(sketchUtf8(sketch.name).c_str());
+            w.Key("visible"); w.Bool(sketch.visible);
+            int featureId=0;
+            for (const auto& feature:s->document.featureHistory().list)
+                if (feature.kind==rad3d::FeatureKind::SketchForm && feature.sketchId==sketch.id)
+                    featureId=feature.id;
+            w.Key("feature"); w.Int(featureId);
+            w.Key("plane"); w.StartObject();
+            w.Key("origin"); writePoint(w,sketch.plane.origin);
+            w.Key("normal"); writePoint(w,sketch.plane.normal);
+            w.Key("right"); writePoint(w,sketch.plane.right);
+            w.EndObject();
+            w.Key("profiles"); w.StartArray();
+            for (const auto& profile:sketch.profiles) {
+                w.StartObject();
+                w.Key("start"); writeUV(w,profile.start);
+                w.Key("radius"); w.Double(profile.radius);
+                w.Key("chain"); w.StartArray();
+                for (const auto& segment:profile.chain) {
+                    w.StartObject();
+                    w.Key("end"); writeUV(w,segment.end);
+                    if (segment.through) { w.Key("through"); writeUV(w,*segment.through); }
+                    if (segment.restart) { w.Key("restart"); writeUV(w,*segment.restart); }
+                    w.EndObject();
+                }
+                w.EndArray();
+                w.EndObject();
+            }
+            w.EndArray();
+            w.Key("constraints"); w.StartArray();
+            for (const auto& constraint:sketch.constraints) writeConstraint(w,constraint);
+            w.EndArray();
+            w.EndObject();
+        }
+        w.EndArray();
+        sketchJsonBuffer.assign(buffer.GetString(),buffer.GetSize());
+        return sketchJsonBuffer.c_str();
+    } catch (const std::exception& e) {
+        error=e.what();
+        return nullptr;
+    } catch (...) {
+        error="Unable to serialize sketches";
+        return nullptr;
+    }
+}
+
+extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t revision,const char* json) {
+    using namespace rad3d;
+    std::unique_ptr<rad3d_session> next;
+    const int failed=guard([&] {
+        if (!source || source->document.revision()!=revision)
+            throw std::invalid_argument("工程已更新，请重新确认");
+        if (!json || !*json) throw std::invalid_argument("Missing sketch command");
+        rapidjson::Document command;
+        command.Parse<rapidjson::kParseValidateEncodingFlag|rapidjson::kParseIterativeFlag|
+                      rapidjson::kParseFullPrecisionFlag>(json);
+        if (command.HasParseError() || !command.IsObject() || !command.HasMember("action") ||
+            !command["action"].IsString()) throw std::invalid_argument("无效的草图操作");
+        const std::string action(command["action"].GetString(),command["action"].GetStringLength());
+        next=std::make_unique<rad3d_session>(*source);
+        auto& doc=next->document;
+        if (action=="put") {
+            auto sketch=readSketchJSON(command);
+            std::string reason;
+            if (!doc.replaceSketch(sketch,false,reason)) throw std::runtime_error(reason);
+        } else {
+            const int id=jsonInt(command,"id");
+            if (action=="delete") {
+                const bool referenced=std::ranges::any_of(doc.featureHistory().list,[&](const Feature& f) {
+                    return f.kind==FeatureKind::SketchForm && f.sketchId==id;
+                });
+                if (referenced) throw std::invalid_argument("草图已用于建模，不能单独删除");
+                doc.removeSketch(id,true);
+            } else if (action=="copy") {
+                doc.copySketch(id,true);
+            } else {
+                Sketch sketch=doc.sketch(id);
+                if (action=="rename") {
+                    if (!command.HasMember("name") || !command["name"].IsString())
+                        throw std::invalid_argument("Missing sketch name");
+                    sketch.name=sketchWide(command["name"]);
+                } else if (action=="visibility") {
+                    sketch.visible=jsonBool(command,"visible",true);
+                } else if (action=="constraint") {
+                    const auto& record=jsonObject(command,"constraint");
+                    Constraint constraint=readConstraintJSON(record);
+                    const auto result=constraints::add(sketch,constraint);
+                    if (!result.ok()) throw std::runtime_error(result.message);
+                } else if (action=="removeConstraint") {
+                    if (!command.HasMember("constraintId") || !command["constraintId"].IsInt())
+                        throw std::invalid_argument("Missing constraint id");
+                    const int constraintId=command["constraintId"].GetInt();
+                    if (!std::erase_if(sketch.constraints,[&](const Constraint& c){ return c.id==constraintId; }))
+                        throw std::invalid_argument("约束不存在");
+                } else if (action=="dimension") {
+                    const int contour=jsonInt(command,"contour");
+                    const int edge=jsonInt(command,"edge");
+                    const double value=jsonDouble(command,"value");
+                    if (contour<0 || contour>=int(sketch.profiles.size()))
+                        throw std::invalid_argument("草图轮廓不存在");
+                    const Profile& profile=sketch.profiles[size_t(contour)];
+                    const ConstraintKind kind=profile.radius>0 ? ConstraintKind::Radius : ConstraintKind::Length;
+                    const int targetEdge=profile.radius>0 ? 0 : edge;
+                    const auto existing=std::find_if(sketch.constraints.begin(),sketch.constraints.end(),
+                        [&](const Constraint& c) {
+                            return c.kind==kind && c.a.contour==contour &&
+                                   (kind==ConstraintKind::Radius || c.edge==targetEdge);
+                        });
+                    if (existing==sketch.constraints.end()) {
+                        // First apply the profile-aware resize (a rectangle stays
+                        // a rectangle, an arc keeps its endpoints), then record
+                        // the dimension as a driving constraint.  Adding the
+                        // constraint before resizing would let the solver move
+                        // only one edge and turn an unconstrained rectangle
+                        // into a trapezoid.
+                        const auto resized=constraints::editDimension(
+                            sketch,contour,targetEdge,value);
+                        if (!resized.ok()) throw std::runtime_error(resized.message);
+                        Constraint constraint;
+                        constraint.kind=kind;
+                        constraint.a.contour=contour;
+                        constraint.edge=targetEdge;
+                        constraint.value=value;
+                        const auto result=constraints::add(sketch,constraint);
+                        if (!result.ok()) throw std::runtime_error(result.message);
+                    } else {
+                        const auto result=constraints::editDimension(sketch,contour,targetEdge,value);
+                        if (!result.ok()) throw std::runtime_error(result.message);
+                    }
+                } else if (action=="move") {
+                    const auto result=constraints::editPoint(sketch,jsonInt(command,"contour"),
+                        jsonInt(command,"vertex"),UV{jsonDouble(command,"u"),jsonDouble(command,"v")});
+                    if (!result.ok()) throw std::runtime_error(result.message);
+                } else if (action=="erase") {
+                    constraints::eraseElement(sketch,jsonInt(command,"contour"),jsonInt(command,"edge"));
+                } else if (action=="rebuild") {
+                    std::string reason;
+                    if (!doc.rebuildFeatureHistory(reason)) throw std::runtime_error(reason);
+                    return;
+                } else throw std::invalid_argument("未知草图操作: "+action);
+                std::string reason;
+                if (!doc.replaceSketch(sketch,true,reason)) throw std::runtime_error(reason);
+            }
+        }
+    });
+    return failed ? nullptr : next.release();
+}
+
+extern "C" rad3d_session* rad3d_sketch_form(const rad3d_session* source,uint64_t revision,
+                                              int sketchId,int operation,int form,double amount,
+                                              int reverse,int targetBody) {
+    using namespace rad3d;
+    std::unique_ptr<rad3d_session> next;
+    const int failed=guard([&] {
+        if (!source || source->document.revision()!=revision)
+            throw std::invalid_argument("工程已更新，请重新确认");
+        if (operation<0 || operation>3) throw std::invalid_argument("未知草图成型操作");
+        if (form<0 || form>2) throw std::invalid_argument("未知成型方式");
+        if (!std::isfinite(amount) || std::abs(amount)>100000 || std::abs(amount)<1e-7)
+            throw std::invalid_argument("请输入有效的成型距离");
+        next=std::make_unique<rad3d_session>(*source);
+        auto& doc=next->document;
+        SketchFeatureRequest request;
+        request.sketch=doc.sketch(sketchId);
+        request.sketch.visible=true;
+        request.keepSketchVisible=true;
+        request.operation=FeatureOp(operation);
+        request.form=form;
+        request.extent=operation==2 ? -std::abs(amount) : amount;
+        request.reverse=reverse!=0;
+        request.targetBodyId=targetBody;
+        request.name=L"实体 "+std::to_wstring(doc.nextBodyId());
+        doc.applySketchFeature(request);
+    });
+    return failed ? nullptr : next.release();
 }

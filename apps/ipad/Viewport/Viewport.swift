@@ -78,11 +78,32 @@ struct SceneMesh {
     let revision: UInt64
     let buffers: [String: Data]
     let metrics: [Rad3DMetric]
+    let center: SIMD3<Double>
+    let radius: Double
 
     init(revision: UInt64, buffers: [String: Data]) {
         self.revision = revision
         self.buffers = buffers
         metrics = buffers["metrics"]?.withUnsafeBytes { Array($0.bindMemory(to: Rad3DMetric.self)) } ?? []
+        var low = SIMD3<Double>(repeating: .infinity)
+        var high = SIMD3<Double>(repeating: -.infinity)
+        if let data = buffers["vertices"], data.count % 12 == 0 {
+            data.withUnsafeBytes { raw in
+                let values = raw.bindMemory(to: Float.self)
+                for i in stride(from: 0, to: values.count, by: 3) {
+                    let p = SIMD3<Double>(Double(values[i]), Double(values[i + 1]), Double(values[i + 2]))
+                    low = simd_min(low, p)
+                    high = simd_max(high, p)
+                }
+            }
+        }
+        if low.x.isFinite {
+            center = (low + high) / 2
+            radius = max(0.001, simd_length(high - low) / 2)
+        } else {
+            center = .zero
+            radius = 1
+        }
     }
 
     func measurement(_ selection: Selection, digits: Int) -> String {
@@ -344,7 +365,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         isMultipleTouchEnabled = true
         depthStencilPixelFormat = .depth32Float
         sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
-        clearColor = MTLClearColorMake(0.93, 0.95, 0.97, 1)
+        clearColor = MTLClearColorMake(0.075, 0.085, 0.10, 1)
         let library = try device.makeLibrary(source: Self.shader, options: nil)
         let p = MTLRenderPipelineDescriptor()
         p.vertexFunction = library.makeFunction(name: "projectMesh")
@@ -679,17 +700,17 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         // Invert the orthographic camera on world Z=0, in millimetres.
         float4 r=u[2];
         float2 q=(in.clip-u[1].zw)*u[0].w/u[1].xy;
-        float3 base=float3(.93,.95,.97);
+        float3 base=float3(.075,.085,.10);
         if (abs(r.z)<.015) {
             float axis=abs(q.y-u[0].z*r.w)/max(fwidth(q.y),.0001);
-            return float4(mix(base,float3(.54,.64,.73),1-smoothstep(.5,1.5,axis)),1);
+            return float4(mix(base,float3(.30,.36,.44),1-smoothstep(.5,1.5,axis)),1);
         }
         q.y=(q.y-u[0].z*r.w)/r.z;
         float2 xy=u[0].xy+float2(r.x*q.x+r.y*q.y,-r.y*q.x+r.x*q.y);
         float2 pixel=max(fwidth(xy),float2(.0001));
         float2 d=abs(xy-10*round(xy/10))/pixel;
         float2 line=(1-smoothstep(.2,1.2,d))*(1-smoothstep(1.,3.,pixel));
-        float3 color=mix(base,float3(.78,.83,.88),max(line.x,line.y));
+        float3 color=mix(base,float3(.16,.20,.25),max(line.x,line.y));
         float2 axis=1-smoothstep(.8,2.,abs(xy)/pixel);
         color=mix(color,float3(.26,.65,.45),axis.x);
         color=mix(color,float3(.86,.37,.32),axis.y);
