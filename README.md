@@ -1,5 +1,7 @@
 # Rad3D
 
+[开发者与 Agent 入口](AGENTS.md) · [平板输入、图元与约束开发规则](docs/06-interaction-rules.md)
+
 面向平板的开源 CAD 项目。iPad 已接入 Apple Pencil 和 OCCT 8.0.2，画布中心工作区、视角立方体、草图约束、尺寸标注和独立草图对象已通过模拟器与 iPad Air M4 真机自检；实体笔手感与部分高级编辑待续，详见 [iPad 构建与开发计划](docs/05-ipad-plan.md) 与 [本轮报告](docs/reports/ipad-sketch-workspace.md)。Android 和 iPad 均未发布。
 
 > Windows x64 的 1.0.0 仅为桌面开发基线记录。移动产品的版本与验收进度见 [STATUS.md](STATUS.md)。

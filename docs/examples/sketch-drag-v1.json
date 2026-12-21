@@ -1,0 +1,90 @@
+{
+  "format": "rad3d.interaction.example.v1",
+  "units": {
+    "view": "logical",
+    "sketch": "mm",
+    "time": "us"
+  },
+  "transform": {
+    "originInView": [100, 300],
+    "unitsPerMm": 5,
+    "rotationRad": 0,
+    "yUpInSketch": true
+  },
+  "initial": {
+    "revision": 7,
+    "profiles": [
+      [
+        [0, 0],
+        [20, 0],
+        [20, 20]
+      ],
+      [
+        [25, 12],
+        [32, 14]
+      ]
+    ],
+    "selectedEdges": [
+      [0, 0]
+    ],
+    "constraints": [],
+    "snap": true
+  },
+  "columns": ["time", "pointerId", "device", "phase", "x", "y"],
+  "cases": [
+    {
+      "name": "shared-endpoint",
+      "events": [
+        [0, 1, "pen", "down", 200, 300],
+        [10000, 1, "pen", "move", 228, 241],
+        [20000, 1, "pen", "up", 201, 298]
+      ],
+      "expect": {
+        "intent": "moveEndpoint",
+        "previewSnapUV": [25, 12],
+        "committedProfile0": [
+          [0, 0],
+          [25, 12],
+          [20, 20]
+        ],
+        "undoDelta": 1
+      }
+    },
+    {
+      "name": "translate-edge",
+      "events": [
+        [0, 1, "pen", "down", 150, 300],
+        [10000, 1, "pen", "move", 178, 241],
+        [20000, 1, "pen", "up", 178, 241]
+      ],
+      "expect": {
+        "intent": "translate",
+        "previewSnapUV": [25, 12],
+        "committedProfile0": [
+          [5, 12],
+          [25, 12],
+          [20, 20]
+        ],
+        "undoDelta": 1
+      }
+    },
+    {
+      "name": "cancel",
+      "events": [
+        [0, 1, "pen", "down", 200, 300],
+        [10000, 1, "pen", "move", 228, 241],
+        [20000, 1, "pen", "cancel", 228, 241]
+      ],
+      "expect": {
+        "intent": "moveEndpoint",
+        "previewSnapUV": [25, 12],
+        "committedProfile0": [
+          [0, 0],
+          [20, 0],
+          [20, 20]
+        ],
+        "undoDelta": 0
+      }
+    }
+  ]
+}
