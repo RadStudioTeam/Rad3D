@@ -345,7 +345,73 @@ private actor PlateSession {
         return undo.sketches == before.sketches
     }
 
+    private func verifyEndpointDrags() async throws -> Bool {
+        var sketch = Draft()
+        sketch.name = "共享端点吸附"
+        let a = SketchUV(u:0,v:0), joint = SketchUV(u:20,v:0), b = SketchUV(u:40,v:0)
+        let target = SketchUV(u:25,v:12), near = SketchUV(u:25.6,v:11.8)
+        sketch.addSegment(from:a,to:joint,through:nil)
+        sketch.addSegment(from:joint,to:b,through:SketchUV(u:30,v:20))
+        sketch.addSegment(from:target,to:SketchUV(u:28,v:15),through:nil)
+        sketch.addSegment(from:joint,to:SketchUV(u:20,v:-15),through:nil)
+        sketch.constraints.append(SketchConstraint(id:sketch.nextConstraintID,kind:.coincident,
+                                                  contour:0,vertex:1,contourB:2,vertexB:0))
+        let trial = PlateSession()
+        let initial = try await trial.applySketch(.put(sketch))
+        guard let saved = initial.sketches.first else { return false }
+        sketch.apply(saved)
+        let line = SketchPick(kind:.edge,contour:0,index:0)
+        let arc = SketchPick(kind:.edge,contour:0,index:1)
+        guard let original = sketch.profiles[0].arcGeometry(edge:1) else { return false }
+        for pick in [line,arc] {
+            sketch.picks = [pick]
+            let move = SketchMotion(sketch,handle:pick,end:pick == line)
+            guard let update = move.update(from:joint,to:near,tolerance:1),
+                  update.snap?.target == target,
+                  move.update(from:joint,to:SketchUV(u:26.2,v:12),tolerance:1,previous:update.snap)?.snap != nil,
+                  move.update(from:joint,to:SketchUV(u:27,v:12),tolerance:1,previous:update.snap)?.snap == nil
+            else { return false }
+            let state = try await trial.applySketch(update.command)
+            guard let result = state.sketches.first, result.profiles == update.command.profiles,
+                  result.profiles[0].start == a, result.profiles[0].end == b,
+                  result.profiles[0].to(0) == target, result.profiles[0].from(1) == target,
+                  result.profiles[2].start == target,
+                  let fit = result.profiles[0].arcGeometry(edge:1),
+                  abs(fit.sweep-original.sweep)<1e-7 else { return false }
+            let undo = try await trial.apply(ModelEdit(op:.undo),revision:state.revision)
+            guard undo.sketches == initial.sketches else { return false }
+        }
+        sketch.picks = [line]
+        let slide = SketchMotion(sketch)
+        guard let moved = slide.update(from:joint,to:near,tolerance:1), moved.snap?.target == target,
+              let profiles = moved.command.profiles, profiles[0].start == SketchUV(u:5,v:12),
+              profiles[0].to(0) == target, profiles[2].start == target else { return false }
+        sketch.picks = [line,arc]
+        guard let group = SketchMotion(sketch).update(from:joint,to:near,tolerance:1),
+              group.snap?.target == target, let shifted = group.command.profiles,
+              shifted[0].start == SketchUV(u:5,v:12), shifted[0].end == SketchUV(u:45,v:12),
+              shifted[0].chain[1].through == SketchUV(u:35,v:32),
+              shifted[1] == sketch.profiles[1] else { return false }
+        sketch.picks = [line]
+        sketch.snap = false
+        guard let free = SketchMotion(sketch,handle:line,end:true).update(from:joint,to:near,tolerance:1),
+              free.snap == nil, free.command.profiles?[0].to(0).distance(to:near) ?? 1 < 1e-7 else { return false }
+
+        var corners = Draft()
+        corners.addSegment(from:a,to:joint,through:nil,automatic:.horizontal)
+        corners.addSegment(from:joint,to:SketchUV(u:20,v:20),through:nil,automatic:.vertical)
+        corners.addSegment(from:SketchUV(u:20,v:20),to:a,through:nil)
+        corners.picks = [line]
+        let adjust = SketchMotion(corners,handle:line,end:true)
+        guard let aligned = adjust.update(from:joint,to:near,tolerance:1)?.command.profiles?.first,
+              aligned.to(0).v == 0, aligned.to(1).u == aligned.to(0).u, aligned.closed,
+              let seam = SketchMotion(corners,handle:line).update(from:a,to:near,tolerance:1)?.command.profiles?.first,
+              seam.closed, seam.start == seam.end, seam.start.u == near.u else { return false }
+        return true
+    }
+
     func verifyKernel() async throws -> String {
+        guard try await verifyEndpointDrags() else { return "FAIL endpoint snap" }
         guard try await verifySketchDrags() else { return "FAIL sketch drag" }
         let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
         for _ in 0..<10 {
@@ -592,7 +658,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok mixed=ok sketch=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok mixed=ok sketch=ok"
     }
     #endif
 }

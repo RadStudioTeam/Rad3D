@@ -3,7 +3,7 @@ import simd
 
 // MARK: - Persisted sketch objects
 
-struct SketchUV: Codable, Equatable {
+struct SketchUV: Codable, Hashable {
     var u: Double
     var v: Double
     init(u: Double, v: Double) { self.u = u; self.v = v }
@@ -632,40 +632,7 @@ struct EdgeMeasurements {
             let r = radius + tip.distance(to:center) - origin.distance(to:center)
             return command(draft,field:.radius,y:false,value:max(0.05,r))
         }
-        func shift(_ v: SketchUV) -> SketchUV {
-            SketchUV(u:v.u + (tip.u-origin.u),v:v.v + (tip.v-origin.v))
-        }
-        // Always shift the original coordinates. Adjacent edges share a vertex
-        // and a closed chain stores its first vertex at both ends.
-        var result = draft
-        for item in draft.picks {
-            let ci = item.contour, i = item.index
-            let p = draft.profiles[ci]
-            func moveVertex(_ index: Int) {
-                if index == 0 || (p.closed && index == p.chain.count) {
-                    result.profiles[ci].start = shift(p.start)
-                    if !p.isCircle && p.closed {
-                        result.profiles[ci].chain[p.chain.count-1].end = shift(p.start)
-                    }
-                } else {
-                    result.profiles[ci].chain[index-1].end = shift(p.vertex(index))
-                }
-            }
-            if item.kind == .edge {
-                if let restart = p.chain[i].restart {
-                    result.profiles[ci].chain[i].restart = shift(restart)
-                } else {
-                    moveVertex(i)
-                }
-                moveVertex(i+1)
-                result.profiles[ci].chain[i].through = p.chain[i].through.map(shift)
-            } else {
-                moveVertex(i)
-            }
-        }
-        var cmd = SketchCommand.put(result)
-        cmd.action = "reshape"
-        return cmd
+        return SketchMotion(draft).update(from:origin,to:tip,tolerance:0)?.command
     }
 
     private func reshape(_ draft: Draft,_ profile: SketchProfile,_ first: SketchUV,_ last: SketchUV) -> SketchCommand {
@@ -685,6 +652,179 @@ struct EdgeMeasurements {
         var command = SketchCommand.put(d)
         command.action = "reshape"
         return command
+    }
+}
+
+// Build connectivity once at Pencil down. A closed chain's last end and
+// first point refer to one vertex. A restart has its own start position.
+struct SketchMotion {
+    struct Snap {
+        let source: SketchUV
+        let target: SketchUV
+    }
+    private let draft: Draft
+    private let starts: [SketchUV]
+    private let targets: [SketchUV]
+    private let xNodes, yNodes: Set<SketchPick>
+    private let segments: [(Int,Int,SketchPick,SketchPick)]
+    private let circles: [Int]
+    let handlePoint: SketchUV?
+
+    private static func linked(_ seeds: Set<SketchPick>, _ pairs: [(SketchPick,SketchPick)],
+                               fixed: SketchPick?) -> Set<SketchPick> {
+        var graph: [SketchPick:[SketchPick]] = [:]
+        for (a,b) in pairs {
+            graph[a,default:[]].append(b)
+            graph[b,default:[]].append(a)
+        }
+        var result = seeds, queue = Array(seeds)
+        while let p = queue.popLast() {
+            for other in graph[p] ?? [] where result.insert(other).inserted { queue.append(other) }
+        }
+        if let fixed, result.contains(fixed) { return [] }
+        return result
+    }
+
+    init(_ d: Draft, handle: SketchPick? = nil, end: Bool = false) {
+        draft = d
+        if let handle {
+            let profile = d.profiles[handle.contour]
+            handlePoint = end ? profile.to(handle.index) : profile.from(handle.index)
+        } else { handlePoint = nil }
+        var seeds = Set<SketchPick>(), fixed: SketchPick?
+        var nodes: [SketchPick:SketchUV] = [:]
+        var shared: [SketchUV:SketchPick] = [:]
+        var both: [(SketchPick,SketchPick)] = [], x = both, y = both
+        var edges: [(Int,Int,SketchPick,SketchPick)] = []
+        var centers: [Int] = []
+        let selection = Set(d.picks)
+        func vertex(_ ci: Int,_ i: Int) -> SketchPick {
+            SketchPick(kind:.vertex,contour:ci,index:i)
+        }
+        for (ci,p) in d.profiles.enumerated() {
+            let closed = p.closed
+            func record(_ key: SketchPick,_ point: SketchUV) {
+                nodes[key] = point
+                if !p.isCircle {
+                    if let existing = shared[point] { both.append((existing,key)) }
+                    else { shared[point] = key }
+                }
+            }
+            for i in 0..<p.vertexCount {
+                let key = vertex(ci,i)
+                record(key,p.vertex(i))
+                if handle == nil && selection.contains(key) { seeds.insert(key) }
+            }
+            if p.isCircle {
+                centers.append(ci)
+                if handle == nil && selection.contains(SketchPick(kind:.circle,contour:ci,index:0)) {
+                    seeds.insert(vertex(ci,0))
+                }
+            }
+            for i in p.chain.indices {
+                let pick = SketchPick(kind:.edge,contour:ci,index:i)
+                let a = p.chain[i].restart == nil ? vertex(ci,i) : pick
+                if let restart = p.chain[i].restart { record(a,restart) }
+                let b = vertex(ci,closed && i+1 == p.chain.count ? 0 : i+1)
+                edges.append((ci,i,a,b))
+                if handle == pick {
+                    seeds.insert(end ? b : a)
+                    fixed = end ? a : b
+                } else if handle == nil && selection.contains(pick) {
+                    seeds.insert(a); seeds.insert(b)
+                }
+            }
+        }
+        for c in d.constraints {
+            switch c.kind {
+            case .coincident:
+                both.append((vertex(c.contour,c.vertex),vertex(c.contourB,c.vertexB)))
+            case .horizontal,.vertical:
+                let p = d.profiles[c.contour]
+                let j = p.closed && c.edge+1 == p.chain.count ? 0 : c.edge+1
+                let pair = (vertex(c.contour,c.edge),vertex(c.contour,j))
+                if c.kind == .horizontal { y.append(pair) } else { x.append(pair) }
+            default: break
+            }
+        }
+        let u = Self.linked(seeds,both+x,fixed:fixed)
+        let v = Self.linked(seeds,both+y,fixed:fixed)
+        xNodes = u; yNodes = v
+        let moving = u.union(v)
+        segments = edges.filter { moving.contains($0.2) || moving.contains($0.3) }
+        circles = centers.filter { moving.contains(vertex($0,0)) }
+        starts = seeds.compactMap { d.profiles[$0.contour].isCircle ? nil : nodes[$0] }
+        targets = d.snap ? shared.compactMap { moving.contains($0.value) ? nil : $0.key } : []
+    }
+
+    func update(from origin: SketchUV, to tip: SketchUV, tolerance: Double,
+                previous: Snap? = nil) -> (command: SketchCommand, snap: Snap?)? {
+        // Endpoints follow the tip. A body drag keeps the grab offset.
+        let anchor = handlePoint ?? origin
+        var du = xNodes.isEmpty ? 0 : tip.u-anchor.u
+        var dv = yNodes.isEmpty ? 0 : tip.v-anchor.v
+        var snap: Snap?
+        var limit = tolerance
+        func candidate(_ a: SketchUV,_ b: SketchUV) {
+            if xNodes.isEmpty && abs(b.u-a.u)>1e-8 { return }
+            if yNodes.isEmpty && abs(b.v-a.v)>1e-8 { return }
+            let dist = hypot(b.u-a.u-du,b.v-a.v-dv)
+            guard dist < limit else { return }
+            limit = dist
+            snap = Snap(source:a,target:b)
+        }
+        if let previous {
+            limit = tolerance*1.45
+            candidate(previous.source,previous.target)
+            limit = tolerance
+        }
+        if snap == nil && tolerance > 0 {
+            for a in starts {
+                for b in targets where abs(b.u-a.u-du) < limit { candidate(a,b) }
+            }
+        }
+        func moved(_ p: SketchUV,_ key: SketchPick) -> SketchUV {
+            if let snap, p == snap.source { return snap.target }
+            return SketchUV(u:p.u+(xNodes.contains(key) ? du : 0),v:p.v+(yNodes.contains(key) ? dv : 0))
+        }
+        if let hit = snap {
+            du = hit.target.u-hit.source.u; dv = hit.target.v-hit.source.v
+            // Never magnetize an edge to zero length.
+            for (ci,i,a,b) in segments {
+                let p = draft.profiles[ci]
+                if moved(p.from(i),a).distance(to:moved(p.to(i),b)) < 1e-7 {
+                    return update(from:origin,to:tip,tolerance:0)
+                }
+            }
+        }
+        var result = draft
+        for ci in circles {
+            result.profiles[ci].start = moved(draft.profiles[ci].start,SketchPick(kind:.vertex,contour:ci,index:0))
+        }
+        for (ci,i,a,b) in segments {
+            let p = draft.profiles[ci]
+            let old = p.from(i), last = p.to(i)
+            let first = moved(old,a), end = moved(last,b)
+            guard first.distance(to:end)>1e-7 else { return nil }
+            if i == 0 { result.profiles[ci].start = first }
+            if p.chain[i].restart != nil { result.profiles[ci].chain[i].restart = first }
+            result.profiles[ci].chain[i].end = end
+            if let mid = p.chain[i].through {
+                // Carry the through point in the chord's frame so even a
+                // major arc keeps its signed angle when either end moves.
+                let x = last.u-old.u, y = last.v-old.v
+                let dx = end.u-first.u, dy = end.v-first.v
+                let den = x*x+y*y
+                guard den > 1e-14 else { return nil }
+                let c = (dx*x+dy*y)/den, s = (dy*x-dx*y)/den
+                result.profiles[ci].chain[i].through = SketchUV(
+                    u:first.u+c*(mid.u-old.u)-s*(mid.v-old.v),
+                    v:first.v+s*(mid.u-old.u)+c*(mid.v-old.v))
+            }
+        }
+        var command = SketchCommand.put(result)
+        command.action = "reshape"
+        return (command,snap)
     }
 }
 
@@ -728,8 +868,11 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let edge: EdgeMeasurements
         let origin: SketchUV
         let resize: Bool
+        let motion: SketchMotion?
     }
     private var drag: Drag?
+    private var dragSnap: SketchMotion.Snap?
+    private var pendingMove: SketchCommand?
     private weak var stroke: UITouch?
     private var ink: [CGPoint] = []
     private var tracker = PencilArcTracker()
@@ -815,8 +958,21 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         guard dragTarget(rotated(37,0)) == nil else { return false }
         selectSketch(screenPoint:rotated(10,10))
-        guard dragTarget(rotated(10,0))?.resize == false,
+        guard dragTarget(rotated(0,0))?.motion?.handlePoint == SketchUV(u:0,v:0),
+              dragTarget(rotated(20,0))?.motion?.handlePoint == SketchUV(u:20,v:0),
+              dragTarget(rotated(10,0))?.resize == false,
               dragTarget(rotated(10,10))?.resize == true else { return false }
+        var frame: Draft?
+        var committed: SketchCommand?
+        moving = Binding(get:{ frame },set:{ frame = $0 })
+        onMove = { committed = $0 }
+        drag = dragTarget(rotated(19,0))
+        moveGeometry(to:rotated(29.5,0),finish:false)
+        guard frame?.profiles[0].end == sample.profiles[1].start, dragSnap != nil else { return false }
+        moveGeometry(to:rotated(28,3),finish:true)
+        guard committed?.profiles == frame?.profiles else { return false }
+        cancel()
+        moving = nil; onMove = nil
         selectSketch(screenPoint:rotated(37,0))
         selectSketch(screenPoint:rotated(15,30))
         guard sample.picks.count == 3, dragTarget(rotated(10,10))?.resize == false,
@@ -884,6 +1040,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     private func cancel() {
         if drag != nil { moving?.wrappedValue = nil; drag = nil }
+        dragSnap = nil
+        pendingMove = nil
         stroke = nil
         tracker = PencilArcTracker()
         displayedCurve = nil
@@ -897,6 +1055,14 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         guard !editing, !d.paused, d.id != 0, !d.picks.isEmpty else { return nil }
         let origin = SketchUV(unsnappedWorld(point))
         var source = d
+        if source.picks.count == 1, let edge = EdgeMeasurements(source), !edge.circle {
+            let da = origin.distance(to:edge.a), db = origin.distance(to:edge.b)
+            let span = edge.arc ? edge.radius*abs(edge.sweep) : edge.a.distance(to:edge.b)
+            if min(da,db) <= min(Double(13/scale),span*0.34) {
+                return Drag(source:source,edge:edge,origin:origin,resize:false,
+                            motion:SketchMotion(source,handle:edge.pick,end:db<da))
+            }
+        }
         var limit = Double(13/scale)
         var target: SketchPick?
         func consider(_ center: SketchUV,_ radius: Double,_ pick: SketchPick) {
@@ -917,25 +1083,40 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         guard let hit = target ?? pick(at:point,vertices:false), source.picks.contains(hit) else { return nil }
         source.picks = [hit]
         guard let edge = EdgeMeasurements(source) else { return nil }
-        return Drag(source:d,edge:edge,origin:origin,resize:d.picks.count == 1 && edge.arc && !centerHit)
+        let resize = d.picks.count == 1 && edge.arc && !centerHit
+        return Drag(source:d,edge:edge,origin:origin,resize:resize,motion:resize ? nil : SketchMotion(d))
     }
 
     private func moveGeometry(to point: CGPoint, finish: Bool) {
         guard let drag, d.id == drag.source.id, !d.paused, !editing,
               d.profiles == drag.source.profiles, d.picks == drag.source.picks else { return }
+        if finish, let pendingMove {
+            if pendingMove.profiles != drag.source.profiles { onMove?(pendingMove) }
+            return
+        }
         let tip = SketchUV(unsnappedWorld(point))
         let distance = tip.distance(to:drag.origin)*scale
         if moving?.wrappedValue == nil && distance < 4 {
             if finish { selectSketch(screenPoint:ink.first ?? point) }
             return
         }
-        guard let command = drag.edge.dragged(drag.source,from:drag.origin,to:tip,resize:drag.resize),
-              let profiles = command.profiles else { return }
+        let command: SketchCommand
+        if let motion = drag.motion {
+            guard let update = motion.update(from:drag.origin,to:tip,tolerance:Double(11/scale),
+                                              previous:dragSnap) else { return }
+            dragSnap = update.snap
+            command = update.command
+        } else {
+            guard let resized = drag.edge.dragged(drag.source,from:drag.origin,to:tip,resize:true) else { return }
+            command = resized
+        }
+        guard let profiles = command.profiles else { return }
         if finish {
-            if distance > 1 { onMove?(command) }
+            if profiles != drag.source.profiles { onMove?(command) }
         } else {
             var frame = drag.source
             frame.profiles = profiles
+            pendingMove = command
             moving?.wrappedValue = frame
             setNeedsDisplay()
         }
@@ -1374,6 +1555,26 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
 
         drawConstraints(ctx: ctx, draft: draft)
+        if draft.picks.count == 1, let selected = EdgeMeasurements(draft), !selected.circle {
+            ctx.saveGState()
+            ctx.setStrokeColor(UIColor.systemOrange.cgColor)
+            ctx.setLineWidth(1.5)
+            for endpoint in [selected.a,selected.b] {
+                let p = screen(endpoint)
+                ctx.strokeEllipse(in:CGRect(x:p.x-8,y:p.y-8,width:16,height:16))
+            }
+            ctx.restoreGState()
+        }
+        if let snap = dragSnap {
+            let p = screen(snap.target)
+            ctx.saveGState()
+            ctx.setStrokeColor(UIColor.systemGreen.cgColor)
+            ctx.setLineWidth(2.5)
+            ctx.strokeEllipse(in:CGRect(x:p.x-11,y:p.y-11,width:22,height:22))
+            ctx.setFillColor(UIColor.systemGreen.cgColor)
+            ctx.fillEllipse(in:CGRect(x:p.x-4,y:p.y-4,width:8,height:8))
+            ctx.restoreGState()
+        }
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--show-live-arc"), ink.isEmpty {
             ctx.restoreGState()
