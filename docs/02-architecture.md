@@ -4,7 +4,7 @@
 
 ## 1. 架构边界
 
-主线采用 C++20、CMake、OCCT 精确实体和原生客户端。按 [iPad 专项计划](05-ipad-plan.md) 先验证 iPad，再接 Android。命令、文档、几何及草图求解已有共享实现，交互状态机仍需迁移。输入、图元与约束的职责和迁移顺序见 [跨平台交互与草图开发规则](06-interaction-rules.md)。下文为目标架构，实际 C ABI 以 [c_api.h](../core/include/rad3d/c_api.h) 和实现为准。
+主线采用 C++20、CMake、OCCT 精确实体和原生客户端。按 [iPad 专项计划](05-ipad-plan.md) 先验证 iPad，再接 Android。命令、文档、几何及草图求解已有共享实现；交互状态机已开始迁移，当前共享层仅覆盖单个选中直线的端点拖动与整体平移，见 [M0/M1 报告](reports/m0-m1-interaction.md)。输入、图元与约束的职责和迁移顺序见 [跨平台交互与草图开发规则](06-interaction-rules.md)。下文为目标架构，实际 C ABI 以 [c_api.h](../core/include/rad3d/c_api.h) 和实现为准。
 
 ```mermaid
 flowchart TB

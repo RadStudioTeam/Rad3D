@@ -840,6 +840,7 @@ struct SketchPad: UIViewRepresentable {
     @Binding var moving: Draft?
     var onMove: (SketchCommand) -> Void
     var editing: Bool
+    var revision: UInt64
     func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
     func updateUIView(_ view: SketchSurface, context: Context) {
         view.model = $draft
@@ -847,6 +848,7 @@ struct SketchPad: UIViewRepresentable {
         view.moving = $moving
         view.onMove = onMove
         view.editing = editing
+        view.revision = revision
         view.shortcut = shortcut
         view.onStroke = onStroke
         view.onDimensionTap = onDimensionTap
@@ -863,12 +865,15 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var moving: Binding<Draft?>?
     var onMove: ((SketchCommand) -> Void)?
     var editing = false
+    var revision: UInt64 = 0
+    private var sharedEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-drag")
     private struct Drag {
         let source: Draft
         let edge: EdgeMeasurements
         let origin: SketchUV
         let resize: Bool
         let motion: SketchMotion?
+        var shared: SharedDrag? = nil
     }
     private var drag: Drag?
     private var dragSnap: SketchMotion.Snap?
@@ -943,6 +948,37 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         return (a,b,nil)
     }
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+    func replay(_ trace: DragReplay.Trace,_ source: Draft,shared: Bool,base: UInt64) -> DragReplay.Result? {
+        var result = DragReplay.Result()
+        var current = source
+        var preview: Draft?
+        model = Binding(get:{ current },set:{ current = $0 })
+        moving = Binding(get:{ preview },set:{ preview = $0 })
+        onMove = { result.commands.append($0) }
+        revision = base
+        sharedEnabled = shared
+        for event in trace.events {
+            switch event.phase {
+            case "down":
+                ink = [event.point]
+                drag = dragTarget(event.point,time:event.time)
+                guard let drag, (drag.shared != nil) == shared else { return nil }
+            case "move":
+                moveGeometry(to:event.point,finish:false,time:event.time)
+                result.previews.append(preview?.profiles)
+                result.snaps.append(dragSnap?.target)
+            case "up":
+                moveGeometry(to:event.point,finish:true,time:event.time)
+                cancel()
+            case "cancel": cancel()
+            default: return nil
+            }
+        }
+        guard drag == nil, preview == nil, current.profiles == source.profiles else { return nil }
+        result.picks = current.picks
+        return result
+    }
+
     func verifyLinePlacement() -> Bool {
         var sample = Draft()
         sample.id = 1
@@ -1039,6 +1075,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         other.view === self
     }
     private func cancel() {
+        drag?.shared?.cancel()
         if drag != nil { moving?.wrappedValue = nil; drag = nil }
         dragSnap = nil
         pendingMove = nil
@@ -1051,10 +1088,14 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         setNeedsDisplay()
     }
 
-    private func dragTarget(_ point: CGPoint) -> Drag? {
+    private func dragTarget(_ point: CGPoint, time: UInt64 = 0) -> Drag? {
         guard !editing, !d.paused, d.id != 0, !d.picks.isEmpty else { return nil }
         let origin = SketchUV(unsnappedWorld(point))
         var source = d
+        if sharedEnabled, let edge = EdgeMeasurements(source),
+           let native = SharedDrag(source,revision:revision,pivot:pivot,scale:scale,down:point,time:time) {
+            return Drag(source:source,edge:edge,origin:origin,resize:false,motion:nil,shared:native)
+        }
         if source.picks.count == 1, let edge = EdgeMeasurements(source), !edge.circle {
             let da = origin.distance(to:edge.a), db = origin.distance(to:edge.b)
             let span = edge.arc ? edge.radius*abs(edge.sweep) : edge.a.distance(to:edge.b)
@@ -1087,9 +1128,25 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         return Drag(source:d,edge:edge,origin:origin,resize:resize,motion:resize ? nil : SketchMotion(d))
     }
 
-    private func moveGeometry(to point: CGPoint, finish: Bool) {
+    private func moveGeometry(to point: CGPoint, finish: Bool, time: UInt64 = 0) {
         guard let drag, d.id == drag.source.id, !d.paused, !editing,
               d.profiles == drag.source.profiles, d.picks == drag.source.picks else { return }
+        if let shared = drag.shared {
+            switch shared.feed(point,time:time,finish:finish,revision:revision,current:d,pivot:pivot,scale:scale) {
+            case .tap: selectSketch(screenPoint:ink.first ?? point)
+            case .commit(let command): onMove?(command)
+            case .preview(let command,let snap):
+                guard let profiles = command.profiles else { return }
+                var frame = drag.source
+                frame.profiles = profiles
+                dragSnap = snap
+                moving?.wrappedValue = frame
+                setNeedsDisplay()
+            case .cancelled: moving?.wrappedValue = nil; dragSnap = nil
+            case .waiting: break
+            }
+            return
+        }
         if finish, let pendingMove {
             if pendingMove.profiles != drag.source.profiles { onMove?(pendingMove) }
             return
@@ -1309,20 +1366,20 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         cancel()
         stroke = pen
         let point = pen.preciseLocation(in:self)
-        drag = dragTarget(point)
+        drag = dragTarget(point,time:UInt64(pen.timestamp*1_000_000))
         if drag != nil { ink = [point] } else { collect(pen,event) }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
         if drag != nil {
-            moveGeometry(to:stroke.preciseLocation(in:self),finish:false)
+            moveGeometry(to:stroke.preciseLocation(in:self),finish:false,time:UInt64(stroke.timestamp*1_000_000))
         } else { collect(stroke,event) }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
         let tipPoint = stroke.preciseLocation(in:self)
         if drag != nil {
-            moveGeometry(to:tipPoint,finish:true)
+            moveGeometry(to:tipPoint,finish:true,time:UInt64(stroke.timestamp*1_000_000))
             cancel()
             return
         }

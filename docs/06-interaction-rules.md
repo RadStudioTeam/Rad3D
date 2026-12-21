@@ -1,6 +1,6 @@
 # Rad3D 平板输入、图元与约束开发规则
 
-适用于开发者、评审者和 Agent。代码基线为 `f125c0d`。**规则从后续改动开始使用，共享交互层仍待实现。** 本文中的英文类型名、拟议目录和回放格式用于约定设计，只有明确标为现有的接口可以直接调用。
+适用于开发者、评审者和 Agent。规则最初以 `f125c0d` 为基线。**M0/M1 的首轮实现与验收见 [交互回放与共享拖动](reports/m0-m1-interaction.md)；当前只迁移了单个选中直线的端点拖动、整体平移、吸附、取消和提交，其余工具、图元和 Android 适配仍待迁移。** 本文中的完整状态机、跨平台桥接与回放格式用于约定目标；当前可调用的交互 ABI 仅限 [interaction.h](../core/include/rad3d/interaction.h) 的 `rad_drag_*_v1`，回放样例由 [rad3d_replay](../tests/interaction_replay.cpp) 和 iPad 自检读取。
 
 ## 1. 工程判断与决策
 
@@ -15,7 +15,7 @@
 | [Modeling.swift](../apps/ipad/Rad3D/Modeling.swift) | PencilStroke、PencilArcTracker 负责识别与连续拟合，直接使用屏幕点 | 采样留在原生端，拟合与抗抖进入共享层 |
 | [SketchModel.swift](../apps/ipad/Rad3D/SketchModel.swift) | SketchSurface 同时处理 UIKit、命中、手势和绘制。SketchMotion 处理端点传播与吸附。EdgeMeasurements 另行改形 | 分离事件归一、状态机、几何查询、编辑意图。数值与拖动共用几何操作 |
 | [WorkspaceControls.swift](../apps/ipad/Rad3D/WorkspaceControls.swift) 与 [Viewport.swift](../apps/ipad/Viewport/Viewport.swift) | 标注投影、UIKit 命中和三维操作各有坐标逻辑 | 共享变换与命中结果，平台负责文字布局、键盘、渲染及系统手势 |
-| [Rad3DApp.swift](../apps/ipad/Rad3D/Rad3DApp.swift) | PlateSession、UI 状态及自检集中。当前有自动化几何样例，尚无跨端输入回放器 | 留下会话调度和界面组合。可独立运行的几何断言迁到核心测试，保留桥接冒烟测试 |
+| [Rad3DApp.swift](../apps/ipad/Rad3D/Rad3DApp.swift) | PlateSession、UI 状态及自检集中。当前有自动化几何样例；M0 回放由 [DragReplay.swift](../apps/ipad/Rad3D/DragReplay.swift) 与 [interaction_replay.cpp](../tests/interaction_replay.cpp) 读取同一合成样例，尚无 Android 端回放器 | 留下会话调度和界面组合。可独立运行的几何断言迁到核心测试，保留桥接冒烟测试 |
 | [C API 实现](../core/api/c_api.cpp)、[求解器](../core/include/rad3d/constraints.hpp) | 已有命令、约束检查、求解、候选会话和重建。Swift 的 reshape 路径检查候选，未自动求解任意拖动 | 复用现有实现，先验证能力缺口，再扩展批量编辑 |
 
 ## 2. 依赖边界与一次操作的数据流
@@ -25,7 +25,7 @@
 | 层 | 接收与输出 | 不应承担 |
 |---|---|---|
 | iPad UIKit / Android 原生 View 适配器 | 原始事件、系统取消、屏幕密度、设备能力 → 有序样本批次 | 判断直线或圆弧、选择约束、计算半径 |
-| 拟建 `core/interaction` | 样本、变换、选择集、工具状态、只读几何 → 命中、操作意图、标注锚点、预览反馈 | 调用 UIKit、JNI、写工程或持有可变 OCCT 实体 |
+| `core/interaction`（M1 已有子集） | 样本、变换、选择集、工具状态、只读几何 → 命中、操作意图、标注锚点、预览反馈；当前为 `rad_drag_*_v1` 的直线拖动与吸附 | 调用 UIKit、JNI、写工程或持有可变 OCCT 实体 |
 | `core/sketch` 与 `core/geometry` | 几何查询、编辑意图、已有约束 → 候选几何、残差、冲突及引用变化 | 处理像素密度、手势时长或弹窗 |
 | `core/document` 与 `core/api` | 版本化命令 → 校验、重建、候选快照、错误 | 接收每个笔尖采样点作为独立文档命令 |
 | 原生展示与会话控制 | 反馈 → SwiftUI/UIKit/Metal 或 Android UI。确认后采纳候选会话 | 重新拟合、偷偷调整几何、直接改持久化数据 |
@@ -139,7 +139,9 @@ iPad 以视口 point 为初始逻辑单位，Android 适配器将原生坐标按
 
 ## 8. 回放与验证
 
-[合成输入样例](examples/sketch-drag-v1.json) 是首批回放规格，当前没有读取此格式的产品测试程序。每个 case 从同一初始快照开始。profiles 是折线顶点列表，索引从 0 开始。初始选中第一条边。事件按 columns 顺序排列。previewSnapUV 指最后一个 move 的吸附点。最终坐标比较允许 1e-6 mm 误差，选择、命中部位、提交与撤销次数精确匹配。该容差仅用于这组合成数据。
+[合成输入样例](examples/sketch-drag-v1.json) 是首批回放规格；无 UI 的 C++ 程序 [rad3d_replay](../tests/interaction_replay.cpp) 与 iPad 自检 [DragReplay.swift](../apps/ipad/Rad3D/DragReplay.swift) 都直接读取它。当前包含三个原始样例和六个回归样例（吸附滞回、释放、移动起点、低于阈值、回到原位、吸附成零长边时回退自由移动）。每个 case 从同一初始快照开始。profiles 是折线顶点列表，索引从 0 开始。初始选中第一条边。事件按 columns 顺序排列。previewSnapUV 指最后一个 move 的吸附点。当前程序核对提交后的几何（1e-6 mm）、吸附点、提交与撤销次数，以及 C++ 的端点/整体平移意图；Swift 对照还比较两路径的预览序列、吸附点、命令剖面和选择集。该容差仅用于这组合成数据。
+
+JSON 样例只覆盖直线拖动的首批操作。M1 还在 iPad 自检中构造了顶点重合、水平/竖直约束、点击选择、旋转并缩放视图以及不支持图元回退的合成用例，见 [报告](reports/m0-m1-interaction.md)。真实笔迹、系统取消和性能仍按第 8 节的分层验证记录。
 
 以 shared-endpoint 为例，视口 (228,241) 逆变换得到 (25.6,11.8) mm，距目标 (25,12) 约 3.16 个逻辑单位。末尾 up 故意跳回起点附近，仍应提交最后预览。translate-edge 用同一吸附目标，首边两端都平移 (5,12) mm。cancel 在相同预览下保留原文档。
 
@@ -153,9 +155,14 @@ iPad 以视口 point 为初始逻辑单位，Android 适配器将原生坐标按
 
 真实笔迹只在用户授权下本地采集，优先提炼成匿名合成样本。测试输入附配置版本、基准几何、真实或预测来源、预期动作及结果。回放以事件时间推进，不依赖机器实际等待。分批方式不应改变同一批有序实测样本的语义。比较解析几何与约束残差，不要求两个 GPU 像素一致。
 
-**现有可运行入口**。仅在对应环境已配置时执行。下列命令不会自动提供尚未建立的跨端回放覆盖。
+**现有可运行入口**。仅在对应环境已配置时执行。主机交互回放不依赖 OCCT，Android 仍无专属回放入口。
 
 ```sh
+# 无 OCCT 的共享交互回放（主机）
+cmake -S . -B build/interaction -DRAD3D_INTERACTION_ONLY=ON -DBUILD_TESTING=ON
+cmake --build build/interaction --target rad3d_replay -j 4
+ctest --test-dir build/interaction --output-on-failure
+
 # 已配置的 macOS 核心构建
 cmake --build build/mac --target rad3d_verify -j 4
 ctest --test-dir build/mac --output-on-failure
@@ -168,7 +175,7 @@ ctest --test-dir build/mac --output-on-failure
 ./scripts/test-ipad-device.sh "$DEVICE_UDID" "$DEVELOPMENT_TEAM"
 ```
 
-领域逻辑改动先跑核心用例。现有 Swift 逻辑需运行 iPad 自检，相关断言见 [Rad3DApp.swift](../apps/ipad/Rad3D/Rad3DApp.swift) 的 verifySketchDrags、verifyEndpointDrags 和 [SketchModel.swift](../apps/ipad/Rad3D/SketchModel.swift) 的 verifyLinePlacement。改笔事件时另列真人持笔用例。Android 客户端和专用测试命令尚未建立，不能把 iPad 自检当作 Android 验收。
+iPad 自检的 `verifyKernel` 先运行 `verifySharedReplay`（含 `verifyAdapter` 专项），再运行原有 `verifySketchDrags`、`verifyEndpointDrags` 和 `verifyLinePlacement`。`--legacy-sketch-drag` 会强制旧 Swift 路径，`verifySharedReplay` 则始终同时对照旧路径与共享路径。现有 Swift 逻辑还需运行 iPad 自检；改笔事件时另列真人持笔用例。Android 客户端和专用测试命令尚未建立，不能把 iPad 自检当作 Android 验收。
 
 ## 9. 迁移顺序与 Android 接入
 
@@ -176,8 +183,8 @@ ctest --test-dir build/mac --output-on-failure
 
 | 顺序 | 工作与责任 | 完成条件 |
 |---|---|---|
-| M0 固定基线 | QA 与 iPad 开发记录现有行为，补齐抬笔、误判、约束冲突样例。测改动到回归结果的时间 | 三个合成样例能与现有 Swift 行为对照。明确差异、例外和误差范围 |
-| M1 首个共享操作 | 交互与核心开发建立无 UI 的 C++ 输入回放目标。先做选中直线的端点拖动、吸附、取消和一次撤销，iPad 通过桥接调用 | 桌面回放、Swift 对照、C ABI 提交及重开一致。功能开关只选择一个提交者，可以切回旧路径 |
+| M0 固定基线（已实现首轮） | QA 与 iPad 开发记录现有行为，补齐抬笔、误判、约束冲突样例。测改动到回归结果的时间 | 原始三个样例加六个回归样例能与现有 Swift 行为对照。明确差异、例外和误差范围 |
+| M1 首个共享操作（已实现首轮） | 交互与核心开发建立无 UI 的 C++ 输入回放目标。先做选中直线的端点拖动、吸附、取消和一次撤销，iPad 通过桥接调用 | 桌面回放、Swift 对照、C ABI 提交及重开一致。当前只覆盖单个选中直线，其余情况回退旧路径；`--legacy-sketch-drag` 可强制旧路径 |
 | M2 Android 最小验证 | Android 开发用同一 CMake 源码构建交互库，接原生输入、JNI 批次、最小二维画布。并行验证 Android 端 OCCT 依赖、打包和一次真实文档提交 | Android 触笔设备运行同一操作。区分输入、库加载、几何回读、取消与延迟。记录独有工作量 |
 | M3 迁移共用工具 | 逐步迁移选择、多选、端点传播、弧变径、笔迹识别、数值意图。提取通用命中与标注锚点 | 新增一个腰形槽工具时无需新增设备事件分支。两端复用相同几何用例和命令 |
 | M4 扩展与收尾 | 分批迁移三维拾取策略和面推拉意图，平台保留渲染器与原生手势。清理重复路径 | 双端新建、编辑、回存并互读，完成 [移动验收](05-ipad-plan.md) 要求，追踪性能和回退 |

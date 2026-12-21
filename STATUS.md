@@ -1,4 +1,6 @@
-# Rad3D 当前状态更正（2026-12-21）
+# Rad3D 当前状态（2026-12-22）
+
+M0/M1 首轮已落地：新增共享 C++20 直线拖动与吸附层、主机交互回放、iPad 回放对照和适配器专项测试；默认只接管单个已选直线的拖动，其余操作保留 Swift 路径。现有验证：主机 `interaction.replay` 通过，macOS 核心 CTest **28/28**，iPad 模拟器完整自检通过，iPad Air 11 英寸（M4，iPadOS 27.2.1）重新安装签名 Debug 版后通过 kernel（含 `replay=ok`）、Metal 拾取、工程重开与 UI-flow 自检。未覆盖 Android、真实 Apple Pencil 事件、手感和性能测量。范围、限制与回退见 [M0/M1 报告](docs/reports/m0-m1-interaction.md)。
 
 Apple Pencil「直线 / 弧」现在会在落笔过程中识别弯曲并显示圆心、半径与圆心角。识别后保留起点和初始切线，移动笔尖改变终点，圆心沿起点法线移动。接近整圆时保持半径以减小抖动。模拟器与 iPad Air M4 已用合成轨迹验证顺逆时针、90°、180°、270°、340°、变径、回拖和闭合成圆。手写触发阈值及延迟待实测。
 
@@ -15,7 +17,7 @@ Windows x64 为开发验证基线。iPad 已接入 OCCT，模拟器与 iPad Air 
 1. 仓库中的 Windows 程序（`apps/windows`、`dist/Rad3D-1.0.0-windows-x64.zip` 等）**不能算作 Rad3D 1.0**，也不能算 0.1 移动原型；它是 Windows 开发验证基线。
 2. 此前把 Windows 构建标为 `1.0.0` 并标记目标完成的结论**已撤回**；`docs/releases/1.0.0.md`、`CHANGELOG.md` 与 S9 报告中的“1.0.0 发布”仅保留为 Windows 开发基线记录，不再作为产品版本声明。
 3. iOS 27.3 SDK 的 iphoneos 和 iphonesimulator 各构建 27 个 arm64 OCCT 8.0.2 静态库，均已链接 Rad3DiPad Release。iPad A16 模拟器从 SwiftUI 经 Objective-C++、C ABI 调用真实内核，连续 10 轮建板、体积校验、撤销和重做通过，结果为 1 个实体、23482.407105255374 mm³。签名 Debug 版在 iPad Air 11 英寸（M4，iPadOS 27.2.1）上通过相同的内核自检、自由建模、恢复副本、重开改参及 STEP/STL 导出回读。Android 待验证。
-4. arm64 Mac 搭配 Xcode 27.3、CMake 4.5.2、Homebrew OCCT 8.0.2 和 RapidJSON 1.1.0，CTest **27/27** 通过。`geometry.sketch_api` 覆盖独立草图对象 CRUD、约束求解、尺寸驱动重建、单步撤销与保存重开；`geometry.mobile` 覆盖 10 轮创建、体积、撤销、重做和销毁。Windows 插件及 Win32 文件锁争用测试未在 Mac 执行。
+4. arm64 Mac 搭配 Xcode 27.3、CMake 4.5.2、Homebrew OCCT 8.0.2 和 RapidJSON 1.1.0，当轮 CTest **27/27** 通过；2026-12-22 加入 `interaction.replay` 后为 **28/28**。`geometry.sketch_api` 覆盖独立草图对象 CRUD、约束求解、尺寸驱动重建、单步撤销与保存重开；`geometry.mobile` 覆盖 10 轮创建、体积、撤销、重做和销毁。Windows 插件及 Win32 文件锁争用测试未在 Mac 执行。
 
 iPad Air M4 上的签名 Debug 版已集成 Apple Pencil 单平面推拉。自动化用已打孔并倒圆的 6 mm 安装板验证向内切除 1 mm 的预览、放弃、向外拉伸 2 mm 并保存。重开后将推拉改为 −1 mm，体积与 5 mm 厚样件一致。Metal 拾取和拖动投影换算通过，尚未用实体笔验证触感。Mac 回归另覆盖六向推拉、无效距离、撤销与重做。
 
@@ -28,7 +30,7 @@ iPad Air M4 上的签名 Debug 版已集成 Apple Pencil 单平面推拉。自�
 - 草图是独立文档对象：可命名、复制、重命名、显隐、删除、重开编辑；退出草图后可见轮廓叠加在三维画布上，已引用草图不能单独删除。核心通过新 C ABI（`rad3d_sketch_next` / `rad3d_sketch_form` / `rad3d_sketches_json`）向 Swift 暴露这些能力。
 - 空工程默认进入 XY 草图，「输入」中保留安装板向导。支持本地保存、重开、独立恢复副本和 STEP / STL 导出。模拟器用矩形拉伸、面上圆贯穿和四边圆角生成同体积样件，验证了重开、修改圆角和孔径、撤销及恢复副本读取。自动化通过模型命令与 UI 状态流驱动，尚未测试物理笔触手感。
 
-最新验证：Mac CTest 27/27；模拟器 Release `test-ipad.sh` 通过内核、Metal 拾取、重开和 `ui-flow` 自检；iPad Air M4 真机 `test-ipad-device.sh` 通过同一套检查与 UI-flow：独立草图复制/重命名/显隐/删除、4 条约束、尺寸 100→120 重建及撤销、视角立方体状态、约束草图成型 100×50×6＝30000 mm³。真机截图见 [草图约束](docs/references/device-constraints.png)、[三维工作区与草图叠加](docs/references/device-workspace.png)、[对象与历史](docs/references/device-library.png)。剩余：修剪/延伸、角度输入 UI、面关联参数重定位、导入、工程管理与真机性能基线仍待完成；真实触控、Apple Pencil 手感、系统文件交付仍待人工实测。
+上一轮验证（2026-12-21）：Mac CTest 27/27；模拟器 Release `test-ipad.sh` 通过内核、Metal 拾取、重开和 `ui-flow` 自检；iPad Air M4 真机 `test-ipad-device.sh` 通过同一套检查与 UI-flow：独立草图复制/重命名/显隐/删除、4 条约束、尺寸 100→120 重建及撤销、视角立方体状态、约束草图成型 100×50×6＝30000 mm³。真机截图见 [草图约束](docs/references/device-constraints.png)、[三维工作区与草图叠加](docs/references/device-workspace.png)、[对象与历史](docs/references/device-library.png)。剩余：修剪/延伸、角度输入 UI、面关联参数重定位、导入、工程管理与真机性能基线仍待完成；真实触控、Apple Pencil 手感、系统文件交付仍待人工实测。
 
 模拟器自检通过三步提交、预览丢弃、确认复用、撤销和重做。终止应用后重新打开中文名工程，STEP 与 STL 回读通过。macOS 27 项回归包含 Apple 保存锁争用、同名拒绝和过期保存保护。键盘及手势操作、系统文件选择器交付与取消待复核。
 

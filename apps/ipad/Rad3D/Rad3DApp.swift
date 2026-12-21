@@ -106,11 +106,11 @@ private actor PlateSession {
         return state
     }
 
-    func applySketch(_ command: SketchCommand, previewOnly: Bool = false) throws -> PlateState {
+    func applySketch(_ command: SketchCommand, previewOnly: Bool = false, baseRevision: UInt64? = nil) throws -> PlateState {
         try Task.checkCancellation()
         let data = try JSONEncoder().encode(command)
         guard let json = String(data: data, encoding: .utf8) else { throw CocoaError(.coderInvalidValue) }
-        let next = try core.sketchCommand(json, revision: core.revision())
+        let next = try core.sketchCommand(json, revision: baseRevision ?? core.revision())
         let state = try snapshot(next)
         if previewOnly { return state }
         core = next
@@ -410,7 +410,48 @@ private actor PlateSession {
         return true
     }
 
+    private func verifySharedReplay() async throws -> String? {
+        let fixture = try DragReplay.load()
+        guard fixture.format == "rad3d.interaction.example.v1", !fixture.cases.isEmpty else { return "format" }
+        if let issue = await DragReplay.verifyAdapter(revision: fixture.initial.revision) {
+            return "adapter \(issue)"
+        }
+        let trial = PlateSession()
+        // Project persistence requires a body. Keep it independent of the replay sketch.
+        let body = try await trial.apply(ModelEdit(op:.extrude,data:[0,0,80,50]),revision:0)
+        let bodySketchIds = Set(body.sketches.map(\.id))
+        var draft = fixture.draft()
+        let initial = try await trial.applySketch(.put(draft))
+        guard let saved = initial.sketches.first(where: { !bodySketchIds.contains($0.id) }) else { return "create" }
+        draft.apply(saved)
+        var revision = initial.revision
+        for trace in fixture.cases {
+            let comparison = await fixture.compare(trace,draft)
+            guard let replay = comparison.result else { return trace.name+": "+(comparison.issue ?? "mismatch") }
+            guard let cmd = replay.commands.first else { continue }
+            if trace.name == "shared-endpoint" {
+                var rejected = false
+                do { _ = try await trial.applySketch(cmd,baseRevision:revision &- 1) }
+                catch { rejected = true }
+                guard rejected else { return "stale revision accepted" }
+            }
+            let state = try await trial.applySketch(cmd,baseRevision:revision)
+            guard state.sketches.first(where: { $0.id == saved.id })?.profiles == cmd.profiles
+            else { return trace.name+" commit" }
+            if trace.name == "shared-endpoint" {
+                let url = try await trial.save("M1-replay",diskRevision:nil)
+                let (loaded,_) = try await PlateSession().load(url)
+                guard loaded.sketches == state.sketches else { return "reopen" }
+            }
+            let undo = try await trial.apply(ModelEdit(op:.undo),revision:state.revision)
+            guard undo.sketches == initial.sketches else { return trace.name+" undo" }
+            revision = undo.revision
+        }
+        return nil
+    }
+
     func verifyKernel() async throws -> String {
+        if let reason = try await verifySharedReplay() { return "FAIL M1 replay " + reason }
         guard try await verifyEndpointDrags() else { return "FAIL endpoint snap" }
         guard try await verifySketchDrags() else { return "FAIL sketch drag" }
         let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
@@ -658,7 +699,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok mixed=ok sketch=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok"
     }
     #endif
 }
@@ -1068,12 +1109,13 @@ struct ContentView: View {
     private func editActiveSketch(_ command: SketchCommand, hint: String? = nil,
                                   clearPicks: Bool = true) {
         guard !busy, let before = draft, before.id != 0 else { return }
+        let revision = committed.revision
         busy = true
         failure = nil
         Task { @MainActor in
             defer { busy = false }
             do {
-                let state = try await session.applySketch(command)
+                let state = try await session.applySketch(command,baseRevision:revision)
                 committed = state
                 preview = nil
                 if var updated = draft, let snapshot = state.sketches.first(where: { $0.id == before.id }) {
@@ -1836,7 +1878,7 @@ struct ContentView: View {
                 SketchPad(draft: binding, shortcut: shortcut, onStroke: persistStroke,
                           onDimensionTap: dimensionTapped, preview:dimensionPreview, moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
-                          editing:dimensionPrompt)
+                          editing:dimensionPrompt,revision:committed.revision)
                     .disabled(busy)
             } else if let mesh = viewportState.mesh {
                 Viewport(mesh: mesh, grid: grid, selection: $selection,

@@ -85,6 +85,117 @@
         ],
         "undoDelta": 0
       }
+    },
+    {
+      "name": "hysteresis",
+      "events": [
+        [0, 1, "pen", "down", 200, 300],
+        [10000, 1, "pen", "move", 228, 241],
+        [20000, 1, "pen", "move", 238, 240],
+        [30000, 1, "pen", "up", 238, 240]
+      ],
+      "expect": {
+        "intent": "moveEndpoint",
+        "previewSnapUV": [25, 12],
+        "committedProfile0": [
+          [0, 0],
+          [25, 12],
+          [20, 20]
+        ],
+        "undoDelta": 1
+      }
+    },
+    {
+      "name": "release",
+      "events": [
+        [0, 1, "pen", "down", 200, 300],
+        [10000, 1, "pen", "move", 228, 241],
+        [20000, 1, "pen", "move", 244, 240],
+        [30000, 1, "pen", "up", 244, 240]
+      ],
+      "expect": {
+        "intent": "moveEndpoint",
+        "previewSnapUV": null,
+        "committedProfile0": [
+          [0, 0],
+          [28.8, 12],
+          [20, 20]
+        ],
+        "undoDelta": 1
+      }
+    },
+    {
+      "name": "move-start",
+      "events": [
+        [0, 1, "pen", "down", 100, 300],
+        [10000, 1, "pen", "move", 125, 280],
+        [20000, 1, "pen", "up", 125, 280]
+      ],
+      "expect": {
+        "intent": "moveEndpoint",
+        "previewSnapUV": null,
+        "committedProfile0": [
+          [5, 4],
+          [20, 0],
+          [20, 20]
+        ],
+        "undoDelta": 1
+      }
+    },
+    {
+      "name": "sub-threshold",
+      "events": [
+        [0, 1, "pen", "down", 200, 300],
+        [10000, 1, "pen", "move", 201, 302],
+        [20000, 1, "pen", "up", 201, 302]
+      ],
+      "expect": {
+        "intent": "moveEndpoint",
+        "previewSnapUV": null,
+        "committedProfile0": [
+          [0, 0],
+          [20, 0],
+          [20, 20]
+        ],
+        "undoDelta": 0
+      }
+    },
+    {
+      "name": "return-to-origin",
+      "events": [
+        [0, 1, "pen", "down", 200, 300],
+        [10000, 1, "pen", "move", 180, 245],
+        [20000, 1, "pen", "move", 200, 300],
+        [30000, 1, "pen", "up", 200, 300]
+      ],
+      "expect": {
+        "intent": "moveEndpoint",
+        "previewSnapUV": null,
+        "committedProfile0": [
+          [0, 0],
+          [20, 0],
+          [20, 20]
+        ],
+        "undoDelta": 0
+      }
+    },
+    {
+      "name": "no-collapse",
+      "events": [
+        [0, 1, "pen", "down", 200, 300],
+        [10000, 1, "pen", "move", 104, 300],
+        [20000, 1, "pen", "up", 104, 300]
+      ],
+      "expect": {
+        "intent": "moveEndpoint",
+        "previewSnapUV": null,
+        "committedProfile0": [
+          [0, 0],
+          [0.8, 0],
+          [20, 20]
+        ],
+        "undoDelta": 1
+      }
     }
   ]
 }
