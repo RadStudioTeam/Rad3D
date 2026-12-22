@@ -2967,6 +2967,9 @@ struct ContentView: View {
                 throw fail("original body was not hidden")
             }
             let exported = try await session.export("B-新实体", format: "step")
+            let qaB = FileManager.default.temporaryDirectory.appendingPathComponent("step-import-B.step")
+            try? FileManager.default.removeItem(at: qaB)
+            try FileManager.default.copyItem(at: exported, to: qaB)
             let check = PlateSession()
             let checkState = try await check.importStep(from: exported)
             guard checkState.bodies.count == 1,

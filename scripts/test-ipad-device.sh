@@ -67,6 +67,10 @@ launch_test undo-depth
 read_report undo-depth 'PASS undoDepth '
 launch_test step-import
 read_report step-import 'PASS stepImport '
+xcrun devicectl device copy from --device "$device" \
+    --domain-type appDataContainer --domain-identifier "$bundle" \
+    --source "tmp/step-import-B.step" --destination "$out/step-import-B.step" \
+    >"$out/step-import-B.log" 2>&1 || true
 launch_test ui-flow
 read_report ui-flow 'PASS ui-flow '
 xcrun devicectl device process launch --device "$device" --terminate-existing "$bundle"
@@ -77,5 +81,12 @@ if [[ -f "$out/general-modeling-A.stl" ]]; then
     else
         echo "SKIP independentReadback: Bambu Studio not installed"
     fi
+fi
+if PYTHONPATH="${GMSH_PYTHONPATH:-build/pydeps}" python3 -c 'import gmsh' >/dev/null 2>&1; then
+    ./scripts/test-independent-step.sh "$out/general-modeling-A.step" "$run" || exit 1
+    EXPECT_VOLUMES=1 EXPECT_VOLUME=7558.532 EXPECT_BBOX=60,0,0,110.8,25.4,6.35 \
+        ./scripts/test-independent-step.sh "$out/step-import-B.step" "$run-B" || exit 1
+else
+    echo "SKIP independentStepReadback: gmsh not installed"
 fi
 echo "$out"

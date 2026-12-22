@@ -9,11 +9,11 @@
 ```text
 Independent slicer (BambuStudio-02.09.01.70):
   info: {"size": {"X": 80.0, "Y": 50.0, "Z": 6.0}, "volume": 23482.912109, "facets": 524, "parts": 1, "manifold": true}
-  slice: {"layers": 30, "gcode": "plate_1.gcode", "gcode_bytes": 403386, "peak_rss_mb": 112.08}
-PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slice=ok workload=A0825ADC-8259-4996-AD8D-D4F08769CEEB stem=general-modeling-A.stl
+  slice: {"layers": 30, "gcode": "plate_1.gcode", "gcode_bytes": 403386, "peak_rss_mb": 109.77}
+PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slice=ok workload=9DF1F1F4-4983-4238-AEC2-EBF488D9F337 stem=general-modeling-A.stl
 ```
 
-（上面的 `peak_rss_mb` 为真机 STL 在宿主 Mac 上切片时的值；模拟器回读为 111.83 MB，gcode 403386 字节，30 层。）
+（上面的 `peak_rss_mb` 为真机 STL 在宿主 Mac 上切片时的值；模拟器回读为 110.06 MB，gcode 403386 字节，30 层。）
 
 这补上了“独立 CAD/切片器回读”的 **STL 网格侧**：
 
@@ -35,13 +35,13 @@ PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slic
 
 ## 证据
 
-- iPad 模拟器（Release）：`PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slice=ok ... stem=general-modeling-A.stl`；回读文件在 `build/ipad-independent/902ACEC0-C65D-4FB3-949D-4F661EAF2DAF/readback/`，samples 在 `build/ipad-samples/902ACEC0-C65D-4FB3-949D-4F661EAF2DAF`。
-- iPad Air 11-inch (M4) 真机（iPadOS 27.2.1）：同一回读通过；设备报告与导出的 `general-modeling-A.stl/.step` 在 `build/ipad-device/A0825ADC-8259-4996-AD8D-D4F08769CEEB/`；Bambu 回读在 `build/ipad-independent/A0825ADC-8259-4996-AD8D-D4F08769CEEB/readback/`。
+- iPad 模拟器（Release）：`PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slice=ok ... stem=general-modeling-A.stl`；回读文件在 `build/ipad-independent/AF42E040-F4E0-4F70-80F5-363332090EB1/readback/`，samples 在 `build/ipad-samples/AF42E040-F4E0-4F70-80F5-363332090EB1`。
+- iPad Air 11-inch (M4) 真机（iPadOS 27.2.1）：同一回读通过；设备报告与导出的 `general-modeling-A.stl/.step` 在 `build/ipad-device/9DF1F1F4-4983-4238-AEC2-EBF488D9F337/`；Bambu 回读在 `build/ipad-independent/9DF1F1F4-4983-4238-AEC2-EBF488D9F337/readback/`。
 - 该真机套件同时通过 kernel、pick、reopen、fileDelivery、generalModeling（含 C）、crashResume、undoDepth、stepImport、ui-flow；主机 CTest **35/35**、interaction **7/7**。
 
 ## 尚未完成 / 边界
 
-- **只独立回读了 STL（网格）**：Bambu Studio 不能读取 STEP（`--info` 报 Unknown file format），因此 **STEP B-rep 仍未由独立 CAD 回读**。没有使用 FreeCAD/CAD Assistant/其他 CAD 核；没有验证 STEP 在第三方 CAD 中的实体数/体积/单位。
+- **本报告只独立回读了 STL（网格）**：Bambu Studio 不能读取 STEP（`--info` 报 Unknown file format）。STEP 的独立应用回读另见 [独立 STEP 回读](ipad-independent-step.md)（Gmsh）；但 Gmsh 与 Rad3D 同属 OpenCASCADE，不是异构内核，没有使用 FreeCAD/CAD Assistant/其他 CAD 核。
 - 切片器运行在**同一台 Mac 的宿主环境**，不是另一台机器或真实打印机；没有实际打印/首层/支撑/尺寸测量。
 - 回读的是通用 A 自动路径导出的 STL，不是 B 的切槽/隐藏/仅导出新体 STL，也不是用户手绘工程。
 - 仍缺真人 Apple Pencil/触摸完成 A/B、系统 Files picker/确认框人工操作、写盘中途强杀、30 分钟长稳、Q01–Q06 性能、Android 真实工程编辑范围。

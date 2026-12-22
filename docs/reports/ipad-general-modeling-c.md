@@ -16,7 +16,7 @@
 PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 autoSaveSeconds=0.043 volume=23482.407105255377
 ```
 
-`autoSaveSeconds` 是本次小模型从开始提交到检查点副本写完的实测值（iPad Air 11-inch (M4) 真机 0.043 秒，模拟器 0.051 秒）；它不是多设备/大模型/存储压力下的 P95，也不是 Q02 的预览或 Q04 的 30 分钟记录。
+`autoSaveSeconds` 是本次小模型从开始提交到检查点副本写完的实测值（iPad Air 11-inch (M4) 真机 0.043 秒，模拟器 0.049 秒）；它不是多设备/大模型/存储压力下的 P95，也不是 Q02 的预览或 Q04 的 30 分钟记录。
 
 ## 实现
 
@@ -30,8 +30,8 @@ PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measu
 
 ## 验证
 
-- `./scripts/test-ipad.sh`：iPad 模拟器 Release 完整套件通过，`autoSaveSeconds=0.051`。
-- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick（`navigation=true`）、reopen、fileDelivery、generalModeling（含 C 标记）、crashResume、undoDepth、stepImport、ui-flow 全部通过，`autoSaveSeconds=0.043`；报告在 `build/ipad-device/A0825ADC-8259-4996-AD8D-D4F08769CEEB/`。
+- `./scripts/test-ipad.sh`：iPad 模拟器 Release 完整套件通过，`autoSaveSeconds=0.049`。
+- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick（`navigation=true`）、reopen、fileDelivery、generalModeling（含 C 标记）、crashResume、undoDepth、stepImport、ui-flow 全部通过，`autoSaveSeconds=0.043`；报告在 `build/ipad-device/9DF1F1F4-4983-4238-AEC2-EBF488D9F337/`。
 
 ## 跨进程补充
 
@@ -42,5 +42,5 @@ PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measu
 ## 未完成 / 下一步
 
 - 在真实 UI 里触发过大圆角并点「取消」，检查预览与历史；写盘中途强杀/系统杀进程后的恢复；连续 30 分钟编辑（30 次撤销/重做已由 [撤销深度](ipad-undo-depth.md) 覆盖）；满盘/后台挂起/文件 provider 延迟下的自动保存。
-- 真实文件选择器人工验收、多实体/第三方 STEP、STEP 的独立 CAD 回读（STL 已由 [独立切片器](ipad-independent-readback.md) 回读并切片）；B 首轮自动路径见 [B 报告](ipad-step-import-b.md)。
+- 真实文件选择器人工验收、多实体/第三方 STEP、异构 CAD 内核回读（STL 已由 [独立切片器](ipad-independent-readback.md) 回读并切片、STEP 已由 [Gmsh](ipad-independent-step.md) 回读，二者非异构内核）；B 首轮自动路径见 [B 报告](ipad-step-import-b.md)。
 - 人工 Apple Pencil、帧率/内存/发热、Android 真实工程读取与实体触笔。

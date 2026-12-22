@@ -20,6 +20,8 @@ PASS stepImport unitMM=1 bounds=1 sourceUnchanged=1 copy=1 slot=1 hidden=1 onlyN
 
 其中 `volume` 是导入板体积，`newBody` 是切槽后的新体体积 = `8193.532 - 20×5×6.35 = 7558.532`。
 
+仅新体的 `step-import-B.step` 已由独立 Gmsh 4.15.2 回读为 1 个实体、包围盒 60,0,0→110.8,25.4,6.35 mm、体积 7558.532 mm³，见 [独立 STEP 回读](ipad-independent-step.md)。
+
 ## 实现
 
 - [c_api.h](../../core/include/rad3d/c_api.h) / [c_api.cpp](../../core/api/c_api.cpp)：新增 `rad3d_import_step`。校验源 revision 与扩展名，复制 session 后调用共享 `files::importFile` → `Solid::importStep`；失败返回 null 并设置 `rad3d_last_error()`。成功后实体经 `Document::append` 追加进当前文档，生成新实体 ID 并保留原有实体与历史（导入后的撤销行为未单独验收）。
@@ -31,8 +33,8 @@ PASS stepImport unitMM=1 bounds=1 sourceUnchanged=1 copy=1 slot=1 hidden=1 onlyN
 
 ## 证据
 
-- `./scripts/test-ipad.sh`：iPad 模拟器 Release 全套通过；`PASS stepImport …`；samples 在 `build/ipad-samples/902ACEC0-C65D-4FB3-949D-4F661EAF2DAF`。
-- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick、reopen、fileDelivery、generalModeling、**stepImport**、ui-flow 全部通过；报告在 `build/ipad-device/A0825ADC-8259-4996-AD8D-D4F08769CEEB/`。
+- `./scripts/test-ipad.sh`：iPad 模拟器 Release 全套通过；`PASS stepImport …`；samples 在 `build/ipad-samples/AF42E040-F4E0-4F70-80F5-363332090EB1`。
+- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick、reopen、fileDelivery、generalModeling、**stepImport**、ui-flow 全部通过；报告在 `build/ipad-device/9DF1F1F4-4983-4238-AEC2-EBF488D9F337/`。
   - 首次真机运行 `FAIL stepImport bundled inch-plate.step missing`：`build/iphoneos` 的 Xcode 工程尚未重新生成，fixture 未进 Bundle；`cmake -S . -B build/iphoneos` 后通过。
 - `ctest --test-dir build/mac --output-on-failure`：**35/35**，包含新增 `geometry.step_import`。
 
@@ -41,4 +43,4 @@ PASS stepImport unitMM=1 bounds=1 sourceUnchanged=1 copy=1 slot=1 hidden=1 onlyN
 - **真实系统 picker 人工操作未签收**：`导入 STEP 模型…` 经同一套 SwiftUI `.fileImporter`，自动夹具直接调用 `PlateSession.importStep`，没有实际点击 Files 选择器；没有测 iCloud Drive / 外置文件 provider 的安全作用域、取消和错误提示 UI。
 - **装配**：当前把 STEP 内实体展开为独立 body（名称来自文件名/序号），不保留装配树、实例约束/变换关系和 PMI；导入前确认框只是提示，未验证真人在系统 picker/alert 上的操作。双实体英寸 fixture 已验证数量、体积和位置，但未测真实第三方多实体/嵌套装配 STEP。
 - **B 的具体样件是代表性自动路径**：复制体偏移 +60 mm、槽为 20 × 5 通槽；不是用户提供的第三方 STEP 或指定槽位。原文件不变检查针对 Bundle 内只读 fixture 的字节；没有覆盖外部可写目录中的同名文件、原文件被其他程序改写等情形。
-- 仍缺独立 CAD/切片器回读、真实 Apple Pencil/触摸手工完成 B、隐藏/导出 UI 人工操作、30 分钟长稳与性能 Q01–Q06。
+- 仍缺异构 CAD 内核回读（STL 已由 [Bambu Studio](ipad-independent-readback.md)、STEP 已由 [Gmsh](ipad-independent-step.md) 回读）、真实 Apple Pencil/触摸手工完成 B、隐藏/导出 UI 人工操作、30 分钟长稳与性能 Q01–Q06。

@@ -102,6 +102,7 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 stepResult=$(<"$step_import")
                 echo "$stepResult"
                 [[ "$stepResult" == "PASS stepImport "* ]] || exit 1
+                cp "$container/tmp/step-import-B.step" "$independent_dir/" 2>/dev/null || true
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-ui-flow
                 flow="$container/tmp/ui-flow-$run_id.txt"
@@ -131,6 +132,13 @@ for ((attempt=0; attempt<120; ++attempt)); do
                     else
                         echo "SKIP independentReadback: Bambu Studio not installed"
                     fi
+                fi
+                if PYTHONPATH="${GMSH_PYTHONPATH:-build/pydeps}" python3 -c 'import gmsh' >/dev/null 2>&1; then
+                    ./scripts/test-independent-step.sh "$independent_dir/general-modeling-A.step" "$run_id" || exit 1
+                    EXPECT_VOLUMES=1 EXPECT_VOLUME=7558.532 EXPECT_BBOX=60,0,0,110.8,25.4,6.35 \
+                        ./scripts/test-independent-step.sh "$independent_dir/step-import-B.step" "$run_id-B" || exit 1
+                else
+                    echo "SKIP independentStepReadback: gmsh not installed"
                 fi
                 exit 0
             fi
