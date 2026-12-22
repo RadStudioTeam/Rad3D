@@ -367,6 +367,10 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             isPaused = true
             enableSetNeedsDisplay = true
             isMultipleTouchEnabled = true
+            isAccessibilityElement = true
+            accessibilityLabel = "三维建模视口"
+            accessibilityHint = "单指旋转，双指平移缩放；Apple Pencil 点选、按住拖动推拉，双击平面进入草图。"
+            accessibilityTraits = .allowsDirectInteraction
             depthStencilPixelFormat = .depth32Float
             sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
             clearColor = MTLClearColorMake(0.075, 0.085, 0.10, 1)

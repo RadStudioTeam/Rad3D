@@ -1266,6 +1266,10 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         overrideUserInterfaceStyle = .dark
+        isAccessibilityElement = true
+        accessibilityLabel = "草图绘制区域"
+        accessibilityHint = "使用 Apple Pencil 绘制直线、弧或圆；无笔时使用工具栏数值输入与约束。"
+        accessibilityTraits = .allowsDirectInteraction
         contentMode = .redraw
         backgroundColor = UIColor(white: 0.075, alpha: 1)
         let pen = UIPencilInteraction()
