@@ -3,6 +3,7 @@ project(Rad3D VERSION 1.0.0 LANGUAGES CXX)
 include(CTest)
 
 option(RAD3D_INTERACTION_ONLY "Build tablet interaction and replay without OCCT" OFF)
+option(RAD3D_ANDROID_CLIENT "Build the minimal Android JNI client bridge" OFF)
 add_library(rad3d_interaction STATIC core/interaction/drag.cpp)
 target_include_directories(rad3d_interaction PUBLIC core/include)
 target_compile_features(rad3d_interaction PUBLIC cxx_std_20)
@@ -36,9 +37,14 @@ find_path(RAPIDJSON_INCLUDE_DIR rapidjson/document.h REQUIRED)
 add_library(rad3d_core STATIC core/api/c_api.cpp core/geometry/solid.cpp core/document/document.cpp
   core/storage/files.cpp core/storage/archive.cpp core/geometry/sketch.cpp
   core/sketch/constraints.cpp core/geometry/regions.cpp
-  core/storage/projects.cpp core/storage/recovery.cpp core/execution/preview_job.cpp
+  core/storage/projects.cpp core/storage/recovery.cpp
   core/geometry/advanced.cpp core/exchange/threemf.cpp core/i18n/i18n.cpp
   core/i18n/strings_core.cpp core/i18n/strings_sketch.cpp core/i18n/strings_features.cpp core/i18n/strings_projects.cpp)
+# NDK 27 libc++ still gates std::stop_token behind experimental support. M2
+# does not use the asynchronous preview job; host/Apple builds keep it.
+if(NOT ANDROID)
+  target_sources(rad3d_core PRIVATE core/execution/preview_job.cpp)
+endif()
 if(WIN32)
   target_sources(rad3d_core PRIVATE core/plugins/plugins.cpp)
 endif()
@@ -48,6 +54,17 @@ target_include_directories(rad3d_core SYSTEM PRIVATE "${OpenCASCADE_INCLUDE_DIR}
 target_include_directories(rad3d_core SYSTEM PRIVATE "${RAPIDJSON_INCLUDE_DIR}")
 target_link_libraries(rad3d_core PRIVATE TKPrim TKBO TKFillet TKOffset TKDESTEP TKDESTL TKMesh ZLIB::ZLIB)
 target_compile_features(rad3d_core PUBLIC cxx_std_20)
+if(RAD3D_ANDROID_CLIENT)
+  if(NOT ANDROID)
+    message(FATAL_ERROR "RAD3D_ANDROID_CLIENT requires the Android NDK toolchain")
+  endif()
+  find_library(RAD3D_ANDROID_LOG_LIBRARY log REQUIRED)
+  add_library(rad3d_android SHARED apps/android/native/rad3d_jni.cpp)
+  target_include_directories(rad3d_android SYSTEM PRIVATE "${RAPIDJSON_INCLUDE_DIR}")
+  target_link_libraries(rad3d_android PRIVATE Rad3D::Core rad3d_interaction
+    ${RAD3D_ANDROID_LOG_LIBRARY})
+  target_compile_options(rad3d_android PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
   add_subdirectory(apps/ipad)
 endif()

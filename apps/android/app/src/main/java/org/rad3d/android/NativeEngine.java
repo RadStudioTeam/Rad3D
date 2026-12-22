@@ -1,0 +1,105 @@
+package org.rad3d.android;
+
+/** JNI facade for one shared-core document and one active drag handle. */
+public final class NativeEngine implements AutoCloseable {
+    static {
+        System.loadLibrary("rad3d_android");
+    }
+
+    public static final int PHASE_DOWN = 1;
+    public static final int PHASE_MOVE = 2;
+    public static final int PHASE_UP = 3;
+    public static final int PHASE_CANCEL = 4;
+
+    public static final int STATUS_WAIT = 0;
+    public static final int STATUS_PREVIEW = 1;
+    public static final int STATUS_COMMIT = 2;
+    public static final int STATUS_TAP = 3;
+    public static final int STATUS_ABORT = 4;
+    public static final int STATUS_UNCHANGED = 5;
+
+    /** status, intent, snapped, source.u/v, target.u/v, then optional points. */
+    public static final int HEADER = 7;
+
+    private long handle;
+
+    private NativeEngine(long handle) {
+        this.handle = handle;
+    }
+
+    public static NativeEngine create() {
+        long handle = nativeCreate();
+        if (handle == 0) throw new IllegalStateException("native create failed");
+        return new NativeEngine(handle);
+    }
+
+    public static NativeEngine open(String path) {
+        long handle = nativeOpen(path);
+        if (handle == 0) throw new IllegalStateException("native open failed");
+        return new NativeEngine(handle);
+    }
+
+    private long requireHandle() {
+        if (handle == 0) throw new IllegalStateException("native engine is closed");
+        return handle;
+    }
+
+    @Override
+    public void close() {
+        long owned = handle;
+        handle = 0;
+        if (owned != 0) nativeDestroy(owned);
+    }
+
+    public long revision() { return nativeRevision(requireHandle()); }
+    public int bodyCount() { return nativeBodyCount(requireHandle()); }
+    public double[] points() { return nativePoints(requireHandle()); }
+    public int[] edgeEndpoints() { return nativeEdges(requireHandle()); }
+    public int selectedEdge() { return nativeSelectedEdge(requireHandle()); }
+    public String lastError() { return nativeLastError(requireHandle()); }
+    public String sketchJson() { return nativeSketchJson(requireHandle()); }
+
+    public boolean beginDrag(double x, double y, long timeUs, long pointerId,
+                             double originX, double originY, double scale, double rotation) {
+        return nativeBeginDrag(requireHandle(), x, y, timeUs, pointerId,
+                originX, originY, scale, rotation);
+    }
+
+    public double[] feedDrag(long revision, int phase, long pointerId,
+                             long[] times, double[] xs, double[] ys) {
+        return nativeFeedDrag(requireHandle(), revision, phase, pointerId, times, xs, ys);
+    }
+
+    public double[] feedDrag(long revision, int phase, long pointerId,
+                             long timeUs, double x, double y) {
+        return feedDrag(revision, phase, pointerId, new long[]{timeUs},
+                new double[]{x}, new double[]{y});
+    }
+
+    public void cancelDrag() {
+        if (handle != 0) nativeCancelDrag(handle);
+    }
+
+    public boolean undo() { return nativeUndo(requireHandle()); }
+    public boolean save(String path) { return nativeSave(requireHandle(), path); }
+
+    private static native long nativeCreate();
+    private static native long nativeOpen(String path);
+    private static native void nativeDestroy(long handle);
+    private static native long nativeRevision(long handle);
+    private static native int nativeBodyCount(long handle);
+    private static native double[] nativePoints(long handle);
+    private static native int[] nativeEdges(long handle);
+    private static native int nativeSelectedEdge(long handle);
+    private static native String nativeLastError(long handle);
+    private static native String nativeSketchJson(long handle);
+    private static native boolean nativeBeginDrag(long handle, double x, double y, long timeUs,
+                                                  long pointerId, double originX, double originY,
+                                                  double scale, double rotation);
+    private static native double[] nativeFeedDrag(long handle, long revision, int phase,
+                                                  long pointerId, long[] times,
+                                                  double[] xs, double[] ys);
+    private static native void nativeCancelDrag(long handle);
+    private static native boolean nativeUndo(long handle);
+    private static native boolean nativeSave(long handle, String path);
+}

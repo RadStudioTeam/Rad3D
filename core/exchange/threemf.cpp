@@ -266,7 +266,7 @@ std::string canonicalColor(std::string_view raw) {
 
 std::string formatNumber(double value) {
     if (!std::isfinite(value)) fail("Cannot write a non-finite coordinate to 3MF");
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__ANDROID__)
     // Floating-point charconv is unavailable on earlier iPadOS releases.
     std::ostringstream output;
     output.imbue(std::locale::classic());
@@ -849,7 +849,7 @@ double parseNumberValue(std::string_view text, std::string_view what) {
     if (t.empty()) fail("Missing numeric value for " + std::string(what));
     if (t[0] == '+') t.remove_prefix(1);
     double value = 0;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__ANDROID__)
     std::istringstream input{std::string(t)};
     input.imbue(std::locale::classic());
     if (t.empty() || t.front() == '+' || !(input >> std::noskipws >> value) || !input.eof())

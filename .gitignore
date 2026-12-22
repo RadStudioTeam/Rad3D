@@ -5,3 +5,8 @@
 /.vs/
 /CMakeUserPresets.json
 *.user
+/apps/android/.gradle/
+/apps/android/build/
+/apps/android/local.properties
+/apps/android/app/.cxx/
+/apps/android/app/build/

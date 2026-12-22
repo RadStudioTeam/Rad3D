@@ -1,6 +1,6 @@
 # Rad3D 平板输入、图元与约束开发规则
 
-适用于开发者、评审者和 Agent。规则最初以 `f125c0d` 为基线。**M0/M1 的首轮实现与验收见 [交互回放与共享拖动](reports/m0-m1-interaction.md)；当前只迁移了单个选中直线的端点拖动、整体平移、吸附、取消和提交，其余工具、图元和 Android 适配仍待迁移。** 本文中的完整状态机、跨平台桥接与回放格式用于约定目标；当前可调用的交互 ABI 仅限 [interaction.h](../core/include/rad3d/interaction.h) 的 `rad_drag_*_v1`，回放样例由 [rad3d_replay](../tests/interaction_replay.cpp) 和 iPad 自检读取。
+适用于开发者、评审者和 Agent。规则最初以 `f125c0d` 为基线。**M0/M1 的首轮实现与验收见 [交互回放与共享拖动](reports/m0-m1-interaction.md)；M2 的 Android 模拟器最小验证见 [Android M2 报告](reports/m2-android.md)，但 Android 实体触笔设备尚未验证。** 当前只迁移了单个选中直线的端点拖动、整体平移、吸附、取消和提交，其余工具、图元和真机适配仍待迁移。本文中的完整状态机、跨平台桥接与回放格式用于约定目标；当前可调用的交互 ABI 仅限 [interaction.h](../core/include/rad3d/interaction.h) 的 `rad_drag_*_v1`，回放样例由 [rad3d_replay](../tests/interaction_replay.cpp) 和 iPad 自检读取。
 
 ## 1. 工程判断与决策
 
@@ -15,7 +15,7 @@
 | [Modeling.swift](../apps/ipad/Rad3D/Modeling.swift) | PencilStroke、PencilArcTracker 负责识别与连续拟合，直接使用屏幕点 | 采样留在原生端，拟合与抗抖进入共享层 |
 | [SketchModel.swift](../apps/ipad/Rad3D/SketchModel.swift) | SketchSurface 同时处理 UIKit、命中、手势和绘制。SketchMotion 处理端点传播与吸附。EdgeMeasurements 另行改形 | 分离事件归一、状态机、几何查询、编辑意图。数值与拖动共用几何操作 |
 | [WorkspaceControls.swift](../apps/ipad/Rad3D/WorkspaceControls.swift) 与 [Viewport.swift](../apps/ipad/Viewport/Viewport.swift) | 标注投影、UIKit 命中和三维操作各有坐标逻辑 | 共享变换与命中结果，平台负责文字布局、键盘、渲染及系统手势 |
-| [Rad3DApp.swift](../apps/ipad/Rad3D/Rad3DApp.swift) | PlateSession、UI 状态及自检集中。当前有自动化几何样例；M0 回放由 [DragReplay.swift](../apps/ipad/Rad3D/DragReplay.swift) 与 [interaction_replay.cpp](../tests/interaction_replay.cpp) 读取同一合成样例，尚无 Android 端回放器 | 留下会话调度和界面组合。可独立运行的几何断言迁到核心测试，保留桥接冒烟测试 |
+| [Rad3DApp.swift](../apps/ipad/Rad3D/Rad3DApp.swift) | PlateSession、UI 状态及自检集中。当前有自动化几何样例；M0 回放由 [DragReplay.swift](../apps/ipad/Rad3D/DragReplay.swift) 与 [interaction_replay.cpp](../tests/interaction_replay.cpp) 读取同一合成样例。Android 已有 JNI/模拟器自检；尚未接共享 JSON 回放文件 | 留下会话调度和界面组合。可独立运行的几何断言迁到核心测试，保留桥接冒烟测试 |
 | [C API 实现](../core/api/c_api.cpp)、[求解器](../core/include/rad3d/constraints.hpp) | 已有命令、约束检查、求解、候选会话和重建。Swift 的 reshape 路径检查候选，未自动求解任意拖动 | 复用现有实现，先验证能力缺口，再扩展批量编辑 |
 
 ## 2. 依赖边界与一次操作的数据流
@@ -155,7 +155,7 @@ JSON 样例只覆盖直线拖动的首批操作。M1 还在 iPad 自检中构造
 
 真实笔迹只在用户授权下本地采集，优先提炼成匿名合成样本。测试输入附配置版本、基准几何、真实或预测来源、预期动作及结果。回放以事件时间推进，不依赖机器实际等待。分批方式不应改变同一批有序实测样本的语义。比较解析几何与约束残差，不要求两个 GPU 像素一致。
 
-**现有可运行入口**。仅在对应环境已配置时执行。主机交互回放不依赖 OCCT，Android 仍无专属回放入口。
+**现有可运行入口**。仅在对应环境已配置时执行。主机交互回放不依赖 OCCT；Android 入口需要 NDK、OCCT Android 构建和 Gradle/AVD，说明见 [apps/android/README.md](../apps/android/README.md)。
 
 ```sh
 # 无 OCCT 的共享交互回放（主机）
@@ -173,9 +173,15 @@ ctest --test-dir build/mac --output-on-failure
 
 # 已配对、解锁、配置签名并保存当前工程的设备。会重装开发版并重启
 ./scripts/test-ipad-device.sh "$DEVICE_UDID" "$DEVELOPMENT_TEAM"
+
+# Android M2：构建同一 CMake 交互层、OCCT arm64 和 Gradle APK，再验证
+./scripts/build-android.sh interaction
+./scripts/build-android.sh occt
+./scripts/build-android.sh app
+./scripts/test-android.sh
 ```
 
-iPad 自检的 `verifyKernel` 先运行 `verifySharedReplay`（含 `verifyAdapter` 专项），再运行原有 `verifySketchDrags`、`verifyEndpointDrags` 和 `verifyLinePlacement`。`--legacy-sketch-drag` 会强制旧 Swift 路径，`verifySharedReplay` 则始终同时对照旧路径与共享路径。现有 Swift 逻辑还需运行 iPad 自检；改笔事件时另列真人持笔用例。Android 客户端和专用测试命令尚未建立，不能把 iPad 自检当作 Android 验收。
+iPad 自检的 `verifyKernel` 先运行 `verifySharedReplay`（含 `verifyAdapter` 专项），再运行原有 `verifySketchDrags`、`verifyEndpointDrags` 和 `verifyLinePlacement`。`--legacy-sketch-drag` 会强制旧 Swift 路径，`verifySharedReplay` 则始终同时对照旧路径与共享路径。现有 Swift 逻辑还需运行 iPad 自检；改笔事件时另列真人持笔用例。Android M2 自检验证 JNI 加载、预览不写、C ABI 提交/保存重开、撤销、取消、旧 revision 和合成 `TOOL_TYPE_STYLUS` View 事件；它不等同于 Android 实体笔设备验收，也不能把 iPad 自检当作 Android 验收。
 
 ## 9. 迁移顺序与 Android 接入
 
@@ -185,10 +191,12 @@ iPad 自检的 `verifyKernel` 先运行 `verifySharedReplay`（含 `verifyAdapte
 |---|---|---|
 | M0 固定基线（已实现首轮） | QA 与 iPad 开发记录现有行为，补齐抬笔、误判、约束冲突样例。测改动到回归结果的时间 | 原始三个样例加六个回归样例能与现有 Swift 行为对照。明确差异、例外和误差范围 |
 | M1 首个共享操作（已实现首轮） | 交互与核心开发建立无 UI 的 C++ 输入回放目标。先做选中直线的端点拖动、吸附、取消和一次撤销，iPad 通过桥接调用 | 桌面回放、Swift 对照、C ABI 提交及重开一致。当前只覆盖单个选中直线，其余情况回退旧路径；`--legacy-sketch-drag` 可强制旧路径 |
-| M2 Android 最小验证 | Android 开发用同一 CMake 源码构建交互库，接原生输入、JNI 批次、最小二维画布。并行验证 Android 端 OCCT 依赖、打包和一次真实文档提交 | Android 触笔设备运行同一操作。区分输入、库加载、几何回读、取消与延迟。记录独有工作量 |
+| M2 Android 最小验证（模拟器首轮已通过） | Android 开发用同一 CMake 源码构建交互库，接原生输入、JNI 批次、最小二维画布。并行验证 Android 端 OCCT 依赖、打包和一次真实文档提交 | **模拟器已完成**预览/提交/重开/撤销/取消/旧版本与合成触笔事件；**Android 触笔实机待验证**。区分输入、库加载、几何回读、取消与延迟。记录独有工作量 |
 | M3 迁移共用工具 | 逐步迁移选择、多选、端点传播、弧变径、笔迹识别、数值意图。提取通用命中与标注锚点 | 新增一个腰形槽工具时无需新增设备事件分支。两端复用相同几何用例和命令 |
 | M4 扩展与收尾 | 分批迁移三维拾取策略和面推拉意图，平台保留渲染器与原生手势。清理重复路径 | 双端新建、编辑、回存并互读，完成 [移动验收](05-ipad-plan.md) 要求，追踪性能和回退 |
 
 **Android 仍有独立成本。** 原生触笔事件和取消、不同笔型与掌触、密度适配、JNI 生命周期、渲染、NDK 构建、文件系统、权限、发布与设备矩阵均须验证。无压感、无悬停、无专用按键时仍可画线、选择、拖动、编辑。系统只提供普通触摸时保持导航与数值入口，不把所有手指当笔。
+
+2026-12-22 的 M2 首轮是 Android 15 arm64 模拟器验证：同一 `rad3d_interaction`、NDK 27/OCCT Android 构建、JNI 批次和最小 Java View 已通过，限制与数据见 [Android M2 报告](reports/m2-android.md)。实机读数、触笔手感、掌触、延迟分位数和跨端互读仍是未验收项；下一轮先在 Android 触笔设备上重跑同一操作，再考虑 M3 的跨端共用工具迁移。
 
 **估时依据。** M0、M1、M2 分别记录实现工时、平台调试工时、最小失败样例到通过的耗时、每次改动涉及的平台文件、共享用例通过率和真人误操作次数。按相同用例量比较两个平台。完成 Android 的第一次真实提交与重开后，再分开估算共享工具迁移、Android 独有工作和真机调校。不要用提交数量或重复利用代码比例直接换算日历工期。

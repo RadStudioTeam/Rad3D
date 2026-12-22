@@ -1,0 +1,585 @@
+#include <jni.h>
+
+#include <rad3d/c_api.h>
+#include <rad3d/interaction.h>
+
+#include <rapidjson/document.h>
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <iomanip>
+#include <locale>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+// Android M2 bridge. The JNI layer owns one C API document and one
+// rad_drag handle at a time. Geometry stays in the shared core; the Java
+// canvas only consumes preview points and commits through the C ABI.
+namespace {
+
+constexpr const char* kSketchName = "M2 Android";
+constexpr double kClosedTolerance = 1e-7;
+
+struct ProfileState {
+    rad_uv start{};
+    std::vector<rad_uv> ends;
+};
+
+struct Engine {
+    rad3d_session* doc = nullptr;
+    int sketchId = 0;
+    std::array<double, 3> planeOrigin{{0, 0, 0}};
+    std::array<double, 3> planeNormal{{0, 0, 1}};
+    std::array<double, 3> planeRight{{1, 0, 0}};
+    std::vector<ProfileState> profiles;
+    std::vector<rad_uv> points;
+    std::vector<rad_edge> edges;
+    std::vector<uint32_t> offsets;
+    std::vector<bool> closed;
+    int selected = 0;
+    bool snap = true;
+    rad_drag* drag = nullptr;
+    uint64_t dragRevision = 0;
+    uint64_t dragPointer = 0;
+    uint64_t dragTime = 0;
+    double dragLastX = 0;
+    double dragLastY = 0;
+    int undoDepth = 0;
+    std::string error;
+
+    ~Engine() {
+        discardDrag();
+        if (doc) rad3d_session_destroy(doc);
+    }
+
+    void discardDrag() {
+        if (drag) {
+            rad_drag_destroy_v1(drag);
+            drag = nullptr;
+        }
+    }
+};
+
+Engine* fromHandle(jlong handle) {
+    return reinterpret_cast<Engine*>(static_cast<intptr_t>(handle));
+}
+
+void throwJava(JNIEnv* env, const std::string& message) {
+    if (!env) return;
+    jclass type = env->FindClass("java/lang/IllegalStateException");
+    if (type) env->ThrowNew(type, message.c_str());
+}
+
+std::string number(double value) {
+    if (value == 0) return "0";
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(17) << value;
+    return out.str();
+}
+
+void appendUV(std::ostringstream& out, rad_uv p) {
+    out << "[" << number(p.u) << "," << number(p.v) << "]";
+}
+
+void appendVector(std::ostringstream& out, const std::array<double, 3>& v) {
+    out << "[" << number(v[0]) << "," << number(v[1]) << "," << number(v[2]) << "]";
+}
+
+double readDouble(const rapidjson::Value& value, const char* what) {
+    if (!value.IsNumber() || !std::isfinite(value.GetDouble()))
+        throw std::runtime_error(std::string("Invalid ") + what);
+    return value.GetDouble();
+}
+
+rad_uv readUV(const rapidjson::Value& value) {
+    if (!value.IsArray() || value.Size() != 2)
+        throw std::runtime_error("Invalid sketch point");
+    return {readDouble(value[0], "u"), readDouble(value[1], "v")};
+}
+
+std::array<double, 3> readVector(const rapidjson::Value& value) {
+    if (!value.IsArray() || value.Size() != 3)
+        throw std::runtime_error("Invalid sketch plane");
+    return {readDouble(value[0], "plane x"), readDouble(value[1], "plane y"),
+            readDouble(value[2], "plane z")};
+}
+
+const std::string kInitialSketch =
+    R"({"action":"put","id":0,"name":"M2 Android","visible":true,)"
+    R"("plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},)"
+    R"("profiles":[)"
+    R"({"start":[0,0],"radius":0,"chain":[)"
+    R"({"end":[20,0],"through":null,"restart":null},)"
+    R"({"end":[20,20],"through":null,"restart":null}]},)"
+    R"({"start":[25,12],"radius":0,"chain":[)"
+    R"({"end":[32,14],"through":null,"restart":null}]})"
+    R"(],"constraints":[]})";
+
+void buildFlatGeometry(Engine& e) {
+    e.points.clear();
+    e.edges.clear();
+    e.offsets.clear();
+    e.closed.clear();
+    e.offsets.push_back(0);
+    for (const auto& profile : e.profiles) {
+        const bool isClosed =
+            profile.ends.size() >= 2 &&
+            std::hypot(profile.start.u - profile.ends.back().u,
+                       profile.start.v - profile.ends.back().v) <= kClosedTolerance;
+        e.closed.push_back(isClosed);
+        const uint32_t base = static_cast<uint32_t>(e.points.size());
+        e.points.push_back(profile.start);
+        for (size_t i = 0; i < profile.ends.size(); ++i) {
+            if (isClosed && i + 1 == profile.ends.size()) break;
+            e.points.push_back(profile.ends[i]);
+        }
+        const uint32_t count = static_cast<uint32_t>(e.points.size()) - base;
+        e.offsets.push_back(static_cast<uint32_t>(e.points.size()));
+        if (isClosed) {
+            for (uint32_t i = 0; i < count; ++i)
+                e.edges.push_back({base + i, base + (i + 1) % count, 0});
+        } else {
+            for (uint32_t i = 0; i + 1 < count; ++i)
+                e.edges.push_back({base + i, base + i + 1, 0});
+        }
+    }
+    if (e.points.size() < 2 || e.edges.empty())
+        throw std::runtime_error("Sketch has no drawable straight edge");
+    if (e.selected >= static_cast<int>(e.edges.size())) e.selected = 0;
+}
+
+void reloadSketch(Engine& e) {
+    const char* json = rad3d_sketches_json(e.doc);
+    if (!json) throw std::runtime_error(rad3d_last_error());
+    rapidjson::Document snapshot;
+    snapshot.Parse(json);
+    if (snapshot.HasParseError() || !snapshot.IsArray())
+        throw std::runtime_error("Invalid sketch snapshot from core");
+
+    bool found = false;
+    for (const auto& item : snapshot.GetArray()) {
+        if (!item.IsObject() || !item.HasMember("name") || !item["name"].IsString() ||
+            !item.HasMember("profiles") || !item["profiles"].IsArray())
+            continue;
+        if (std::string(item["name"].GetString(), item["name"].GetStringLength()) != kSketchName)
+            continue;
+        if (item.HasMember("constraints") && item["constraints"].IsArray() &&
+            !item["constraints"].Empty())
+            throw std::runtime_error("Android M2 bridge only supports an unconstrained draft");
+        if (!item.HasMember("id") || !item["id"].IsInt())
+            throw std::runtime_error("Sketch id is missing");
+        e.sketchId = item["id"].GetInt();
+        if (item.HasMember("plane") && item["plane"].IsObject()) {
+            const auto& plane = item["plane"];
+            if (!plane.HasMember("origin") || !plane.HasMember("normal") ||
+                !plane.HasMember("right"))
+                throw std::runtime_error("Sketch plane is incomplete");
+            e.planeOrigin = readVector(plane["origin"]);
+            e.planeNormal = readVector(plane["normal"]);
+            e.planeRight = readVector(plane["right"]);
+        }
+
+        std::vector<ProfileState> profiles;
+        for (const auto& raw : item["profiles"].GetArray()) {
+            if (!raw.IsObject() || !raw.HasMember("start") || !raw.HasMember("chain") ||
+                !raw["chain"].IsArray())
+                throw std::runtime_error("Invalid profile in sketch snapshot");
+            if (raw.HasMember("radius") && readDouble(raw["radius"], "radius") != 0)
+                throw std::runtime_error("Android M2 bridge only supports straight profiles");
+            ProfileState profile;
+            profile.start = readUV(raw["start"]);
+            for (const auto& segment : raw["chain"].GetArray()) {
+                if (!segment.IsObject() || !segment.HasMember("end"))
+                    throw std::runtime_error("Invalid segment in sketch snapshot");
+                if ((segment.HasMember("through") && !segment["through"].IsNull()) ||
+                    (segment.HasMember("restart") && !segment["restart"].IsNull()))
+                    throw std::runtime_error("Android M2 bridge only supports plain line segments");
+                profile.ends.push_back(readUV(segment["end"]));
+            }
+            profiles.push_back(std::move(profile));
+        }
+        e.profiles = std::move(profiles);
+        e.selected = 0;
+        buildFlatGeometry(e);
+        found = true;
+        break;
+    }
+    if (!found) throw std::runtime_error("M2 Android sketch is missing");
+}
+
+std::string buildReshapeJson(const Engine& e, const std::vector<rad_uv>& points) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "{\"action\":\"reshape\",\"id\":" << e.sketchId << ",\"name\":\"" << kSketchName
+        << "\",\"visible\":true,\"plane\":{\"origin\":";
+    appendVector(out, e.planeOrigin);
+    out << ",\"normal\":";
+    appendVector(out, e.planeNormal);
+    out << ",\"right\":";
+    appendVector(out, e.planeRight);
+    out << "},\"profiles\":[";
+    for (size_t i = 0; i < e.profiles.size(); ++i) {
+        const uint32_t base = e.offsets[i];
+        const uint32_t count = e.offsets[i + 1] - base;
+        if (count == 0) throw std::runtime_error("Empty profile cannot be committed");
+        const bool isClosed = e.closed[i];
+        if (i) out << ",";
+        out << "{\"start\":";
+        appendUV(out, points.at(base));
+        out << ",\"radius\":0,\"chain\":[";
+        const uint32_t segments = isClosed ? count : count - 1;
+        for (uint32_t j = 0; j < segments; ++j) {
+            if (j) out << ",";
+            const uint32_t index = isClosed ? base + (j + 1) % count : base + j + 1;
+            out << "{\"end\":";
+            appendUV(out, points.at(index));
+            out << ",\"through\":null,\"restart\":null}";
+        }
+        out << "]}";
+    }
+    out << "],\"constraints\":[]}";
+    return out.str();
+}
+
+std::unique_ptr<Engine> createEngine() {
+    auto e = std::make_unique<Engine>();
+    e->doc = rad3d_session_create();
+    if (!e->doc) throw std::runtime_error("Unable to create core session");
+    rad3d_session* next =
+        rad3d_sketch_next(e->doc, rad3d_revision(e->doc), kInitialSketch.c_str());
+    if (!next) throw std::runtime_error(rad3d_last_error());
+    rad3d_session_destroy(e->doc);
+    e->doc = next;
+
+    // Saving through the shared C ABI requires a solid body. Create an
+    // independent rectangle body; the replay sketch stays unconstrained and
+    // is not referenced by its feature history.
+    rad3d_edit extrude{};
+    extrude.operation = R3_NEW;
+    extrude.plane = 0;
+    extrude.profile = 0;
+    extrude.amount = 6;
+    const double rectangle[4] = {0, 0, 80, 50};
+    next = rad3d_edit_next(e->doc, rad3d_revision(e->doc), extrude, rectangle, 4);
+    if (!next) throw std::runtime_error(rad3d_last_error());
+    rad3d_session_destroy(e->doc);
+    e->doc = next;
+    reloadSketch(*e);
+    e->undoDepth = 0;
+    return e;
+}
+
+std::unique_ptr<Engine> openEngine(const std::string& path) {
+    rad3d_session* session = rad3d_open_project(path.c_str());
+    if (!session) throw std::runtime_error(rad3d_last_error());
+    auto e = std::make_unique<Engine>();
+    e->doc = session;
+    reloadSketch(*e);
+    return e;
+}
+
+jdoubleArray toDoubleArray(JNIEnv* env, const std::vector<double>& values) {
+    jdoubleArray array = env->NewDoubleArray(static_cast<jsize>(values.size()));
+    if (array && !values.empty())
+        env->SetDoubleArrayRegion(array, 0, static_cast<jsize>(values.size()), values.data());
+    return array;
+}
+
+jintArray toIntArray(JNIEnv* env, const std::vector<jint>& values) {
+    jintArray array = env->NewIntArray(static_cast<jsize>(values.size()));
+    if (array && !values.empty())
+        env->SetIntArrayRegion(array, 0, static_cast<jsize>(values.size()), values.data());
+    return array;
+}
+
+jdoubleArray frameArray(JNIEnv* env, uint32_t status, const rad_drag_frame& frame,
+                        const rad_uv* points, uint32_t count) {
+    std::vector<double> values = {
+        static_cast<double>(status), static_cast<double>(frame.intent),
+        static_cast<double>(frame.snapped), frame.source.u, frame.source.v,
+        frame.target.u, frame.target.v};
+    if (points && count > 0) {
+        values.reserve(values.size() + count * 2);
+        for (uint32_t i = 0; i < count; ++i) {
+            values.push_back(points[i].u);
+            values.push_back(points[i].v);
+        }
+    }
+    return toDoubleArray(env, values);
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_rad3d_android_NativeEngine_nativeCreate(JNIEnv* env, jclass) {
+    try {
+        return reinterpret_cast<jlong>(createEngine().release());
+    } catch (const std::exception& ex) {
+        throwJava(env, ex.what());
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_rad3d_android_NativeEngine_nativeOpen(JNIEnv* env, jclass, jstring path) {
+    try {
+        if (!path) throw std::runtime_error("Missing project path");
+        const char* chars = env->GetStringUTFChars(path, nullptr);
+        if (!chars) throw std::runtime_error("Missing project path");
+        std::string copy(chars);
+        env->ReleaseStringUTFChars(path, chars);
+        return reinterpret_cast<jlong>(openEngine(copy).release());
+    } catch (const std::exception& ex) {
+        throwJava(env, ex.what());
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_rad3d_android_NativeEngine_nativeDestroy(JNIEnv*, jclass, jlong handle) {
+    delete fromHandle(handle);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_rad3d_android_NativeEngine_nativeRevision(JNIEnv*, jclass, jlong handle) {
+    Engine* e = fromHandle(handle);
+    return e && e->doc ? static_cast<jlong>(rad3d_revision(e->doc)) : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_rad3d_android_NativeEngine_nativeBodyCount(JNIEnv*, jclass, jlong handle) {
+    Engine* e = fromHandle(handle);
+    return e && e->doc ? static_cast<jint>(rad3d_body_count(e->doc)) : 0;
+}
+
+extern "C" JNIEXPORT jdoubleArray JNICALL
+Java_org_rad3d_android_NativeEngine_nativePoints(JNIEnv* env, jclass, jlong handle) {
+    try {
+        Engine* e = fromHandle(handle);
+        if (!e) throw std::runtime_error("Invalid native engine handle");
+        std::vector<double> values;
+        values.reserve(e->points.size() * 2);
+        for (const auto& point : e->points) {
+            values.push_back(point.u);
+            values.push_back(point.v);
+        }
+        return toDoubleArray(env, values);
+    } catch (const std::exception& ex) {
+        throwJava(env, ex.what());
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_org_rad3d_android_NativeEngine_nativeEdges(JNIEnv* env, jclass, jlong handle) {
+    try {
+        Engine* e = fromHandle(handle);
+        if (!e) throw std::runtime_error("Invalid native engine handle");
+        std::vector<jint> values;
+        values.reserve(e->edges.size() * 2);
+        for (const auto& edge : e->edges) {
+            if (edge.link == 3) continue;
+            values.push_back(static_cast<jint>(edge.a));
+            values.push_back(static_cast<jint>(edge.b));
+        }
+        return toIntArray(env, values);
+    } catch (const std::exception& ex) {
+        throwJava(env, ex.what());
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_rad3d_android_NativeEngine_nativeSelectedEdge(JNIEnv*, jclass, jlong handle) {
+    Engine* e = fromHandle(handle);
+    return e ? e->selected : 0;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_rad3d_android_NativeEngine_nativeLastError(JNIEnv* env, jclass, jlong handle) {
+    Engine* e = fromHandle(handle);
+    return env->NewStringUTF(e ? e->error.c_str() : "Invalid native engine handle");
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_rad3d_android_NativeEngine_nativeSketchJson(JNIEnv* env, jclass, jlong handle) {
+    try {
+        Engine* e = fromHandle(handle);
+        if (!e || !e->doc) throw std::runtime_error("Invalid native engine handle");
+        const char* json = rad3d_sketches_json(e->doc);
+        if (!json) throw std::runtime_error(rad3d_last_error());
+        return env->NewStringUTF(json);
+    } catch (const std::exception& ex) {
+        throwJava(env, ex.what());
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_rad3d_android_NativeEngine_nativeBeginDrag(
+    JNIEnv* env, jclass, jlong handle, jdouble x, jdouble y, jlong timeUs, jlong pointerId,
+    jdouble originX, jdouble originY, jdouble scale, jdouble rotation) {
+    try {
+        Engine* e = fromHandle(handle);
+        if (!e || !e->doc) throw std::runtime_error("Invalid native engine handle");
+        e->error.clear();
+        e->discardDrag();
+        rad_drag_config config{};
+        config.size = sizeof(config);
+        config.selected = static_cast<uint32_t>(e->selected);
+        config.snap = e->snap ? 1 : 0;
+        config.revision = rad3d_revision(e->doc);
+        config.origin_x = originX;
+        config.origin_y = originY;
+        config.scale = scale;
+        config.rotation = rotation;
+        const rad_input down{static_cast<uint64_t>(timeUs), static_cast<uint64_t>(pointerId),
+                             RAD_PEN, RAD_DOWN, x, y};
+        rad_drag* drag = rad_drag_begin_v1(
+            &config, e->points.data(), static_cast<uint32_t>(e->points.size()),
+            e->edges.data(), static_cast<uint32_t>(e->edges.size()), &down);
+        if (!drag) return JNI_FALSE;
+        e->drag = drag;
+        e->dragRevision = config.revision;
+        e->dragPointer = static_cast<uint64_t>(pointerId);
+        e->dragTime = static_cast<uint64_t>(timeUs);
+        e->dragLastX = x;
+        e->dragLastY = y;
+        return JNI_TRUE;
+    } catch (const std::exception& ex) {
+        throwJava(env, ex.what());
+        return JNI_FALSE;
+    }
+}
+
+extern "C" JNIEXPORT jdoubleArray JNICALL
+Java_org_rad3d_android_NativeEngine_nativeFeedDrag(
+    JNIEnv* env, jclass, jlong handle, jlong revision, jint phase, jlong pointerId,
+    jlongArray times, jdoubleArray xs, jdoubleArray ys) {
+    try {
+        Engine* e = fromHandle(handle);
+        if (!e || !e->doc) throw std::runtime_error("Invalid native engine handle");
+        if (!e->drag) throw std::runtime_error("No active drag handle");
+        if (!times || !xs || !ys) throw std::runtime_error("Missing input sample batch");
+        const jsize count = env->GetArrayLength(times);
+        if (count <= 0 || env->GetArrayLength(xs) != count || env->GetArrayLength(ys) != count)
+            throw std::runtime_error("Mismatched input sample batch");
+        std::vector<jlong> sampleTimes(static_cast<size_t>(count));
+        std::vector<jdouble> sampleX(static_cast<size_t>(count));
+        std::vector<jdouble> sampleY(static_cast<size_t>(count));
+        env->GetLongArrayRegion(times, 0, count, sampleTimes.data());
+        env->GetDoubleArrayRegion(xs, 0, count, sampleX.data());
+        env->GetDoubleArrayRegion(ys, 0, count, sampleY.data());
+        if (env->ExceptionCheck()) return nullptr;
+        std::vector<rad_input> events;
+        events.reserve(static_cast<size_t>(count));
+        for (jsize i = 0; i < count; ++i) {
+            events.push_back({static_cast<uint64_t>(sampleTimes[i]),
+                              static_cast<uint64_t>(pointerId), RAD_PEN,
+                              static_cast<uint32_t>(phase), sampleX[i], sampleY[i]});
+        }
+        rad_drag_frame frame{};
+        if (!rad_drag_feed_v1(e->drag, static_cast<uint64_t>(revision), events.data(),
+                              static_cast<uint32_t>(count), &frame)) {
+            e->discardDrag();
+            throw std::runtime_error("Interaction layer rejected the input batch");
+        }
+        e->dragPointer = static_cast<uint64_t>(pointerId);
+        e->dragTime = static_cast<uint64_t>(sampleTimes.back());
+        e->dragLastX = sampleX.back();
+        e->dragLastY = sampleY.back();
+
+        if (frame.status == RAD_COMMIT) {
+            try {
+                if (!frame.points || e->points.empty())
+                    throw std::runtime_error("Commit frame has no geometry");
+                std::vector<rad_uv> proposed(frame.points, frame.points + e->points.size());
+                const std::string json = buildReshapeJson(*e, proposed);
+                rad3d_session* next =
+                    rad3d_sketch_next(e->doc, static_cast<uint64_t>(revision), json.c_str());
+                if (!next) {
+                    e->error = rad3d_last_error();
+                    e->discardDrag();
+                    return frameArray(env, RAD_ABORT, frame, nullptr, 0);
+                }
+                rad3d_session_destroy(e->doc);
+                e->doc = next;
+                ++e->undoDepth;
+                reloadSketch(*e);
+                e->error.clear();
+                e->discardDrag();
+                return frameArray(env, RAD_COMMIT, frame, e->points.data(),
+                                  static_cast<uint32_t>(e->points.size()));
+            } catch (const std::exception& ex) {
+                e->error = ex.what();
+                e->discardDrag();
+                return frameArray(env, RAD_ABORT, frame, nullptr, 0);
+            }
+        }
+        if (frame.status == RAD_PREVIEW)
+            return frameArray(env, frame.status, frame, frame.points,
+                              static_cast<uint32_t>(e->points.size()));
+        if (frame.status == RAD_ABORT || frame.status == RAD_TAP ||
+            frame.status == RAD_UNCHANGED)
+            e->discardDrag();
+        return frameArray(env, frame.status, frame, nullptr, 0);
+    } catch (const std::exception& ex) {
+        throwJava(env, ex.what());
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_rad3d_android_NativeEngine_nativeCancelDrag(JNIEnv*, jclass, jlong handle) {
+    Engine* e = fromHandle(handle);
+    if (!e || !e->drag) return;
+    rad_input cancel{e->dragTime, e->dragPointer, RAD_PEN, RAD_CANCEL, e->dragLastX, e->dragLastY};
+    rad_drag_frame frame{};
+    rad_drag_feed_v1(e->drag, e->dragRevision, &cancel, 1, &frame);
+    e->discardDrag();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_rad3d_android_NativeEngine_nativeUndo(JNIEnv* env, jclass, jlong handle) {
+    try {
+        Engine* e = fromHandle(handle);
+        if (!e || !e->doc) throw std::runtime_error("Invalid native engine handle");
+        if (e->undoDepth <= 0) return JNI_FALSE;
+        e->discardDrag();
+        if (rad3d_undo(e->doc) != 0) throw std::runtime_error(rad3d_last_error());
+        reloadSketch(*e);
+        --e->undoDepth;
+        e->error.clear();
+        return JNI_TRUE;
+    } catch (const std::exception& ex) {
+        throwJava(env, ex.what());
+        return JNI_FALSE;
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_rad3d_android_NativeEngine_nativeSave(JNIEnv* env, jclass, jlong handle, jstring path) {
+    try {
+        Engine* e = fromHandle(handle);
+        if (!e || !e->doc) throw std::runtime_error("Invalid native engine handle");
+        if (!path) throw std::runtime_error("Missing project path");
+        const char* chars = env->GetStringUTFChars(path, nullptr);
+        if (!chars) throw std::runtime_error("Missing project path");
+        std::string copy(chars);
+        env->ReleaseStringUTFChars(path, chars);
+        e->error.clear();
+        if (rad3d_save_project(e->doc, copy.c_str(), 1, 0) != 0) {
+            e->error = rad3d_last_error();
+            return JNI_FALSE;
+        }
+        return JNI_TRUE;
+    } catch (const std::exception& ex) {
+        throwJava(env, ex.what());
+        return JNI_FALSE;
+    }
+}

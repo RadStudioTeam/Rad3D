@@ -1,10 +1,12 @@
 # Rad3D 当前状态（2026-12-22）
 
-M0/M1 首轮已落地：新增共享 C++20 直线拖动与吸附层、主机交互回放、iPad 回放对照和适配器专项测试；默认只接管单个已选直线的拖动，其余操作保留 Swift 路径。现有验证：主机 `interaction.replay` 通过，macOS 核心 CTest **28/28**，iPad 模拟器完整自检通过，iPad Air 11 英寸（M4，iPadOS 27.2.1）重新安装签名 Debug 版后通过 kernel（含 `replay=ok`）、Metal 拾取、工程重开与 UI-flow 自检。未覆盖 Android、真实 Apple Pencil 事件、手感和性能测量。范围、限制与回退见 [M0/M1 报告](docs/reports/m0-m1-interaction.md)。
+M0/M1 首轮已落地：新增共享 C++20 直线拖动与吸附层、主机交互回放、iPad 回放对照和适配器专项测试；默认只接管单个已选直线的拖动，其余操作保留 Swift 路径。现有验证：主机 `interaction.replay` 通过，macOS 核心 CTest **28/28**，iPad 模拟器完整自检通过，iPad Air 11 英寸（M4，iPadOS 27.2.1）重新安装签名 Debug 版后通过 kernel（含 `replay=ok`）、Metal 拾取、工程重开与 UI-flow 自检。M0/M1 本身不含 Android；真实 Apple Pencil 事件、手感和性能测量未覆盖。范围、限制与回退见 [M0/M1 报告](docs/reports/m0-m1-interaction.md)。
+
+M2 首轮 Android 最小验证已完成于 Android 15（API 35）arm64 模拟器：用同一顶层 CMake 构建 `rad3d_interaction` / `rad3d_core` 并链接 Android OCCT，Gradle Debug APK 经 JNI 完成共享直线端点拖动、吸附、提交、核心 v7 工程保存并重开、一次撤销、取消和旧 revision 中止；带历史样本的合成 `TOOL_TYPE_STYLUS` View 探针通过。未验证 Android 实体触笔设备、掌触、压力/倾角/悬停、真机延迟、旋转分屏或跨端互读；本机没有 Android 实机。Android 端暂不编译依赖 NDK 27 不完整 `std::stop_token` 的异步 PreviewJob。详情、命令和失败记录见 [M2 报告](docs/reports/m2-android.md)，构建入口见 [apps/android/README.md](apps/android/README.md)。
 
 Apple Pencil「直线 / 弧」现在会在落笔过程中识别弯曲并显示圆心、半径与圆心角。识别后保留起点和初始切线，移动笔尖改变终点，圆心沿起点法线移动。接近整圆时保持半径以减小抖动。模拟器与 iPad Air M4 已用合成轨迹验证顺逆时针、90°、180°、270°、340°、变径、回拖和闭合成圆。手写触发阈值及延迟待实测。
 
-Windows x64 为开发验证基线。iPad 已接入 OCCT，模拟器与 iPad Air 11 英寸（M4）真机自检通过；Android 待验证，iPad 尚未发布。
+Windows x64 为开发验证基线。iPad 已接入 OCCT，模拟器与 iPad Air 11 英寸（M4）真机自检通过；Android 已通过 M2 模拟器自检、实体触笔待验证，iPad 尚未发布。
 
 产品需求（[docs/01-product.md](docs/01-product.md)）明确：
 
