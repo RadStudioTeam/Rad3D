@@ -1,4 +1,5 @@
 import SwiftUI
+import simd
 import UniformTypeIdentifiers
 import Darwin
 import UIKit
@@ -1204,8 +1205,8 @@ struct ContentView: View {
     @State private var stepImportNotice = false
     @State private var message = ""
     @State private var free = true
-    @State private var draft: Draft? = ContentView.starterDraft()
-    @State private var lastStableDraft: Draft? = ContentView.starterDraft()
+    @State private var draft: Draft?
+    @State private var lastStableDraft: Draft?
     @State private var selectedRegion: Int?
     @State private var regionSketch: SketchSnapshot?
     @State private var regionSketchID: Int32?
@@ -1241,6 +1242,28 @@ struct ContentView: View {
     private var preferredScheme: ColorScheme { appTheme == "light" ? .light : .dark }
     private var pullResult: PlateState? { pulling ? dragState : (edit?.op == .pushPull ? preview : nil) }
     private var viewportState: PlateState { edit?.op == .pushPull ? committed : shown }
+
+    /// A grid-only world when there is no visible solid, so a new project is a
+    /// real 3D workspace (not an empty panel). Sketch bounds give the camera a
+    /// useful center once a sketch exists; otherwise the world origin is used.
+    private var worldMesh: SceneMesh {
+        var low = SIMD3<Double>(repeating: .infinity)
+        var high = SIMD3<Double>(repeating: -.infinity)
+        for sketch in committed.sketches where sketch.visible {
+            for profile in sketch.profiles {
+                for uv in profile.samplePoints {
+                    let p = sketch.plane.world(uv)
+                    low = simd_min(low, p)
+                    high = simd_max(high, p)
+                }
+            }
+        }
+        if low.x.isFinite {
+            return SceneMesh(center: (low + high) / 2,
+                             radius: max(20, simd_length(high - low) / 2 * 1.15))
+        }
+        return SceneMesh(center: .zero, radius: 50)
+    }
     private var title: String { file?.deletingPathExtension().lastPathComponent ?? "未命名零件" }
     private var empty: Bool { committed.bodies.isEmpty && committed.sketches.isEmpty }
     private var hasBody: Bool { !committed.bodies.isEmpty }
@@ -1305,15 +1328,10 @@ struct ContentView: View {
             values = [["80","50","6"],["40","25","10"],["3"]]
         }
         free = true
-        if url == nil {
-            var fresh = Draft()
-            fresh.name = Self.sketchName(state.sketches)
-            draft = fresh
-            lastStableDraft = fresh
-        } else {
-            draft = nil
-            lastStableDraft = nil
-        }
+        // New projects open in the blank 3D world (grid/axes), not in an
+        // implicit XY sketch. Start a sketch from the left Sketch menu.
+        draft = nil
+        lastStableDraft = nil
         target = 0
         let recovering = url?.deletingLastPathComponent().lastPathComponent == ".recovery"
         file = recovering ? nil : url
@@ -1327,6 +1345,14 @@ struct ContentView: View {
         showConstraintList = false
         edit = nil
         preview = nil
+        selectedRegion = nil
+        regionSketch = nil
+        regionProfile = 0
+        pendingEdgeTool = nil
+        // A saved project that contains only sketches should still expose its
+        // closed profiles for selection in the 3D world.
+        regionSketchID = (url != nil && state.bodies.isEmpty)
+            ? state.sketches.last(where: { $0.visible })?.id : nil
         failure = nil
         message = ""
     }
@@ -2030,20 +2056,13 @@ struct ContentView: View {
     }
 
     private func exitSketch() {
-        // On a solid, leave sketch editing into the 3D view: the closed profile
-        // is shown as a projected region and can be tapped there. Without a
-        // body there is no 3D target, so keep the plane view for region picking.
-        if let active = draft, active.ready, !committed.bodies.isEmpty {
-            let id = active.id
-            completeSketch()
-            regionSketchID = id
-            return
-        }
-        draft?.paused = true
-        draft?.picks.removeAll()
-        selectedRegion = nil
-        lastStableDraft = draft
-        failure = nil
+        // One finish action, no paused/continue intermediate screen: leave the
+        // 2D sketch editor for the 3D workspace. The just-finished sketch stays
+        // visible there; its closed profiles are selectable as regions, with or
+        // without an existing body.
+        let id = draft?.id ?? 0
+        completeSketch()
+        if id != 0 { regionSketchID = id }
     }
 
     private func resumeSketch() {
@@ -2136,12 +2155,16 @@ struct ContentView: View {
     }
 
     private func beginRegion(_ op: Operation) {
-        guard let sketch = regionSketch, currentBody > 0 else {
-            failure = "请先点选一个封闭草图区域，并选择实体"
+        guard let sketch = regionSketch else {
+            failure = "请先点选一个封闭草图区域"
             return
         }
         guard sketch.profiles.indices.contains(regionProfile), sketch.profiles[regionProfile].closed else {
             failure = "该区域未闭合，无法成型"
+            return
+        }
+        if [.join, .cut, .through].contains(op) && currentBody <= 0 {
+            failure = "当前没有可切除/合并的实体，请先拉伸一个实体"
             return
         }
         failure = nil
@@ -2271,7 +2294,7 @@ struct ContentView: View {
                     RailButton(title: "继续编辑", systemImage: "pencil.tip", active: true) { resumeSketch() }
                     RailButton(title: "完成", systemImage: "checkmark") { completeSketch() }
                 } else {
-                    RailButton(title: "退出草图", systemImage: "xmark") { exitSketch() }
+                    RailButton(title: "完成草图", systemImage: "checkmark") { exitSketch() }
                 }
                 if active.isEmpty {
                     Menu { sketchPlaneButtons } label: {
@@ -2328,16 +2351,18 @@ struct ContentView: View {
                 }
                 RailButton(title: "对象", systemImage: "square.stack.3d.up") { showLibrary = true }
             } else if free && edit == nil {
-                if let selectedSketch = regionSketch, currentBody > 0 {
+                if regionSketch != nil {
                     RailButton(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) {
                         beginRegion(.extrude)
                     }
                     Menu {
                         Button("旋转成型") { beginRegion(.revolve) }
-                        Divider()
-                        Button("合并拉伸") { beginRegion(.join) }
-                        Button("定深切除") { beginRegion(.cut) }
-                        Button("贯穿切除") { beginRegion(.through) }
+                        if currentBody > 0 {
+                            Divider()
+                            Button("合并拉伸") { beginRegion(.join) }
+                            Button("定深切除") { beginRegion(.cut) }
+                            Button("贯穿切除") { beginRegion(.through) }
+                        }
                     } label: {
                         RailLabel(title: "成型", systemImage: "cube")
                     }
@@ -2494,7 +2519,7 @@ struct ContentView: View {
                 return "已退出草图 · 点选一个封闭区域，再选择拉伸/切除；「继续编辑」可返回"
             }
             return active.hint.isEmpty
-                ? "Apple Pencil 绘制 · 单指平移 · 双指旋转或缩放 · 笔杆双击撤销"
+                ? "Apple Pencil 绘制 · 点空白或「完成草图」进入 3D · 单指平移 · 双指旋转/缩放"
                 : active.hint
         }
         if pulling { return "拖动平面推拉 · 抬笔后输入精确距离" }
@@ -2511,6 +2536,9 @@ struct ContentView: View {
            viewportState.mesh != nil {
             return "用笔拖动平面推拉 · 正视时向上拉伸、向下切除"
         }
+        if free, draft == nil, edit == nil, viewportState.mesh == nil {
+            return empty ? "空白世界 · 从左侧「草图」选择平面开始" : "实体已隐藏 · 从左侧「对象」显示实体"
+        }
         return nil
     }
 
@@ -2519,7 +2547,7 @@ struct ContentView: View {
         if let active = draft, edit == nil {
             return active.name + " · " + active.planeLabel + " 平面"
         }
-        if committed.bodies.isEmpty && committed.sketches.isEmpty { return "新建工程 · XY 平面" }
+        if committed.bodies.isEmpty && committed.sketches.isEmpty { return "空白世界 · 三维空间" }
         let bodyCount = committed.bodies.filter { $0.amount != 0 }.count
         return "\(bodyCount) 个实体 · \(committed.sketches.count) 个草图"
     }
@@ -2531,7 +2559,7 @@ struct ContentView: View {
                     Text(pending == .fillet ? "圆角工具 · 点选边（可多选）" : "倒角工具 · 点选边（可多选）")
                         .font(.caption).foregroundStyle(.orange)
                 } else {
-                    Text("点选面/边/点 · 长按选实体").font(.caption).foregroundStyle(.secondary)
+                    Text("点选面/边/点 · 双击/长按选实体").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Toggle("多选", isOn: $selection.multiple).toggleStyle(.button)
@@ -2727,9 +2755,11 @@ struct ContentView: View {
                 SketchPad(draft: binding, selectedRegion: $selectedRegion, shortcut: shortcut, onStroke: persistStroke,
                           onDimensionTap: dimensionTapped, preview:dimensionPreview, moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
-                          editing:dimensionPrompt,revision:committed.revision)
+                          editing:dimensionPrompt,revision:committed.revision,
+                          onFinish: { exitSketch() })
                     .disabled(busy)
-            } else if let mesh = viewportState.mesh {
+            } else {
+                let mesh = viewportState.mesh ?? worldMesh
                 Viewport(mesh: mesh, identity: viewportState.id, grid: grid, selection: $selection,
                          camera: $camera, pencilOnly: penOnly,
                          onPlane: startFace, onShortcut: shortcut,
@@ -2750,22 +2780,10 @@ struct ContentView: View {
                                  regionProfile = 0
                              }
                          })
-                if draft == nil {
-                    SketchOverlay(sketches: committed.sketches, camera: camera, mesh: mesh,
-                                  selectedSketchID: regionSketch?.id,
-                                  selectedProfile: regionSketch == nil ? nil : regionProfile)
-                        .allowsHitTesting(false)
-                }
-            } else {
-                ZStack {
-                    Color(uiColor: .secondarySystemBackground)
-                    VStack(spacing: 12) {
-                        Image(systemName: "square.dashed").font(.largeTitle).foregroundStyle(.blue)
-                        Text(empty ? "新建草图" : "实体已隐藏").font(.title2.bold())
-                        Text(edit != nil ? "点击预览查看实体" : "从左侧新建草图，或用 Apple Pencil 直接在 XY 平面起笔")
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                SketchOverlay(sketches: committed.sketches, camera: camera, mesh: mesh,
+                              selectedSketchID: regionSketch?.id,
+                              selectedProfile: regionSketch == nil ? nil : regionProfile)
+                    .allowsHitTesting(false)
             }
 
             if edit == nil {
@@ -3180,9 +3198,21 @@ struct ContentView: View {
                 throw fail("persisting the blank sketch failed: \(failure ?? "no id")")
             }
 
-            // 2. General Extrude: the default anchor amount is 6 mm.
-            begin(.extrude)
-            guard let extrude = edit else { throw fail("extrude command was not prepared") }
+            // 2. Finish the sketch (blank world + grid exists without a body),
+            //    pick the projected closed region, then extrude. This is the
+            //    Shapr3D-style route: no paused "continue editing" screen.
+            exitSketch()
+            guard draft == nil, regionSketchID == stored.id else {
+                throw fail("finish sketch did not return to the 3D world")
+            }
+            guard let pickedRectangle = committed.sketches.first(where: { $0.id == stored.id }),
+                  let pickedRectProfile = pickedRectangle.profiles.firstIndex(where: { $0.closed }) else {
+                throw fail("finished rectangle region was not found")
+            }
+            regionSketch = pickedRectangle
+            regionProfile = pickedRectProfile
+            beginRegion(.extrude)
+            guard let extrude = edit else { throw fail("extrude command was not prepared from region") }
             runModel(extrude)
             guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
                   abs(committed.volume - 80 * 50 * 6) < 0.05 else {
@@ -4292,6 +4322,28 @@ struct ContentView: View {
             draft = d
             lastStableDraft = d
             if process.arguments.contains("--show-constraint-list") { showConstraintList = true }
+            return
+        }
+        if process.arguments.contains("--show-sketch-world") {
+            do {
+                var d = makeDraft(plane: 0)
+                d.name = "草图 01"
+                let points = [SketchUV(u: 0, v: 0), SketchUV(u: 80, v: 0),
+                              SketchUV(u: 80, v: 50), SketchUV(u: 0, v: 50), SketchUV(u: 0, v: 0)]
+                for (a, b) in zip(points, points.dropFirst()) { d.addSegment(from: a, to: b, through: nil) }
+                let state = try await session.applySketch(.put(d))
+                committed = state
+                draft = nil
+                lastStableDraft = nil
+                selection.ids.removeAll()
+                if let sketch = state.sketches.first { regionSketchID = sketch.id }
+                if process.arguments.contains("--show-sketch-world-selected"),
+                   let sketch = state.sketches.first {
+                    regionSketch = sketch
+                    regionProfile = 0
+                }
+                camera = Camera()
+            } catch { failure = error.localizedDescription }
             return
         }
         if process.arguments.contains("--show-free") {

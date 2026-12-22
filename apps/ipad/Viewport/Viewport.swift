@@ -145,6 +145,14 @@ struct SceneMesh {
     let center: SIMD3<Double>
     let radius: Double
 
+    init(center: SIMD3<Double>, radius: Double) {
+        revision = 0
+        buffers = [:]
+        metrics = []
+        self.center = center
+        self.radius = max(0.001, radius)
+    }
+
     init(revision: UInt64, buffers: [String: Data]) {
         self.revision = revision
         self.buffers = buffers
@@ -446,7 +454,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             isMultipleTouchEnabled = true
             isAccessibilityElement = true
             accessibilityLabel = "三维建模视口"
-            accessibilityHint = "单指旋转，双指平移缩放；点按自动选择面、边或顶点，长按选择整个实体；Apple Pencil 按住平面拖动推拉，双击平面进入草图。"
+            accessibilityHint = "单指旋转，双指平移缩放；点按自动选择面、边或顶点，双击或长按选择整个实体；Apple Pencil 按住平面拖动推拉；从草图菜单可在所选面上绘制。"
             accessibilityTraits = .allowsDirectInteraction
             depthStencilPixelFormat = .depth32Float
             sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
@@ -516,16 +524,25 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
                 addGestureRecognizer(recognizer)
             }
             let pen = UITapGestureRecognizer(target: self, action: #selector(selectAtTap))
-            let twice = UITapGestureRecognizer(target: self, action: #selector(openPlane))
+            // Shapr3D: tap twice on a face selects the whole body. Sketching on
+            // a selected face is done from the Sketch menu instead.
+            let twice = UITapGestureRecognizer(target: self, action: #selector(selectBodyAtDoubleTap))
             twice.numberOfTapsRequired = 2
-            pen.require(toFail: pull)
+            twice.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
+                                       NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+            twice.cancelsTouchesInView = false
             twice.require(toFail: pull)
+            twice.require(toFail: drag)
+            pen.require(toFail: pull)
             pen.require(toFail: twice)
+            tap.require(toFail: twice)
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(preselect))
-            for recognizer in [pen,twice,hover] {
+            for recognizer in [pen,hover] {
                 recognizer.allowedTouchTypes = [NSNumber(value:UITouch.TouchType.pencil.rawValue)]
                 addGestureRecognizer(recognizer)
             }
+            twice.delegate = self
+            addGestureRecognizer(twice)
             let pencil = UIPencilInteraction()
             pencil.delegate = self
             addInteraction(pencil)
@@ -545,16 +562,19 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     private func loadMesh(_ scene: SceneMesh, identity: UUID) throws {
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
-        if ProcessInfo.processInfo.arguments.contains("--verify-kernel") { testScene = scene }
+        if ProcessInfo.processInfo.arguments.contains("--verify-kernel"),
+           let vertices = scene.buffers["vertices"], !vertices.isEmpty { testScene = scene }
 #endif
         let failure = NSError(domain: "Rad3D", code: 1,
                               userInfo: [NSLocalizedDescriptionKey: "无法创建 Metal 视口或加载网格"])
         currentScene = scene
-        guard let device,
-              let mesh = scene.buffers["vertices"], !mesh.isEmpty, mesh.count % 36 == 0,
-              let ids = scene.buffers["faces"], ids.count == mesh.count / 36 * 8,
-              let lines = scene.buffers["segments"], lines.count % 24 == 0,
-              let refs = scene.buffers["edges"], refs.count == lines.count / 24 * 8 else { throw failure }
+        guard let device else { throw failure }
+        let mesh = scene.buffers["vertices"] ?? Data()
+        let ids = scene.buffers["faces"] ?? Data()
+        let lines = scene.buffers["segments"] ?? Data()
+        let refs = scene.buffers["edges"] ?? Data()
+        guard mesh.count % 36 == 0, ids.count == mesh.count / 36 * 8,
+              lines.count % 24 == 0, refs.count == lines.count / 24 * 8 else { throw failure }
         func upload(_ data: Data) throws -> MTLBuffer {
             try data.withUnsafeBytes { raw in
                 guard let p = raw.baseAddress, let b = device.makeBuffer(bytes: p, length: raw.count)
@@ -562,7 +582,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
                 return b
             }
         }
-        faces = try upload(ids)
+        faces = mesh.isEmpty ? nil : try upload(ids)
         let nodes = scene.metrics.filter { $0.kind == PickKind.vertex.rawValue }
         points = nil
         pointIDs = nil
@@ -578,20 +598,19 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             segments = try upload(lines)
             edges = try upload(refs)
         }
-        try mesh.withUnsafeBytes { bytes in
-            guard let ptr = bytes.baseAddress,
-                  let buffer = device.makeBuffer(bytes: ptr, length: bytes.count) else { throw failure }
-            vertices = buffer
-            let floats = bytes.bindMemory(to: Float.self)
-            var low = SIMD3<Float>(repeating: .infinity)
-            var high = -low
-            for i in stride(from: 0, to: floats.count, by: 3) {
-                let point = SIMD3(floats[i], floats[i+1], floats[i+2])
-                low = simd_min(low, point)
-                high = simd_max(high, point)
+        if mesh.isEmpty {
+            vertices = nil
+        } else {
+            try mesh.withUnsafeBytes { bytes in
+                guard let ptr = bytes.baseAddress,
+                      let buffer = device.makeBuffer(bytes: ptr, length: bytes.count) else { throw failure }
+                vertices = buffer
             }
-            centerRadius = SIMD4((low + high) / 2, max(0.001, length(high - low) / 2))
         }
+        // Grid/world and sketch overlays use the same center/radius as the
+        // scene; an empty scene supplies an explicit blank-world center.
+        centerRadius = SIMD4(Float(scene.center.x), Float(scene.center.y), Float(scene.center.z),
+                             Float(max(0.001, scene.radius)))
         metrics = scene.metrics
         meshIdentity = identity
         setNeedsDisplay()
@@ -745,13 +764,22 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         announceSelection()
     }
 
-    @objc private func selectBodyAtLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard dragging == nil, previewBuffers == nil, gesture.state == .began else { return }
-        let raw = pick(gesture.location(in: self), edge: false)
+    private func selectWholeBody(at point: CGPoint) {
+        let raw = pick(point, edge: false)
         guard raw != .zero else { return }
         hoverID = .zero
         selection?.wrappedValue.selectBody(raw.x)
         announceSelection()
+    }
+
+    @objc private func selectBodyAtLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard dragging == nil, previewBuffers == nil, gesture.state == .began else { return }
+        selectWholeBody(at: gesture.location(in: self))
+    }
+
+    @objc private func selectBodyAtDoubleTap(_ gesture: UITapGestureRecognizer) {
+        guard dragging == nil, previewBuffers == nil, gesture.state == .ended else { return }
+        selectWholeBody(at: gesture.location(in: self))
     }
 
     // A small orthographic crop centred on the touch. One sample per UIKit point.
@@ -945,9 +973,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     private func encode(_ encoder: MTLRenderCommandEncoder, size: CGSize, origin: CGPoint,
                         picking: Bool, edge: Bool, vertex: Bool, viewpoint: Camera? = nil) {
         let live = picking ? nil : previewBuffers
-        guard let c = viewpoint ?? camera?.wrappedValue, let vertices = live?.1 ?? self.vertices,
-              let faces = live?.2 ?? self.faces, let depth,
-              let fill = picking ? pickFaces : pipeline else { return }
+        guard let c = viewpoint ?? camera?.wrappedValue, let depth else { return }
         let fit = 0.83 * min(bounds.width, bounds.height) * c.scale
         let transform = SIMD4<Float>(Float(fit / size.width), Float(fit / size.height),
             Float(2 * (bounds.midX + c.offset.width - origin.x) / size.width),
@@ -960,6 +986,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
+        guard let vertices = live?.1 ?? self.vertices, let faces = live?.2 ?? self.faces,
+              let fill = picking ? pickFaces : pipeline else { return }
         var ids = selection?.wrappedValue.ids ?? []
         if let sel = selection?.wrappedValue, sel.kind == .body {
             let wanted = Set(sel.ids.map { $0.x })

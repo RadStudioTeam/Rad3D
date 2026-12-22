@@ -478,8 +478,10 @@ struct SketchOverlay: View {
                         path.move(to: points[0])
                         for point in points.dropFirst() { path.addLine(to: point) }
                         if profile.closed { path.closeSubpath() }
-                        if selected && profile.closed {
-                            context.fill(path, with: .color(Color.orange.opacity(0.26)))
+                        if profile.closed {
+                            context.fill(path, with: .color(selected
+                                ? Color.orange.opacity(0.28)
+                                : Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.11)))
                         }
                         context.stroke(path,
                                        with: .color(selected ? Color.orange : Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.78)),

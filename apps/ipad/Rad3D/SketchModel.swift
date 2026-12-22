@@ -889,6 +889,7 @@ struct SketchPad: UIViewRepresentable {
     var onMove: (SketchCommand) -> Void
     var editing: Bool
     var revision: UInt64
+    var onFinish: (() -> Void)?
     func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
     func updateUIView(_ view: SketchSurface, context: Context) {
         view.model = $draft
@@ -902,6 +903,7 @@ struct SketchPad: UIViewRepresentable {
         view.onDimensionTap = onDimensionTap
         view.selectedRegion = selectedRegion
         view.onRegionTap = { selectedRegion = $0 }
+        view.onFinish = onFinish
         let state = draft.paused ? "区域选择" : "编辑中"
         view.accessibilityValue = "\(draft.name)，\(draft.profiles.count) 个轮廓，\(state)"
         view.setNeedsDisplay()
@@ -920,6 +922,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var revision: UInt64 = 0
     var selectedRegion: Int?
     var onRegionTap: ((Int) -> Void)?
+    var onFinish: (() -> Void)?
     private var sharedEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-drag")
     private var sharedHitEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-hit")
     private struct Drag {
@@ -1299,6 +1302,12 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         regionTap.cancelsTouchesInView = false
         regionTap.delegate = self
         addGestureRecognizer(regionTap)
+        let finishTap = UITapGestureRecognizer(target: self, action: #selector(tapFinish(_:)))
+        finishTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        finishTap.cancelsTouchesInView = false
+        finishTap.require(toFail: pan)
+        finishTap.delegate = self
+        addGestureRecognizer(finishTap)
         let fingerDimension = UITapGestureRecognizer(target: self, action: #selector(tapDimension(_:)))
         fingerDimension.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerDimension.cancelsTouchesInView = false
@@ -1651,6 +1660,25 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             if inside { hit = ci }
         }
         return hit
+    }
+
+    private func nearGeometry(_ uv: SketchUV) -> Bool {
+        if regionIndex(at: uv) != nil { return true }
+        if nearestVertex(to: uv, within: Double(14 / scale)) != nil { return true }
+        let tolerance = Double(12 / scale)
+        for profile in d.profiles {
+            for p in profile.samplePoints where p.distance(to: uv) <= tolerance { return true }
+        }
+        return false
+    }
+
+    /// Shapr3D-style finish: a finger tap on empty grid leaves sketching for the
+    /// 3D viewport. Taps on geometry/dimensions do not finish.
+    @objc private func tapFinish(_ gesture: UITapGestureRecognizer) {
+        guard !d.paused, gesture.state == .ended, moving?.wrappedValue == nil else { return }
+        let uv = SketchUV(unsnappedWorld(gesture.location(in: self)))
+        guard !nearGeometry(uv) else { return }
+        onFinish?()
     }
 
     @objc private func tapRegion(_ gesture: UITapGestureRecognizer) {
