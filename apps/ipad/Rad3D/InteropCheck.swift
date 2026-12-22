@@ -9,6 +9,13 @@ enum InteropCheck {
     private static let bore = (x: 40.0, y: 25.0, diameter: 10.0)
     private static let fillet = 3.0
 
+    // Simulator scripts pass absolute paths; physical-device acceptance passes
+    // names in the app's sandbox and transfers them via devicectl appDataContainer.
+    private static func resolve(_ path: String) -> String {
+        if path.isEmpty || path.hasPrefix("/") { return path }
+        return FileManager.default.temporaryDirectory.appendingPathComponent(path).path
+    }
+
     private static func summary(_ verb: String, _ bridge: Rad3DCoreBridge) throws -> String {
         let volume = try bridge.volume().doubleValue
         let text = String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), volume)
@@ -26,8 +33,8 @@ enum InteropCheck {
     static func run() throws -> String {
         let env = ProcessInfo.processInfo.environment
         let action = env["RAD3D_INTEROP_ACTION"] ?? "verify"
-        let input = env["RAD3D_INTEROP_IN"] ?? ""
-        let output = env["RAD3D_INTEROP_OUT"] ?? ""
+        let input = resolve(env["RAD3D_INTEROP_IN"] ?? "")
+        let output = resolve(env["RAD3D_INTEROP_OUT"] ?? "")
         switch action {
         case "create":
             guard !output.isEmpty else { throw CocoaError(.fileNoSuchFile) }

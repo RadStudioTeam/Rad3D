@@ -2336,8 +2336,9 @@ struct ContentView: View {
         }
         if process.arguments.contains("--verify-interop") {
             let env = process.environment
-            let report = env["RAD3D_INTEROP_REPORT"] ?? FileManager.default.temporaryDirectory
-                .appendingPathComponent("interop-report.txt").path
+            let reportName = env["RAD3D_INTEROP_REPORT"] ?? "interop-report.txt"
+            let report = reportName.hasPrefix("/") ? reportName : FileManager.default
+                .temporaryDirectory.appendingPathComponent(reportName).path
             let text: String
             do { text = try InteropCheck.run() }
             catch { text = "FAIL \(error.localizedDescription)" }
