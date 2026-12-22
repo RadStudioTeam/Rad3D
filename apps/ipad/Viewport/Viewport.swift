@@ -92,6 +92,24 @@ struct Camera {
     var scale: CGFloat = 1
     var offset: CGSize = .zero
 
+    func project(_ world: SIMD3<Double>, mesh: SceneMesh, viewport: CGSize) -> CGPoint {
+        let p = (world - mesh.center) / mesh.radius
+        let a = Double(yaw), b = Double(tilt)
+        let xy = SIMD2(cos(a) * p.x - sin(a) * p.y, sin(a) * p.x + cos(a) * p.y)
+        let viewY = cos(b) * xy.y - sin(b) * p.z
+        let fit = 0.415 * Double(min(viewport.width, viewport.height)) * Double(scale)
+        return CGPoint(x: viewport.width / 2 + offset.width + CGFloat(xy.x * fit),
+                       y: viewport.height / 2 + offset.height - CGFloat(viewY * fit))
+    }
+
+    // Rebase the same world-to-screen transform when a commit changes mesh bounds.
+    mutating func reframe(from old: SceneMesh, to new: SceneMesh, viewport: CGSize) {
+        guard min(viewport.width, viewport.height) > 0 else { return }
+        let center = project(new.center, mesh: old, viewport: viewport)
+        offset = CGSize(width: center.x - viewport.width / 2, height: center.y - viewport.height / 2)
+        scale *= CGFloat(new.radius / old.radius)
+    }
+
     mutating func drag(_ delta: CGPoint, fingers: Int) {
         switch fingers {
         case 1:
@@ -286,6 +304,7 @@ struct Viewport: UIViewRepresentable {
     var onSketchFace: ((PickID) -> Void)?
     var extrudeDragEnabled = false
     var extrudeNormal: SIMD3<Double>?
+    var onExtrudeCancel: (() -> Void)?
     var onExtrudeDragStart: (() -> Void)?
     var onExtrudeDrag: ((Double) -> Void)?
 
@@ -317,6 +336,7 @@ struct Viewport: UIViewRepresentable {
         view.onSketchFace = onSketchFace
         view.extrudeDragEnabled = extrudeDragEnabled
         view.extrudeNormal = extrudeNormal
+        view.onExtrudeCancel = onExtrudeCancel
         view.onExtrudeDragStart = onExtrudeDragStart
         view.onExtrudeDrag = onExtrudeDrag
         let selected = mesh.measurement(selection, digits: 1)
@@ -339,6 +359,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var onSketchFace: ((PickID) -> Void)?
     var extrudeDragEnabled = false
     var extrudeNormal: SIMD3<Double>?
+    var onExtrudeCancel: (() -> Void)?
     var onExtrudeDragStart: (() -> Void)?
     var onExtrudeDrag: ((Double) -> Void)?
     private weak var facePan: UIPanGestureRecognizer?
@@ -352,7 +373,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     private var metrics: [Rad3DMetric] = []
     var onPull: ((ModelEdit?,Bool) -> Void)?
     var allowPull = false
-    private var previewBuffers: (UUID,MTLBuffer,MTLBuffer)?
+    private var previewBuffers: (UUID,MTLBuffer,MTLBuffer,MTLBuffer)?
     private let guide = CAShapeLayer()
     private let dimension = UILabel()
 
@@ -367,11 +388,19 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
                 return device.makeBuffer(bytes: address, length: bytes.count)
             }
         }
-        if let v = buffer(triangles), let f = buffer(ids) { previewBuffers = (id,v,f) }
+        if let data = mesh.buffers["normals"], data.count == triangles.count,
+           let v = buffer(triangles), let f = buffer(ids), let n = buffer(data) {
+            previewBuffers = (id,v,f,n)
+        }
         else { previewBuffers = nil }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === extrudePan {
+            guard extrudeDragEnabled else { return false }
+            extrudeDragStart = touch.preciseLocation(in: self)
+            return true
+        }
         guard gestureRecognizer === facePan else { return true }
         guard allowPull, touch.type == .pencil, selection?.wrappedValue.kind == .face,
               selection?.wrappedValue.multiple == false else { return false }
@@ -465,6 +494,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     private var pipeline: MTLRenderPipelineState?
     private var depth: MTLDepthStencilState?
     private var queue: MTLCommandQueue?
+    private var normals: MTLBuffer?
     private var vertices: MTLBuffer?
     private var centerRadius = SIMD4<Float>.zero
 
@@ -614,10 +644,11 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         currentScene = scene
         guard let device else { throw failure }
         let mesh = scene.buffers["vertices"] ?? Data()
+        let shading = scene.buffers["normals"] ?? Data()
         let ids = scene.buffers["faces"] ?? Data()
         let lines = scene.buffers["segments"] ?? Data()
         let refs = scene.buffers["edges"] ?? Data()
-        guard mesh.count % 36 == 0, ids.count == mesh.count / 36 * 8,
+        guard shading.count == mesh.count, mesh.count % 36 == 0, ids.count == mesh.count / 36 * 8,
               lines.count % 24 == 0, refs.count == lines.count / 24 * 8 else { throw failure }
         func upload(_ data: Data) throws -> MTLBuffer {
             try data.withUnsafeBytes { raw in
@@ -626,6 +657,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
                 return b
             }
         }
+        normals = mesh.isEmpty ? nil : try upload(shading)
         faces = mesh.isEmpty ? nil : try upload(ids)
         let nodes = scene.metrics.filter { $0.kind == PickKind.vertex.rawValue }
         points = nil
@@ -773,15 +805,17 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
               let camera = camera?.wrappedValue else { return }
         switch gesture.state {
         case .began:
-            extrudeDragStart = gesture.location(in: self)
             extrudeDragActive = true
             onExtrudeDragStart?()
-        case .changed:
+            fallthrough
+        case .changed, .ended:
+            defer { if gesture.state == .ended { extrudeDragActive = false } }
             guard extrudeDragActive else { return }
             let drag = FaceDrag(id: PickID(0, 0), origin: extrudeDragStart, normal: normal,
                                 camera: camera, viewport: bounds.size, radius: Float(centerRadius.w))
             onExtrudeDrag?(drag.distance(to: gesture.location(in: self)))
-        case .ended, .cancelled, .failed:
+        case .cancelled, .failed:
+            if extrudeDragActive { onExtrudeCancel?() }
             extrudeDragActive = false
         default:
             break
@@ -822,21 +856,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         var hit: (SketchSnapshot, Int)?
         for sketch in sketchRegions where sketch.visible {
             for (pi, profile) in sketch.profiles.enumerated() where profile.closed {
-                var samples: [SketchUV]
-                if profile.isCircle {
-                    samples = (0...36).map { i in
-                        let angle = Double(i) / 36 * 2 * .pi
-                        return SketchUV(u: profile.start.u + profile.radius * cos(angle),
-                                        v: profile.start.v + profile.radius * sin(angle))
-                    }
-                } else {
-                    samples = [profile.start]
-                    for edge in profile.chain.indices {
-                        samples.append(contentsOf: profile.isStraight(edge)
-                            ? [profile.to(edge)]
-                            : Array(profile.arcSamples(edge: edge, steps: 24).dropFirst()))
-                    }
-                }
+                let fit = 0.415 * Double(min(bounds.width, bounds.height)) * Double(camera.scale)
+                let samples = profile.displayPoints(pointsPerMM: fit / radius)
                 let polygon = samples.map { project(sketch.plane.world($0)) }
                 if inside(polygon) { hit = (sketch, pi) }
             }
@@ -1151,6 +1172,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         encoder.setVertexBuffer(vertices, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
         encoder.setVertexBuffer(faces, offset: 0, index: 2)
+        encoder.setVertexBuffer(live?.3 ?? normals, offset: 0, index: 4)
         selected.withUnsafeBytes { raw in
             if raw.count <= 4096 {
                 encoder.setVertexBytes(raw.baseAddress!, length: raw.count, index: 3)
@@ -1159,7 +1181,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             }
         }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.length / 12)
-        if edge || vertex, let segments = vertex ? points : segments,
+        if live == nil, edge || vertex, let segments = vertex ? points : segments,
            let edges = vertex ? pointIDs : edges, let stroke = picking ? pickEdges : edgePipeline {
             encoder.setRenderPipelineState(stroke)
             encoder.setVertexBuffer(segments, offset: 0, index: 0)
@@ -1192,8 +1214,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         float2 line=(1-smoothstep(.2,1.2,d))*(1-smoothstep(1.,3.,pixel));
         float3 color=mix(base,float3(.16,.20,.25),max(line.x,line.y));
         float2 axis=1-smoothstep(.8,2.,abs(xy)/pixel);
-        color=mix(color,float3(.86,.37,.32),axis.x);
-        color=mix(color,float3(.26,.65,.45),axis.y);
+        color=mix(color,float3(.86,.37,.32),axis.y);
+        color=mix(color,float3(.26,.65,.45),axis.x);
         return float4(color,1);
     }
     bool containsID(constant uint2 *selected, uint2 ref) {
@@ -1204,6 +1226,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         float4 position [[position]];
         float3 color;
         uint2 ref [[flat]];
+        float3 normal;
     };
     float3 rotatePoint(float3 p, float4 r) {
         float2 xy = float2(r.x*p.x-r.y*p.y, r.y*p.x+r.x*p.y);
@@ -1215,15 +1238,18 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
     vertex Out projectMesh(uint i [[vertex_id]], device const packed_float3 *v [[buffer(0)]],
                            constant float4 *u [[buffer(1)]], device const uint2 *ids [[buffer(2)]],
-                           constant uint2 *selected [[buffer(3)]]) {
-        uint base = (i/3)*3;
-        float3 a = v[base], b = v[base+1], c = v[base+2];
-        float3 n = rotatePoint(normalize(cross(b-a,c-a)), u[2]);
-        float light = saturate(dot(n, normalize(float3(-0.4,0.7,0.65))));
+                           constant uint2 *selected [[buffer(3)]],
+                           device const packed_float3 *normals [[buffer(4)]]) {
+        float3 n = normals[i];
+        if (dot(n,n) < 0.0001) {
+            // Imported triangle meshes have no analytic surface.
+            uint base = (i/3)*3;
+            float3 a = v[base], b = v[base+1], c = v[base+2];
+            n = cross(b-a,c-a);
+        }
         uint2 ref = u[3].z > 0 ? uint2(0) : ids[i/3];
-        float3 color = mix(float3(0.09,0.23,0.38),float3(0.34,0.72,0.95),light);
-        if (ref.y && containsID(selected,ref)) color = mix(float3(.8,.27,.03),float3(1,.72,.18),light);
-        return {project(v[i],u), color, ref};
+        float highlight = (ref.y && containsID(selected,ref)) ? 1.0 : 0.0;
+        return {project(v[i],u), float3(highlight), ref, rotatePoint(n,u[2])};
     }
     vertex Out projectEdge(uint i [[vertex_id]], device const packed_float3 *v [[buffer(0)]],
                            constant float4 *u [[buffer(1)]], device const uint2 *ids [[buffer(2)]],
@@ -1235,7 +1261,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             float2 corner=float2(k==0 || k==1 || k==3 ? -1 : 1,k==0 || k==2 || k==5 ? -1 : 1);
             point.xy += corner*(active ? 14 : 9)/u[3].xy;
             point.z -= .00015;
-            return {point,active ? float3(1,.47,.02) : float3(.06,.16,.26),ids[s]};
+            return {point,active ? float3(1,.47,.02) : float3(.06,.16,.26),ids[s],float3(0)};
         }
         float4 a=project(v[2*s],u), b=project(v[2*s+1],u);
         float2 delta=(b.xy-a.xy)*u[3].xy;
@@ -1244,9 +1270,15 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         float signValue=(k==0 || k==2 || k==5) ? -1 : 1;
         p.xy += signValue*normal*(active ? 4.5 : 1.6)/u[3].xy;
         p.z -= 0.00015;
-        return {p,active ? float3(1,.47,.02) : float3(.06,.16,.26),ids[s]};
+        return {p,active ? float3(1,.47,.02) : float3(.06,.16,.26),ids[s],float3(0)};
     }
-    fragment float4 shade(Out in [[stage_in]]) { return float4(in.color,1); }
+    fragment float4 shade(Out in [[stage_in]]) {
+        if (dot(in.normal,in.normal) == 0) return float4(in.color,1);
+        float light = saturate(dot(normalize(in.normal),normalize(float3(-0.4,0.7,0.65))));
+        float3 color = mix(float3(0.09,0.23,0.38),float3(0.34,0.72,0.95),light);
+        if (in.color.x > 0.5) color = mix(float3(.8,.27,.03),float3(1,.72,.18),light);
+        return float4(color,1);
+    }
     fragment uint2 identify(Out in [[stage_in]]) { return in.ref; }
     """
 }

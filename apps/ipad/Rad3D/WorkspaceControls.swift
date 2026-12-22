@@ -446,13 +446,7 @@ struct SketchOverlay: View {
     var extrudeArrowAmount = 0.0
 
     private func project(_ world: SIMD3<Double>, viewport: CGSize) -> CGPoint {
-        let p = (world - mesh.center) / mesh.radius
-        let a = Double(camera.yaw), b = Double(camera.tilt)
-        let xy = SIMD2(cos(a) * p.x - sin(a) * p.y, sin(a) * p.x + cos(a) * p.y)
-        let viewY = cos(b) * xy.y - sin(b) * p.z
-        let fit = 0.415 * Double(min(viewport.width, viewport.height)) * Double(camera.scale)
-        return CGPoint(x: viewport.width / 2 + camera.offset.width + CGFloat(xy.x * fit),
-                       y: viewport.height / 2 + camera.offset.height - CGFloat(viewY * fit))
+        camera.project(world, mesh: mesh, viewport: viewport)
     }
 
     var body: some View {
@@ -503,26 +497,12 @@ struct SketchOverlay: View {
                 for sketch in sketches where sketch.visible {
                     for (pi, profile) in sketch.profiles.enumerated() {
                         let selected = sketch.id == selectedSketchID && pi == selectedProfile
-                        var samples: [SketchUV] = []
-                        if profile.isCircle {
-                            samples = (0...36).map { i in
-                                let angle = Double(i) / 36 * 2 * .pi
-                                return SketchUV(u: profile.start.u + profile.radius * cos(angle),
-                                                v: profile.start.v + profile.radius * sin(angle))
-                            }
-                        } else {
-                            samples = [profile.start]
-                            var polyline: [SketchUV] = [profile.start]
-                            for edge in profile.chain.indices {
-                                polyline.append(contentsOf: profile.isStraight(edge)
-                                    ? [profile.to(edge)]
-                                    : Array(profile.arcSamples(edge: edge, steps: 24).dropFirst()))
-                            }
-                            samples = polyline
-                        }
+                        let fit = 0.415 * Double(min(size.width, size.height)) * Double(camera.scale)
+                        let samples = profile.displayPoints(pointsPerMM: fit / mesh.radius)
                         guard samples.count > 1 else { continue }
                         var path = Path()
-                        let points = samples.map { project(sketch.plane.world($0), viewport: size) }
+                        let lift = selected ? (extrudeArrowNormal ?? .zero) * extrudeArrowAmount : .zero
+                        let points = samples.map { project(sketch.plane.world($0) + lift, viewport: size) }
                         path.move(to: points[0])
                         for point in points.dropFirst() { path.addLine(to: point) }
                         if profile.closed { path.closeSubpath() }
@@ -532,37 +512,111 @@ struct SketchOverlay: View {
                                 : Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.11)))
                         }
                         context.stroke(path,
-                                       with: .color(selected ? Color.orange : Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.78)),
+                                       with: .color(selected ? Color.blue : Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.78)),
                                        style: StrokeStyle(lineWidth: selected ? 3.0 : 1.7, lineCap: .round, lineJoin: .round))
                     }
                 }
                 if let origin = extrudeArrowOrigin, let normal = extrudeArrowNormal {
-                    let sign = extrudeArrowAmount < 0 ? -1.0 : 1.0
-                    let length = max(14.0, min(60.0, abs(extrudeArrowAmount)))
-                    let tipWorld = origin + normal * sign * length
-                    let a = project(origin, viewport: size)
-                    let b = project(tipWorld, viewport: size)
-                    let blue = Color(red: 0.32, green: 0.58, blue: 1.0)
-                    var shaft = Path()
-                    shaft.move(to: a); shaft.addLine(to: b)
-                    context.stroke(shaft, with: .color(blue), style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
-                    let angle = atan2(b.y - a.y, b.x - a.x)
-                    let head: CGFloat = 10
+                    let center = project(origin + normal * extrudeArrowAmount, viewport: size)
+                    let drag = FaceDrag(id: .zero, origin: center, normal: normal, camera: camera,
+                                        viewport: size, radius: Float(mesh.radius))
+                    let axis = drag.axis
+                    func point(_ along: Double, _ across: Double = 0) -> CGPoint {
+                        CGPoint(x: center.x + along * axis.x - across * axis.y,
+                                y: center.y + along * axis.y + across * axis.x)
+                    }
+                    let blue = Color(red: 0.17, green: 0.43, blue: 1)
                     var arrow = Path()
-                    arrow.move(to: b)
-                    arrow.addLine(to: CGPoint(x: b.x - head * cos(angle - .pi / 6),
-                                              y: b.y - head * sin(angle - .pi / 6)))
-                    arrow.move(to: b)
-                    arrow.addLine(to: CGPoint(x: b.x - head * cos(angle + .pi / 6),
-                                              y: b.y - head * sin(angle + .pi / 6)))
-                    context.stroke(arrow, with: .color(blue), style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
-                    let label = extrudeArrowAmount.formatted(.number.precision(.fractionLength(0...1))) + " mm"
-                    context.draw(Text(label).font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(Color.white),
-                                 at: CGPoint(x: b.x + 28, y: b.y - 10))
+                    arrow.move(to: point(-17))
+                    arrow.addLine(to: point(17))
+                    for side in [-1.0, 1.0] {
+                        arrow.move(to: point(8 * side, -9))
+                        arrow.addLine(to: point(17 * side))
+                        arrow.addLine(to: point(8 * side, 9))
+                    }
+                    context.stroke(arrow, with: .color(.white.opacity(0.88)),
+                                   style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round))
+                    context.stroke(arrow, with: .color(blue),
+                                   style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+
                 }
             }
             .allowsHitTesting(false)
+        }
+    }
+}
+
+// The label is a real hit target. Keep the keypad still while numeric
+// previews move the face underneath it.
+struct ExtrusionDimension: View {
+    let anchor: CGPoint
+    let size: CGSize
+    let amount: Double
+    let removing: Bool
+    let error: String?
+    let change: (Double) -> Void
+    let accept: () -> Void
+    let cancel: () -> Void
+    @State private var keypad: CGPoint?
+    @State private var original = 0.0
+    @State private var text = ""
+
+    private var badge: CGPoint {
+        let y = anchor.y > 88 ? anchor.y - 58 : anchor.y + 58
+        return CGPoint(x: max(110, min(size.width - 110, anchor.x)),
+                       y: max(30, min(size.height - 30, y)))
+    }
+
+    private func open() {
+        original = amount
+        text = amount.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never).precision(.fractionLength(0...6)))
+        let above = badge.y >= 310
+        let below = size.height - badge.y >= 310
+        let y = above ? badge.y - 162 : badge.y + 162
+        let x = above || below ? badge.x : (anchor.x < size.width / 2 ? anchor.x + 190 : anchor.x - 190)
+        keypad = CGPoint(x: max(152, min(size.width - 152, x)),
+                         y: max(148, min(size.height - 148, y)))
+    }
+
+    var body: some View {
+        if let keypad {
+            DimensionPad(title: removing ? "切除" : "拉伸", unit: "mm", text: Binding(
+                get: { text }, set: { input in
+                    text = input
+                    if let value = Double(input), value.isFinite { change(value) }
+                }), error: Double(text).map({ $0.isFinite && $0 != 0 }) == true ? error : "请输入非零距离",
+                cancel: { change(original); self.keypad = nil },
+                accept: {
+                    guard let value = Double(text), value.isFinite, value != 0 else { return }
+                    change(value)
+                    accept()
+                })
+                .position(keypad)
+        } else {
+            HStack(spacing: 4) {
+                Button(action: cancel) {
+                    Image(systemName: "xmark").frame(width: 40, height: 40)
+                        .background(.regularMaterial, in: Circle())
+                }.accessibilityLabel("取消")
+                Button(action: open) {
+                    Text((removing ? "切除 " : "拉伸 ") + amount.formatted(.number.precision(.fractionLength(0...4))) + " mm")
+                        .font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(.black)
+                        .padding(.horizontal, 8).frame(maxWidth: 126, minHeight: 40)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(removing ? Color.orange : Color.blue, lineWidth: 2))
+                }
+                Button(action: accept) {
+                    Image(systemName: "checkmark").foregroundStyle(.white).frame(width: 40, height: 40)
+                        .background(amount == 0 ? Color.gray : Color.blue, in: Circle())
+                }.disabled(amount == 0).accessibilityLabel("确认")
+            }
+            .buttonStyle(.plain).position(badge)
+            #if targetEnvironment(simulator)
+            .onAppear {
+                if ProcessInfo.processInfo.arguments.contains("--show-extrude-keypad") { open() }
+            }
+            #endif
         }
     }
 }

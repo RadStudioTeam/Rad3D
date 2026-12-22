@@ -196,6 +196,20 @@ int main(int argc, char** argv) try {
                 if (f.size()!=11 || e.size()!=26 || f.count(0) || e.count(0) || m<=26)
                     throw std::runtime_error("Invalid plate topology");
             };
+            auto checkShading = [](void*, const float* xyz, const rad3d_ref*, size_t count,
+                                   const float*, const rad3d_ref*, size_t, const float* normals) {
+                size_t bore=0;
+                for (size_t i=0;i<count*9;i+=3) {
+                    const double x=xyz[i]-40, y=xyz[i+1]-25;
+                    const double u=normals[i], v=normals[i+1], w=normals[i+2];
+                    if (!(std::abs(u*u+v*v+w*w-1)<1e-5)) throw std::runtime_error("Invalid normal");
+                    if (std::abs(std::hypot(x,y)-5)<1e-4 && std::abs(w)<0.01) {
+                        if (!(x*u+y*v < -4.99999)) throw std::runtime_error("Inverted bore normal");
+                        ++bore;
+                    }
+                }
+                if (bore<6*180) throw std::runtime_error("Coarse bore");
+            };
             auto checkMesh = [](void* context, const float* xyz, size_t count) {
                 for (size_t n = 0; n < count*9; ++n)
                     if (!std::isfinite(xyz[n])) throw std::runtime_error("Invalid mesh");
@@ -207,6 +221,7 @@ int main(int argc, char** argv) try {
                 !(std::abs(volume - expected) < 1e-5) ||
                 rad3d_mesh(s.get(), checkMesh, &triangles) || triangles < 12 ||
                 rad3d_scene(s.get(), checkScene, nullptr) ||
+                rad3d_shaded_scene(s.get(), checkShading, nullptr) ||
                 rad3d_undo(s.get()) || rad3d_body_count(s.get()) != 0 ||
                 rad3d_mesh(s.get(), checkMesh, &triangles) || triangles != 0 ||
                 rad3d_redo(s.get()) || rad3d_body_count(s.get()) != 1)

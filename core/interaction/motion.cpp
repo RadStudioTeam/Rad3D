@@ -2,6 +2,7 @@
 
 #include "sketch_geometry.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <set>
@@ -68,6 +69,7 @@ struct Motion {
     std::vector<SegmentRef> movingEdges;
     std::vector<uint32_t> circles;
     std::vector<rad_uv> starts, targets;
+    double gridStep = 0;
     bool hasHandlePoint = false;
     rad_uv handlePoint{};
     bool seeded = false;
@@ -182,7 +184,7 @@ bool buildMotion(const rad_motion_config& cfg, const rad_profile_view* profiles,
         if (moving.count(vertexPick(ci, 0))) motion.circles.push_back(ci);
     }
     for (const auto& seed : seeds) {
-        if (profiles[seed.contour].radius > 0) continue;
+        // Centers snap like vertices but never propagate motion by coincidence.
         const auto found = motion.nodes.find(seed);
         if (found != motion.nodes.end()) motion.starts.push_back(found->second);
     }
@@ -190,6 +192,10 @@ bool buildMotion(const rad_motion_config& cfg, const rad_profile_view* profiles,
         for (const auto& entry : shared) {
             if (!moving.count(entry.second)) motion.targets.push_back(entry.first);
         }
+        for (uint32_t ci : centers) {
+            if (!moving.count(vertexPick(ci, 0))) motion.targets.push_back(profiles[ci].start);
+        }
+        if (!motion.circles.empty()) motion.targets.push_back({0, 0});
     }
     motion.seeded = !seeds.empty();
     return motion.seeded;
@@ -219,7 +225,11 @@ bool updateImpl(const Motion& motion, const rad_motion_config& cfg,
         snapSource = a;
         snapTarget = b;
     };
-    if (usePrevious) {
+    const double grid = motion.gridStep;
+    const bool previousGrid = grid > 0 && usePrevious &&
+        std::none_of(motion.targets.begin(), motion.targets.end(),
+                     [&](rad_uv p) { return sameUV(p, previousTarget); });
+    if (cfg.snap && usePrevious && !previousGrid) {
         limit = tolerance * 1.45;
         candidate(previousSource, previousTarget);
         limit = tolerance;
@@ -230,6 +240,19 @@ bool updateImpl(const Motion& motion, const rad_motion_config& cfg,
                 if (std::abs(b.u - a.u - du) < limit) candidate(a, b);
             }
         }
+    }
+    if (!hasSnap && grid > 0 && tolerance > 0 && motion.starts.size() == 1) {
+        // Grid magnets must leave free space between adjacent intersections.
+        const auto a = motion.starts.front();
+        limit = std::min(tolerance * 0.55, grid * 0.30);
+        if (previousGrid) {
+            limit *= 1.45;
+            candidate(a, previousTarget);
+            limit /= 1.45;
+        }
+        if (!hasSnap)
+            candidate(a, {std::round((a.u + du) / grid) * grid,
+                          std::round((a.v + dv) / grid) * grid});
     }
     auto moved = [&](rad_uv point, const rad_pick& key) {
         if (hasSnap && sameUV(point, snapSource)) return snapTarget;
@@ -347,6 +370,19 @@ extern "C" int rad_motion_update_v1(const rad_motion_config* config,
                                     const rad_motion_constraint* constraints,
                                     uint32_t constraint_count, rad_profile_view* out_profiles,
                                     rad_segment_view* out_segments, rad_motion_frame* frame) {
+    return rad_motion_update_v2(config, 0, profiles, profile_count, segments, segment_count,
+                                selection, selection_count, constraints, constraint_count,
+                                out_profiles, out_segments, frame);
+}
+
+extern "C" int rad_motion_update_v2(const rad_motion_config* config, double grid_step,
+                                    const rad_profile_view* profiles, uint32_t profile_count,
+                                    const rad_segment_view* segments, uint32_t segment_count,
+                                    const rad_pick* selection, uint32_t selection_count,
+                                    const rad_motion_constraint* constraints,
+                                    uint32_t constraint_count, rad_profile_view* out_profiles,
+                                    rad_segment_view* out_segments, rad_motion_frame* frame) {
+    if (!std::isfinite(grid_step) || grid_step < 0) return -1;
     if (!config || config->size != sizeof(rad_motion_config) || !frame ||
         !validate(*config, profiles, profile_count, segments, segment_count, selection,
                   selection_count, constraints, constraint_count, out_profiles, out_segments))
@@ -355,6 +391,8 @@ extern "C" int rad_motion_update_v1(const rad_motion_config* config,
     if (!buildMotion(*config, profiles, profile_count, segments, segment_count, selection,
                      selection_count, constraints, constraint_count, motion))
         return 0;
+    if (config->snap && selection_count == 1 && selection[0].kind == RAD_HIT_CIRCLE)
+        motion.gridStep = grid_step;
     rad_motion_frame result{};
     const bool ok = updateImpl(
         motion, *config, profiles, profile_count, segments, segment_count, config->origin,

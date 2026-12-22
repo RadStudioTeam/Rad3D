@@ -17,6 +17,7 @@ struct MeshTopology {
     struct Segment { Point a, b; int edge; };
     std::vector<int> faces; // one local face index per triangle
     std::vector<Segment> segments;
+    std::vector<float> normals; // shaded views only, xyz per triangle corner
 };
 enum class BooleanOp { Fuse, Cut, Common };
 enum class ToolKind { Move, Rotate, Copy, Mirror, Linear, Circular, Fillet, Chamfer, Shell, PushPull };
@@ -85,7 +86,7 @@ public:
     // World-space triangulation in millimetres for exchange formats (3MF).
     // Exact shapes are meshed (fine: 0.03 mm, standard: 0.1 mm); reference
     // meshes reuse their existing triangulation.
-    std::vector<std::array<Point,3>> meshTriangles(bool fine=false, MeshTopology* topology=nullptr) const;
+    std::vector<std::array<Point,3>> meshTriangles(bool fine=false, MeshTopology* topology=nullptr, bool shaded=false) const;
 
 private:
     static Solid checked(const TopoDS_Shape&);

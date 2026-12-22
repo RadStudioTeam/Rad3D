@@ -10,6 +10,7 @@
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <numbers>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepLib_ToolTriangulatedShape.hxx>
 #include <StlAPI_Writer.hxx>
 #include <RWStl.hxx>
 #include <TopoDS_Compound.hxx>
@@ -335,9 +336,10 @@ EdgeFingerprint Solid::edgeFingerprint(int oneBasedIndex) const {
     return {{center.X(),center.Y(),center.Z()},props.Mass(),start,end,straight};
 }
 
-std::vector<std::array<Point,3>> Solid::meshTriangles(bool fine, MeshTopology* topology) const {
+std::vector<std::array<Point,3>> Solid::meshTriangles(bool fine, MeshTopology* topology, bool shaded) const {
     if (topology) *topology = {};
-    const double deflection=fine?0.03:0.1;
+    // Only the display mesh uses the tighter chord and angle budgets.
+    const double deflection=shaded ? 0.005 : (fine ? 0.03 : 0.1);
     if (isMesh()) {
         std::vector<std::array<Point,3>> out;
         const auto& mesh=*data_->mesh;
@@ -365,7 +367,7 @@ std::vector<std::array<Point,3>> Solid::meshTriangles(bool fine, MeshTopology* t
             TopExp::MapShapes(shape,TopAbs_EDGE,edges);
         }
         shape=copy.Shape();
-        BRepMesh_IncrementalMesh mesher(shape,deflection,false,0.5,true);
+        BRepMesh_IncrementalMesh mesher(shape,deflection,false,shaded ? 0.05 : 0.5,true);
         if (topology) {
             for (int i=1; i<=edges.Extent(); ++i) {
                 auto edge=TopoDS::Edge(copy.ModifiedShape(edges(i)));
@@ -393,6 +395,8 @@ std::vector<std::array<Point,3>> Solid::meshTriangles(bool fine, MeshTopology* t
             const auto transform=location.Transformation();
             const bool reversed=face.Orientation()==TopAbs_REVERSED;
             const int faceIndex=copiedFaces.FindIndex(face);
+            if (shaded && topology)
+                BRepLib_ToolTriangulatedShape::ComputeNormals(face,triangulation);
             for (int i=1;i<=triangulation->NbTriangles();++i) {
                 const auto& triangle=triangulation->Triangle(i);
                 int n1=triangle.Value(1),n2=triangle.Value(2),n3=triangle.Value(3);
@@ -406,6 +410,15 @@ std::vector<std::array<Point,3>> Solid::meshTriangles(bool fine, MeshTopology* t
                 if (!(area2>1e-18)) continue;
                 out.push_back({pa,pb,pc});
                 if (topology) topology->faces.push_back(faceIndex);
+                if (shaded && topology) {
+                    // Keep normals face-local so sharp rims stay sharp.
+                    for (int node : {n1,n2,n3}) {
+                        auto normal=triangulation->Normal(node).Transformed(transform);
+                        if (reversed) normal.Reverse();
+                        topology->normals.insert(topology->normals.end(),
+                            {float(normal.X()),float(normal.Y()),float(normal.Z())});
+                    }
+                }
             }
         }
         return out;

@@ -35,6 +35,12 @@ typedef struct { uint32_t body, element; } rad3d_ref;
 typedef void (*rad3d_scene_sink)(void*, const float* xyz, const rad3d_ref* faces,
     size_t triangles, const float* endpoints, const rad3d_ref* edges, size_t segments);
 RAD3D_C_API int rad3d_scene(const rad3d_session*, rad3d_scene_sink, void*);
+// Finer viewport tessellation. Normals follow xyz order, zero for reference
+// triangles without a CAD surface. Same lifetime and IDs as rad3d_scene.
+typedef void (*rad3d_shaded_sink)(void*, const float* xyz, const rad3d_ref* faces,
+    size_t triangles, const float* endpoints, const rad3d_ref* edges, size_t segments,
+    const float* normals);
+RAD3D_C_API int rad3d_shaded_scene(const rad3d_session*, rad3d_shaded_sink, void*);
 // Same local IDs as rad3d_scene. Coordinates and lengths in mm, areas in mm².
 enum rad3d_kind { RAD3D_FACE=0, RAD3D_EDGE=1, RAD3D_VERTEX=2 };
 typedef struct {

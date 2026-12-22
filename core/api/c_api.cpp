@@ -127,10 +127,11 @@ extern "C" int rad3d_metrics(const rad3d_session* s, rad3d_metric_sink sink, voi
         }
     });
 }
-extern "C" int rad3d_scene(const rad3d_session* s, rad3d_scene_sink sink, void* context) {
+static int buildScene(const rad3d_session* s, rad3d_scene_sink sink,
+                      rad3d_shaded_sink shaded, void* context) {
     return guard([&] {
-        if (!s || !sink) throw std::invalid_argument("Session and scene callback required");
-        std::vector<float> xyz, endpoints;
+        if (!s || (!sink && !shaded)) throw std::invalid_argument("Session and scene callback required");
+        std::vector<float> xyz, endpoints, normals;
         std::vector<rad3d_ref> faces, edges;
         auto append=[](auto& buffer, rad3d::Point p) {
             buffer.insert(buffer.end(), {float(p.x),float(p.y),float(p.z)});
@@ -138,8 +139,12 @@ extern "C" int rad3d_scene(const rad3d_session* s, rad3d_scene_sink sink, void* 
         for (const auto& body : s->document.bodies()) {
             if (!body.visible) continue;
             rad3d::MeshTopology topology;
-            for (const auto& tri : body.solid.meshTriangles(true,&topology))
+            for (const auto& tri : body.solid.meshTriangles(true,&topology,shaded!=nullptr))
                 for (auto p : tri) append(xyz,p);
+            if (shaded) {
+                if (body.solid.isMesh()) normals.resize(xyz.size(),0);
+                else normals.insert(normals.end(),topology.normals.begin(),topology.normals.end());
+            }
             for (int face : topology.faces) faces.push_back({uint32_t(body.id),uint32_t(face)});
             for (auto segment : topology.segments) {
                 append(endpoints,segment.a);
@@ -147,8 +152,17 @@ extern "C" int rad3d_scene(const rad3d_session* s, rad3d_scene_sink sink, void* 
                 edges.push_back({uint32_t(body.id),uint32_t(segment.edge)});
             }
         }
-        sink(context,xyz.data(),faces.data(),faces.size(),endpoints.data(),edges.data(),edges.size());
+        if (shaded) {
+            if (normals.size()!=xyz.size()) throw std::runtime_error("Invalid scene normals");
+            shaded(context,xyz.data(),faces.data(),faces.size(),endpoints.data(),edges.data(),edges.size(),normals.data());
+        } else sink(context,xyz.data(),faces.data(),faces.size(),endpoints.data(),edges.data(),edges.size());
     });
+}
+extern "C" int rad3d_scene(const rad3d_session* s, rad3d_scene_sink sink, void* context) {
+    return buildScene(s,sink,nullptr,context);
+}
+extern "C" int rad3d_shaded_scene(const rad3d_session* s, rad3d_shaded_sink sink, void* context) {
+    return buildScene(s,nullptr,sink,context);
 }
 extern "C" int rad3d_create_mounting_plate(rad3d_session* s) {
     if (!s) { error = "Null session"; return 1; }

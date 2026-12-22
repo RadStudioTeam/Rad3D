@@ -50,12 +50,12 @@ struct Result {
 
 Result update(const Geometry& source, const rad_motion_config& config,
               std::vector<rad_pick> selection = {},
-              std::vector<rad_motion_constraint> constraints = {}) {
+              std::vector<rad_motion_constraint> constraints = {}, double grid = 0) {
     Result result;
     result.geometry.profiles.resize(source.profiles.size());
     result.geometry.segments.resize(source.segments.size());
-    const int status = rad_motion_update_v1(
-        &config, source.profiles.data(), static_cast<uint32_t>(source.profiles.size()),
+    const int status = rad_motion_update_v2(
+        &config, grid, source.profiles.data(), static_cast<uint32_t>(source.profiles.size()),
         source.segments.data(), static_cast<uint32_t>(source.segments.size()),
         selection.data(), static_cast<uint32_t>(selection.size()), constraints.data(),
         static_cast<uint32_t>(constraints.size()), result.geometry.profiles.data(),
@@ -204,6 +204,36 @@ void testClosedCornerConstraints() {
           "seam closing copy not moved");
 }
 
+void testCenterSnap() {
+    Geometry g;
+    g.add({10, 10}, 3, {});
+    g.add({25, 15}, 7, {});
+    g.add({40, 5}, 0, {line({60, 5})});
+    rad_motion_config cfg{};
+    cfg.size = sizeof(cfg);
+    cfg.snap = 1;
+    cfg.tolerance = 1;
+    cfg.origin = {11, 10}; // preserve the pen offset from the center
+    for (const auto target : {rad_uv{25, 15}, rad_uv{40, 5}, rad_uv{0, 0}}) {
+        cfg.tip = {target.u + 1.5, target.v};
+        const auto r = update(g, cfg, {{RAD_HIT_CIRCLE, 0, 0}});
+        const auto& circle = r.geometry.profiles[0];
+        check(r.frame.snapped && circle.start.u == target.u && circle.start.v == target.v &&
+              circle.radius == 3 && r.geometry.profiles[1].start.u == 25, "circle snap");
+    }
+    cfg.tip = {16.2, 20.1};
+    const auto grid = update(g, cfg, {{RAD_HIT_CIRCLE, 0, 0}}, {}, 5);
+    check(grid.frame.snapped && grid.geometry.profiles[0].start.u == 15 &&
+          grid.geometry.profiles[0].start.v == 20, "circle grid snap");
+    cfg.tip = {18, 22};
+    check(!update(g, cfg, {{RAD_HIT_CIRCLE, 0, 0}}, {}, 5).frame.snapped, "grid forced");
+    cfg.tip = {3, 0};
+    check(!update(g, cfg, {{RAD_HIT_CIRCLE, 0, 0}}).frame.snapped, "circle free motion");
+    cfg.tip = {1.5, 0};
+    cfg.snap = 0;
+    check(!update(g, cfg, {{RAD_HIT_CIRCLE, 0, 0}}).frame.snapped, "circle snap disabled");
+}
+
 void testGroupWithCircle() {
     Geometry g;
     // Closed square, an arc edge, and a circle; mirror verifySketchDrags.
@@ -264,6 +294,7 @@ void testInvalid() {
 int main() try {
     testEndpointSnap();
     testClosedCornerConstraints();
+    testCenterSnap();
     testGroupWithCircle();
     testInvalid();
     std::cout << "PASS endpoint propagation, group move, H/V and snap\n";

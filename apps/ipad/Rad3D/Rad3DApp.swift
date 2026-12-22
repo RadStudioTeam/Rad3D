@@ -1209,10 +1209,12 @@ struct ContentView: View {
     @State private var lastStableDraft: Draft?
     @State private var selectedRegion: Int?
     @State private var regionSketch: SketchSnapshot?
+    @State private var regionSupport: PickID = .zero
     @State private var regionSketchID: Int32?
     @State private var regionProfile: Int = 0
     @State private var pendingEdgeTool: Operation?
     @State private var sketchPlaneMode = false
+    @State private var canvasSize: CGSize = .zero
     @State private var extrudeDragBase: Double = 6
     @State private var numericShapePrompt = false
     @State private var numericShapeIsCircle = false
@@ -1242,19 +1244,20 @@ struct ContentView: View {
     @AppStorage("appTheme") private var appTheme = "dark"
 
     private var preferredScheme: ColorScheme { appTheme == "light" ? .light : .dark }
-    private var pullResult: PlateState? { pulling ? dragState : (edit?.op == .pushPull ? preview : nil) }
-    private var viewportState: PlateState { edit?.op == .pushPull ? committed : shown }
+    private var pullResult: PlateState? { pulling ? dragState : preview }
+    private var viewportState: PlateState { edit == nil ? shown : committed }
 
     private var regionArrowOrigin: SIMD3<Double>? {
         guard let sketch = regionSketch, sketch.profiles.indices.contains(regionProfile) else { return nil }
-        let points = sketch.profiles[regionProfile].samplePoints.map { sketch.plane.world($0) }
+        var points = sketch.profiles[regionProfile].samplePoints.map { sketch.plane.world($0) }
+        if points.count > 1, points.first == points.last { points.removeLast() }
         guard !points.isEmpty else { return nil }
         return points.reduce(SIMD3<Double>.zero, +) / Double(points.count)
     }
 
     private var showExtrudeArrow: Bool {
         guard edit?.sketchId != 0, let sketch = regionSketch else { return false }
-        return sketch.profiles.indices.contains(regionProfile) && edit?.op != .revolve
+        return sketch.profiles.indices.contains(regionProfile) && edit?.op != .revolve && edit?.op != .through
     }
 
     /// A grid-only world when there is no visible solid, so a new project is a
@@ -1364,6 +1367,7 @@ struct ContentView: View {
         regionProfile = 0
         pendingEdgeTool = nil
         sketchPlaneMode = false
+        regionSupport = .zero
         // A saved project that contains only sketches should still expose its
         // closed profiles for selection in the 3D world.
         regionSketchID = (url != nil && state.bodies.isEmpty)
@@ -1743,6 +1747,42 @@ struct ContentView: View {
 
     private var shown: PlateState { preview ?? committed }
 
+    private func updateModelPreview(_ command: ModelEdit?) {
+        guard let command, !busy, !(inlineDistance && command.amount == 0) else {
+            previewTask?.cancel()
+            previewTask = nil
+            preview = nil
+            return
+        }
+        // One kernel job in flight. Keep displaying the last mesh while the
+        // Pencil moves and sample the latest distance after each completion.
+        if previewTask != nil { return }
+        let revision = committed.revision
+        previewTask = Task { @MainActor in
+            defer { if !Task.isCancelled { previewTask = nil } }
+            var next = command
+            while !Task.isCancelled, !busy, committed.revision == revision {
+                do {
+                    let result = try await session.apply(next, revision: revision, preview: true)
+                    guard !Task.isCancelled, !busy, committed.revision == revision,
+                          let current = edit else { return }
+                    if current.op == next.op && current.sketchId == next.sketchId {
+                        preview = result
+                        failure = nil
+                    }
+                } catch {
+                    guard !Task.isCancelled, !busy, edit != nil else { return }
+                    if edit == next {
+                        preview = nil
+                        failure = error.localizedDescription
+                    }
+                }
+                guard let current = edit, current != next else { return }
+                next = current
+            }
+        }
+    }
+
     private func cancelPreview() {
         request = UUID()
         previewTask?.cancel()
@@ -2078,6 +2118,7 @@ struct ContentView: View {
         // visible there; its closed profiles are selectable as regions, with or
         // without an existing body.
         let id = draft?.id ?? 0
+        regionSupport = draft?.support ?? .zero
         completeSketch()
         if id != 0 { regionSketchID = id }
     }
@@ -2111,14 +2152,16 @@ struct ContentView: View {
 
     // MARK: Modeling commands
 
-    private func runModel(_ command: ModelEdit, testing: Bool = false) {
+    private func runModel(_ command: ModelEdit) {
         guard !busy else { return }
         busy = true; failure = nil; message = ""
         Task { @MainActor in
             defer { busy = false }
             do {
-                let state = try await session.apply(command, revision: committed.revision, preview: testing)
-                if testing { preview = state; return }
+                let state = try await session.apply(command, revision: committed.revision)
+                if draft == nil, let next = state.mesh {
+                    camera.reframe(from: committed.mesh ?? worldMesh, to: next, viewport: canvasSize)
+                }
                 committed = state
                 if command.op == .extrude || command.op == .revolve || command.op == .join {
                     target = state.bodies.last?.body ?? 0
@@ -2195,7 +2238,38 @@ struct ContentView: View {
         var cmd = ModelEdit(op: op, body: currentBody)
         cmd.sketchId = sketch.id
         if op == .revolve { cmd.amount = 360 }
+        if op == .extrude, regionSketchID == sketch.id, regionSupport.x != 0 {
+            cmd.body = Int32(regionSupport.x)
+            cmd.face = Int32(regionSupport.y)
+            cmd.op = .join
+        }
         edit = cmd
+    }
+
+    private var inlineDistance: Bool {
+        guard let edit else { return false }
+        return [.extrude, .cut, .join, .pushPull].contains(edit.op)
+    }
+
+    private func changeDistance(_ distance: Double) {
+        guard var cmd = edit, inlineDistance, distance.isFinite, !busy else { return }
+        cmd.amount = distance
+        if cmd.sketchId != 0 && cmd.face != 0 {
+            cmd.op = distance < 0 ? .cut : .join
+        }
+        edit = cmd
+    }
+
+    private func distanceAnchor(_ cmd: ModelEdit, mesh: SceneMesh) -> CGPoint {
+        if let origin = regionArrowOrigin, let sketch = regionSketch, cmd.sketchId == sketch.id {
+            return camera.project(origin + sketch.plane.normalSIMD * cmd.amount, mesh: mesh, viewport: canvasSize)
+        }
+        if let face = mesh.metrics.first(where: { $0.kind == 0 && $0.body == cmd.body && $0.element == cmd.face }) {
+            let origin = SIMD3(face.x, face.y, face.z)
+            let normal = SIMD3(face.nx, face.ny, face.nz)
+            return camera.project(origin + normal * cmd.amount, mesh: mesh, viewport: canvasSize)
+        }
+        return CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
     }
 
     private func setRegionOp(_ op: Operation) {
@@ -2531,11 +2605,10 @@ struct ContentView: View {
     // MARK: Edit bar and canvas overlays
 
     @ViewBuilder private var editBar: some View {
-        if let activeEdit = edit {
+        if let activeEdit = edit, !inlineDistance {
             let binding = Binding<ModelEdit>(
                 get: { edit ?? activeEdit },
                 set: { if edit != nil { edit = $0 } })
-            Divider()
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     EditFields(cmd: binding, bodies: committed.bodies)
@@ -2552,17 +2625,19 @@ struct ContentView: View {
                         }
                     }
                     Button("取消") { cancelEditCommand() }
-                    Button("预览") { if let edit { runModel(edit, testing: true) } }
                     Button("确认") { if let edit { runModel(edit) } }
                         .buttonStyle(.borderedProminent)
                     if busy { ProgressView() }
                 }.buttonStyle(.bordered).padding(.horizontal).frame(height: 62)
-            }.frame(height: 62)
+            }.frame(maxWidth: 760).frame(height: 62)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                .disabled(busy)
         }
     }
 
     private var statusText: String? {
         if let failure { return failure }
+        if inlineDistance { return nil }
         if !message.isEmpty { return message }
         if let active = draft, edit == nil {
             if active.paused {
@@ -2575,8 +2650,9 @@ struct ContentView: View {
         }
         if pulling { return "拖动平面推拉 · 抬笔后输入精确距离" }
         if let sketch = regionSketch {
+            if edit?.sketchId == sketch.id && !showExtrudeArrow { return nil }
             if edit?.sketchId == sketch.id {
-                return "拉伸工具已激活 · 用 Apple Pencil 拖动蓝色箭头上下调整，或输入距离后确认"
+                return "沿蓝色箭头拖动 Apple Pencil 调整距离"
             }
             return "已选草图区域「" + sketch.name + "」· 选择拉伸/成型，或「取消区域」"
         }
@@ -2833,6 +2909,7 @@ struct ContentView: View {
                              // Shapr3D: tapping a closed profile immediately
                              // activates Extrude; Pencil can then drag the arrow.
                              beginRegion(.extrude, sketch: sketch, profile: index)
+                             edit?.amount = 0
                          },
                          onRegionMiss: {
                              if edit == nil, regionSketch != nil {
@@ -2851,13 +2928,12 @@ struct ContentView: View {
                              sketchPlaneMode = false
                              startFace(id)
                          },
-                         extrudeDragEnabled: free && !busy && edit?.sketchId != 0 && edit?.op == .extrude,
+                         extrudeDragEnabled: free && !busy && showExtrudeArrow,
                          extrudeNormal: regionSketch?.plane.normalSIMD,
+                         onExtrudeCancel: { changeDistance(extrudeDragBase) },
                          onExtrudeDragStart: { extrudeDragBase = edit?.amount ?? 6 },
                          onExtrudeDrag: { delta in
-                             guard var cmd = edit, cmd.sketchId != 0, cmd.op == .extrude else { return }
-                             cmd.amount = extrudeDragBase + delta
-                             edit = cmd
+                             changeDistance(extrudeDragBase + delta)
                          })
                 SketchOverlay(sketches: committed.sketches, camera: camera, mesh: mesh,
                               selectedSketchID: regionSketch?.id,
@@ -2893,6 +2969,15 @@ struct ContentView: View {
             }
 
             if let active = draft, edit == nil { measureOverlay(movingSketch ?? active) }
+            if inlineDistance, let cmd = edit {
+                ExtrusionDimension(anchor: distanceAnchor(cmd, mesh: committed.mesh ?? worldMesh),
+                    size: canvasSize, amount: cmd.amount,
+                    removing: cmd.op == .cut || (cmd.op == .pushPull && cmd.amount < 0),
+                    error: failure, change: changeDistance,
+                    accept: { if let edit, edit.amount != 0 { runModel(edit) } },
+                    cancel: cancelEditCommand)
+                    .disabled(busy)
+            }
             if let statusText {
                 Text(statusText)
                     .font(.footnote.weight(.medium))
@@ -2900,7 +2985,7 @@ struct ContentView: View {
                     .padding(.horizontal, 14).padding(.vertical, 9)
                     .background(.ultraThinMaterial, in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.6))
-                    .padding(.horizontal, 76).padding(.bottom, 10)
+                    .padding(.horizontal, 76).padding(.bottom, edit == nil ? 10 : 80)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .allowsHitTesting(false)
             }
@@ -2934,7 +3019,8 @@ struct ContentView: View {
             }.padding(.horizontal).frame(height: 52)
             Divider()
             canvas
-            editBar
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
+                .overlay(alignment: .bottom) { editBar.padding(.horizontal, 12).padding(.bottom, 10) }
         }
         .preferredColorScheme(preferredScheme)
         .toolbar {
@@ -2946,22 +3032,9 @@ struct ContentView: View {
         .sheet(isPresented: $showLibrary) { objectLibrary }
         .sheet(isPresented: $showProjects) { projectBrowser }
         .sheet(isPresented: $showConstraintList) { constraintListSheet }
-        .onChange(of: edit) { _ in preview = nil }
+        .onChange(of: edit) { updateModelPreview($0) }
         .onChange(of: selection.kind) { kind in
             if kind != .edge { pendingEdgeTool = nil }
-        }
-        .task(id: edit) {
-            guard let active = edit else { return }
-            do {
-                if active.op != .pushPull { try await Task.sleep(nanoseconds: 220_000_000) }
-                guard !busy, edit == active, preview == nil else { return }
-                let state = try await session.apply(active, revision: committed.revision, preview: true)
-                guard !Task.isCancelled, edit == active, !busy else { return }
-                failure = nil
-                preview = state
-            } catch {
-                if !Task.isCancelled && edit == active && !busy { failure = error.localizedDescription }
-            }
         }
         .confirmationDialog("Apple Pencil 快捷操作", isPresented: $palette) {
             if let active = draft {
@@ -3298,10 +3371,33 @@ struct ContentView: View {
             regionProfile = pickedRectProfile
             beginRegion(.extrude)
             guard let extrude = edit else { throw fail("extrude command was not prepared from region") }
+            let frozenRevision = committed.revision
+            let before = camera.project(.zero, mesh: worldMesh, viewport: canvasSize)
+            edit?.amount = 0
+            await Task.yield()
+            edit?.amount = 8
+            for _ in 0..<200 {
+                if let preview, abs(preview.volume - 80 * 50 * 8) < 0.05 { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            guard let live = preview, abs(live.volume - 80 * 50 * 8) < 0.05,
+                  viewportState.id == committed.id, committed.revision == frozenRevision else {
+                throw fail("live extrusion preview changed the world or missed the latest distance")
+            }
+            cancelEditCommand()
+            guard preview == nil, committed.revision == frozenRevision else { throw fail("cancel preview") }
+            beginRegion(.extrude)
             runModel(extrude)
             guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
                   abs(committed.volume - 80 * 50 * 6) < 0.05 else {
                 throw fail("blank sketch extrude failed: \(failure ?? "\(committed.volume)")")
+            }
+
+            if let mesh = committed.mesh {
+                let after = camera.project(.zero, mesh: mesh, viewport: canvasSize)
+                guard hypot(before.x - after.x, before.y - after.y) < 0.01 else {
+                    throw fail("commit shifted the world")
+                }
             }
 
             // 3. Top-face sketch: pick the top planar face and draw the
@@ -3336,6 +3432,17 @@ struct ContentView: View {
             }
             regionSketch = pickedHole
             regionProfile = pickedProfile
+            beginRegion(.extrude)
+            let baseRevision = committed.revision
+            for distance in [2.0, -2.0] {
+                changeDistance(distance)
+                guard let test = edit, test.op == (distance < 0 ? .cut : .join),
+                      test.body == Int32(body), inlineDistance else { throw fail("wrong extrusion direction") }
+                let result = try await session.apply(test, revision: baseRevision, preview: true)
+                guard abs(result.volume - (24000 + distance * 25 * Double.pi)) < 0.05,
+                      committed.revision == baseRevision else { throw fail("signed extrusion volume") }
+            }
+            cancelEditCommand()
             beginRegion(.through)
             guard let cutCommand = edit, cutCommand.sketchId == storedHole.id else {
                 throw fail("through command was not prepared from 3D region")
@@ -3480,7 +3587,7 @@ struct ContentView: View {
             }
 
             writeGeneralModelingReport(
-                "PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 " +
+                "PASS generalModeling freeBlank=1 extrude=1 liveExtrude=1 signedExtrude=1 cancelPreview=1 fixedCamera=1 faceSketch=1 through=1 fillet=1 " +
                 "measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 " +
                 "invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 " +
                 "autoSaveSeconds=\(String(format: "%.3f", autoSaveSeconds)) volume=\(expected)", run: run)
@@ -4408,6 +4515,19 @@ struct ContentView: View {
             draft = d
             lastStableDraft = d
             if process.arguments.contains("--show-constraint-list") { showConstraintList = true }
+            return
+        }
+        if process.arguments.contains("--show-cylinder") {
+            do {
+                var circle = makeDraft(plane: 0)
+                circle.addCircle(center: SketchUV(u: 0, v: 0), radius: 25)
+                let state = try await session.applySketch(.put(circle))
+                guard let sketch = state.sketches.first else { return }
+                committed = try await session.apply(ModelEdit(op: .extrude, sketchId: sketch.id, amount: 35),
+                                                     revision: state.revision)
+                draft = nil
+                camera = Camera(tilt: -1.10)
+            } catch { failure = error.localizedDescription }
             return
         }
         if process.arguments.contains("--show-sketch-world") {

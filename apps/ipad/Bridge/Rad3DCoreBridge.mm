@@ -91,8 +91,9 @@ static NSError *Rad3DError(void) {
 - (NSDictionary<NSString *, NSData *> *)sceneWithError:(NSError **)error {
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
     auto copy = [](void *context, const float *xyz, const rad3d_ref *faces, size_t n,
-                   const float *ends, const rad3d_ref *edges, size_t m) {
+                   const float *ends, const rad3d_ref *edges, size_t m, const float *normals) {
         NSMutableDictionary *data = (__bridge NSMutableDictionary *)context;
+        data[@"normals"] = [NSData dataWithBytes:normals length:n*9*sizeof(float)];
         data[@"vertices"] = [NSData dataWithBytes:xyz length:n*9*sizeof(float)];
         data[@"faces"] = [NSData dataWithBytes:faces length:n*sizeof(rad3d_ref)];
         data[@"segments"] = [NSData dataWithBytes:ends length:m*6*sizeof(float)];
@@ -105,7 +106,7 @@ static NSError *Rad3DError(void) {
             m->normal[0],m->normal[1],m->normal[2],m->size,m->diameter};
         [(__bridge NSMutableData *)context appendBytes:&record length:sizeof(record)];
     };
-    if (!rad3d_scene(_session,copy,(__bridge void *)result) &&
+    if (!rad3d_shaded_scene(_session,copy,(__bridge void *)result) &&
         !rad3d_metrics(_session,measure,(__bridge void *)metrics)) {
         result[@"metrics"] = metrics;
         return result;

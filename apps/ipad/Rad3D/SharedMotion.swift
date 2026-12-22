@@ -47,7 +47,7 @@ struct SharedSketchMotion {
     }
 
     func update(from origin: SketchUV, to tip: SketchUV, tolerance: Double,
-                previous: SketchMotion.Snap? = nil) -> (command: SketchCommand, snap: SketchMotion.Snap?)? {
+                previous: SketchMotion.Snap? = nil, gridStep: Double = 0) -> (command: SketchCommand, snap: SketchMotion.Snap?)? {
         var config = rad_motion_config()
         config.size = UInt32(MemoryLayout<rad_motion_config>.size)
         config.snap = source.snap ? 1 : 0
@@ -67,8 +67,8 @@ struct SharedSketchMotion {
         var outProfiles = [rad_profile_view](repeating:rad_profile_view(),count:profiles.count)
         var outSegments = [rad_segment_view](repeating:rad_segment_view(),count:segments.count)
         var frame = rad_motion_frame()
-        let status = rad_motion_update_v1(
-            &config, profiles, UInt32(profiles.count), segments, UInt32(segments.count),
+        let status = rad_motion_update_v2(
+            &config, gridStep, profiles, UInt32(profiles.count), segments, UInt32(segments.count),
             selection, UInt32(selection.count), constraints, UInt32(constraints.count),
             &outProfiles, &outSegments, &frame)
         guard status == 1 else { return nil }
@@ -94,12 +94,12 @@ enum SketchMotionDriver {
     }
 
     func update(from origin: SketchUV, to tip: SketchUV, tolerance: Double,
-                previous: SketchMotion.Snap?) -> (command: SketchCommand, snap: SketchMotion.Snap?)? {
+                previous: SketchMotion.Snap?, gridStep: Double = 0) -> (command: SketchCommand, snap: SketchMotion.Snap?)? {
         switch self {
         case .legacy(let motion):
             return motion.update(from:origin,to:tip,tolerance:tolerance,previous:previous)
         case .shared(let motion):
-            return motion.update(from:origin,to:tip,tolerance:tolerance,previous:previous)
+            return motion.update(from:origin,to:tip,tolerance:tolerance,previous:previous,gridStep:gridStep)
         }
     }
 }

@@ -55,6 +55,16 @@ int rad_motion_update_v1(const rad_motion_config* config,
                          rad_profile_view* out_profiles, rad_segment_view* out_segments,
                          rad_motion_frame* frame);
 
+// Optional grid in sketch units for single-circle drags. Geometry has priority.
+// Zero preserves v1 behavior. The config and frame layouts are unchanged.
+int rad_motion_update_v2(const rad_motion_config* config, double grid_step,
+                         const rad_profile_view* profiles, uint32_t profile_count,
+                         const rad_segment_view* segments, uint32_t segment_count,
+                         const rad_pick* selection, uint32_t selection_count,
+                         const rad_motion_constraint* constraints, uint32_t constraint_count,
+                         rad_profile_view* out_profiles, rad_segment_view* out_segments,
+                         rad_motion_frame* frame);
+
 #ifdef __cplusplus
 }
 #endif

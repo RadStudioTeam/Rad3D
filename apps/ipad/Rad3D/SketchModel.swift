@@ -110,6 +110,31 @@ struct SketchProfile: Codable, Equatable {
         }
     }
 
+    // Bound projected chord error to 0.12 pt. Use the same polyline for
+    // the world overlay and its hit test, independent of document geometry.
+    func displayPoints(pointsPerMM: Double) -> [SketchUV] {
+        func steps(_ radius: Double, _ sweep: Double) -> Int {
+            let r = max(1, radius * pointsPerMM)
+            let angle = 2 * acos(1 - 0.12 / r)
+            return Int(min(2048, max(8, ceil(abs(sweep) / angle))))
+        }
+        if isCircle {
+            let count = max(48, steps(radius, 2 * .pi))
+            return (0..<count).map { index in
+                let angle = 2 * Double.pi * Double(index) / Double(count)
+                return SketchUV(u: start.u + radius * cos(angle), v: start.v + radius * sin(angle))
+            }
+        }
+        var points = [start]
+        for edge in chain.indices {
+            if let arc = arcGeometry(edge: edge) {
+                let count = steps(arc.radius, arc.sweep)
+                points.append(contentsOf: arcSamples(edge: edge, steps: count).dropFirst())
+            } else { points.append(to(edge)) }
+        }
+        return points
+    }
+
     var samplePoints: [SketchUV] {
         if isCircle {
             return (0..<16).map { i in
@@ -934,7 +959,30 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         var shared: SharedDrag? = nil
     }
     private var drag: Drag?
-    private var dragSnap: SketchMotion.Snap?
+    private var clearingSelection = false
+    private var dragSnap: SketchMotion.Snap? {
+        didSet {
+            if let dragSnap, oldValue?.target != dragSnap.target, window != nil {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                if !UIAccessibility.isReduceMotionEnabled {
+                    let pulse = CABasicAnimation(keyPath: "opacity")
+                    let halo = CAShapeLayer()
+                    halo.path = CGPath(ellipseIn: CGRect(x: -16, y: -16, width: 32, height: 32), transform: nil)
+                    halo.position = screenPointForVertex(dragSnap.target.point)
+                    halo.fillColor = UIColor.clear.cgColor
+                    halo.strokeColor = UIColor.systemGreen.cgColor
+                    halo.lineWidth = 3
+                    layer.addSublayer(halo)
+                    pulse.fromValue = 1
+                    pulse.toValue = 0
+                    pulse.duration = 0.22
+                    halo.opacity = 0
+                    halo.add(pulse, forKey: "snap")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.23) { halo.removeFromSuperlayer() }
+                }
+            }
+        }
+    }
     private var pendingMove: SketchCommand?
     private weak var stroke: UITouch?
     private var ink: [CGPoint] = []
@@ -959,10 +1007,24 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let c = CGFloat(cos(-d.rotation)), s = CGFloat(sin(-d.rotation))
         return CGPoint(x: pivot.x + dx * c - dy * s, y: pivot.y + dx * s + dy * c)
     }
+    // Keep the visible grid and both ends of a new line on one 1–2–5 scale.
+    private var gridStep: CGFloat {
+        let minimum = 14 / scale
+        let decade = pow(CGFloat(10), floor(log10(minimum)))
+        return [1, 2, 5, 10].map { CGFloat($0) * decade }.first { $0 >= minimum } ?? decade * 10
+    }
+
     private func world(_ p: CGPoint, snap: Bool = true) -> CGPoint {
         let q = unsnappedWorld(p)
         tip = ""
-        guard snap && d.snap else { return q }
+        guard snap else { return q }
+        if let vertex = nearestVertex(to: SketchUV(q), within: Double(10 / scale)) {
+            tip = "端点"
+            return vertex
+        }
+        let step = gridStep
+        let gridPoint = CGPoint(x: (q.x / step).rounded() * step, y: (q.y / step).rounded() * step)
+        guard d.snap else { return gridPoint }
         var nearest = q
         var limit = 10 / scale
         func test(_ v: SketchUV, _ label: String) {
@@ -991,18 +1053,17 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             test(a, "端点"); test(b, "端点")
             test(SketchUV(u: (a.u + b.u) / 2, v: (a.v + b.v) / 2), "中点")
         }
-        // Grid lines are visual references only.
-        return nearest
+        return tip.isEmpty ? gridPoint : nearest
     }
 
     private func lineGeometry(_ first: CGPoint, _ last: CGPoint) -> (CGPoint, CGPoint, SketchConstraintKind?) {
         let a = world(first)
         let b = world(last)
-        guard d.snap, tip.isEmpty else { return (a,b,nil) }
+        guard d.snap, tip.isEmpty, a != b else { return (a,b,nil) }
         let dx = abs(b.x-a.x), dy = abs(b.y-a.y)
-        // Limit alignment to three screen points, even on long strokes.
-        if dx < min(3/scale,dy*0.035) { return (a,CGPoint(x:a.x,y:b.y),.vertical) }
-        if dy < min(3/scale,dx*0.035) { return (a,CGPoint(x:b.x,y:a.y),.horizontal) }
+        // Alignment must not pull a snapped endpoint off its target.
+        if dx == 0 { return (a,CGPoint(x:a.x,y:b.y),.vertical) }
+        if dy == 0 { return (a,CGPoint(x:b.x,y:a.y),.horizontal) }
         return (a,b,nil)
     }
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
@@ -1076,6 +1137,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
               dragTarget(rotated(50,50)) == nil else { return false }
         selectSketch(screenPoint:rotated(37,0))
         guard sample.picks.count == 2, dragTarget(rotated(37,0)) == nil else { return false }
+        guard clearsSelection(at: rotated(50,50)), !clearsSelection(at: rotated(37,0)) else { return false }
         selectSketch(screenPoint:rotated(50,50))
         guard sample.picks.isEmpty else { return false }
         model = nil
@@ -1083,8 +1145,24 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let (start,end,kind) = lineGeometry(screen(a),screen(b))
         let (_,sloped,_) = lineGeometry(screen(a),screen(CGPoint(x:90.3,y:17.72)))
         let (_,origin,_) = lineGeometry(screen(a),screen(CGPoint(x:0.1,y:0.1)))
-        return hypot(start.x-a.x,start.y-a.y)<1e-7 && hypot(end.x-b.x,end.y-b.y)<1e-7 &&
-            kind == nil && abs(sloped.y-17.72)<1e-7 && origin == .zero
+        guard gridStep == 5, start == CGPoint(x:5,y:15), end == CGPoint(x:50,y:20),
+              kind == nil, sloped.y == 20, origin == .zero else { return false }
+        sample = Draft()
+        sample.scale = 10
+        sample.snap = false
+        model = Binding(get:{ sample },set:{ sample = $0 })
+        defer { model = nil }
+        guard gridStep == 0.5, world(screen(a)) == CGPoint(x:7,y:13.5) else { return false }
+        sample.snap = true
+        sample.id = 1
+        sample.addCircle(center: SketchUV(u: 10, v: 10), radius: 3)
+        sample.picks = [SketchPick(kind: .circle, contour: 0, index: 0)]
+        guard let move = dragTarget(screen(CGPoint(x:10,y:10)))?.motion,
+              let result = move.update(from: SketchUV(u:10,v:10), to: SketchUV(u:12.04,v:11.5),
+                                       tolerance: Double(11/scale), previous:nil, gridStep:Double(gridStep))
+        else { return false }
+        return result.snap?.target == SketchUV(u:12,v:11.5) &&
+            result.command.profiles?.first?.radius == 3
     }
 
     func verifySharedSelection() -> String? {
@@ -1328,6 +1406,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         other.view === self
     }
     private func cancel() {
+        clearingSelection = false
         drag?.shared?.cancel()
         if drag != nil { moving?.wrappedValue = nil; drag = nil }
         dragSnap = nil
@@ -1417,7 +1496,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let command: SketchCommand
         if let motion = drag.motion {
             guard let update = motion.update(from:drag.origin,to:tip,tolerance:Double(11/scale),
-                                              previous:dragSnap) else { return }
+                                              previous:dragSnap,gridStep:Double(gridStep)) else { return }
             dragSnap = update.snap
             command = update.command
         } else {
@@ -1608,6 +1687,10 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
 
     private func anchor(_ p: CGPoint) -> CGPoint {
         guard d.snap, let vertex = nearestVertex(to:SketchUV(unsnappedWorld(p)),within:Double(10/scale)) else { return p }
+        return screenPointForVertex(vertex)
+    }
+
+    private func screenPointForVertex(_ vertex: CGPoint) -> CGPoint {
         let v = screen(vertex)
         let x = v.x-pivot.x, y = v.y-pivot.y
         return CGPoint(x:pivot.x+x*cos(d.rotation)-y*sin(d.rotation),
@@ -1678,6 +1761,10 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         guard !d.paused, gesture.state == .ended, moving?.wrappedValue == nil else { return }
         let uv = SketchUV(unsnappedWorld(gesture.location(in: self)))
         guard !nearGeometry(uv) else { return }
+        if !d.picks.isEmpty {
+            selectSketch(screenPoint: gesture.location(in: self))
+            return
+        }
         onFinish?()
     }
 
@@ -1690,22 +1777,34 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         setNeedsDisplay()
     }
 
+    private func clearsSelection(at point: CGPoint) -> Bool {
+        !d.picks.isEmpty && pick(at: point) == nil && dimensionPick(at: localPoint(point)) == nil
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !d.paused, let pen = touches.first(where: { $0.type == .pencil }), stroke == nil else { return }
         cancel()
         stroke = pen
         let point = pen.preciseLocation(in:self)
         drag = dragTarget(point,time:UInt64(pen.timestamp*1_000_000))
+        clearingSelection = drag == nil && clearsSelection(at: point)
+        if clearingSelection { ink = [point]; return }
         if drag != nil { ink = [point] } else { collect(pen,event) }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
+        guard !clearingSelection else { return }
         if drag != nil {
             moveGeometry(to:stroke.preciseLocation(in:self),finish:false,time:UInt64(stroke.timestamp*1_000_000))
         } else { collect(stroke,event) }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
+        if clearingSelection {
+            if let first = ink.first { selectSketch(screenPoint: first) }
+            cancel()
+            return
+        }
         let tipPoint = stroke.preciseLocation(in:self)
         if drag != nil {
             moveGeometry(to:tipPoint,finish:true,time:UInt64(stroke.timestamp*1_000_000))
@@ -1761,7 +1860,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         let (a,b,automatic) = lineGeometry(first,last)
         m.picks.removeAll()
-        guard a != b else { m.hint = "两端吸附到了同一点，请放大或关闭吸附"; return }
+        guard a != b else { m.hint = "两端吸附到了同一点，请放大后重画"; return }
         let start = SketchUV(a), end = SketchUV(b)
         if m.snap, let automatic {
             m.hint = (automatic == .horizontal ? "水平线" : "竖直线") + " · 已自动约束"
@@ -1778,6 +1877,13 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
 
     // MARK: Drawing
 
+    private func appendEdge(_ profile: SketchProfile, _ index: Int, to path: UIBezierPath) {
+        if let arc = profile.arcGeometry(edge: index) {
+            path.addArc(withCenter: screen(arc.center), radius: CGFloat(arc.radius) * scale,
+                        startAngle: -arc.start, endAngle: -(arc.start + arc.sweep), clockwise: arc.sweep < 0)
+        } else { path.addLine(to: screen(profile.to(index))) }
+    }
+
     private func profilePath(_ profile: SketchProfile) -> UIBezierPath {
         let path = UIBezierPath()
         if profile.isCircle {
@@ -1787,13 +1893,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         guard !profile.chain.isEmpty else { return path }
         path.move(to: screen(profile.start))
-        for edge in profile.chain.indices {
-            if profile.isStraight(edge) {
-                path.addLine(to: screen(profile.to(edge)))
-            } else {
-                for p in profile.arcSamples(edge: edge, steps: 32).dropFirst() { path.addLine(to: screen(p)) }
-            }
-        }
+        for edge in profile.chain.indices { appendEdge(profile, edge, to: path) }
         if profile.closed { path.close() }
         return path
     }
@@ -1838,9 +1938,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         ctx.translateBy(x: -pivot.x, y: -pivot.y)
         let area = ctx.boundingBoxOfClipPath
 
-        // Pad grid: 1 or 5 mm depending on zoom, plus the two axes.
-        let tick = (scale > 14 ? 1 : 5) * scale
-        let spacing = tick * max(1, ceil(10 / tick))
+        let spacing = gridStep * scale
         if !draft.paused {
             ctx.setLineWidth(0.6)
             ctx.setStrokeColor(UIColor.separator.cgColor)
@@ -1894,15 +1992,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             if pick.kind == .circle, profile.isCircle {
                 path.append(profilePath(profile))
             } else if pick.kind == .edge, pick.index < profile.edgeCount {
-                if profile.isStraight(pick.index) {
-                    path.move(to: screen(profile.from(pick.index)))
-                    path.addLine(to: screen(profile.to(pick.index)))
-                } else if !profile.isCircle {
-                    path.move(to: screen(profile.from(pick.index)))
-                    for p in profile.arcSamples(edge: pick.index, steps: 32).dropFirst() {
-                        path.addLine(to: screen(p))
-                    }
-                }
+                path.move(to: screen(profile.from(pick.index)))
+                appendEdge(profile, pick.index, to: path)
             }
             path.lineWidth = 4.2
             path.lineCapStyle = .round
@@ -1962,7 +2053,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             let p = screen(snap.target)
             ctx.saveGState()
             ctx.setStrokeColor(UIColor.systemGreen.cgColor)
-            ctx.setLineWidth(2.5)
+            ctx.setFillColor(UIColor.systemGreen.withAlphaComponent(0.24).cgColor)
+            ctx.fillEllipse(in: CGRect(x:p.x-19,y:p.y-19,width:38,height:38))
+            ctx.setLineWidth(3)
             ctx.strokeEllipse(in:CGRect(x:p.x-11,y:p.y-11,width:22,height:22))
             ctx.setFillColor(UIColor.systemGreen.cgColor)
             ctx.fillEllipse(in:CGRect(x:p.x-4,y:p.y-4,width:8,height:8))
