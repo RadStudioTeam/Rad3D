@@ -1502,7 +1502,7 @@ struct ContentView: View {
                     }.disabled(empty)
                 }
             }
-            .navigationTitle("工程管理")
+            .navigationTitle("项目管理")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1526,7 +1526,7 @@ struct ContentView: View {
                     }
                 }
             }
-            Button("工程管理…") { showProjects = true }
+            Button("项目管理…") { showProjects = true }
             if !trashedProjects.isEmpty {
                 Menu("回收站") {
                     ForEach(trashedProjects, id: \.self) { url in
@@ -1583,7 +1583,7 @@ struct ContentView: View {
             Button("取消", role: .cancel) { projectTrashTarget = nil }
             Button("移入回收站", role: .destructive) { commitTrashProject() }
         } message: {
-            Text("可在「工程管理」的回收站恢复。当前打开的工程若被移入，会关闭并新建空工程。")
+            Text("可在「项目管理」的回收站恢复。当前打开的工程若被移入，会关闭并新建空工程。")
         }
         .alert("导入 STEP 的装配关系可能丢失", isPresented: $stepImportNotice) {
             Button("取消", role: .cancel) {}

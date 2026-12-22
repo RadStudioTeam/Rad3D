@@ -48,13 +48,13 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ### A8：项目管理页面（已完成）
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：新增 `projectBrowser` 工程管理页；「文件 → 工程管理…」打开：
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：新增 `projectBrowser` 项目管理页；「文件 → 项目管理…」打开：
   - 当前工程、已保存工程（名称/修改时间/大小，当前标记，打开/复制/重命名/移入回收站）；
   - 恢复副本（打开后另存）、回收站（恢复）；
   - 新建工程、从「文件」导入工程、另存到「文件」；
   - 关闭/新建按钮，打开/重命名/回收站等切换后关闭页面再动作，避免弹窗被 sheet 遮住；复制/恢复在页内更新列表。
-- 旧的“文件 → 打开本地工程”嵌套菜单被“工程管理…”页面替代（恢复副本菜单仍保留在文件菜单作为快捷入口）。移入回收站提示改为“可在「工程管理」的回收站恢复”。
-- 模拟器工程管理页截图：`build/m34-projects.png`（`--show-free --show-projects`；该次模拟器已保存工程为空，但恢复副本与页面操作可见）。
+- 旧的“文件 → 打开本地工程”嵌套菜单被“项目管理…”页面替代（恢复副本菜单仍保留在文件菜单作为快捷入口）。移入回收站提示改为“可在「项目管理」的回收站恢复”。
+- 模拟器项目管理页截图：`build/m37-projects.png`（`--show-free --show-projects`，模拟器 Projects 中放入“演示板件.rad3d”：页面显示已保存工程、打开/更多、恢复副本与新建工程；`build/m34-projects.png` 为早先空工程列表版本）。
 
 ## 用户追加反馈（本轮）：不要“选面/选边/选点”选项，要智能选择
 
@@ -71,8 +71,8 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ## 回归验证
 
-- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/6C25328B-02CD-4C22-B96F-B4B402F0FD2E`（3D 区域后）；工程管理页截图 `build/m34-projects.png`。
-- 真机完整套件通过；报告 `build/ipad-device/B598B01C-2400-4C93-9075-D20DADE35834/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
+- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/B9481930-B90D-4BBD-818E-2F35AE728753`（3D 区域 + 项目管理页 + 智能选择后）；项目管理页截图 `build/m37-projects.png`。
+- 真机完整套件通过；报告 `build/ipad-device/0E240A52-9745-4CB5-BA32-6AC4DF2B4D98/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
 - 自动探针 `PASS faces=... edgeMulti=true edgeReset=true body=true smartPick=true smartKinds=面,边,点 region3d=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 mm³`。
 - **未做**：真实 Apple Pencil 复测新的智能点选（近边/顶点容差手感、长按选实体、区域点击）、区域选择再成型与项目管理页实际使用；自动化主要验证状态与测量，手势 `smartPick`/`tapRegion` 仍需真机人工确认。
 
@@ -81,6 +81,6 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 1. **A2/A3**：画闭合轮廓 → 左栏“退出草图” → 在草图平面点封闭区域（应高亮橙色）→ 左栏选“拉伸/成型/贯穿切除” → 输入数值 → 确认。再画第二个草图（顶面圆）→ 退出 → 点圆区域 → “成型 → 贯穿切除” → 确认。请记录：区域是否可点中、是否高亮、按钮是否出现、结果是否正确；若你要求区域必须在 3D 实体上点，请直接说。
 2. **A4**：进入三维，“选择类型”切“选边”（多选应自动打开）→ 依次点四条竖边（应累计 4 条）→ 点“圆角” → 输入 3 → 确认。请记录：是否能累计 4 条、是否容易误触、是否还想改成“先点圆角再选边”。
 3. **A5**：“选择类型”切“实体” → 点板件 → 顶部测量卡应显示“尺寸 80.000 × 50.000 × 6.000 mm · 体积 …”；请确认是否满足“选择整个实体”的预期（若你要的是实体级样式/拖动而非测量，请说明）。
-4. **A8**：项目管理页下一步再做；现有“文件 → 打开本地工程”菜单可临时管理。
+4. **A8**：“文件 → 项目管理…”检查已保存工程列表、打开/复制/重命名/移入回收站/恢复/新建/导入/另存到「文件」是否满足。
 
 任何失败请按清单回传：步骤、实际现象、期望、截图/文件。
