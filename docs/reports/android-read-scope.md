@@ -1,0 +1,42 @@
+# Android 首个编辑范围：任意名称的无约束直线草图
+
+2026-12-22 · [移动端交付计划](../07-mobile-delivery-plan.md) · [Android 说明](../../apps/android/README.md) · [当前状态](../../STATUS.md)
+
+## 结论
+
+按计划“先修复读写范围，再开放工具”，本轮修掉了 Android JNI 写死 `M2 Android` 草图和 `name` 的限制，新增最小 JNI 探针并在 Android 15 / API 35 arm64 模拟器上通过：
+
+```text
+PASS m2 readScope=1 arbitraryName=1 otherSketch=1
+...
+Android M2 verification passed. Reports are in build/android
+```
+
+探针创建一个包含两条相邻直线的**任意名称**草图“两线样件”（`(0,0)→(20,0)→(20,20)`）和一个独立草图“另一草图”（`(5,5)→(15,5)`），另有一个独立实体；通过 `NativeEngine.open` 打开后：
+
+- 选中并读到“两线样件”的 3 个点/2 条边，而不是要求名称为 `M2 Android`；
+- 把共享点 `(20,0)` 移到 `(25,12)` 并 reshape 后，草图**名称保持不变**；
+- “另一草图”的起点/终点 `(5,5)`/`(15,5)`、两个草图和实体都仍在；
+- 保存、重开、再保存后再打开，编辑后的“两线样件”和未改动的“另一草图”都保留。
+
+## 实现
+
+- [rad3d_jni.cpp](../../apps/android/native/rad3d_jni.cpp)：
+  - `Engine` 增加 `sketchName`/`sketchVisible`；`reloadSketch` 不再按固定名称查找，而是选择第一个**未被 feature 引用、无约束、全部为普通直线段**的草图；保留它的 id、名称、平面、可见性；
+  - 选中的草图如果受约束/含弧或 through/restart/非普通直线，或被 feature 引用，会被明确拒绝并给出错误，而不是悄悄改写或丢失；
+  - `buildReshapeJson` 写出选中草图的真实名称与可见性，并新增 JSON 字符串转义（支持中文/引号/控制字符）；
+  - 新增 `readScopeProbe(dir)`：打开 → 校验 → reshape（点 1 移到 `(25,12)`）→ 校验名称/另一草图不变 → 保存重开校验。
+- [NativeEngine.java](../../apps/android/app/src/main/java/org/rad3d/android/NativeEngine.java) / [SelfTest.java](../../apps/android/app/src/main/java/org/rad3d/android/SelfTest.java)：新增 `readScopeProbe` 与 `PASS m2 readScope=1 arbitraryName=1 otherSketch=1` 报告；[test-android.sh](../../scripts/test-android.sh) 把该行加入必检。
+
+## 证据
+
+- 构建：`./scripts/build-android.sh app` 通过；日志 `build/m26-android-app-build.log`。
+- 模拟器：Android 15 / API 35 / arm64-v8a / 2560×1600，`ANDROID_SERIAL=emulator-5554 ./scripts/test-android.sh`；日志 `build/m26-android-test.log`。
+- 同一次 M2/M3/M4 回归全部通过：`PASS m2 load/core/preview/commit/reopen/undo/cancel/stale`、`PASS m3 selection/motion/edit/recognition/slot`、`PASS m4 solid3d=1`、`PASS ui stylus=1 history=1 ...`。
+
+## 边界（仍未完成）
+
+- 只开放了**第一个**可编辑无约束直线草图；没有草图列表/多草图选择 UI，没有重命名/新建/删除/约束编辑；仍有 arc/through 限制。
+- 受约束、含弧/through、被 feature 引用的草图是**拒绝打开/编辑**，不是只读展示；一般 A 工程（其矩形草图被拉伸引用、孔草图含约束）因此仍可能在 Android 打开时被拒绝，需要后续“按 ID 读取 + 只读展示 + 已验证编辑”工作。
+- Android 画布仍是 M2 最小直线拖动；没有 Android 实体触笔、多选/弧/笔迹/数值/三维编辑 UI、真实工程完整往返或人工验收；本轮只在 Android 模拟器验证。
+- 没有修改 iPad 端；Q01–Q06 其余项、人工 A/B/系统 picker/强杀/异构 CAD 内核仍未完成。

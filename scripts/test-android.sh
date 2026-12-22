@@ -120,7 +120,7 @@ fi
 for expected in \
     'PASS m2 load=1' 'PASS m3 selection=1 measure=1' \
     'PASS m3 motion=1 edit=1 recognition=1 slot=1' 'PASS m4 solid3d=1' \
-    'PASS m2 core=1' 'PASS m2 preview=1' 'PASS m2 commit=1' \
+    'PASS m2 core=1' 'PASS m2 readScope=1' 'PASS m2 preview=1' 'PASS m2 commit=1' \
     'PASS m2 reopen=1' 'PASS m2 undo=1' 'PASS m2 cancel=1' 'PASS m2 stale=abort'; do
     if ! grep -Fq "$expected" "$report_path"; then
         echo "Missing report assertion: $expected" >&2

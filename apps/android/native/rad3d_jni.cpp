@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <iomanip>
 #include <locale>
@@ -38,6 +39,8 @@ struct ProfileState {
 struct Engine {
     rad3d_session* doc = nullptr;
     int sketchId = 0;
+    std::string sketchName = kSketchName;
+    bool sketchVisible = true;
     std::array<double, 3> planeOrigin{{0, 0, 0}};
     std::array<double, 3> planeNormal{{0, 0, 1}};
     std::array<double, 3> planeRight{{1, 0, 0}};
@@ -168,18 +171,62 @@ void reloadSketch(Engine& e) {
         throw std::runtime_error("Invalid sketch snapshot from core");
 
     bool found = false;
+    std::string refused;
     for (const auto& item : snapshot.GetArray()) {
         if (!item.IsObject() || !item.HasMember("name") || !item["name"].IsString() ||
             !item.HasMember("profiles") || !item["profiles"].IsArray())
             continue;
-        if (std::string(item["name"].GetString(), item["name"].GetStringLength()) != kSketchName)
+        // A first safe Android edit scope: arbitrary-name, unconstrained,
+        // straight-line sketches that are not referenced by a feature. The
+        // name/plane/visibility are preserved; referenced/constrained/arc
+        // sketches are explicitly refused rather than silently rewritten.
+        if (item.HasMember("feature") && item["feature"].IsInt() &&
+            item["feature"].GetInt() != 0) {
+            refused += " referenced";
             continue;
+        }
         if (item.HasMember("constraints") && item["constraints"].IsArray() &&
-            !item["constraints"].Empty())
-            throw std::runtime_error("Android M2 bridge only supports an unconstrained draft");
-        if (!item.HasMember("id") || !item["id"].IsInt())
-            throw std::runtime_error("Sketch id is missing");
+            !item["constraints"].Empty()) {
+            refused += " constrained";
+            continue;
+        }
+        if (!item.HasMember("id") || !item["id"].IsInt()) continue;
+        bool compatible = true;
+        std::vector<ProfileState> profiles;
+        for (const auto& raw : item["profiles"].GetArray()) {
+            if (!raw.IsObject() || !raw.HasMember("start") || !raw.HasMember("chain") ||
+                !raw["chain"].IsArray()) {
+                compatible = false;
+                break;
+            }
+            if (raw.HasMember("radius") && readDouble(raw["radius"], "radius") != 0) {
+                compatible = false;
+                break;
+            }
+            ProfileState profile;
+            profile.start = readUV(raw["start"]);
+            for (const auto& segment : raw["chain"].GetArray()) {
+                if (!segment.IsObject() || !segment.HasMember("end")) {
+                    compatible = false;
+                    break;
+                }
+                if ((segment.HasMember("through") && !segment["through"].IsNull()) ||
+                    (segment.HasMember("restart") && !segment["restart"].IsNull())) {
+                    compatible = false;
+                    break;
+                }
+                profile.ends.push_back(readUV(segment["end"]));
+            }
+            if (!compatible) break;
+            profiles.push_back(std::move(profile));
+        }
+        if (!compatible || profiles.empty()) {
+            refused += " nonStraight";
+            continue;
+        }
         e.sketchId = item["id"].GetInt();
+        e.sketchName.assign(item["name"].GetString(), item["name"].GetStringLength());
+        e.sketchVisible = !(item.HasMember("visible") && item["visible"].IsBool()) || item["visible"].GetBool();
         if (item.HasMember("plane") && item["plane"].IsObject()) {
             const auto& plane = item["plane"];
             if (!plane.HasMember("origin") || !plane.HasMember("normal") ||
@@ -189,40 +236,47 @@ void reloadSketch(Engine& e) {
             e.planeNormal = readVector(plane["normal"]);
             e.planeRight = readVector(plane["right"]);
         }
-
-        std::vector<ProfileState> profiles;
-        for (const auto& raw : item["profiles"].GetArray()) {
-            if (!raw.IsObject() || !raw.HasMember("start") || !raw.HasMember("chain") ||
-                !raw["chain"].IsArray())
-                throw std::runtime_error("Invalid profile in sketch snapshot");
-            if (raw.HasMember("radius") && readDouble(raw["radius"], "radius") != 0)
-                throw std::runtime_error("Android M2 bridge only supports straight profiles");
-            ProfileState profile;
-            profile.start = readUV(raw["start"]);
-            for (const auto& segment : raw["chain"].GetArray()) {
-                if (!segment.IsObject() || !segment.HasMember("end"))
-                    throw std::runtime_error("Invalid segment in sketch snapshot");
-                if ((segment.HasMember("through") && !segment["through"].IsNull()) ||
-                    (segment.HasMember("restart") && !segment["restart"].IsNull()))
-                    throw std::runtime_error("Android M2 bridge only supports plain line segments");
-                profile.ends.push_back(readUV(segment["end"]));
-            }
-            profiles.push_back(std::move(profile));
-        }
         e.profiles = std::move(profiles);
         e.selected = 0;
         buildFlatGeometry(e);
         found = true;
         break;
     }
-    if (!found) throw std::runtime_error("M2 Android sketch is missing");
+    if (!found)
+        throw std::runtime_error("没有可编辑的无约束直线草图（受约束/圆弧/已引用草图只读拒绝）" + refused);
+}
+
+std::string jsonEscape(const std::string& input) {
+    static const char* hex = "0123456789abcdef";
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        switch (c) {
+        case '\"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20) {
+                out += "\\u00";
+                out += hex[(c >> 4) & 0xf];
+                out += hex[c & 0xf];
+            } else {
+                out += static_cast<char>(c);
+            }
+        }
+    }
+    return out;
 }
 
 std::string buildReshapeJson(const Engine& e, const std::vector<rad_uv>& points) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "{\"action\":\"reshape\",\"id\":" << e.sketchId << ",\"name\":\"" << kSketchName
-        << "\",\"visible\":true,\"plane\":{\"origin\":";
+    out << "{\"action\":\"reshape\",\"id\":" << e.sketchId << ",\"name\":\"" << jsonEscape(e.sketchName)
+        << "\",\"visible\":" << (e.sketchVisible ? "true" : "false") << ",\"plane\":{\"origin\":";
     appendVector(out, e.planeOrigin);
     out << ",\"normal\":";
     appendVector(out, e.planeNormal);
@@ -683,6 +737,100 @@ std::string runInterop(int action, const std::string& input, const std::string& 
     throw std::runtime_error("Unknown interop action");
 }
 
+bool readScopeProbe(const std::string& dir) {
+    auto join = [&](const char* name) { return dir + "/" + name; };
+    const std::string first = "两线样件";
+    const std::string second = "另一草图";
+    SessionPtr doc(rad3d_session_create());
+    if (!doc) throw std::runtime_error("read-scope: cannot create session");
+    rad3d_edit extrude{};
+    extrude.operation = R3_NEW;
+    extrude.plane = 0;
+    extrude.profile = 0;
+    extrude.amount = 6;
+    const double rectangle[4] = {0, 0, 80, 50};
+    rad3d_session* next =
+        rad3d_edit_next(doc.get(), rad3d_revision(doc.get()), extrude, rectangle, 4);
+    if (!next) throw std::runtime_error(std::string("read-scope body: ") + rad3d_last_error());
+    doc.reset(next);
+    auto putSketch = [&](const char* payload) {
+        rad3d_session* updated =
+            rad3d_sketch_next(doc.get(), rad3d_revision(doc.get()), payload);
+        if (!updated) throw std::runtime_error(std::string("read-scope sketch: ") + rad3d_last_error());
+        doc.reset(updated);
+    };
+    putSketch(R"json({"action":"put","id":0,"name":"两线样件","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[0,0],"radius":0,"chain":[{"end":[20,0],"through":null,"restart":null},{"end":[20,20],"through":null,"restart":null}]}],"constraints":[]})json");
+    putSketch(R"json({"action":"put","id":0,"name":"另一草图","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[5,5],"radius":0,"chain":[{"end":[15,5],"through":null,"restart":null}]}],"constraints":[]})json");
+
+    auto verifyOther = [&](const char* contents) {
+        rapidjson::Document parsed;
+        parsed.Parse(contents);
+        if (parsed.HasParseError() || !parsed.IsArray())
+            throw std::runtime_error("read-scope: invalid sketches snapshot");
+        bool found = false;
+        for (const auto& item : parsed.GetArray()) {
+            if (!item.IsObject() || !item.HasMember("name") || !item["name"].IsString())
+                continue;
+            const std::string name(item["name"].GetString(), item["name"].GetStringLength());
+            if (name != second) continue;
+            if (!item.HasMember("profiles") || !item["profiles"].IsArray() ||
+                item["profiles"].Empty())
+                throw std::runtime_error("read-scope: other sketch lost profiles");
+            const auto& profile = item["profiles"][0];
+            if (profile["start"][0].GetDouble() != 5 || profile["start"][1].GetDouble() != 5)
+                throw std::runtime_error("read-scope: other sketch start changed");
+            if (profile["chain"][0]["end"][0].GetDouble() != 15 ||
+                profile["chain"][0]["end"][1].GetDouble() != 5)
+                throw std::runtime_error("read-scope: other sketch end changed");
+            found = true;
+        }
+        if (!found) throw std::runtime_error("read-scope: other sketch missing");
+    };
+
+    const std::string inPath = join("read-scope-in.rad3d");
+    const std::string outPath = join("read-scope-out.rad3d");
+    std::remove(inPath.c_str());
+    std::remove(outPath.c_str());
+    if (rad3d_save_project(doc.get(), inPath.c_str(), 1, 0) != 0)
+        throw std::runtime_error(std::string("read-scope save: ") + rad3d_last_error());
+
+    auto e = openEngine(inPath);
+    if (!e || e->sketchName != first || e->points.size() != 3)
+        throw std::runtime_error("read-scope: arbitrary-name sketch was not selected");
+    if (std::abs(e->points[0].u) > 1e-9 || std::abs(e->points[1].u - 20) > 1e-9 ||
+        std::abs(e->points[2].v - 20) > 1e-9)
+        throw std::runtime_error("read-scope: two adjacent lines geometry mismatch");
+    const char* before = rad3d_sketches_json(e->doc);
+    if (!before) throw std::runtime_error("read-scope: sketches JSON missing");
+    verifyOther(before);
+
+    std::vector<rad_uv> moved = e->points;
+    moved[1] = rad_uv{25.0, 12.0};
+    std::string reshape = buildReshapeJson(*e, moved);
+    SessionPtr updated(rad3d_sketch_next(e->doc, rad3d_revision(e->doc), reshape.c_str()));
+    if (!updated) throw std::runtime_error(std::string("read-scope reshape: ") + rad3d_last_error());
+    rad3d_session_destroy(e->doc);
+    e->doc = updated.release();
+    reloadSketch(*e);
+    if (e->sketchName != first || e->points.size() != 3 ||
+        std::abs(e->points[1].u - 25) > 1e-9 || std::abs(e->points[1].v - 12) > 1e-9)
+        throw std::runtime_error("read-scope: reshape did not preserve name/points");
+    const char* after = rad3d_sketches_json(e->doc);
+    if (!after) throw std::runtime_error("read-scope: sketches JSON missing after reshape");
+    verifyOther(after);
+    if (rad3d_save_project(e->doc, outPath.c_str(), 1, 0) != 0)
+        throw std::runtime_error(std::string("read-scope resave: ") + rad3d_last_error());
+
+    auto reopened = openEngine(outPath);
+    if (!reopened || reopened->sketchName != first || reopened->points.size() != 3 ||
+        std::abs(reopened->points[1].u - 25) > 1e-9 || std::abs(reopened->points[1].v - 12) > 1e-9)
+        throw std::runtime_error("read-scope: reopened edited arbitrary-name sketch mismatch");
+    const char* reopenedJson = rad3d_sketches_json(reopened->doc);
+    if (!reopenedJson) throw std::runtime_error("read-scope: reopened sketches JSON missing");
+    verifyOther(reopenedJson);
+    return true;
+}
+
 int m4SolidProbe() { return solidProbe() ? 1 : 0; }
 
 }  // namespace
@@ -714,6 +862,24 @@ Java_org_rad3d_android_NativeEngine_nativeM3Probe(JNIEnv*, jclass) {
 extern "C" JNIEXPORT jint JNICALL
 Java_org_rad3d_android_NativeEngine_nativeM4Probe(JNIEnv*, jclass) {
     return m4SolidProbe();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_rad3d_android_NativeEngine_nativeReadScopeProbe(JNIEnv* env, jclass, jstring dir) {
+    try {
+        if (!dir) throw std::runtime_error("Missing read-scope probe directory");
+        const char* chars = env->GetStringUTFChars(dir, nullptr);
+        if (!chars) throw std::runtime_error("Missing read-scope probe directory");
+        std::string copy(chars);
+        env->ReleaseStringUTFChars(dir, chars);
+        return readScopeProbe(copy) ? JNI_TRUE : JNI_FALSE;
+    } catch (const std::exception& error) {
+        throwJava(env, error.what());
+        return JNI_FALSE;
+    } catch (...) {
+        throwJava(env, "unknown read-scope probe error");
+        return JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL

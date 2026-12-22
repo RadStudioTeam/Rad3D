@@ -21,6 +21,8 @@
 
 [JNI 的 reloadSketch 和 reshape](../apps/android/native/rad3d_jni.cpp) 按固定名称 `M2 Android` 查找和写出草图，拒绝约束与非普通直线。[NativeEngine](../apps/android/app/src/main/java/org/rad3d/android/NativeEngine.java) 的编辑入口集中在单边拖动。即使文件通过互读脚本，画布也可能无法编辑。先修复读写范围，再开放工具，避免回存丢失未显示的内容。
 
+2026-12-22 首轮已修复固定名称限制：任意名称、无约束、普通直线且未被 feature 引用的草图可按其 id/name/plane/visible 打开、reshape、保存重开，其他草图/实体保持不变（Android 15 API 35 模拟器 `PASS m2 readScope=1 arbitraryName=1 otherSketch=1`）。受约束/含弧/被引用草图仍明确拒绝；多草图选择 UI、只读展示与完整往返仍待办，见 [Android 首个编辑范围](reports/android-read-scope.md)。
+
 ## 2. 首轮工作清单
 
 按一名全职开发、设备可用估算，首轮先投入 5 个开发日。以下是时间预算，缺陷修复按实测重新排期。若有独立 Android 开发，可同时启动第 3 节的 Android 工作。
@@ -96,6 +98,7 @@ ctest --test-dir build/mac --output-on-failure
 - 2026-12-22 长稳内存归因诊断：新增 C ABI `rad3d_history_stats`、`task_vm_info.phys_footprint` 采样；真机 5 分钟诊断（303.7 s/148 edits）显示 `historySteps` 在 50 步封顶、`historyBytes=9450100`（约 9.0 MiB），`phys_footprint` 240.9→峰值 270.7→结束 239.3 MB，而 `resident_size` 113.8→121.3 MB；说明历史载荷不足以解释 30 分钟 resident +36 MB，需带诊断的 30 分钟复跑与 Instruments 归因，见 [归因报告](reports/ipad-soak-diagnostic.md)。
 - 2026-12-22 视口复用与内存对照：移除 `Viewport` 的 `.id(viewportState.id)`，改为复用同一 MTKView/管线/手势，只替换网格缓冲；常规模拟器/真机套件通过（真机 `A0C283C1…`）。复用后 5 分钟真机长稳：resident 112.4→120.5 MB（+8.1）、phys_footprint 253.7 峰值/193.0 结束（复用前 240.9/270.7/239.3）、history 仍 50 步/9.45 MB；resident 慢增长未解决；复用后 30 分钟复跑两次均未完成（真机 949 s 锁屏挂起，模拟器 1213 s/586 edits 时一次编辑 waitForIdle 超时），30 分钟带诊断复跑待办，见 [视口复用报告](reports/ipad-viewport-reuse.md)。
 - 2026-12-22 Q01 首轮大网格探针：新增 `rad3d_import_stl`（仅探针路径；产品 UI 未开 STL 导入）、`--verify-frame-rate-large` 与 `scripts/test-ipad-frame-large.sh`；运行时生成 100,000 三角面 UV 球 STL，渲染 99,750 面，60 秒合成相机旋转。真机 3601 次/60.0 FPS、P50 16.7 ms、P95 16.9 ms、导入 0.11 s；模拟器 3465 次/57.8 FPS、P95 23.1 ms。真机本次达 Q01 数值目标，但相机为合成、模型为 mesh 非 B-rep、单次运行，不是完整 Q01/真实手指旋转，见 [10 万面探针报告](reports/ipad-frame-rate-large.md)。
+- 2026-12-22 Android 首个编辑范围：修复 JNI `reloadSketch/buildReshapeJson` 固定名称 `M2 Android`；按 id 选择任意名称的无约束普通直线草图并保留 name/plane/visible（JSON 转义）；新增 `readScopeProbe` 验证两线任意名称草图 reshape→`(25,12)`、独立“另一草图”点不变、保存重开；Android 15 模拟器 `PASS m2 readScope=1 arbitraryName=1 otherSketch=1`，M2/M3/M4/UI 回归通过；受约束/弧/引用草图仍拒绝，见 [Android 首个编辑范围](reports/android-read-scope.md)。
 - 2026-12-22 Q02 首轮内部延迟探针：`--verify-input-latency` 在真机执行 100 条合成笔迹（50 直线/50 弧、每条 60 点）的 `PencilArcTracker.update`、`PencilStroke.recognize` 与 `applySketch(.put)` CPU 路径：update P95 0.01 ms、识别 P95 0.01 ms、提交 P95 0.17 ms；**不含 UITouch/UIKit/SwiftUI/CA 绘制或真实触笔**，`cutMeasured=0`，不是 Q02/切孔可见验收，见 [输入延迟探针报告](reports/ipad-input-latency.md)。
 - 2026-12-22 Q05 首轮静态审计：新增 `scripts/audit-ipad-q05.sh`；`apps/ipad` 未发现网络 API/框架/ATS 引用（离线/默认无上传仅静态证据），`leftHand` 5 处、`pencilOnly` 2 处；但 `preferredColorScheme(.dark)` 3 处强制深色、无浅色主题，`accessibilityLabel` 仅 5 处、无 VoiceOver 审计；随后给 `SketchSurface`/`PlateView` 补画布级标签与 `allowsDirectInteraction`（7 处），仍无 VoiceOver 审计；`runtimeOfflineTest=0`，Q05 **未通过**，见 [Q05 审计报告](reports/ipad-q05-audit.md)。
 - 2026-12-22 启动/打开性能预探针（非 Q05/Q06）：新增 `--verify-startup-probe`，新进程从 App.init 到打开通用 A 小工程并验证：真机 `appInitSeconds=0.16`、`openSeconds=0.017`，模拟器 `0.71`、`0.103`；工程 1 实体/23482.407105 mm³，不是 100 MB。模拟器重新安装后单独一次曾测得 `appInitSeconds=3.11`，冷启有波动；不含 dyld/系统调度与首帧呈现，多轮冷启动 P50/P95 与 100 MB 工程打开仍待办（并非 Q05/Q06 项），见 [启动/打开探针报告](reports/ipad-startup-open.md)。
