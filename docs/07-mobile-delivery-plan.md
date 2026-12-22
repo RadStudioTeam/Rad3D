@@ -2,7 +2,9 @@
 
 复核基线为 `33c5666`。沿用 [iPad 优先顺序](05-ipad-plan.md) 和 [产品验收标准](01-product.md)。本计划把 M4 尚未签收的工作拆成可独立验证的交付项，阶段编号仅用于排期。
 
-**近期目标是让使用者拿 Apple Pencil 从空白工程完成安装板 A，交付可用文件，并在失败后恢复。** 先保留向导作为对照，单独记录自由建模成绩。Android 首先验证真实工程可安全打开和编辑。两端都能独立完成 A、B、C 后，再判断移动产品是否具备试用条件。
+**近期目标是让使用者拿 Apple Pencil 从空白工程用通用建模工具完成安装板 A 的验收样件，交付可用文件，并在失败后恢复。** 不提供预制板框或模板入口；A/B/C 仅作验收样件，必须由通用草图、拉伸、面草图、切除、圆角、测量等工具完成。Android 首先验证真实工程可安全打开和编辑。两端都能独立完成 A、B、C 后，再判断移动产品是否具备试用条件。
+
+> **范围澄清（2026-12-22，按用户反馈）**：产品目标是**通用建模工具**；安装板 A/B/C 只是验收样件，不是预置模板。iPad 产品 UI 不提供安装板向导/预制板框；该向导已从「输入」菜单移除，相关核心命令与旧样例仅保留为自动测试夹具。下文“完成 A/B/C”均指从空白工程用通用草图、拉伸、面草图、切除、圆角、测量等工具完成，不依赖模板或向导，见 [方向纠正报告](reports/ipad-general-modeling-direction.md)。
 
 ## 1. 完成度与证据
 
@@ -81,3 +83,4 @@ ctest --test-dir build/mac --output-on-failure
 
 - 2026-12-22：确认里程碑为「iPad 可独立完成真实建模与文件交付」。首个增量完成文件菜单「另存到「文件」…」/「从「文件」导入工程…」以及 `--verify-file-delivery` 失败注入夹具；iPad 模拟器与 Air M4 真机自动套件均出现 `PASS fileDelivery export=1 readback=1 import=1 collision=1 invalid=1 overwrite=1 stale=1 readonly=1 recovery=1 step=1 stl=1`。人工系统 picker、真实磁盘满/后台中断、独立 CAD/切片器回读、项目管理其余项和性能仍待办，见 [文件交付首轮报告](reports/ipad-file-delivery.md)。
 - 2026-12-22 后续：R01 本地工程管理首轮完成复制/重命名/移入回收站/恢复，工程子菜单与回收站菜单接入；`--verify-file-delivery` 追加 `copy=1 rename=1 trash=1 restore=1` 与长中文名检查。iPad 模拟器与 Air M4 真机通过，真机暴露并修复 `/var`/`/private/var` URL 比较问题（`sameFilePath`）。人工菜单/重命名/回收站操作、空回收站/永久删除、缩略图、B/C 与性能仍待办，见 [工程管理首轮报告](reports/ipad-project-management.md)。
+- 2026-12-22 方向纠正：按用户反馈确认目标是通用建模工具。移除 iPad 产品 UI 的安装板向导入口、板坯参数面板和「传感器安装板」默认文案；新建/旧工程均进入通用编辑器，A/B/C 仅作验收样件/自动测试夹具。修复只有草图时「保存」被旧的 `step == 0` 判断禁用的问题；保留并行的手指导航（单指旋转、双指平移/缩放）改动。模拟器与 Air M4 真机全套通过，见 [方向纠正报告](reports/ipad-general-modeling-direction.md)。

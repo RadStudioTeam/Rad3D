@@ -46,6 +46,19 @@ struct Camera {
     var scale: CGFloat = 1
     var offset: CGSize = .zero
 
+    mutating func drag(_ delta: CGPoint, fingers: Int) {
+        switch fingers {
+        case 1:
+            yaw += Float(delta.x) * 0.009
+            tilt += Float(delta.y) * 0.009
+        case 2:
+            offset.width += delta.x
+            offset.height += delta.y
+        default:
+            return
+        }
+    }
+
     mutating func zoom(_ factor: CGFloat, around anchor: CGSize = .zero) {
         let next = min(12, max(0.2, scale * factor))
         offset.width = anchor.width + (offset.width - anchor.width) * next / scale
@@ -170,7 +183,6 @@ struct Viewport: UIViewRepresentable {
     let grid: Bool
     @Binding var selection: Selection
     @Binding var camera: Camera
-    let panMode: Bool
     var pencilOnly = false
     var onPlane: ((PickID) -> Void)?
     var onShortcut: ((Bool) -> Void)?
@@ -191,7 +203,6 @@ struct Viewport: UIViewRepresentable {
         view.camera = $camera
         view.selection = $selection
         view.grid = grid
-        view.panMode = panMode
         view.pencilOnly = pencilOnly
         view.allowPull = allowPull
         view.onPull = onPull
@@ -311,7 +322,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     private var hoverID = PickID.zero
     private var lastHover = 0.0
     var camera: Binding<Camera>?
-    var panMode = false
+    private var dragTouches = 0
     var selection: Binding<Selection>?
     var edgeMode: Bool { selection?.wrappedValue.kind == .edge }
     var grid = true
@@ -428,15 +439,12 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         dimension.isHidden = true
         addSubview(dimension)
         let drag = UIPanGestureRecognizer(target: self, action: #selector(moveCamera))
-        drag.maximumNumberOfTouches = 1
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(moveCamera))
-        pan.minimumNumberOfTouches = 2
-        pan.maximumNumberOfTouches = 2
+        drag.maximumNumberOfTouches = 2
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(magnify))
         pinch.delegate = self
         let tap = UITapGestureRecognizer(target: self, action: #selector(selectAtTap))
         tap.require(toFail: drag)
-        for recognizer in [drag, pan, pinch, tap] {
+        for recognizer in [drag, pinch, tap] {
             recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             addGestureRecognizer(recognizer)
         }
@@ -482,25 +490,25 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        (other as? UIPanGestureRecognizer)?.minimumNumberOfTouches == 2
+        gestureRecognizer is UIPinchGestureRecognizer &&
+            (other as? UIPanGestureRecognizer)?.maximumNumberOfTouches == 2
     }
 
     @objc private func moveCamera(_ g: UIPanGestureRecognizer) {
-        guard dragging == nil, var c = camera?.wrappedValue, g.state == .changed else { g.setTranslation(.zero,in:self); return }
-        let delta = g.translation(in: self)
-        g.setTranslation(.zero, in: self)
-        if panMode || g.minimumNumberOfTouches == 2 {
-            c.offset.width += delta.x
-            c.offset.height += delta.y
-        } else {
-            c.yaw -= Float(delta.x) * 0.009
-            c.tilt -= Float(delta.y) * 0.009
+        let fingers = g.numberOfTouches
+        // Rebase when a finger joins or leaves so the centroid shift never rotates the model.
+        defer {
+            dragTouches = fingers
+            g.setTranslation(.zero, in: self)
         }
+        guard g.state == .changed, fingers == dragTouches,
+              dragging == nil, var c = camera?.wrappedValue else { return }
+        c.drag(g.translation(in: self), fingers: fingers)
         camera?.wrappedValue = c
     }
 
     @objc private func magnify(_ g: UIPinchGestureRecognizer) {
-        guard dragging == nil, var c = camera?.wrappedValue, g.state == .changed else { g.scale = 1; return }
+        guard dragging == nil, g.numberOfTouches == 2, var c = camera?.wrappedValue, g.state == .changed else { g.scale = 1; return }
         let a = g.location(in: self)
         c.zoom(g.scale, around: CGSize(width: a.x - bounds.midX, height: a.y - bounds.midY))
         g.scale = 1
@@ -611,12 +619,24 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             drag.distance(to:CGPoint(x:0,y:unit*5)) == -5 &&
             sideDrag.distance(to:CGPoint(x:-unit*6,y:0)) == 4 &&
             sideDrag.distance(to:CGPoint(x:0,y:unit*10)) == 0
-        let valid = projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
+        var navigation = Direction.front.camera
+        navigation.drag(CGPoint(x: 10, y: 20), fingers: 1)
+        let rotated = navigation
+        navigation.drag(CGPoint(x: -32, y: 44), fingers: 2)
+        let anchor = CGSize(width: 8, height: 14)
+        navigation.zoom(2, around: anchor)
+        let enlarged = navigation.scale == 2 && navigation.offset == CGSize(width: -72, height: 74)
+        navigation.zoom(0.5, around: anchor)
+        let navigationOK = rotated.yaw > 0 && rotated.tilt > Direction.front.camera.tilt &&
+            rotated.offset == .zero && rotated.scale == 1 && enlarged &&
+            navigation.yaw == rotated.yaw && navigation.tilt == rotated.tilt &&
+            navigation.offset == moved.offset && navigation.scale == 1
+        let valid = navigationOK && projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
             diameter.hasPrefix("直径 Ø" + mm(10)) && !directions.contains(0) && Set(directions).count == 6 &&
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK)"
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) navigation=\(navigationOK)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {

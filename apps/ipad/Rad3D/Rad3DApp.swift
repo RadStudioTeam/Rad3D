@@ -1057,7 +1057,6 @@ struct ContentView: View {
     @State private var grid = true
     @State private var failure: String?
     @State private var camera = Direction.top.camera
-    @State private var panMode = false
     @State private var inputs = ["80", "50", "6"]
     @State private var recipes = [["80","50","6"], ["40","25","10"], ["3"]]
     @State private var busy = false
@@ -1107,8 +1106,9 @@ struct ContentView: View {
 
     private var pullResult: PlateState? { pulling ? dragState : (edit?.op == .pushPull ? preview : nil) }
     private var viewportState: PlateState { edit?.op == .pushPull ? committed : shown }
-    private var title: String { file?.deletingPathExtension().lastPathComponent ?? (free ? "未命名零件" : "传感器安装板") }
-    private var empty: Bool { step == 0 && committed.bodies.isEmpty }
+    private var title: String { file?.deletingPathExtension().lastPathComponent ?? "未命名零件" }
+    private var empty: Bool { committed.bodies.isEmpty && committed.sketches.isEmpty }
+    private var hasBody: Bool { !committed.bodies.isEmpty }
     private var dirty: Bool { committed.revision != (diskRevision ?? 0) }
     private var showingSketch: Bool { draft != nil && edit == nil }
 
@@ -1169,7 +1169,7 @@ struct ContentView: View {
             state = PlateState()
             values = [["80","50","6"],["40","25","10"],["3"]]
         }
-        free = state.stage == 0
+        free = true
         if url == nil {
             var fresh = Draft()
             fresh.name = Self.sketchName(state.sketches)
@@ -1337,7 +1337,7 @@ struct ContentView: View {
                         exporting = ExportItem(url: try await session.export(title, format: format))
                         message = ""
                     }
-                }.disabled(empty)
+                }.disabled(empty || !hasBody)
             }
         } label: { Label("文件", systemImage: "folder") }
         .disabled(pulling || busy || preview != nil || edit != nil)
@@ -1385,9 +1385,6 @@ struct ContentView: View {
     }
 
     private var shown: PlateState { preview ?? committed }
-    private var step: Int { committed.stage }
-    private let titles = ["创建板坯", "贯穿切孔", "四角圆角", "建模完成"]
-    private let labels = [["长度","宽度","厚度"], ["孔心 X","孔心 Y","直径"], ["半径 R"]]
 
     private func cancelPreview() {
         request = UUID()
@@ -1408,99 +1405,6 @@ struct ContentView: View {
             Task { await session.discard() }
         }
         edit = nil
-    }
-
-    private func execute(_ action: Int, asPreview: Bool = false) {
-        guard !busy else { return }
-        field = nil
-        failure = nil
-        let submitted = inputs
-        message = ""
-        let values = action > 3 ? [] : submitted.compactMap {
-            Double($0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
-        }
-        guard action > 3 || (values.count == submitted.count && values.allSatisfy({ $0.isFinite && $0 > 0 })) else {
-            failure = "请输入大于 0 的毫米数值"
-            return
-        }
-        let command = PlateCommand(action: action, revision: committed.revision, values: values)
-        let token = UUID()
-        request = token
-        busy = true
-        let task = Task { @MainActor in
-            defer {
-                if request == token { busy = false; previewTask = nil }
-            }
-            do {
-                let result = try await session.run(command, preview: asPreview)
-                guard request == token else { return }
-                selection.ids.removeAll()
-                if asPreview {
-                    preview = result
-                } else {
-                    if action <= 3 { recipes[action-1] = submitted }
-                    if action == 1 {
-                        recipes[1] = [String(values[0]/2), String(values[1]/2),
-                                      String(min(10, min(values[0], values[1])/2))]
-                    }
-                    committed = result
-                    preview = nil
-                    inputs = result.stage < 3 ? recipes[result.stage] : []
-                    await checkpoint()
-                }
-            } catch {
-                if request == token { failure = error.localizedDescription }
-            }
-        }
-        if asPreview { previewTask = task }
-    }
-
-    private var parameters: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(step == 3 ? "✓ 建模完成" : "步骤 \(step+1)/3 · \(titles[step])").font(.headline)
-                if busy { ProgressView() }
-                if preview != nil { Text("预览中 · 未提交").foregroundStyle(.orange) }
-                Spacer()
-                Button { execute(4) } label: { Label("撤销", systemImage: "arrow.uturn.backward") }
-                    .disabled(busy || !committed.canUndo || preview != nil)
-                Button { execute(5) } label: { Label("重做", systemImage: "arrow.uturn.forward") }
-                    .disabled(busy || !committed.canRedo || preview != nil)
-            }
-            if step < 3 {
-                let names = labels[step]
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .bottom, spacing: 12) {
-                        ForEach(inputs.indices, id: \.self) { index in
-                            VStack(alignment: .leading) {
-                                Text(names[index] + " (mm)").font(.caption).foregroundStyle(.secondary)
-                                TextField(names[index], text: Binding(
-                                    get: { inputs.indices.contains(index) ? inputs[index] : "" },
-                                    set: { value in
-                                        guard !busy, inputs.indices.contains(index) else { return }
-                                        if preview != nil { cancelPreview() }
-                                        failure = nil
-                                        inputs[index] = value
-                                    }))
-                                    .keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
-                                    .focused($field, equals: index).frame(width: 104).disabled(busy)
-                            }
-                        }
-                        Button("取消") {
-                            field = nil
-                            cancelPreview()
-                            inputs = recipes[step]
-                        }.disabled(busy && previewTask == nil)
-                        Button("预览") { execute(step+1, asPreview: true) }.disabled(busy || preview != nil)
-                        Button("确认" + titles[step]) { execute(step+1) }
-                            .buttonStyle(.borderedProminent).disabled(busy)
-                    }.buttonStyle(.bordered)
-                }.id(step)
-            } else {
-                Text(committed.canUndo ? "板坯、贯穿孔与四角圆角已提交。撤销可返回上一步修改参数。" : "工程已重开，可测量或导出 STEP / STL。")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-        }.padding()
     }
 
     private var currentBody: Int32 {
@@ -2087,9 +1991,6 @@ struct ContentView: View {
                 RailButton(title: "适配", systemImage: "arrow.up.left.and.arrow.down.right") {
                     camera = Camera()
                 }
-                if free {
-                    RailToggle(title: "平移", systemImage: "hand.draw", isOn: panMode) { panMode.toggle() }
-                }
             }
         }
     }
@@ -2347,7 +2248,7 @@ struct ContentView: View {
                     .disabled(busy)
             } else if let mesh = viewportState.mesh {
                 Viewport(mesh: mesh, grid: grid, selection: $selection,
-                         camera: $camera, panMode: panMode, pencilOnly: penOnly,
+                         camera: $camera, pencilOnly: penOnly,
                          onPlane: startFace, onShortcut: shortcut,
                          allowPull: free && !busy && edit == nil, onPull: pullFace,
                          pullPreview: pullResult?.mesh, pullPreviewID: pullResult?.id,
@@ -2362,9 +2263,9 @@ struct ContentView: View {
                     Color(uiColor: .secondarySystemBackground)
                     VStack(spacing: 12) {
                         Image(systemName: "square.dashed").font(.largeTitle).foregroundStyle(.blue)
-                        Text(free ? (empty ? "新建草图" : "实体已隐藏") : "从板坯开始").font(.title2.bold())
-                        Text(free ? (edit != nil ? "点击预览查看实体" : "从左侧新建草图，或用 Apple Pencil 直接在 XY 平面起笔")
-                             : "输入长、宽和厚度，然后预览或确认创建。").foregroundStyle(.secondary)
+                        Text(empty ? "新建草图" : "实体已隐藏").font(.title2.bold())
+                        Text(edit != nil ? "点击预览查看实体" : "从左侧新建草图，或用 Apple Pencil 直接在 XY 平面起笔")
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -2432,7 +2333,6 @@ struct ContentView: View {
             }.padding(.horizontal).frame(height: 52)
             Divider()
             canvas
-            if !free { parameters }
             editBar
         }
         .preferredColorScheme(.dark)
@@ -2476,21 +2376,6 @@ struct ContentView: View {
         Menu {
             Toggle("三维视图仅用 Apple Pencil 点选", isOn: $penOnly)
             Toggle("左手工具布局", isOn: $leftHand)
-            if committed.bodies.isEmpty && committed.sketches.isEmpty && (draft?.isEmpty ?? true), !committed.canRedo {
-                Button(free ? "使用安装板向导" : "自由建模") {
-                    free.toggle()
-                    if free {
-                        var fresh = Draft()
-                        fresh.name = Self.sketchName(committed.sketches)
-                        draft = fresh
-                        lastStableDraft = fresh
-                    } else {
-                        draft = nil
-                        lastStableDraft = nil
-                    }
-                    failure = nil
-                }
-            }
         } label: { Label("输入", systemImage: penOnly ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle") }
         .disabled(pulling || busy || edit != nil || preview != nil)
     }
@@ -2801,7 +2686,7 @@ struct ContentView: View {
         }
         if process.arguments.contains("--show-edges") { selection.kind = .edge }
         guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
-        free = false; draft = nil; lastStableDraft = nil
+        free = true; draft = nil; lastStableDraft = nil
         if process.arguments.contains("--verify-file-delivery") {
             let result = FileManager.default.temporaryDirectory
                 .appendingPathComponent("file-delivery-\(run.uuidString).txt")
