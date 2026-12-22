@@ -46,7 +46,8 @@ AUDIT q05 runtime screenshots leftHand=build/m29-q05-runtime/left-hand.png right
 - 第二轮在 [SketchModel.swift](../../apps/ipad/Rad3D/SketchModel.swift) 的 `SketchSurface` 与 [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) 的 `PlateView` 添加画布级无障碍标签/提示与 `allowsDirectInteraction`。
 - 第三轮在 [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) 增加 `appTheme`/`preferredScheme`/“浅色外观”开关（默认深色）；保持画布与视口深色。模拟器完整套件在加入开关后通过；`audit-ipad-q05.sh` 增加 `lightThemeToggle`/`appThemeRefs` 输出，`forcedDark` 从 3 变 0。
 - 第四轮新增 [audit-ipad-q05-runtime.sh](../../scripts/audit-ipad-q05-runtime.sh)：模拟器空闲 10 次 socket 采样（0 行）、左手/右手布局截图；输出 `build/m29-q05-runtime.log` 与 `build/m29-q05-runtime/`。
-- 模拟器完整套件在加标签后通过（samples `build/ipad-samples/38D5FB02-D587-4058-817D-AA0C36ED9015`）；真机完整套件也通过（`build/ipad-device/2D92C653-08CA-4A84-BA7D-AA25BAE13CEC/`，frameRate 181 次/60.1 FPS、memoryProbe 181 次/60.1 FPS）；审计输出 `build/m25-q05-audit.log`。
+- 第五轮（智能选择/项目管理后）补读屏语义：[WorkspaceControls.swift](../../apps/ipad/Rad3D/WorkspaceControls.swift) 的 `RailButton` 显式 `accessibilityLabel(title)` + 激活态 `isSelected` trait；[Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) 的三维视口提示改为“点按自动选择面/边/顶点，长按选择整个实体，Apple Pencil 按住平面拖动推拉，双击平面进入草图”；工具栏数值/菜单/新建工程等仍依赖文字标签。`audit-ipad-q05.sh` 输出 `accessibilityLabelRefs=8`（另有 view cube 面标签/zoom 标签等）；`build/m40-q05-audit.log`。仍无 VoiceOver 真实遍历、焦点顺序、状态播报/对比度审计，Q05 未通过。
+- 模拟器完整套件在加标签后通过（首轮 samples `build/ipad-samples/38D5FB02-D587-4058-817D-AA0C36ED9015`）；真机完整套件也通过（首轮 `build/ipad-device/2D92C653-08CA-4A84-BA7D-AA25BAE13CEC/`）；第五轮后模拟器 `build/ipad-samples/997B730C-B25E-462E-8883-14BE3FF19DAE`、真机 `build/ipad-device/0C06D4D8-BFE3-4423-9268-A2BE4A9B343C/` 均通过；审计输出 `build/m40-q05-audit.log`。
 
 ## 证据
 

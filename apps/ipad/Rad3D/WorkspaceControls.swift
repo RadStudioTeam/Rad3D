@@ -270,6 +270,8 @@ struct RailButton: View {
             RailLabel(title: title, systemImage: systemImage, active: active, badge: badge)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
