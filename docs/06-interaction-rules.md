@@ -189,7 +189,7 @@ M4 的 3D 验证：iPad `Viewport` 的 `Selection.tap`/`pick` 最近 ID/`FaceDra
 
 通用建模路径验证（[通用建模 A 报告](reports/ipad-general-modeling-a.md)、[C 首轮](reports/ipad-general-modeling-c.md)）：`test-ipad.sh`、`test-ipad-device.sh` 运行 `--verify-general-modeling`，从空白 XY 草图和使用产品状态方法完成矩形→拉伸→顶面圆草图→贯穿→四边圆角→测量→撤销重做→保存重开→STEP/STL，并追加 `invalidFillet`/`historyUnchanged`/`autoSave`/`recovered`/`cExport`；输出前缀 `PASS generalModeling `。不调用安装板向导/板件命令。该夹具是 ContentView 状态方法级，不是真实触摸/强杀/人工手感或独立 CAD 回读。
 
-STEP 导入验证（[B 首轮报告](reports/ipad-step-import-b.md)）：`--verify-step-import` 读取 Bundle 内 `inch-plate.step`（2×1×0.25 英寸），经 `rad3d_import_step` 转为 50.8×25.4×6.35 mm；自动复制、副本顶面 20×5 贯穿槽、隐藏原件、仅导出新体并回读为 1 个 7558.532 mm³ 实体，源文件字节不变；输出前缀 `PASS stepImport `。`geometry.step_import` 覆盖 C ABI 的单位、旧 revision/扩展名拒绝与保存重开。真实 Files picker、多实体装配/第三方 STEP、人工 B 与独立 CAD 回读不在自动夹具内。
+STEP 导入验证（[B 首轮报告](reports/ipad-step-import-b.md)）：`--verify-step-import` 读取 Bundle 内 `inch-plate.step`（2×1×0.25 英寸），经 `rad3d_import_step` 转为 50.8×25.4×6.35 mm；自动复制、副本顶面 20×5 贯穿槽、隐藏原件、仅导出新体并回读为 1 个 7558.532 mm³ 实体，源文件字节不变；另读取 `inch-pair.step` 验证 2 个独立 body、体积和 10241.915 mm³；输出前缀 `PASS stepImport `。`geometry.step_import` 覆盖 C ABI 的单位、旧 revision/扩展名拒绝、双实体数量/体积/位置与保存重开。真实 Files picker/确认框、复杂第三方装配、人工 B 与独立 CAD 回读不在自动夹具内。
 
 ## 9. 迁移顺序与 Android 接入
 

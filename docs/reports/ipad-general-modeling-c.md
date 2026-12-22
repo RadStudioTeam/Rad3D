@@ -16,7 +16,7 @@
 PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 autoSaveSeconds=0.041 volume=23482.407105255377
 ```
 
-`autoSaveSeconds` 是本次小模型从开始提交到检查点副本写完的实测值（iPad Air 11-inch (M4) 真机 0.041 秒，模拟器 0.043 秒）；它不是多设备/大模型/存储压力下的 P95，也不是 Q02 的预览或 Q04 的 30 分钟记录。
+`autoSaveSeconds` 是本次小模型从开始提交到检查点副本写完的实测值（iPad Air 11-inch (M4) 真机 0.041 秒，模拟器 0.063 秒）；它不是多设备/大模型/存储压力下的 P95，也不是 Q02 的预览或 Q04 的 30 分钟记录。
 
 ## 实现
 
@@ -30,8 +30,8 @@ PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measu
 
 ## 验证
 
-- `./scripts/test-ipad.sh`：iPad 模拟器 Release 完整套件通过，`autoSaveSeconds=0.043`。
-- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick（`navigation=true`）、reopen、fileDelivery、generalModeling（含 C 标记）、stepImport、ui-flow 全部通过，`autoSaveSeconds=0.041`；报告在 `build/ipad-device/6B169F59-B9FE-4992-BF8F-A0BC23CD73BE/`。
+- `./scripts/test-ipad.sh`：iPad 模拟器 Release 完整套件通过，`autoSaveSeconds=0.063`。
+- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick（`navigation=true`）、reopen、fileDelivery、generalModeling（含 C 标记）、stepImport、ui-flow 全部通过，`autoSaveSeconds=0.041`；报告在 `build/ipad-device/32745970-6F70-4C20-876C-85BF70F364A0/`。
 
 ## 未完成 / 下一步
 

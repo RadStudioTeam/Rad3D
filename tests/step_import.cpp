@@ -1,8 +1,10 @@
 #include <rad3d/c_api.h>
+#include <rad3d/solid.hpp>
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -30,6 +32,23 @@ int main() {
     check(rad3d_volume_mm3(imported, &volume) == 0, "read volume");
     check(std::abs(volume - kExpectedVolume) < 0.05, "inch STEP converted to millimetres");
 
+    // Two solids in one inch STEP become two independent bodies.
+    rad3d_session* pair = rad3d_import_step(base, rad3d_revision(base), RAD3D_STEP_PAIR_FIXTURE);
+    check(pair != nullptr, "import two-solid inch STEP");
+    check(rad3d_body_count(pair) == 2, "two solids expanded into two bodies");
+    double pairVolume = 0;
+    check(rad3d_volume_mm3(pair, &pairVolume) == 0, "read pair volume");
+    constexpr double kPairVolume = kExpectedVolume + 25.4 * 12.7 * 6.35;
+    check(std::abs(pairVolume - kPairVolume) < 0.1, "pair volume converted to millimetres");
+    std::ifstream pairIn(RAD3D_STEP_PAIR_FIXTURE, std::ios::binary);
+    auto parts = rad3d::Solid::importStep(pairIn);
+    check(parts.size() == 2, "core reads two solids");
+    auto firstCenter = parts[0].center(), secondCenter = parts[1].center();
+    check(std::abs(firstCenter.x - 25.4) < 0.01 && std::abs(firstCenter.y - 12.7) < 0.01,
+          "first solid placement in mm");
+    check(std::abs(secondCenter.x - 88.9) < 0.01 && std::abs(secondCenter.y - 6.35) < 0.01,
+          "second solid placement in mm");
+
     // Stale revisions and non-STEP paths must be rejected without a session.
     rad3d_session* stale = rad3d_import_step(base, rad3d_revision(base) + 1, RAD3D_STEP_FIXTURE);
     check(stale == nullptr, "stale revision rejected");
@@ -48,9 +67,10 @@ int main() {
               std::abs(reopenedVolume - kExpectedVolume) < 0.05,
           "reopened imported volume");
     std::remove(project.c_str());
+    rad3d_session_destroy(pair);
     rad3d_session_destroy(reopened);
     rad3d_session_destroy(imported);
     rad3d_session_destroy(base);
-    std::cout << "PASS stepImportC unitMM=1 body=1 sourceUnchanged=1 stale=1 extension=1 reopen=1\n";
+    std::cout << "PASS stepImportC unitMM=1 body=1 multi=2 sourceUnchanged=1 stale=1 extension=1 reopen=1\n";
     return 0;
 }

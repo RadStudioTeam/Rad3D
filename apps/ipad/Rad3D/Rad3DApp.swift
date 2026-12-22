@@ -1103,6 +1103,7 @@ struct ContentView: View {
     @State private var exporting: ExportItem?
     @State private var importingFile = false
     @State private var importMode: ImportMode = .project
+    @State private var stepImportNotice = false
     @State private var message = ""
     @State private var free = true
     @State private var draft: Draft? = ContentView.starterDraft()
@@ -1242,6 +1243,7 @@ struct ContentView: View {
 
     private func importStep(_ url: URL) {
         performFile {
+            let before = committed.bodies.count
             message = "正在导入 STEP…"
             let state = try await session.importStep(from: url)
             committed = state
@@ -1256,7 +1258,8 @@ struct ContentView: View {
             showLibrary = false
             showConstraintList = false
             failure = nil
-            message = "已导入 \(state.bodies.count) 个实体（STEP 装配关系不保留）"
+            let added = max(0, state.bodies.count - before)
+            message = "已导入 \(added) 个实体（当前共 \(state.bodies.count) 个；STEP 装配关系不保留）"
             await checkpoint()
         }
     }
@@ -1374,7 +1377,7 @@ struct ContentView: View {
                 }
             }.disabled(empty)
             Button("从「文件」导入工程…") { importMode = .project; importingFile = true }
-            Button("导入 STEP 模型…") { importMode = .step; importingFile = true }
+            Button("导入 STEP 模型…") { stepImportNotice = true }
             Divider()
             ForEach(["step","stl"], id: \.self) { format in
                 Button(format == "step" ? "导出 STEP…" : "导出 STL（精细 · mm）…") {
@@ -1408,6 +1411,12 @@ struct ContentView: View {
             Button("移入回收站", role: .destructive) { commitTrashProject() }
         } message: {
             Text("可在「文件 → 回收站」恢复。当前打开的工程若被移入，会关闭并新建空工程。")
+        }
+        .alert("导入 STEP 的装配关系可能丢失", isPresented: $stepImportNotice) {
+            Button("取消", role: .cancel) {}
+            Button("选择 STEP 文件") { importMode = .step; importingFile = true }
+        } message: {
+            Text("多实体将展开为独立实体；装配树、实例约束与 PMI 不保留。源文件只读取，不会覆盖。")
         }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item],
                       allowsMultipleSelection: false) { result in
@@ -2946,9 +2955,28 @@ struct ContentView: View {
             guard try Data(contentsOf: fixture) == sourceBefore else {
                 throw fail("source STEP file changed after export")
             }
+
+            // A two-solid inch STEP expands into two independent bodies, with
+            // each solid's placement and millimetre size preserved.
+            guard let pairFixture = Bundle.main.url(forResource: "inch-pair", withExtension: "step") else {
+                throw fail("bundled inch-pair.step missing")
+            }
+            let pairBefore = try Data(contentsOf: pairFixture)
+            let pairSession = PlateSession()
+            let pairState = try await pairSession.importStep(from: pairFixture)
+            let secondPart = 25.4 * 12.7 * 6.35
+            let pairVolume = plate + secondPart
+            guard pairState.bodies.count == 2,
+                  pairState.items.filter({ $0.feature == 0 }).count == 2,
+                  pairState.mesh != nil,
+                  abs(pairState.volume - pairVolume) < 0.05,
+                  try Data(contentsOf: pairFixture) == pairBefore else {
+                throw fail("two-solid STEP import failed: \(pairState.bodies.count), \(pairState.volume)")
+            }
             writeStepImportReport(
                 "PASS stepImport unitMM=1 bounds=1 sourceUnchanged=1 copy=1 slot=1 hidden=1 " +
-                "onlyNewExport=1 exportBodies=1 volume=\(plate) newBody=\(plate - slotVolume)", run: run)
+                "onlyNewExport=1 exportBodies=1 multiImport=1 multiBodies=2 multiVolume=\(pairVolume) " +
+                "volume=\(plate) newBody=\(plate - slotVolume)", run: run)
         } catch {
             writeStepImportReport("FAIL stepImport \(error.localizedDescription)", run: run)
         }
