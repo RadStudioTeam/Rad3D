@@ -1,6 +1,6 @@
 # 长稳内存归因诊断：history 步数/字节、resident 与 phys_footprint
 
-2026-12-22 · [30 分钟长稳](ipad-soak-30min.md) · [内存探针](ipad-memory-12.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [30 分钟长稳](ipad-soak-30min.md) · [视口复用对照](ipad-viewport-reuse.md) · [内存探针](ipad-memory-12.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 
@@ -13,7 +13,7 @@ PASS soak seconds=303.7 edits=148 volume=98322.384 residentBaselineMB=113.8 resi
 - `historySteps`：baseline 12 → 在 92 秒/46 次编辑时达到上限 **50**，之后一直是 50；`historyBytes` 在同一点达到 **9,450,100 字节（约 9.0 MiB）**并保持不变。说明 50 步历史预算已经填满，之后不是历史步数继续积累。
 - `resident_size`：113.8 → 121.3 MB（+7.5 MB，303.7 秒）；慢速上升仍在。
 - `phys_footprint`：基线 240.9 MB，峰值 270.7 MB（约 +29.8 MB，发生在历史填充期间），结束回落到 **239.3 MB**（低于基线）。这次 5 分钟运行中，物理足迹峰值可回收，不能仅凭 `resident_size` 判定为泄漏。
-- 历史载荷只有约 9 MiB，远低于 128 MiB 字节预算，因此 30 分钟里 +36 MB 的 resident 增长不能主要归因于历史快照大小；更可能来自 Metal/CA/SwiftUI 视口重建与分配器保留，但仍需一次**带相同采样的完整 30 分钟** + Instruments 归因才能确认。
+- 历史载荷只有约 9 MiB，远低于 128 MiB 字节预算，因此 30 分钟里 +36 MB 的 resident 增长不能主要归因于历史快照大小；更可能来自 Metal/CA/SwiftUI 视口重建与分配器保留。随后已做[视口复用](ipad-viewport-reuse.md)并在真机复跑 5 分钟：phys_footprint 峰值不再高于基线、结束 193.0 MB，但 resident 仍 +8.1 MB/5min；仍不能宣称无增长，30 分钟带诊断复跑待办。
 
 ## 实现
 

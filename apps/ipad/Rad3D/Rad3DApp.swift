@@ -2330,13 +2330,12 @@ struct ContentView: View {
                           editing:dimensionPrompt,revision:committed.revision)
                     .disabled(busy)
             } else if let mesh = viewportState.mesh {
-                Viewport(mesh: mesh, grid: grid, selection: $selection,
+                Viewport(mesh: mesh, identity: viewportState.id, grid: grid, selection: $selection,
                          camera: $camera, pencilOnly: penOnly,
                          onPlane: startFace, onShortcut: shortcut,
                          allowPull: free && !busy && edit == nil, onPull: pullFace,
                          pullPreview: pullResult?.mesh, pullPreviewID: pullResult?.id,
                          onFailure: { failure = $0 })
-                    .id(viewportState.id)
                 if draft == nil {
                     SketchOverlay(sketches: committed.sketches, camera: camera, mesh: mesh)
                         .allowsHitTesting(false)
@@ -3431,7 +3430,7 @@ struct ContentView: View {
             }
             let baseline = residentMemoryMB()
             let footprintBaseline = memoryFootprintMB()
-            let historyBaseline = session.historyStats()
+            let historyBaseline = await session.historyStats()
             var peak = baseline
             var footprintPeak = footprintBaseline
             let memoryInterval = max(5.0, min(30.0, seconds / 6.0))
@@ -3473,7 +3472,7 @@ struct ContentView: View {
                 if now.timeIntervalSince(lastSample) >= memoryInterval || now >= deadline {
                     let mb = residentMemoryMB()
                     let footprint = memoryFootprintMB()
-                    let history = session.historyStats()
+                    let history = await session.historyStats()
                     peak = max(peak, mb)
                     footprintPeak = max(footprintPeak, footprint)
                     lastSample = now
@@ -3492,7 +3491,7 @@ struct ContentView: View {
             let endVolume = committed.volume
             let endMemory = residentMemoryMB()
             let endFootprint = memoryFootprintMB()
-            let endHistory = session.historyStats()
+            let endHistory = await session.historyStats()
             peak = max(peak, endMemory)
             footprintPeak = max(footprintPeak, endFootprint)
             var undo30 = 0

@@ -1,6 +1,6 @@
 # Q04 首轮：30 分钟连续编辑长稳（真机）
 
-2026-12-22 · [内存探针](ipad-memory-12.md) · [内存归因诊断](ipad-soak-diagnostic.md) · [通用建模 C](ipad-general-modeling-c.md) · [撤销深度](ipad-undo-depth.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [内存探针](ipad-memory-12.md) · [内存归因诊断](ipad-soak-diagnostic.md) · [视口复用对照](ipad-viewport-reuse.md) · [通用建模 C](ipad-general-modeling-c.md) · [撤销深度](ipad-undo-depth.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 
@@ -13,7 +13,7 @@ PASS soak seconds=1804.2 edits=881 volume=99612.704 residentBaselineMB=113.7 res
 - **无崩溃**：881 次真实编辑全部成功，无失败/超时；应用保持前台。
 - **自动保存**：每次编辑的 `runModel` 会话计时（含 OCCT + 检查点写入）最大 **0.093 s**，全部 <5 s；`autoSaveUnder5=1`。
 - **最近 30 次撤销/重做**：长稳结束后对最后 30 次操作连续 Undo、再连续 Redo，全部成功且最终体积回到 `99612.704 mm³`；`undo30=1 redo30=1`。
-- **内存曲线**：基线 **113.7 MB** → 峰值/结束 **149.7 MB**，30 分钟 **+36.0 MB**。进度采样显示它从 31 秒的 112.5 MB 逐步上升到 1779 秒的 149.6 MB，并未出现明显平台；因此**不能宣称“内存不增长”或排除泄漏**。后续 5 分钟[诊断](ipad-soak-diagnostic.md)显示 `historySteps` 在 50 步封顶、`historyBytes` 仅 9,450,100 字节（约 9.0 MiB），而 `phys_footprint` 在历史填充期间峰 +29.8 MB 后回落；历史快照大小不足以解释 30 分钟的 +36 MB resident，仍需 30 分钟带诊断复跑与 Instruments 归因（Metal/SwiftUI 视口重建是候选）。
+- **内存曲线**：基线 **113.7 MB** → 峰值/结束 **149.7 MB**，30 分钟 **+36.0 MB**。进度采样显示它从 31 秒的 112.5 MB 逐步上升到 1779 秒的 149.6 MB，并未出现明显平台；因此**不能宣称“内存不增长”或排除泄漏**。后续 5 分钟[诊断](ipad-soak-diagnostic.md)显示 `historySteps` 在 50 步封顶、`historyBytes` 仅 9,450,100 字节（约 9.0 MiB），而 `phys_footprint` 在历史填充期间峰 +29.8 MB 后回落；历史快照大小不足以解释 30 分钟的 +36 MB resident，仍需 30 分钟带诊断复跑与 Instruments 归因；随后[视口复用](ipad-viewport-reuse.md)的 5 分钟真机对照显示 phys_footprint 峰值不再高于基线、结束 193.0 MB，但 resident 仍 +8.1 MB/5min，不能称内存已稳定。
 
 **判定**：按计划 Q04 的三项自动可测条件（30 分钟无崩溃、可撤销最近 30 次、前台提交后 5 秒内自动保存并通过 C），本轮合成路径达成；但它**不是**完整 Q04 人工签收：没有真实触笔/触摸，没有 30 万/12 万三角面大装配，没有后台挂起/系统强杀，没有 30 分钟手绘/混合特征操作；内存增长是待跟进风险，不是已解决的结论。
 

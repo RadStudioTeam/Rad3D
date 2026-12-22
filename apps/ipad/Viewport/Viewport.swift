@@ -192,6 +192,7 @@ struct FaceDrag {
 
 struct Viewport: UIViewRepresentable {
     let mesh: SceneMesh
+    let identity: UUID
     let grid: Bool
     @Binding var selection: Selection
     @Binding var camera: Camera
@@ -206,12 +207,13 @@ struct Viewport: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PlateView {
         let view = PlateView(frame: .zero, device: MTLCreateSystemDefaultDevice())
-        do { try view.prepare(mesh) }
+        do { try view.prepare(mesh, identity: identity) }
         catch { DispatchQueue.main.async { onFailure(error.localizedDescription) } }
         return view
     }
 
     func updateUIView(_ view: PlateView, context: Context) {
+        view.setMesh(mesh, identity: identity)
         view.camera = $camera
         view.selection = $selection
         view.grid = grid
@@ -353,13 +355,111 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     private var vertices: MTLBuffer?
     private var centerRadius = SIMD4<Float>.zero
 
-    func prepare(_ scene: SceneMesh) throws {
+    private var meshIdentity: UUID?
+    private var prepared = false
+
+    func prepare(_ scene: SceneMesh, identity: UUID) throws {
+        if !prepared {
+            let failure = NSError(domain: "Rad3D", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "无法创建 Metal 视口或加载网格"])
+            guard let device, let queue = device.makeCommandQueue() else { throw failure }
+            self.queue = queue
+            isPaused = true
+            enableSetNeedsDisplay = true
+            isMultipleTouchEnabled = true
+            depthStencilPixelFormat = .depth32Float
+            sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
+            clearColor = MTLClearColorMake(0.075, 0.085, 0.10, 1)
+            let library = try device.makeLibrary(source: Self.shader, options: nil)
+            let p = MTLRenderPipelineDescriptor()
+            p.vertexFunction = library.makeFunction(name: "projectMesh")
+            p.fragmentFunction = library.makeFunction(name: "shade")
+            p.colorAttachments[0].pixelFormat = colorPixelFormat
+            p.depthAttachmentPixelFormat = depthStencilPixelFormat
+            p.rasterSampleCount = sampleCount
+            pipeline = try device.makeRenderPipelineState(descriptor: p)
+            p.vertexFunction = library.makeFunction(name: "projectEdge")
+            edgePipeline = try device.makeRenderPipelineState(descriptor: p)
+            p.vertexFunction = library.makeFunction(name: "gridVertex")
+            p.fragmentFunction = library.makeFunction(name: "gridColor")
+            gridPipeline = try device.makeRenderPipelineState(descriptor: p)
+            p.vertexFunction = library.makeFunction(name: "projectEdge")
+            p.rasterSampleCount = 1
+            p.colorAttachments[0].pixelFormat = .rg32Uint
+            p.fragmentFunction = library.makeFunction(name: "identify")
+            pickEdges = try device.makeRenderPipelineState(descriptor: p)
+            p.vertexFunction = library.makeFunction(name: "projectMesh")
+            pickFaces = try device.makeRenderPipelineState(descriptor: p)
+            let d = MTLDepthStencilDescriptor()
+            d.depthCompareFunction = .less
+            d.isDepthWriteEnabled = true
+            guard let state = device.makeDepthStencilState(descriptor: d) else { throw failure }
+            depth = state
+            NotificationCenter.default.addObserver(self,selector:#selector(interruptPull),
+                name:UIApplication.willResignActiveNotification,object:nil)
+            let pull = UIPanGestureRecognizer(target:self,action:#selector(pullFace))
+            pull.maximumNumberOfTouches = 1
+            pull.allowedTouchTypes = [NSNumber(value:UITouch.TouchType.pencil.rawValue)]
+            pull.delegate = self
+            facePan = pull
+            addGestureRecognizer(pull)
+            guide.fillColor = UIColor.white.cgColor
+            guide.lineWidth = 3
+            guide.isHidden = true
+            layer.addSublayer(guide)
+            dimension.frame = CGRect(x:0,y:0,width:158,height:38)
+            dimension.textAlignment = .center
+            dimension.textColor = .white
+            dimension.font = .monospacedDigitSystemFont(ofSize:16,weight:.semibold)
+            dimension.layer.cornerRadius = 11
+            dimension.clipsToBounds = true
+            dimension.isHidden = true
+            addSubview(dimension)
+            let drag = UIPanGestureRecognizer(target: self, action: #selector(moveCamera))
+            drag.maximumNumberOfTouches = 2
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(magnify))
+            pinch.delegate = self
+            let tap = UITapGestureRecognizer(target: self, action: #selector(selectAtTap))
+            tap.require(toFail: drag)
+            for recognizer in [drag, pinch, tap] {
+                recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+                addGestureRecognizer(recognizer)
+            }
+            let pen = UITapGestureRecognizer(target: self, action: #selector(selectAtTap))
+            let twice = UITapGestureRecognizer(target: self, action: #selector(openPlane))
+            twice.numberOfTapsRequired = 2
+            pen.require(toFail: pull)
+            twice.require(toFail: pull)
+            pen.require(toFail: twice)
+            let hover = UIHoverGestureRecognizer(target: self, action: #selector(preselect))
+            for recognizer in [pen,twice,hover] {
+                recognizer.allowedTouchTypes = [NSNumber(value:UITouch.TouchType.pencil.rawValue)]
+                addGestureRecognizer(recognizer)
+            }
+            let pencil = UIPencilInteraction()
+            pencil.delegate = self
+            addInteraction(pencil)
+            prepared = true
+        }
+        try loadMesh(scene, identity: identity)
+    }
+
+    /// Reuses the same MTKView/pipelines/gestures across edits. Only the mesh
+    /// buffers are replaced, avoiding a new Metal view for every committed
+    /// state (the previous `.id(viewportState.id)` path).
+    func setMesh(_ scene: SceneMesh, identity: UUID) {
+        guard meshIdentity != identity else { return }
+        do { try loadMesh(scene, identity: identity) }
+        catch { onInvalidFace?() }
+    }
+
+    private func loadMesh(_ scene: SceneMesh, identity: UUID) throws {
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         if ProcessInfo.processInfo.arguments.contains("--verify-kernel") { testScene = scene }
 #endif
         let failure = NSError(domain: "Rad3D", code: 1,
                               userInfo: [NSLocalizedDescriptionKey: "无法创建 Metal 视口或加载网格"])
-        guard let device, let queue = device.makeCommandQueue(),
+        guard let device,
               let mesh = scene.buffers["vertices"], !mesh.isEmpty, mesh.count % 36 == 0,
               let ids = scene.buffers["faces"], ids.count == mesh.count / 36 * 8,
               let lines = scene.buffers["segments"], lines.count % 24 == 0,
@@ -373,48 +473,20 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         }
         faces = try upload(ids)
         let nodes = scene.metrics.filter { $0.kind == PickKind.vertex.rawValue }
+        points = nil
+        pointIDs = nil
         if !nodes.isEmpty {
             let xyz = nodes.flatMap { [Float($0.x),Float($0.y),Float($0.z)] }
             let keys = nodes.map { PickID($0.body,$0.element) }
             points = try xyz.withUnsafeBytes { try upload(Data($0)) }
             pointIDs = try keys.withUnsafeBytes { try upload(Data($0)) }
         }
+        segments = nil
+        edges = nil
         if !lines.isEmpty {
             segments = try upload(lines)
             edges = try upload(refs)
         }
-        self.queue = queue
-        isPaused = true
-        enableSetNeedsDisplay = true
-        isMultipleTouchEnabled = true
-        depthStencilPixelFormat = .depth32Float
-        sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
-        clearColor = MTLClearColorMake(0.075, 0.085, 0.10, 1)
-        let library = try device.makeLibrary(source: Self.shader, options: nil)
-        let p = MTLRenderPipelineDescriptor()
-        p.vertexFunction = library.makeFunction(name: "projectMesh")
-        p.fragmentFunction = library.makeFunction(name: "shade")
-        p.colorAttachments[0].pixelFormat = colorPixelFormat
-        p.depthAttachmentPixelFormat = depthStencilPixelFormat
-        p.rasterSampleCount = sampleCount
-        pipeline = try device.makeRenderPipelineState(descriptor: p)
-        p.vertexFunction = library.makeFunction(name: "projectEdge")
-        edgePipeline = try device.makeRenderPipelineState(descriptor: p)
-        p.vertexFunction = library.makeFunction(name: "gridVertex")
-        p.fragmentFunction = library.makeFunction(name: "gridColor")
-        gridPipeline = try device.makeRenderPipelineState(descriptor: p)
-        p.vertexFunction = library.makeFunction(name: "projectEdge")
-        p.rasterSampleCount = 1
-        p.colorAttachments[0].pixelFormat = .rg32Uint
-        p.fragmentFunction = library.makeFunction(name: "identify")
-        pickEdges = try device.makeRenderPipelineState(descriptor: p)
-        p.vertexFunction = library.makeFunction(name: "projectMesh")
-        pickFaces = try device.makeRenderPipelineState(descriptor: p)
-        let d = MTLDepthStencilDescriptor()
-        d.depthCompareFunction = .less
-        d.isDepthWriteEnabled = true
-        guard let state = device.makeDepthStencilState(descriptor: d) else { throw failure }
-        depth = state
         try mesh.withUnsafeBytes { bytes in
             guard let ptr = bytes.baseAddress,
                   let buffer = device.makeBuffer(bytes: ptr, length: bytes.count) else { throw failure }
@@ -430,50 +502,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             centerRadius = SIMD4((low + high) / 2, max(0.001, length(high - low) / 2))
         }
         metrics = scene.metrics
-        NotificationCenter.default.addObserver(self,selector:#selector(interruptPull),
-            name:UIApplication.willResignActiveNotification,object:nil)
-        let pull = UIPanGestureRecognizer(target:self,action:#selector(pullFace))
-        pull.maximumNumberOfTouches = 1
-        pull.allowedTouchTypes = [NSNumber(value:UITouch.TouchType.pencil.rawValue)]
-        pull.delegate = self
-        facePan = pull
-        addGestureRecognizer(pull)
-        guide.fillColor = UIColor.white.cgColor
-        guide.lineWidth = 3
-        guide.isHidden = true
-        layer.addSublayer(guide)
-        dimension.frame = CGRect(x:0,y:0,width:158,height:38)
-        dimension.textAlignment = .center
-        dimension.textColor = .white
-        dimension.font = .monospacedDigitSystemFont(ofSize:16,weight:.semibold)
-        dimension.layer.cornerRadius = 11
-        dimension.clipsToBounds = true
-        dimension.isHidden = true
-        addSubview(dimension)
-        let drag = UIPanGestureRecognizer(target: self, action: #selector(moveCamera))
-        drag.maximumNumberOfTouches = 2
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(magnify))
-        pinch.delegate = self
-        let tap = UITapGestureRecognizer(target: self, action: #selector(selectAtTap))
-        tap.require(toFail: drag)
-        for recognizer in [drag, pinch, tap] {
-            recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-            addGestureRecognizer(recognizer)
-        }
-        let pen = UITapGestureRecognizer(target: self, action: #selector(selectAtTap))
-        let twice = UITapGestureRecognizer(target: self, action: #selector(openPlane))
-        twice.numberOfTapsRequired = 2
-        pen.require(toFail: pull)
-        twice.require(toFail: pull)
-        pen.require(toFail: twice)
-        let hover = UIHoverGestureRecognizer(target: self, action: #selector(preselect))
-        for recognizer in [pen,twice,hover] {
-            recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-            addGestureRecognizer(recognizer)
-        }
-        let pencil = UIPencilInteraction()
-        pencil.delegate = self
-        addInteraction(pencil)
+        meshIdentity = identity
+        setNeedsDisplay()
     }
 
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) { onShortcut?(false) }

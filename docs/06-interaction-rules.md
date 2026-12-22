@@ -199,6 +199,8 @@ M4 的 3D 验证：iPad `Viewport` 的 `Selection.tap`/`pick` 最近 ID/`FaceDra
 
 30 分钟长稳验证（[30 分钟长稳](reports/ipad-soak-30min.md)）：`--verify-soak`（`scripts/test-ipad-soak.sh <UDID> <TEAM> [SECONDS]`）在 12 实体场景前台连续 pushpull ±1；真机 1804.2 s/881 次无崩溃、最大自动保存 0.093 s、30 Undo/30 Redo 通过，输出 `PASS soak ... undo30=1 redo30=1`；但内存 113.7→149.7 MB 持续缓慢上升且未出现平台，不能作为内存无泄漏/完整 Q04 签收。
 
+视口复用（[报告](reports/ipad-viewport-reuse.md)）：`Viewport` 不再按每次提交 `.id` 重建，`PlateView.prepare` 仅首次建立管线/手势，后续 `loadMesh` 替换缓冲；真机常规套件通过（`frameRate` 182 次/60.3 FPS、`memoryProbe` 181 次/60.1 FPS）。5 分钟长稳：resident 112.4→120.5 MB、phys_footprint 峰值/结束 253.7/193.0 MB、history 50 步/9.45 MB；resident 慢增长未解决，详见 [视口复用报告](reports/ipad-viewport-reuse.md)。
+
 长稳内存归因（[诊断](reports/ipad-soak-diagnostic.md)）：新增 `rad3d_history_stats` C ABI 与 `phys_footprint` 采样；5 分钟真机诊断显示 history 在 50 步/9.45 MB 封顶、phys_footprint 峰后回落至基线以下，resident 仍缓慢上升；30 分钟带诊断复跑与 Instruments 归因仍待办。
 
 12 实体内存验证（[内存探针](reports/ipad-memory-12.md)）：`--verify-memory` 导入英寸板并做 11 次真实 copy 得 12 个实体（12×524 面），每步采样 `mach_task_basic_info.resident_size`，再跑 3 秒真实 MTKView draw 帧探针；真机基线 135.8→峰值 144.1 MB（+8.4 MB）、182 次/60.3 FPS/P95 22.4 ms，输出 `PASS memoryProbe ... smallMeshes=1`。不是 12 万面/60 秒/真实触摸的完整 Q04，也未覆盖 Q01/Q02/Q05/Q06。
