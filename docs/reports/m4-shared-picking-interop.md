@@ -22,6 +22,7 @@
 | [MainActivity.java](../../apps/android/app/src/main/java/org/rad3d/android/MainActivity.java) / [NativeEngine.java](../../apps/android/app/src/main/java/org/rad3d/android/NativeEngine.java) / [rad3d_jni.cpp](../../apps/android/native/rad3d_jni.cpp) | Android `mode=interop`：`nativeInterop(action,input,output)` 用同一 C API 打开/创建/编辑/回存工程；不依赖 Android 画布 |
 | [test-interop.sh](../../scripts/test-interop.sh) | 自动在已启动 iPad 模拟器与 Android 设备/AVD 间传输 `.rad3d`，记录每步 PASS 报告和 A–G 文件 |
 | [interaction_solid.cpp](../../tests/interaction_solid.cpp) | 主机测试：3D 多选 tap、裁剪最近 ID/平局、FaceDrag 投影、正视回退、0.1 mm 取整、边界输入 |
+| [interaction_bench.cpp](../../tests/interaction_bench.cpp) | 主机共享数学微基准：FaceDrag 距离、side=21 最近 ID、selection tap；只作量级基线，不是 UI/硬件性能验收 |
 
 ## 三维选择与面推拉
 
@@ -57,6 +58,16 @@
 - `cmake --build build/iphoneos ... CODE_SIGNING_ALLOWED=NO`：iPhoneOS Release 编译通过（未真机部署）。
 - 回退：`--legacy-sketch-drag`、`--legacy-sketch-hit` 仍在；`verifySharedReplay` 对照旧/新拖动路径通过。**没有删除旧 Swift 回退代码的完整证明**，因为真机与全文件样例未覆盖。
 
+### 主机共享数学微基准（不是产品性能验收）
+
+`./build/interaction/rad3d_interaction_bench`（Apple M2 主机，当前 `build/interaction` 默认构建，100 批；单位 µs/调用；两次运行）：
+
+- `rad_face_drag_distance_v1`：均值约 0.010–0.029，批 P95 约 0.010–0.045。
+- `rad_pick3d_nearest_v1`（side=21，441 个 ID 候选）：均值约 0.56–0.63，批 P95 约 0.62–0.88。
+- `rad_selection3d_tap_v1`（≤8 项）：均值约 0.008，批 P95 约 0.008–0.009。
+
+这些只是共享纯数学调用的主机量级，不含 Metal 读回/绘制、SwiftUI/UIKit、JNI、OCCT 预览、事件分发或后台队列；批 P95 只是基准稳定性，不是产品交互 P95。没有用它们替代或推断 iPad/Android 真机的 60 FPS、输入反馈、预览/提交延迟、内存或长稳指标。
+
 ## 未完成 / 不能宣称完成 M4 移动验收
 
 - **真机与性能**：没有 Android 触笔实体机或 iPad 真机复测；没有输入/拾取/预览/提交的 P95 延迟、帧率、内存、长稳数据，也没有 100k 三角形 60 FPS 场景；不能引用 Q01–Q06 或硬件 Q06 用户测试通过。
@@ -68,6 +79,6 @@
 
 ## 工作量（本轮会话）
 
-- 本轮从 09:48 左右开始，到 10:04 前后完成共享 3D 模块、iPad 接入、Android 互读桥、自动互读脚本、冷启动复跑、回归和文档；约 16 分钟墙钟，不等同人工工期。
-- 新增共享 3D 源码约 140 行及主机测试约 120 行；iPad 校验/接入约 130 行；Android interop/JNI 与 Java 约 180 行；互读脚本约 190 行。没有新增触摸事件类型；3D 选择/推拉的平台坐标与 GPU 读回仍由 Viewport 负责。
+- 本轮从 09:48 左右开始，到 10:05 前后完成共享 3D 模块、iPad 接入、Android 互读桥、自动互读脚本、冷启动复跑、微基准、回归和文档；约 17 分钟墙钟，不等同人工工期。
+- 新增共享 3D 源码约 140 行及主机测试/微基准约 200 行；iPad 校验/接入约 130 行；Android interop/JNI 与 Java 约 180 行；互读脚本约 190 行。没有新增触摸事件类型；3D 选择/推拉的平台坐标与 GPU 读回仍由 Viewport 负责。
 - 共享用例通过率：主机 interaction 7/7、macOS 34/34、iPad 模拟器全套、Android 模拟器全套探针、自动互读 A–G 全通过。没有真人持笔数据。
