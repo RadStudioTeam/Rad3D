@@ -1175,6 +1175,7 @@ struct ContentView: View {
     @State private var draft: Draft? = ContentView.starterDraft()
     @State private var lastStableDraft: Draft? = ContentView.starterDraft()
     @State private var selectedRegion: Int?
+    @State private var pendingEdgeTool: Operation?
     @State private var edit: ModelEdit?
     @State private var pulling = false
     @State private var dragCommand: ModelEdit?
@@ -1995,8 +1996,18 @@ struct ContentView: View {
         }
     }
 
+    private func startEdgeTool(_ op: Operation) {
+        guard currentBody > 0 else { failure = "请先选择实体"; return }
+        pendingEdgeTool = op
+        selection.kind = .edge
+        selection.ids.removeAll()
+        failure = nil
+        message = ""
+    }
+
     private func begin(_ op: Operation) {
         failure = nil
+        pendingEdgeTool = nil
         var cmd = ModelEdit(op: op, body: currentBody)
         if let d = draft {
             guard d.id != 0 else { failure = "请先用 Apple Pencil 绘制草图"; return }
@@ -2155,9 +2166,21 @@ struct ContentView: View {
                     }
                     RailButton(title: "抽壳", systemImage: "cube.transparent") { begin(.shell) }
                 }
-                if selection.kind == .edge, !selection.ids.isEmpty, currentBody > 0 {
+                if let pending = pendingEdgeTool {
+                    RailButton(title: pending == .fillet ? "确认圆角" : "确认倒角",
+                               systemImage: "checkmark.circle", active: true) {
+                        begin(pending)
+                    }
+                    .disabled(selection.kind != .edge || selection.ids.isEmpty || currentBody <= 0)
+                    RailButton(title: "取消工具", systemImage: "xmark") { pendingEdgeTool = nil }
+                } else if selection.kind == .edge, !selection.ids.isEmpty, currentBody > 0 {
                     RailButton(title: "圆角", systemImage: "capsule") { begin(.fillet) }
                     RailButton(title: "倒角", systemImage: "square.bottomleft") { begin(.chamfer) }
+                } else if currentBody > 0 {
+                    Menu {
+                        Button("圆角…") { startEdgeTool(.fillet) }
+                        Button("倒角…") { startEdgeTool(.chamfer) }
+                    } label: { RailLabel(title: "圆角/倒角", systemImage: "capsule") }
                 }
                 if currentBody > 0 {
                     Menu {
@@ -2282,6 +2305,9 @@ struct ContentView: View {
                 : active.hint
         }
         if pulling { return "拖动平面推拉 · 抬笔后输入精确距离" }
+        if let pending = pendingEdgeTool {
+            return (pending == .fillet ? "圆角" : "倒角") + "工具 · 点选边（可多选），再点「确认」；或取消工具"
+        }
         if free && selection.kind == .face && !selection.multiple && edit == nil && !pulling,
            viewportState.mesh != nil {
             return "用笔拖动平面推拉 · 正视时向上拉伸、向下切除"
@@ -2302,7 +2328,12 @@ struct ContentView: View {
     private func selectionTools(_ scene: SceneMesh) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("点选面/边/点 · 长按选实体").font(.caption).foregroundStyle(.secondary)
+                if let pending = pendingEdgeTool {
+                    Text(pending == .fillet ? "圆角工具 · 点选边（可多选）" : "倒角工具 · 点选边（可多选）")
+                        .font(.caption).foregroundStyle(.orange)
+                } else {
+                    Text("点选面/边/点 · 长按选实体").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Toggle("多选", isOn: $selection.multiple).toggleStyle(.button)
             }
