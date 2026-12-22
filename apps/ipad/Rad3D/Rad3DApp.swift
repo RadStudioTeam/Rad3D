@@ -1,8 +1,19 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+/// Initialized when the app module loads; used only by startup timing probes.
+private let rad3dProcessStamp = Date()
+#endif
+
 @main
 struct Rad3DApp: App {
+    init() {
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        // Force the lazy global to capture app-init time, not first probe use.
+        _ = rad3dProcessStamp
+#endif
+    }
     var body: some Scene { WindowGroup { ContentView() } }
 }
 
@@ -138,7 +149,8 @@ private actor PlateSession {
             process.arguments.contains("--verify-step-import") ||
             process.arguments.contains("--verify-crash-resume") ||
             process.arguments.contains("--verify-undo-depth") ||
-            process.arguments.contains("--verify-frame-rate"),
+            process.arguments.contains("--verify-frame-rate") ||
+            process.arguments.contains("--verify-startup-probe"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -2489,6 +2501,12 @@ struct ContentView: View {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private func writeStartupProbeReport(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("startup-probe-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     // Exercises the same ContentView state transitions used by the rails and
     // object sheet: persist a Pencil-recognized contour, constrain it, drive a
     // dimension, form a solid, manage another sketch object, and edit the
@@ -3208,6 +3226,49 @@ struct ContentView: View {
         try? await Task.sleep(nanoseconds: 150_000_000)
         ViewportFrameProbe.active = false
     }
+
+    /// Q05/Q06 first probes: in a fresh process, measure module-load to saved
+    /// general project ready, then the isolated session.load time for that
+    /// project. This is a small project, not the 100 MB Q06 workload.
+    private func startupProbeSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.StartupProbe", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        do {
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            committed = PlateState()
+            session = PlateSession()
+            busy = false
+            failure = nil
+            target = 0
+            selection = Selection()
+            draft = nil
+            lastStableDraft = nil
+            let projects = try await session.projects()
+            guard let project = projects.first(where: { $0.lastPathComponent.hasPrefix("通用建模A-") }) ?? projects.first else {
+                throw fail("no saved general project for startup probe")
+            }
+            let probe = PlateSession()
+            let openStart = Date()
+            let (state, _) = try await probe.load(project)
+            let openSeconds = Date().timeIntervalSince(openStart)
+            guard state.bodies.count == 1, abs(state.volume - 23482.407105255377) < 0.05 else {
+                throw fail("startup probe project mismatch: \(state.volume)")
+            }
+            let initSeconds = Date().timeIntervalSince(rad3dProcessStamp)
+            writeStartupProbeReport(
+                "PASS startupProbe appInitSeconds=\(String(format: "%.2f", initSeconds)) " +
+                "openSeconds=\(String(format: "%.3f", openSeconds)) volume=23482.407105 " +
+                "project=\(project.lastPathComponent) smallProject=1", run: run)
+        } catch {
+            writeStartupProbeReport("FAIL startupProbe \(error.localizedDescription)", run: run)
+        }
+    }
 #endif
 
     // MARK: Startup and self-check entry points
@@ -3347,6 +3408,11 @@ struct ContentView: View {
         if process.arguments.contains("--verify-frame-rate") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await frameRateSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--verify-startup-probe") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await startupProbeSelfCheck(run)
             return
         }
         if process.arguments.contains("--verify-interop") {

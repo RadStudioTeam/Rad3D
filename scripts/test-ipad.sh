@@ -15,6 +15,7 @@ general_modeling="$container/tmp/general-modeling-$run_id.txt"
 crash_resume="$container/tmp/crash-resume-$run_id.txt"
 undo_depth="$container/tmp/undo-depth-$run_id.txt"
 frame_rate="$container/tmp/frame-rate-$run_id.txt"
+startup_probe="$container/tmp/startup-probe-$run_id.txt"
 step_import="$container/tmp/step-import-$run_id.txt"
 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
     "$device" "$bundle" --verify-kernel
@@ -103,6 +104,19 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 frameResult=$(<"$frame_rate")
                 echo "$frameResult"
                 [[ "$frameResult" == "PASS frameRate "* ]] || exit 1
+                SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
+                    "$device" "$bundle" --verify-startup-probe
+                for ((sptry=0; sptry<120; ++sptry)); do
+                    if [[ -f "$startup_probe" ]]; then break; fi
+                    sleep 0.5
+                done
+                if [[ ! -f "$startup_probe" ]]; then
+                    echo "Missing startup-probe report after 60 seconds" >&2
+                    exit 1
+                fi
+                startupResult=$(<"$startup_probe")
+                echo "$startupResult"
+                [[ "$startupResult" == "PASS startupProbe "* ]] || exit 1
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-step-import
                 for ((steptry=0; steptry<120; ++steptry)); do

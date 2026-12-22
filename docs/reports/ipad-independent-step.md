@@ -13,7 +13,7 @@
 ```
 
 ```text
-PASS independentStepReadback engine=gmsh volumes=1 bbox=0,0,0,80,50,6 volume=23482.407105 step=general-modeling-A.step workload=78E387A0-0BBE-4FFC-AFC6-9AFFDE8517CD
+PASS independentStepReadback engine=gmsh volumes=1 bbox=0,0,0,80,50,6 volume=23482.407105 step=general-modeling-A.step workload=F64E95C1-AF7A-4798-B21D-E4D7038B2665
 ```
 
 对 B 的“隐藏原件、仅导出新体”STEP（复制体偏移 +60 mm、顶面 20×5 贯穿槽）：
@@ -23,7 +23,7 @@ PASS independentStepReadback engine=gmsh volumes=1 bbox=0,0,0,80,50,6 volume=234
 ```
 
 ```text
-PASS independentStepReadback engine=gmsh volumes=1 bbox=60,0,0,110.8,25.4,6.35 volume=7558.532 step=step-import-B.step workload=78E387A0-0BBE-4FFC-AFC6-9AFFDE8517CD-B
+PASS independentStepReadback engine=gmsh volumes=1 bbox=60,0,0,110.8,25.4,6.35 volume=7558.532 step=step-import-B.step workload=F64E95C1-AF7A-4798-B21D-E4D7038B2665-B
 ```
 
 结果与 Rad3D 预期一致：
@@ -47,8 +47,8 @@ PASS independentStepReadback engine=gmsh volumes=1 bbox=60,0,0,110.8,25.4,6.35 v
 
 ## 证据
 
-- iPad 模拟器（Release）：`PASS independentStepReadback ...` 两条；samples 在 `build/ipad-samples/39E1B294-4E77-4480-B632-7B3A7FFE5279`；Gmsh 结果在 `build/independent-step/39E1B294-4E77-4480-B632-7B3A7FFE5279{,-B}/result.json`。
-- iPad Air 11-inch (M4) 真机：同一套件通过；设备报告在 `build/ipad-device/78E387A0-0BBE-4FFC-AFC6-9AFFDE8517CD/`；Gmsh 结果在 `build/independent-step/78E387A0-0BBE-4FFC-AFC6-9AFFDE8517CD{,-B}/result.json`。
+- iPad 模拟器（Release）：`PASS independentStepReadback ...` 两条；samples 在 `build/ipad-samples/8DFC19B3-6CAC-4E77-B6F2-BB842199CF57`；Gmsh 结果在 `build/independent-step/8DFC19B3-6CAC-4E77-B6F2-BB842199CF57{,-B}/result.json`。
+- iPad Air 11-inch (M4) 真机：同一套件通过；设备报告在 `build/ipad-device/F64E95C1-AF7A-4798-B21D-E4D7038B2665/`；Gmsh 结果在 `build/independent-step/F64E95C1-AF7A-4798-B21D-E4D7038B2665{,-B}/result.json`。
 - 同时通过：kernel、pick、reopen、fileDelivery、generalModeling（含 C）、crashResume、undoDepth、stepImport、ui-flow、STL 的 Bambu Studio 回读；主机 CTest **35/35**、interaction **7/7**。
 
 ## 尚未完成 / 边界

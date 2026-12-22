@@ -9,11 +9,11 @@
 ```text
 Independent slicer (BambuStudio-02.09.01.70):
   info: {"size": {"X": 80.0, "Y": 50.0, "Z": 6.0}, "volume": 23482.912109, "facets": 524, "parts": 1, "manifold": true}
-  slice: {"layers": 30, "gcode": "plate_1.gcode", "gcode_bytes": 403386, "peak_rss_mb": 117.34}
-PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slice=ok workload=78E387A0-0BBE-4FFC-AFC6-9AFFDE8517CD stem=general-modeling-A.stl
+  slice: {"layers": 30, "gcode": "plate_1.gcode", "gcode_bytes": 403386, "peak_rss_mb": 121.02}
+PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slice=ok workload=F64E95C1-AF7A-4798-B21D-E4D7038B2665 stem=general-modeling-A.stl
 ```
 
-（上面的 `peak_rss_mb` 为真机 STL 在宿主 Mac 上切片时的值；模拟器回读为 113.91 MB，gcode 403386 字节，30 层。切片器内存会随运行波动，这里只记录本次运行。）
+（上面的 `peak_rss_mb` 为真机 STL 在宿主 Mac 上切片时的值；模拟器回读为 120.86 MB，gcode 403386 字节，30 层。切片器内存会随运行波动，之前在约 110–117 MB，这里只记录本次运行。）
 
 这补上了“独立 CAD/切片器回读”的 **STL 网格侧**：
 
@@ -35,8 +35,8 @@ PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slic
 
 ## 证据
 
-- iPad 模拟器（Release）：`PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slice=ok ... stem=general-modeling-A.stl`；回读文件在 `build/ipad-independent/39E1B294-4E77-4480-B632-7B3A7FFE5279/readback/`，samples 在 `build/ipad-samples/39E1B294-4E77-4480-B632-7B3A7FFE5279`。
-- iPad Air 11-inch (M4) 真机（iPadOS 27.2.1）：同一回读通过；设备报告与导出的 `general-modeling-A.stl/.step` 在 `build/ipad-device/78E387A0-0BBE-4FFC-AFC6-9AFFDE8517CD/`；Bambu 回读在 `build/ipad-independent/78E387A0-0BBE-4FFC-AFC6-9AFFDE8517CD/readback/`。
+- iPad 模拟器（Release）：`PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slice=ok ... stem=general-modeling-A.stl`；回读文件在 `build/ipad-independent/8DFC19B3-6CAC-4E77-B6F2-BB842199CF57/readback/`，samples 在 `build/ipad-samples/8DFC19B3-6CAC-4E77-B6F2-BB842199CF57`。
+- iPad Air 11-inch (M4) 真机（iPadOS 27.2.1）：同一回读通过；设备报告与导出的 `general-modeling-A.stl/.step` 在 `build/ipad-device/F64E95C1-AF7A-4798-B21D-E4D7038B2665/`；Bambu 回读在 `build/ipad-independent/F64E95C1-AF7A-4798-B21D-E4D7038B2665/readback/`。
 - 该真机套件同时通过 kernel、pick、reopen、fileDelivery、generalModeling（含 C）、crashResume、undoDepth、stepImport、ui-flow；主机 CTest **35/35**、interaction **7/7**。
 
 ## 尚未完成 / 边界

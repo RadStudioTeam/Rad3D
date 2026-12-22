@@ -193,7 +193,9 @@ M4 的 3D 验证：iPad `Viewport` 的 `Selection.tap`/`pick` 最近 ID/`FaceDra
 
 独立 STEP 回读（[独立 STEP 回读](reports/ipad-independent-step.md)）：`scripts/test-independent-step.sh` 用 Gmsh 4.15.2 Python API 导入导出的 STEP，断言实体数、包围盒与体积；通用 A 为 1 个实体、80×50×6 mm、23482.407105 mm³，B 仅新体为 1 个实体、60,0,0→110.8,25.4,6.35 mm、7558.532 mm³，输出 `PASS independentStepReadback engine=gmsh ...`。Gmsh 与 Rad3D 都基于 OpenCASCADE 生态，不是异构内核；未覆盖复杂装配/曲面 STEP。
 
-帧时间验证（[帧率探针](reports/ipad-frame-rate.md)）：`--verify-frame-rate` 导入 524 面片英寸板并显示真实 3D 视口，约 120 Hz 合成相机 yaw 更新 3 秒，记录 `PlateView.draw` 中真实 MTKView 绘制时间戳；真机 181 次/2.99 s = 60.2 FPS，P50 16.7 ms、P95 20.2 ms（模拟器 P95 18.1 ms），输出 `PASS frameRate ... smallModel=1`。这是 Q02 首轮小模型探针，不是 10 万面/60 秒/真实触摸的 Q02，也没有覆盖 Q01/Q03/Q04/Q05/Q06。
+帧时间验证（[帧率探针](reports/ipad-frame-rate.md)）：`--verify-frame-rate` 导入 524 面片英寸板并显示真实 3D 视口，约 120 Hz 合成相机 yaw 更新 3 秒，记录 `PlateView.draw` 中真实 MTKView 绘制时间戳；真机 181 次/3.00 s = 60.1 FPS，P50 16.7 ms、P95 16.8 ms（模拟器 180 次/2.99 s、P95 18.3 ms），输出 `PASS frameRate ... smallModel=1`。这是 Q02 首轮小模型探针，不是 10 万面/60 秒/真实触摸的 Q02，也没有覆盖 Q01/Q03/Q04/Q05/Q06。
+
+启动/打开验证（[启动/打开探针](reports/ipad-startup-open.md)）：`--verify-startup-probe` 在新进程从 `Rad3DApp.init` 计时到通用 A 小工程打开并验证，输出 `PASS startupProbe appInitSeconds=... openSeconds=... smallProject=1`；真机 0.15 s / 0.016 s，模拟器 0.62 s / 0.011 s（模拟器重装后另一次 3.11 s，冷启有波动）。不含 dyld/系统调度/首帧呈现；不是 100 MB 工程或完整 Q05/Q06。
 
 STEP 导入验证（[B 首轮报告](reports/ipad-step-import-b.md)）：`--verify-step-import` 读取 Bundle 内 `inch-plate.step`（2×1×0.25 英寸），经 `rad3d_import_step` 转为 50.8×25.4×6.35 mm；自动复制、副本顶面 20×5 贯穿槽、隐藏原件、仅导出新体并回读为 1 个 7558.532 mm³ 实体，源文件字节不变；另读取 `inch-pair.step` 验证 2 个独立 body、体积和 10241.915 mm³；输出前缀 `PASS stepImport `。`geometry.step_import` 覆盖 C ABI 的单位、旧 revision/扩展名拒绝、双实体数量/体积/位置与保存重开。真实 Files picker/确认框、复杂第三方装配、人工 B 与独立 CAD 回读不在自动夹具内。
 
