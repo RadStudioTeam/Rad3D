@@ -1175,6 +1175,9 @@ struct ContentView: View {
     @State private var draft: Draft? = ContentView.starterDraft()
     @State private var lastStableDraft: Draft? = ContentView.starterDraft()
     @State private var selectedRegion: Int?
+    @State private var regionSketch: SketchSnapshot?
+    @State private var regionSketchID: Int32?
+    @State private var regionProfile: Int = 0
     @State private var pendingEdgeTool: Operation?
     @State private var edit: ModelEdit?
     @State private var pulling = false
@@ -1651,6 +1654,8 @@ struct ContentView: View {
         draft = fresh
         lastStableDraft = fresh
         selectedRegion = nil
+        regionSketch = nil
+        regionSketchID = nil
         selection.ids.removeAll()
         failure = nil
         field = nil
@@ -1669,6 +1674,8 @@ struct ContentView: View {
         draft = Draft(snapshot: snapshot, scene: committed.mesh)
         lastStableDraft = draft
         selectedRegion = nil
+        regionSketch = nil
+        regionSketchID = nil
         showLibrary = false
         selection.ids.removeAll()
         failure = nil
@@ -1940,6 +1947,15 @@ struct ContentView: View {
     }
 
     private func exitSketch() {
+        // On a solid, leave sketch editing into the 3D view: the closed profile
+        // is shown as a projected region and can be tapped there. Without a
+        // body there is no 3D target, so keep the plane view for region picking.
+        if let active = draft, active.ready, !committed.bodies.isEmpty {
+            let id = active.id
+            completeSketch()
+            regionSketchID = id
+            return
+        }
         draft?.paused = true
         draft?.picks.removeAll()
         selectedRegion = nil
@@ -1958,6 +1974,9 @@ struct ContentView: View {
         draft = nil
         lastStableDraft = nil
         selectedRegion = nil
+        regionSketch = nil
+        regionSketchID = nil
+        regionProfile = 0
         selection.ids.removeAll()
         failure = nil
         camera = Camera()
@@ -1985,6 +2004,9 @@ struct ContentView: View {
                     target = state.bodies.last?.body ?? 0
                 }
                 selection.ids = []
+                regionSketch = nil
+                regionSketchID = nil
+                regionProfile = 0
                 preview = nil
                 if command.sketchId != 0 || command.op == .extrude || command.op == .revolve {
                     draft = nil
@@ -1994,6 +2016,25 @@ struct ContentView: View {
                 await checkpoint()
             } catch { failure = error.localizedDescription }
         }
+    }
+
+    private func beginRegion(_ op: Operation) {
+        guard let sketch = regionSketch, currentBody > 0 else {
+            failure = "请先点选一个封闭草图区域，并选择实体"
+            return
+        }
+        guard sketch.profiles.indices.contains(regionProfile), sketch.profiles[regionProfile].closed else {
+            failure = "该区域未闭合，无法成型"
+            return
+        }
+        failure = nil
+        pendingEdgeTool = nil
+        var cmd = ModelEdit(op: op, body: currentBody)
+        cmd.sketchId = sketch.id
+        if op == .revolve { cmd.amount = 360 }
+        regionSketch = nil
+        regionSketchID = nil
+        edit = cmd
     }
 
     private func startEdgeTool(_ op: Operation) {
@@ -2155,6 +2196,26 @@ struct ContentView: View {
                 }
                 RailButton(title: "对象", systemImage: "square.stack.3d.up") { showLibrary = true }
             } else if free && edit == nil {
+                if let selectedSketch = regionSketch, currentBody > 0 {
+                    RailButton(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) {
+                        beginRegion(.extrude)
+                    }
+                    Menu {
+                        Button("旋转成型") { beginRegion(.revolve) }
+                        Divider()
+                        Button("合并拉伸") { beginRegion(.join) }
+                        Button("定深切除") { beginRegion(.cut) }
+                        Button("贯穿切除") { beginRegion(.through) }
+                    } label: {
+                        RailLabel(title: "成型", systemImage: "cube")
+                    }
+                    RailButton(title: "取消区域", systemImage: "xmark") {
+                        regionSketch = nil
+                        regionSketchID = nil
+                        regionProfile = 0
+                    }
+                    Divider().frame(width: 38)
+                }
                 Menu { sketchPlaneButtons } label: {
                     RailLabel(title: "草图", systemImage: "square.and.pencil")
                 }
@@ -2305,6 +2366,9 @@ struct ContentView: View {
                 : active.hint
         }
         if pulling { return "拖动平面推拉 · 抬笔后输入精确距离" }
+        if let sketch = regionSketch {
+            return "已选草图区域「" + sketch.name + "」· 选择拉伸/成型，或「取消区域」"
+        }
         if let pending = pendingEdgeTool {
             return (pending == .fillet ? "圆角" : "倒角") + "工具 · 点选边（可多选），再点「确认」；或取消工具"
         }
@@ -2536,9 +2600,19 @@ struct ContentView: View {
                          onPlane: startFace, onShortcut: shortcut,
                          allowPull: free && !busy && edit == nil, onPull: pullFace,
                          pullPreview: pullResult?.mesh, pullPreviewID: pullResult?.id,
-                         onFailure: { failure = $0 })
+                         onFailure: { failure = $0 },
+                         sketchRegions: committed.sketches.filter { $0.id == regionSketchID },
+                         onRegionTap: { sketch, index in
+                             regionProfile = index
+                             regionSketch = sketch
+                             selection.ids.removeAll()
+                             pendingEdgeTool = nil
+                             failure = nil
+                         })
                 if draft == nil {
-                    SketchOverlay(sketches: committed.sketches, camera: camera, mesh: mesh)
+                    SketchOverlay(sketches: committed.sketches, camera: camera, mesh: mesh,
+                                  selectedSketchID: regionSketch?.id,
+                                  selectedProfile: regionSketch == nil ? nil : regionProfile)
                         .allowsHitTesting(false)
                 }
             } else {
@@ -2868,9 +2942,15 @@ struct ContentView: View {
             }
             guard draft?.id == firstID else { throw fail("object sheet did not reopen the sketch") }
             exitSketch()
-            guard draft?.paused == true else { throw fail("exit sketch did not pause drawing") }
-            resumeSketch()
-            guard draft?.paused == false else { throw fail("resume sketch failed") }
+            // With a solid present, leaving the sketch now goes straight to the
+            // 3D region-selection state (the just-exited sketch is the candidate).
+            guard draft == nil, regionSketchID == firstID else {
+                throw fail("exit sketch did not enter 3D region selection")
+            }
+            if let firstNow = committed.sketches.first(where: { $0.id == firstID }) {
+                editSketch(firstNow)
+            }
+            guard draft?.paused == false else { throw fail("reopen sketch after 3D region exit failed") }
             completeSketch()
             guard draft == nil else { throw fail("finish sketch did not return to 3D") }
 

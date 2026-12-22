@@ -434,6 +434,8 @@ struct SketchOverlay: View {
     let sketches: [SketchSnapshot]
     let camera: Camera
     let mesh: SceneMesh
+    var selectedSketchID: Int32?
+    var selectedProfile: Int?
 
     private func project(_ world: SIMD3<Double>, viewport: CGSize) -> CGPoint {
         let p = (world - mesh.center) / mesh.radius
@@ -449,7 +451,8 @@ struct SketchOverlay: View {
         GeometryReader { geometry in
             Canvas { context, size in
                 for sketch in sketches where sketch.visible {
-                    for profile in sketch.profiles {
+                    for (pi, profile) in sketch.profiles.enumerated() {
+                        let selected = sketch.id == selectedSketchID && pi == selectedProfile
                         var samples: [SketchUV] = []
                         if profile.isCircle {
                             samples = (0...36).map { i in
@@ -473,9 +476,12 @@ struct SketchOverlay: View {
                         path.move(to: points[0])
                         for point in points.dropFirst() { path.addLine(to: point) }
                         if profile.closed { path.closeSubpath() }
+                        if selected && profile.closed {
+                            context.fill(path, with: .color(Color.orange.opacity(0.26)))
+                        }
                         context.stroke(path,
-                                       with: .color(Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.78)),
-                                       style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                                       with: .color(selected ? Color.orange : Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.78)),
+                                       style: StrokeStyle(lineWidth: selected ? 3.0 : 1.7, lineCap: .round, lineJoin: .round))
                     }
                 }
             }

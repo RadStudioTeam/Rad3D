@@ -39,11 +39,12 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ### A2/A3：退出草图后选封闭区域再成型（首轮实现，仍有边界）
 
-- [SketchModel.swift](../../apps/ipad/Rad3D/SketchModel.swift) / [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：
+- [SketchModel.swift](../../apps/ipad/Rad3D/SketchModel.swift) / [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) / [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) / [WorkspaceControls.swift](../../apps/ipad/Rad3D/WorkspaceControls.swift)：
   - 编辑草图时不再显示“拉伸/成型/贯穿切除”按钮；只保留“退出草图”。
-  - 退出草图后进入**区域选择状态**（仍是草图平面视图）：点选闭合轮廓会高亮为橙色，左侧出现“拉伸/成型”（定深/贯穿切除、合并拉伸、旋转等，取决于当前实体）；点“继续编辑”可回到草图，“完成”回到三维。
+  - **有实体时**：退出已闭合草图 → 直接回到 3D 实体视图；刚退出的草图成为区域候选，其闭合轮廓投影到当前 3D 相机下；点轮廓内部 → 投影命中（`hitSketchRegion`）→ 轮廓高亮橙色，左侧出现“拉伸/成型”（定深/贯穿切除、合并拉伸、旋转等），“取消区域”可退出。最近退出的草图才参与命中，避免底层旧草图抢走 3D 点选；点空白按智能点选处理。
+  - **无实体时**：退出后保留草图平面视图作区域选择（无实体可显示）；点闭合轮廓高亮橙色，左侧“拉伸/成型”；“继续编辑”可回草图，“完成”回三维。
   - `begin` 在暂停/区域状态下要求已选区域；当前**一次只支持单轮廓草图**，多轮廓草图会提示先拆分为单个闭合轮廓（避免把其他未选轮廓一起拉伸/切除）。
-- **边界**：区域在当前草图平面视图里点选，还不是在 3D 实体表面上直接点选/叠加投影（Shapr3D 式 3D 区域高亮）。A3 退出后正在编辑的圆所在平面视图会显示圆；选中后“贯穿切除”作用于该草图/所支持的实体，但三维实体不会在这个暂停视图里同时显示。请按下面复测步骤确认这是否满足操作预期；如必须在 3D 实体上直接点区域，我下一轮再做 3D 投影命中/高亮。
+- **边界**：3D 区域命中是屏幕投影多边形命中（不是 GPU 拾取），高亮由 SketchOverlay 画橙色填充/描边；仅候选草图参与；无实体时仍为平面视图区域选择；多轮廓草图仍不支持按单个区域成型。自动探针增加 `region3d=true`（投影命中/空白未命中）。
 
 ### A8：项目管理页面（已完成）
 
@@ -70,9 +71,9 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ## 回归验证
 
-- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/C73BA69E-D664-4C5E-8B18-316A3599B7FB`（smart 选择后）；工程管理页截图 `build/m34-projects.png`。
-- 真机完整套件通过；报告 `build/ipad-device/4115B7FA-AE4D-473A-AEDB-0CF641FADEA4/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 176 次/58.2 FPS`，`memoryProbe 181 次/60.1 FPS`。
-- 自动探针 `PASS faces=... edgeMulti=true edgeReset=true body=true smartPick=true smartKinds=面,边,点 bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 mm³`。
+- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/6C25328B-02CD-4C22-B96F-B4B402F0FD2E`（3D 区域后）；工程管理页截图 `build/m34-projects.png`。
+- 真机完整套件通过；报告 `build/ipad-device/B598B01C-2400-4C93-9075-D20DADE35834/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
+- 自动探针 `PASS faces=... edgeMulti=true edgeReset=true body=true smartPick=true smartKinds=面,边,点 region3d=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 mm³`。
 - **未做**：真实 Apple Pencil 复测新的智能点选（近边/顶点容差手感、长按选实体、区域点击）、区域选择再成型与项目管理页实际使用；自动化主要验证状态与测量，手势 `smartPick`/`tapRegion` 仍需真机人工确认。
 
 ## 请复测的最短步骤

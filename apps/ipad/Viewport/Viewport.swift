@@ -269,6 +269,8 @@ struct Viewport: UIViewRepresentable {
     var pullPreview: SceneMesh?
     var pullPreviewID: UUID?
     let onFailure: (String) -> Void
+    var sketchRegions: [SketchSnapshot] = []
+    var onRegionTap: ((SketchSnapshot, Int) -> Void)?
 
     func makeUIView(context: Context) -> PlateView {
         let view = PlateView(frame: .zero, device: MTLCreateSystemDefaultDevice())
@@ -289,6 +291,8 @@ struct Viewport: UIViewRepresentable {
         view.setPreview(pullPreview,id:pullPreviewID)
         view.onPlane = onPlane
         view.onShortcut = onShortcut
+        view.sketchRegions = sketchRegions
+        view.onRegionTap = onRegionTap
         view.setNeedsDisplay()
     }
 }
@@ -298,6 +302,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var onPlane: ((PickID) -> Void)?
     var onShortcut: ((Bool) -> Void)?
     var onInvalidFace: (() -> Void)?
+    var sketchRegions: [SketchSnapshot] = []
+    var onRegionTap: ((SketchSnapshot, Int) -> Void)?
     private weak var facePan: UIPanGestureRecognizer?
     private weak var bodyPress: UILongPressGestureRecognizer?
     private var penDown = CGPoint.zero
@@ -636,6 +642,62 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         camera?.wrappedValue = c
     }
 
+    /// Hit-test closed sketch regions projected into the current 3D view.
+    /// This is used after exiting a sketch on a solid: tapping the projected
+    /// region selects that sketch/profile for extrusion/cut.
+    private func hitSketchRegion(at point: CGPoint) -> (SketchSnapshot, Int)? {
+        guard !sketchRegions.isEmpty, let camera = camera?.wrappedValue,
+              centerRadius.w > 0, bounds.width > 0, bounds.height > 0 else { return nil }
+        let center = SIMD3<Double>(Double(centerRadius.x), Double(centerRadius.y), Double(centerRadius.z))
+        let radius = Double(centerRadius.w)
+        func project(_ world: SIMD3<Double>) -> CGPoint {
+            let p = (world - center) / radius
+            let a = Double(camera.yaw), b = Double(camera.tilt)
+            let xy = SIMD2(cos(a) * p.x - sin(a) * p.y, sin(a) * p.x + cos(a) * p.y)
+            let viewY = cos(b) * xy.y - sin(b) * p.z
+            let fit = 0.415 * Double(min(bounds.width, bounds.height)) * Double(camera.scale)
+            return CGPoint(x: bounds.width / 2 + camera.offset.width + CGFloat(xy.x * fit),
+                           y: bounds.height / 2 + camera.offset.height - CGFloat(viewY * fit))
+        }
+        func inside(_ polygon: [CGPoint]) -> Bool {
+            guard polygon.count >= 3 else { return false }
+            var result = false
+            var j = polygon.count - 1
+            for i in 0..<polygon.count {
+                let a = polygon[i], b = polygon[j]
+                if ((a.y > point.y) != (b.y > point.y)) &&
+                    point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x {
+                    result.toggle()
+                }
+                j = i
+            }
+            return result
+        }
+        var hit: (SketchSnapshot, Int)?
+        for sketch in sketchRegions where sketch.visible {
+            for (pi, profile) in sketch.profiles.enumerated() where profile.closed {
+                var samples: [SketchUV]
+                if profile.isCircle {
+                    samples = (0...36).map { i in
+                        let angle = Double(i) / 36 * 2 * .pi
+                        return SketchUV(u: profile.start.u + profile.radius * cos(angle),
+                                        v: profile.start.v + profile.radius * sin(angle))
+                    }
+                } else {
+                    samples = [profile.start]
+                    for edge in profile.chain.indices {
+                        samples.append(contentsOf: profile.isStraight(edge)
+                            ? [profile.to(edge)]
+                            : Array(profile.arcSamples(edge: edge, steps: 24).dropFirst()))
+                    }
+                }
+                let polygon = samples.map { project(sketch.plane.world($0)) }
+                if inside(polygon) { hit = (sketch, pi) }
+            }
+        }
+        return hit
+    }
+
     /// Automatic local picking: a tap near a vertex picks the vertex, otherwise
     /// near an edge picks the edge, otherwise the face under the tap. There is
     /// no face/edge/vertex mode switch; long-press picks the whole body.
@@ -655,6 +717,11 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         if pencilOnly && !tap.allowedTouchTypes.contains(NSNumber(value: UITouch.TouchType.pencil.rawValue)) { return }
         hoverID = .zero
         guard selection != nil else { return }
+        if let (sketch, profile) = hitSketchRegion(at: tap.location(in: self)) {
+            selection?.wrappedValue.ids.removeAll()
+            onRegionTap?(sketch, profile)
+            return
+        }
         let (id, kind) = smartPick(tap.location(in: self))
         guard id != .zero else { selection?.wrappedValue.ids.removeAll(); return }
         if selection?.wrappedValue.kind != kind {
@@ -799,13 +866,34 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let sf = smartPick(facePoint, from: top).1, se = smartPick(edgePoint, from: top).1, sv = smartPick(vertexPoint, from: top).1
         let smartOK = sf == .face && se == .edge && sv == .vertex
         let smartDebug = "\(sf.label),\(se.label),\(sv.label)"
+        let square = SketchProfile(start: SketchUV(u: -10, v: 10), chain: [
+            SketchSegment(end: SketchUV(u: 10, v: 10)),
+            SketchSegment(end: SketchUV(u: 10, v: -10)),
+            SketchSegment(end: SketchUV(u: -10, v: -10)),
+            SketchSegment(end: SketchUV(u: -10, v: 10))
+        ])
+        let testRegion = SketchSnapshot(id: 77, name: "region-test", visible: true,
+                                        plane: SketchPlane(origin: [0, 0, 0], normal: [0, 0, 1], right: [1, 0, 0]),
+                                        profiles: [square])
+        sketchRegions = [testRegion]
+        let rc = camera?.wrappedValue ?? Camera()
+        let cc = SIMD3<Double>(Double(centerRadius.x), Double(centerRadius.y), Double(centerRadius.z))
+        let relative = (SIMD3<Double>(0, 0, 0) - cc) / Double(centerRadius.w)
+        let px = cos(Double(rc.yaw)) * relative.x - sin(Double(rc.yaw)) * relative.y
+        let py = sin(Double(rc.yaw)) * relative.x + cos(Double(rc.yaw)) * relative.y
+        let viewY = cos(Double(rc.tilt)) * py - sin(Double(rc.tilt)) * relative.z
+        let regionFit = 0.415 * Double(min(bounds.width, bounds.height)) * Double(rc.scale)
+        let regionPoint = CGPoint(x: bounds.width / 2 + rc.offset.width + CGFloat(px * regionFit),
+                                  y: bounds.height / 2 + rc.offset.height - CGFloat(viewY * regionFit))
+        let regionOK = hitSketchRegion(at: regionPoint)?.0.id == 77 && hitSketchRegion(at: CGPoint(x: 3, y: 3)) == nil
+        sketchRegions = []
         let valid = navigationOK && projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
             diameter.hasPrefix("直径 Ø" + mm(10)) && !directions.contains(0) && Set(directions).count == 6 &&
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
-            edgeMultiOK && edgeResetOK && bodyOK && smartOK
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) smartPick=\(smartOK) smartKinds=\(smartDebug) bodyMeasure=\(bodyMeasure)"
+            edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) smartPick=\(smartOK) smartKinds=\(smartDebug) region3d=\(regionOK) bodyMeasure=\(bodyMeasure)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {
