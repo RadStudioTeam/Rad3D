@@ -42,16 +42,30 @@
 - 它可能降低了视口重建带来的瞬时物理足迹/缓存压力；需要完整 30 分钟（带 footprint/history 采样）和 Instruments 才能定论；
 - 复用后的 30 分钟长稳尚未运行；上一次 30 分钟是复用前（`ipad-soak-30min.md`）。
 
-## 30 分钟复跑尝试（中断）
+## 30 分钟复跑：完成（复用后）
 
-复用后尝试再跑 1800 秒带诊断长稳：
+复用后的完整 30 分钟真机长稳（2026-12-22，设备保持解锁）已完成：
+
+```text
+PASS soak seconds=1804.3 edits=881 volume=99612.704 residentBaselineMB=112.5 residentPeakMB=149.3 residentEndMB=149.3 physFootprintBaselineMB=253.7 physFootprintPeakMB=253.7 physFootprintEndMB=198.2 historyBaselineSteps=12 historyEndSteps=50 historyEndBytes=9450100 maxAutoSaveSeconds=0.104 autoSaveUnder5=1 undo30=1 redo30=1 bodies=12 smallMeshes=1
+```
+
+- 881 次真实编辑、无崩溃；`autoSaveUnder5=1`（最大 0.104 s）；30 Undo/30 Redo 通过。
+- `resident_size` 112.5 → 149.3 MB（**+36.8 MB**），与复用前 30 分钟的 113.7→149.7（+36.0 MB）几乎相同；视口复用没有消除 resident 慢增长。
+- `phys_footprint` 基线/峰值 253.7 MB、结束 **198.2 MB**（低于基线）；本次 30 分钟里物理足迹没有持续超过初始化水平。
+- `historySteps` 12→50、`historyBytes` 9,450,100（约 9.0 MiB）；与 5 分钟诊断一致，历史步数/字节已封顶。
+- 结论不变：不能宣称内存无泄漏；resident 慢增长仍存在，但复用的物理足迹峰值不再恶化；还需要 Instruments/分配归因。复用后完整 30 分钟数据已补齐，不再只有 5 分钟对照。
+
+### 历史中断尝试（未完成，保留）
+
+复用后还曾尝试过两次未完成的 1800 秒运行：
 
 - **真机**：进度到 **949 秒/466 次编辑**（resident 133.4 MB、phys_footprint 241.5 MB、history 50 步/9.45 MB）后停止更新；设备随后处于锁屏/挂起状态，应用进程仍在但不再推进，脚本在等待最终报告时超时（无 `soak.txt`）。部分进度在 `build/ipad-soak/141D4142-063F-474C-950B-58F2906C0D03/`。
 - **模拟器**：新增 `scripts/test-ipad-simulator-soak.sh` 后在模拟器复跑 1800 秒；在 **1213 秒/586 次编辑**时一次编辑的 `waitForIdle` 超过 12 秒超时，报告为 `FAIL soak soak edit 598 failed: timeout`（`soak.txt`），`soak-progress` 最后为 resident 114.1 MB、phys_footprint 39.5 MB、history 50 步/9.45 MB；未完成 30 分钟，不能据此判断 30 分钟内存曲线。日志 `build/m24-ipad-simulator-soak-1800.log`，结果 `build/ipad-simulator-soak/3ED080E7-750D-41DD-A703-455D80A1C559/`。
 
-两次复用后的 30 分钟复跑都未完成，因此**不能**替代 30 分钟数据；复用前真机 30 分钟（`ipad-soak-30min.md`）仍是唯一的完整 30 分钟证据。复用后的完整 30 分钟仍需在设备保持解锁/前台时复跑，并调查模拟器长跑后一次编辑超时的原因。
+这两次失败尝试不能替代 30 分钟数据；上方的 `5C8B89C0…` 才是复用后的完整 30 分钟。模拟器长跑后一次编辑超时的原因仍待调查。
 
 ## 尚未完成
 
-- 复用后的 30 分钟带诊断复跑（上一次在 949 秒因锁屏/挂起中断）；Instruments Allocations/Leaks 与 GPU 资源归因。
+- Instruments Allocations/Leaks 与 GPU/VM 资源归因；模拟器 1213 秒处一次编辑超时的原因（真机复用后完整 30 分钟已完成，证据见上）。
 - 真实手指导航/Apple Pencil、系统 picker/强杀、Q01–Q06 其余项、异构 CAD 内核与 Android 真实工程编辑范围。

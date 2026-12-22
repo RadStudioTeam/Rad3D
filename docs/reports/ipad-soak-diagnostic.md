@@ -13,7 +13,7 @@ PASS soak seconds=303.7 edits=148 volume=98322.384 residentBaselineMB=113.8 resi
 - `historySteps`：baseline 12 → 在 92 秒/46 次编辑时达到上限 **50**，之后一直是 50；`historyBytes` 在同一点达到 **9,450,100 字节（约 9.0 MiB）**并保持不变。说明 50 步历史预算已经填满，之后不是历史步数继续积累。
 - `resident_size`：113.8 → 121.3 MB（+7.5 MB，303.7 秒）；慢速上升仍在。
 - `phys_footprint`：基线 240.9 MB，峰值 270.7 MB（约 +29.8 MB，发生在历史填充期间），结束回落到 **239.3 MB**（低于基线）。这次 5 分钟运行中，物理足迹峰值可回收，不能仅凭 `resident_size` 判定为泄漏。
-- 历史载荷只有约 9 MiB，远低于 128 MiB 字节预算，因此 30 分钟里 +36 MB 的 resident 增长不能主要归因于历史快照大小；更可能来自 Metal/CA/SwiftUI 视口重建与分配器保留。随后已做[视口复用](ipad-viewport-reuse.md)并在真机复跑 5 分钟：phys_footprint 峰值不再高于基线、结束 193.0 MB，但 resident 仍 +8.1 MB/5min；仍不能宣称无增长，30 分钟带诊断复跑待办。
+- 历史载荷只有约 9 MiB，远低于 128 MiB 字节预算，因此 30 分钟里 +36 MB 的 resident 增长不能主要归因于历史快照大小；更可能来自 Metal/CA/SwiftUI 视口重建与分配器保留。随后已做[视口复用](ipad-viewport-reuse.md)并在真机复跑 5 分钟：phys_footprint 峰值不再高于基线、结束 193.0 MB，但 resident 仍 +8.1 MB/5min；之后又完成了复用后的完整 30 分钟（`5C8B89C0…`）：resident 112.5→149.3 MB（+36.8 MB）、phys_footprint 基线/峰值 253.7 MB、结束 198.2 MB、history 50 步/9.45 MB，仍不能宣称无增长；30 分钟带诊断采样已完成，Instruments/分配归因仍待做。
 
 ## 实现
 
@@ -26,10 +26,10 @@ PASS soak seconds=303.7 edits=148 volume=98322.384 residentBaselineMB=113.8 resi
 
 - 真机 5 分钟诊断：`build/ipad-soak/B7006A32-8370-49A0-9E56-C571BC078822/soak.txt` 与 `soak-progress.txt`；命令 `./scripts/test-ipad-soak.sh <UDID> <TEAM> 300`；日志 `build/m20-ipad-soak-300.log`。
 - 该次同样完成 30 undo/30 redo（`undo30=1 redo30=1`），最大自动保存 0.092 s。
-- 30 分钟基线证据仍是 `ipad-soak-30min.md` 的 1804.2 s / 881 edits（无 footprint 采样）；30 分钟带诊断采样的复跑尚未做。
+- 30 分钟基线证据仍是 `ipad-soak-30min.md` 的 1804.2 s / 881 edits（无 footprint 采样）；复用后 30 分钟带诊断采样已完成：`build/ipad-soak/5C8B89C0-99CA-40C1-A6D5-210B93E59CC5/soak.txt`（1804.3 s / 881 edits，resident 112.5→149.3，phys_footprint 253.7→198.2，history 50/9.45 MB）。
 
 ## 尚未完成
 
-- 一次带 `historyStats`/`phys_footprint` 的 30 分钟长稳；Instruments Allocations/Leaks、VM/GPU 资源分解。
+- Instruments Allocations/Leaks、VM/GPU 资源分解；resident 慢增长（30 分钟约 +36–37 MB）仍未归因。
 - 若确认视口重建（`.id(viewportState.id)` 每次提交新建 MTKView）带来的缓存增长，优化为复用 MTKView 并做同条件对照。
 - 真实混合建模/Apple Pencil 的 30 分钟、Q01–Q06 其余项、系统 picker/强杀、异构 CAD 内核与 Android 真实工程编辑范围。

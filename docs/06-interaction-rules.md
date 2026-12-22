@@ -203,9 +203,9 @@ Q01 大网格验证（[报告](reports/ipad-frame-rate-large.md)）：`--verify-
 
 启动/打开验证（[启动/打开探针](reports/ipad-startup-open.md)）：`--verify-startup-probe` 在新进程从 `Rad3DApp.init` 计时到通用 A 小工程打开并验证，输出 `PASS startupProbe appInitSeconds=... openSeconds=... smallProject=1`；真机 0.16 s / 0.017 s，模拟器 0.71 s / 0.103 s（模拟器重装后另一次 3.11 s，冷启有波动）。不含 dyld/系统调度/首帧呈现；不是 100 MB 工程，也不是 Q05/Q06。
 
-30 分钟长稳验证（[30 分钟长稳](reports/ipad-soak-30min.md)）：`--verify-soak`（`scripts/test-ipad-soak.sh <UDID> <TEAM> [SECONDS]`）在 12 实体场景前台连续 pushpull ±1；真机 1804.2 s/881 次无崩溃、最大自动保存 0.093 s、30 Undo/30 Redo 通过，输出 `PASS soak ... undo30=1 redo30=1`；但内存 113.7→149.7 MB 持续缓慢上升且未出现平台，不能作为内存无泄漏/完整 Q04 签收。
+30 分钟长稳验证（[30 分钟长稳](reports/ipad-soak-30min.md)）：`--verify-soak`（`scripts/test-ipad-soak.sh <UDID> <TEAM> [SECONDS]`）在 12 实体场景前台连续 pushpull ±1；真机 1804.2 s/881 次无崩溃、最大自动保存 0.093 s、30 Undo/30 Redo 通过，输出 `PASS soak ... undo30=1 redo30=1`；但内存 113.7→149.7 MB 持续缓慢上升且未出现平台，不能作为内存无泄漏/完整 Q04 签收。复用后完整 30 分钟（`5C8B89C0…`）已补：881 edits 无崩溃、autoSave max 0.104 s、undo30/redo30 通过，resident 112.5→149.3 MB（+36.8）、phys_footprint 253.7 峰/198.2 结束、history 50 步/9.45 MB；仍不能称内存无泄漏，Instruments 待做。
 
-视口复用（[报告](reports/ipad-viewport-reuse.md)）：`Viewport` 不再按每次提交 `.id` 重建，`PlateView.prepare` 仅首次建立管线/手势，后续 `loadMesh` 替换缓冲；真机常规套件通过（`frameRate` 182 次/60.3 FPS、`memoryProbe` 181 次/60.1 FPS）。5 分钟长稳：resident 112.4→120.5 MB、phys_footprint 峰值/结束 253.7/193.0 MB、history 50 步/9.45 MB；resident 慢增长未解决，详见 [视口复用报告](reports/ipad-viewport-reuse.md)。
+视口复用（[报告](reports/ipad-viewport-reuse.md)）：`Viewport` 不再按每次提交 `.id` 重建，`PlateView.prepare` 仅首次建立管线/手势，后续 `loadMesh` 替换缓冲；真机常规套件通过（`frameRate` 182 次/60.3 FPS、`memoryProbe` 181 次/60.1 FPS）。5 分钟长稳：resident 112.4→120.5 MB、phys_footprint 峰值/结束 253.7/193.0 MB、history 50 步/9.45 MB；复用后完整 30 分钟已完成（5C8B89C0…，resident 112.5→149.3 MB，phys_footprint 253.7 峰/198.2 结束）；resident 慢增长未解决，详见 [视口复用报告](reports/ipad-viewport-reuse.md)。
 
 长稳内存归因（[诊断](reports/ipad-soak-diagnostic.md)）：新增 `rad3d_history_stats` C ABI 与 `phys_footprint` 采样；5 分钟真机诊断显示 history 在 50 步/9.45 MB 封顶、phys_footprint 峰后回落至基线以下，resident 仍缓慢上升；30 分钟带诊断复跑与 Instruments 归因仍待办。
 
