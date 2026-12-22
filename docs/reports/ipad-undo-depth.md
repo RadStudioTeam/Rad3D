@@ -15,10 +15,10 @@
 iPad 模拟器与 iPad Air 11-inch (M4) 真机输出：
 
 ```text
-PASS undoDepth edits=30 undo=30 redo=30 volume=144000 editSeconds=1.27 undoRedoSeconds=2.55
+PASS undoDepth edits=30 undo=30 redo=30 volume=144000 editSeconds=1.27 undoRedoSeconds=2.54
 ```
 
-（真机 `editSeconds=1.27`、`undoRedoSeconds=2.55`；模拟器为 `1.27`、`2.55`。计时包含每步 OCCT 操作与 `.recovery` 检查点写入，仅这一次 80×50 草图/拉伸/推拉小模型的一条样本，不是 Q01–Q06 或 30 分钟长稳的 P95。）
+（真机 `editSeconds=1.27`、`undoRedoSeconds=2.54`；模拟器为 `1.30`、`2.53`。计时包含每步 OCCT 操作与 `.recovery` 检查点写入，仅这一次 80×50 草图/拉伸/推拉小模型的一条样本，不是 Q01–Q06 或 30 分钟长稳的 P95。）
 
 ## 实现
 
@@ -29,8 +29,8 @@ PASS undoDepth edits=30 undo=30 redo=30 volume=144000 editSeconds=1.27 undoRedoS
 
 ## 验证
 
-- `./scripts/test-ipad.sh`：iPad 模拟器 Release 全套通过；`PASS undoDepth edits=30 undo=30 redo=30 volume=144000 editSeconds=1.27 undoRedoSeconds=2.55`；samples 在 `build/ipad-samples/8DFC19B3-6CAC-4E77-B6F2-BB842199CF57`。
-- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick、reopen、fileDelivery、generalModeling、crashResume、**undoDepth**、stepImport、ui-flow 全部通过；报告在 `build/ipad-device/F64E95C1-AF7A-4798-B21D-E4D7038B2665/`。
+- `./scripts/test-ipad.sh`：iPad 模拟器 Release 全套通过；`PASS undoDepth edits=30 undo=30 redo=30 volume=144000 editSeconds=1.30 undoRedoSeconds=2.53`；samples 在 `build/ipad-samples/4CECABB8-A4FE-46C3-A680-18A3598A4F8F`。
+- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick、reopen、fileDelivery、generalModeling、crashResume、**undoDepth**、stepImport、ui-flow 全部通过；报告在 `build/ipad-device/35EBD68B-1524-429A-B1AE-ED10F60EBE59/`。
 - 主机侧既有 macOS CTest **35/35**、interaction **7/7**（本轮未改共享 C++）。
 
 ## 尚未完成 / 边界

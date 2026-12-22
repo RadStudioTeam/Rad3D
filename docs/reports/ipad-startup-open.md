@@ -9,23 +9,23 @@
 真机（iPad Air 11-inch (M4)）输出：
 
 ```text
-PASS startupProbe appInitSeconds=0.15 openSeconds=0.016 volume=23482.407105 project=通用建模A-F64E95C1.rad3d smallProject=1
+PASS startupProbe appInitSeconds=0.16 openSeconds=0.017 volume=23482.407105 project=通用建模A-35EBD68B.rad3d smallProject=1
 ```
 
 模拟器（Release）输出：
 
 ```text
-PASS startupProbe appInitSeconds=0.62 openSeconds=0.011 volume=23482.407105 project=通用建模A-8DFC19B3.rad3d smallProject=1
+PASS startupProbe appInitSeconds=0.71 openSeconds=0.103 volume=23482.407105 project=通用建模A-4CECABB8.rad3d smallProject=1
 ```
 
-- 真机：从 App.init 到打开并验证通用 A 工程 **0.15 s**；单独 `session.load` **0.016 s**。
-- 模拟器：**0.62 s** / **0.011 s**。
+- 真机：从 App.init 到打开并验证通用 A 工程 **0.16 s**；单独 `session.load` **0.017 s**。
+- 模拟器：**0.71 s** / **0.103 s**。
 - 工程是通用 A 自动路径保存的小工程（1 实体、23482.407105 mm³），不是 100 MB 工程。
 
 **这不是完整 Q05/Q06 验收**：
 
 - 计时从 `Rad3DApp.init` 开始，不含进程创建/dyld 加载之前的系统时间，也不含首帧呈现；它包含 app 启动任务、项目列表加载与测试探针自身。
-- 模拟器在一次“重新安装后的首次运行”中单独测到 `appInitSeconds=3.11`，本次完整套件中为 0.62 s；说明冷启动有波动，不能用一条样本宣称稳定 ≤3 s。
+- 模拟器在一次“重新安装后的首次运行”中单独测到 `appInitSeconds=3.11`，本次完整套件中为 0.71 s；说明冷启动有波动，不能用一条样本宣称稳定 ≤3 s。
 - 没有 100 MB 工程（Q06 未测）；没有冷启动保存的 UI 首帧时间；没有多工程/大量恢复副本目录时的启动。
 - 真机数据只来自这一台 iPad Air 11-inch (M4)；没有其他 iPad 型号。
 
@@ -37,8 +37,8 @@ PASS startupProbe appInitSeconds=0.62 openSeconds=0.011 volume=23482.407105 proj
 
 ## 证据
 
-- 真机套件（`build/m17-ipad-device-run.log`）：报告在 `build/ipad-device/F64E95C1-AF7A-4798-B21D-E4D7038B2665/`。
-- 模拟器套件（`build/m17-ipad-simulator-test.log`）：samples 在 `build/ipad-samples/8DFC19B3-6CAC-4E77-B6F2-BB842199CF57`。
+- 真机套件（`build/m18-ipad-device-run.log`）：报告在 `build/ipad-device/35EBD68B-1524-429A-B1AE-ED10F60EBE59/`。
+- 模拟器套件（`build/m18-ipad-simulator-test.log`）：samples 在 `build/ipad-samples/4CECABB8-A4FE-46C3-A680-18A3598A4F8F`。
 - 主机 CTest **35/35**、interaction **7/7**；未改 C++。
 
 ## 尚未完成 / 边界

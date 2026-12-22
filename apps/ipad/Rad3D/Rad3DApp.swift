@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Darwin
 
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
 /// Initialized when the app module loads; used only by startup timing probes.
@@ -150,7 +151,8 @@ private actor PlateSession {
             process.arguments.contains("--verify-crash-resume") ||
             process.arguments.contains("--verify-undo-depth") ||
             process.arguments.contains("--verify-frame-rate") ||
-            process.arguments.contains("--verify-startup-probe"),
+            process.arguments.contains("--verify-startup-probe") ||
+            process.arguments.contains("--verify-memory"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -2507,6 +2509,12 @@ struct ContentView: View {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private func writeMemoryProbeReport(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("memory-probe-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     // Exercises the same ContentView state transitions used by the rails and
     // object sheet: persist a Pencil-recognized contour, constrain it, drive a
     // dimension, form a solid, manage another sketch object, and edit the
@@ -3269,6 +3277,86 @@ struct ContentView: View {
             writeStartupProbeReport("FAIL startupProbe \(error.localizedDescription)", run: run)
         }
     }
+
+    private func residentMemoryMB() -> Double {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { integerPointer in
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), integerPointer, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Double(info.resident_size) / 1_048_576 : 0
+    }
+
+    /// Q03-first probe: build 12 independent plate bodies (12 × 524 mesh
+    /// facets, not 120k triangles), sample resident memory before/after and
+    /// run the real MTKView draw probe on the 12-body scene.
+    private func memoryProbeSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.MemoryProbe", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        do {
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            committed = PlateState()
+            session = PlateSession()
+            busy = false
+            failure = nil
+            target = 0
+            selection = Selection()
+            guard let fixture = Bundle.main.url(forResource: "inch-plate", withExtension: "step") else {
+                throw fail("bundled inch-plate.step missing")
+            }
+            let plate = 50.8 * 25.4 * 6.35
+            let baseline = residentMemoryMB()
+            let state = try await session.importStep(from: fixture)
+            committed = state
+            draft = nil
+            lastStableDraft = nil
+            let afterImport = residentMemoryMB()
+            var peak = afterImport
+            for index in 1...11 {
+                runModel(ModelEdit(op: .copy, body: 1, vector: SIMD3(Double(index) * 60, 0, 0)))
+                guard await waitForIdle(), failure == nil, committed.bodies.count == index + 1,
+                      abs(committed.volume - plate * Double(index + 1)) < 0.05 else {
+                    throw fail("12-body copy \(index) failed: \(failure ?? "\(committed.bodies.count)")")
+                }
+                peak = max(peak, residentMemoryMB())
+            }
+            let after = residentMemoryMB()
+            peak = max(peak, after)
+            camera = Camera()
+            await frameRateAnimation()
+            let stamps = ViewportFrameProbe.finish()
+            guard stamps.count >= 10, let first = stamps.first, let last = stamps.last, last > first else {
+                throw fail("only \(stamps.count) actual MTKView draw calls with 12 bodies")
+            }
+            let intervals = zip(stamps, stamps.dropFirst()).map { ($1 - $0) * 1000 }
+            let sorted = intervals.sorted()
+            let fps = Double(stamps.count - 1) / (last - first)
+            let p50 = sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.50))]
+            let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.95))]
+            guard baseline > 0, after > 0, peak > 0 else { throw fail("resident memory unavailable") }
+            writeMemoryProbeReport(
+                "PASS memoryProbe bodies=12 volume=\(committed.volume) " +
+                "residentBaselineMB=\(String(format: "%.1f", baseline)) " +
+                "residentAfterImportMB=\(String(format: "%.1f", afterImport)) " +
+                "residentPeakMB=\(String(format: "%.1f", peak)) " +
+                "residentAfterMB=\(String(format: "%.1f", after)) " +
+                "deltaFromBaselineMB=\(String(format: "%.1f", peak - baseline)) " +
+                "frames=\(stamps.count) fps=\(String(format: "%.1f", fps)) " +
+                "p50ms=\(String(format: "%.1f", p50)) p95ms=\(String(format: "%.1f", p95)) " +
+                "smallMeshes=1", run: run)
+        } catch {
+            ViewportFrameProbe.active = false
+            writeMemoryProbeReport("FAIL memoryProbe \(error.localizedDescription)", run: run)
+        }
+    }
 #endif
 
     // MARK: Startup and self-check entry points
@@ -3413,6 +3501,11 @@ struct ContentView: View {
         if process.arguments.contains("--verify-startup-probe") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await startupProbeSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--verify-memory") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await memoryProbeSelfCheck(run)
             return
         }
         if process.arguments.contains("--verify-interop") {
