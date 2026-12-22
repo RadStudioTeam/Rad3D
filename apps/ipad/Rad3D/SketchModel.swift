@@ -1714,8 +1714,13 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         if let first = ink.first, hypot(tipPoint.x-first.x,tipPoint.y-first.y) < 4,
            ink.allSatisfy({ hypot($0.x-first.x,$0.y-first.y) < 4 }) {
-            selectSketch(screenPoint:first)
+            // Shapr3D pen gesture: a tap on an empty grid area finishes the
+            // sketch. Taps on geometry/dimensions still perform selection.
+            let local = localPoint(first)
+            let tappedGeometry = pick(at: first) != nil || dimensionPick(at: local) != nil
+            selectSketch(screenPoint: first)
             cancel()
+            if !tappedGeometry { onFinish?() }
             return
         }
         // A lift sample may jump across the tangent or onto a nearby vertex.

@@ -41,7 +41,7 @@
 ### 2) 完成草图一步回 3D，不再有“继续编辑”中间屏
 
 - `exitSketch()` 现在直接 `completeSketch()`：关掉草图编辑、回到 3D，**不设置 paused**；不再出现“继续编辑/完成”暂停界面。
-- 草图中可直接点 **“完成草图”**（原“退出草图”）；另外新增**点空白网格**（手指）完成草图的 `finishTap`，与 Shapr3D 的“Finish sketch: tap on an empty area of the grid”对齐。（未改成 Pencil 空白点按，避免和落笔起线冲突；按钮可用。）
+- 草图中可直接点 **“完成草图”**（原“退出草图”）；另外新增**点空白网格**完成草图，与 Shapr3D 的“Finish sketch: tap on an empty area of the grid”对齐：手指走 `finishTap`；**Pencil 轻点空白网格**在 `touchesEnded` 的短按分支判断未命中几何/尺寸后调用 `onFinish`（点在边/点/尺寸上仍是选择/改尺寸，不会误完成）。
 - 完成后刚退出的草图成为 3D 区域候选（`regionSketchID`），并显示闭合轮廓与填充；底部提示“已退出草图 · 点选 3D 中的闭合草图区域，再选择拉伸/成型”。
 - 移除“草图内拉伸/成型”：编辑草图时不显示成型按钮；3D 选中区域后才显示“拉伸/成型/取消区域”。
 
@@ -76,12 +76,12 @@
 
 ## 验证
 
-- 模拟器完整套件通过（最终样本 `build/ipad-samples/5D911BE7-0CFF-49FA-8A2C-A23293297B39`）：
+- 模拟器完整套件通过（最终样本 `build/ipad-samples/56FDC71B-D640-43B2-AC09-993BDA3A754D`）：
   - `generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 ... volume=23482.407105255377`，第一段拉伸与贯穿都走新的 3D region 路径；
   - `faces=... edgeMulti=true body=true smartPick=true region3d=true`；
   - `ui-flow ... numericShapes=ok`；
   - `fileDelivery ... deleteTrash=1 emptyTrash=1`。
-- 真机完整套件通过：`build/ipad-device/EEF905F0-7395-454D-BEAA-444AD35F51E3/`（autoSave 0.043 s，frameRate 176 次/58.2 FPS，memoryProbe 180 次/59.7 FPS）。
+- 真机完整套件通过：`build/ipad-device/0EA2B3DC-FE5C-474D-8DD4-29790A77540B/`（autoSave 0.040 s，frameRate 176 次/58.4 FPS，memoryProbe 181 次/59.9 FPS）。
 - 截图：`build/m45-blank-world.png`、`build/m45-finished-sketch-world.png`、`build/m45-selected-region-world.png`。
 - 仍**未人工复测**：新空白世界、点空白/完成草图的真实手指、3D 区域选中、无实体拉伸、双击整实体、面草图菜单；自动项验证状态/命令/点击命中数学，不替代真实 Pencil/手指。
 

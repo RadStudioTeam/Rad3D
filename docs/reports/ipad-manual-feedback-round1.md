@@ -66,7 +66,7 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 - 已完成公开资料调查，来源、归纳的 Shapr3D 交互模型、与 Rad3D 的逐项对照和仍存差距见 [Shapr3D 交互调查与对照](shapr3d-interaction-research.md)。
 - 对应改动：
   1. **新工程/新建工程直接进入空白 3D 世界**：不再自动进入 XY 草图；网格 + 红/绿世界轴始终显示；`Viewport` 支持空场景（只有 grid），`worldMesh` 提供空白世界或草图包围盒相机中心。`m45-blank-world.png`。
-  2. **完成草图一步回 3D，移除“继续编辑”暂停屏**：`exitSketch` 直接完成；新增“完成草图”按钮；手指点空白网格也可完成（Shapr3D 的 finish = tap empty grid）；完成后草图轮廓/填充留在 3D，不再“啥也没有”。`m45-finished-sketch-world.png`。
+  2. **完成草图一步回 3D，移除“继续编辑”暂停屏**：`exitSketch` 直接完成；新增“完成草图”按钮；手指或 **Apple Pencil 轻点空白网格**都可完成（Shapr3D 的 finish = tap empty grid；点在几何/尺寸上仍为选择/改尺寸）；完成后草图轮廓/填充留在 3D，不再“啥也没有”。`m45-finished-sketch-world.png`。
   3. **3D 闭合轮廓填充与选区**：闭合 profile 淡蓝填充（可选），点中橙色；无实体时直接选区域 → 拉伸/旋转（`body=0` 创建首实体）；有实体时区域 → 拉伸/成型。`m45-selected-region-world.png`。
   4. **双击面选整实体**（Shapr3D：tap twice with pen），长按保留；取消“双击平面进入草图”，面草图改走“草图 → 在所选面上绘制”。
 - 仍与 Shapr3D 有差距（详见调查报告）：未做 Pencil 在空白世界直接起笔自动建草图（需点左侧“草图”；无笔可用数值图形）；无 gizmo/拖动拉伸预览；多轮廓/多选/框选未做；草图编辑走“对象”列表；自适应工具顺序不同。
@@ -86,8 +86,8 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ## 回归验证
 
-- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/5D911BE7-0CFF-49FA-8A2C-A23293297B39`（Shapr3D 空白世界/完成草图/区域路径后）；项目管理页截图 `build/m37-projects.png`。
-- 真机完整套件通过；报告 `build/ipad-device/EEF905F0-7395-454D-BEAA-444AD35F51E3/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
+- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/56FDC71B-D640-43B2-AC09-993BDA3A754D`（Pencil 点空白完成草图后）；项目管理页截图 `build/m37-projects.png`。
+- 真机完整套件通过；报告 `build/ipad-device/0EA2B3DC-FE5C-474D-8DD4-29790A77540B/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
 - 自动探针 `PASS faces=... edgeMulti=true edgeReset=true body=true smartPick=true smartKinds=面,边,点 region3d=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 mm³`。
 - `--verify-general-modeling` 的贯穿步骤已改为走真实新路径：顶面圆草图 → `exitSketch()` 进入 3D 区域候选 → 取回刚退出草图的圆区域 → `beginRegion(.through)` → `runModel`；模拟器/真机均 `through=1 ... volume=23482.407105255377`。这验证了状态/命令路径；手势点区域仍需人工复测。
 - **未做**：真实 Apple Pencil 复测新的智能点选（近边/顶点容差手感、长按选实体、区域点击）、区域选择再成型与项目管理页实际使用；自动化主要验证状态与测量，手势 `smartPick`/`tapRegion` 仍需真机人工确认。
