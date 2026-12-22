@@ -3053,10 +3053,22 @@ struct ContentView: View {
                 throw fail("face circle was not persisted: \(failure ?? "not ready")")
             }
 
-            // 4. Through cut from the face sketch.
-            begin(.through)
+            // 4. Through cut from the face sketch via the 3D region-selection
+            //    path: exit the sketch, pick its projected closed region, then
+            //    begin the through cut on that region.
+            exitSketch()
+            guard draft == nil, regionSketchID == storedHole.id else {
+                throw fail("exit sketch did not enter 3D region selection")
+            }
+            guard let pickedHole = committed.sketches.first(where: { $0.id == storedHole.id }),
+                  let pickedProfile = pickedHole.profiles.firstIndex(where: { $0.isCircle }) else {
+                throw fail("exited sketch region was not found")
+            }
+            regionSketch = pickedHole
+            regionProfile = pickedProfile
+            beginRegion(.through)
             guard let cutCommand = edit, cutCommand.sketchId == storedHole.id else {
-                throw fail("through command was not prepared")
+                throw fail("through command was not prepared from 3D region")
             }
             runModel(cutCommand)
             let expectedHole = 6 * (4000 - 25 * Double.pi)
