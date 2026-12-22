@@ -59,6 +59,10 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 generalResult=$(<"$general_modeling")
                 echo "$generalResult"
                 [[ "$generalResult" == "PASS generalModeling "* ]] || exit 1
+                independent_dir="build/ipad-independent/$run_id"
+                mkdir -p "$independent_dir"
+                cp "$container/tmp/general-modeling-A.stl" "$independent_dir/" 2>/dev/null || true
+                cp "$container/tmp/general-modeling-A.step" "$independent_dir/" 2>/dev/null || true
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-crash-resume
                 for ((crashtry=0; crashtry<120; ++crashtry)); do
@@ -120,6 +124,14 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 done
                 xcrun simctl launch --terminate-running-process "$device" "$bundle" >/dev/null
                 echo "$samples"
+                if [[ -f "$independent_dir/general-modeling-A.stl" ]]; then
+                    if [[ -x "${BAMBU_STUDIO_BIN:-/Applications/BambuStudio.app/Contents/MacOS/BambuStudio}" ]]; then
+                        RAD3D_INDEPENDENT_DIR="$independent_dir/readback" \
+                            ./scripts/test-independent-readback.sh "$independent_dir/general-modeling-A.stl" "$run_id"
+                    else
+                        echo "SKIP independentReadback: Bambu Studio not installed"
+                    fi
+                fi
                 exit 0
             fi
             sleep 0.5

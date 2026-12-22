@@ -50,6 +50,17 @@ launch_test file-delivery
 read_report file-delivery 'PASS fileDelivery '
 launch_test general-modeling
 read_report general-modeling 'PASS generalModeling '
+if xcrun devicectl device copy from --device "$device" \
+    --domain-type appDataContainer --domain-identifier "$bundle" \
+    --source "tmp/general-modeling-A.stl" --destination "$out/general-modeling-A.stl" \
+    >"$out/general-modeling-A.log" 2>&1; then
+    xcrun devicectl device copy from --device "$device" \
+        --domain-type appDataContainer --domain-identifier "$bundle" \
+        --source "tmp/general-modeling-A.step" --destination "$out/general-modeling-A.step" \
+        >"$out/general-modeling-A-step.log" 2>&1 || true
+else
+    echo "Missing host-side general-modeling-A.stl copy" >&2
+fi
 launch_test crash-resume
 read_report crash-resume 'PASS crashResume '
 launch_test undo-depth
@@ -59,4 +70,12 @@ read_report step-import 'PASS stepImport '
 launch_test ui-flow
 read_report ui-flow 'PASS ui-flow '
 xcrun devicectl device process launch --device "$device" --terminate-existing "$bundle"
+if [[ -f "$out/general-modeling-A.stl" ]]; then
+    if [[ -x "${BAMBU_STUDIO_BIN:-/Applications/BambuStudio.app/Contents/MacOS/BambuStudio}" ]]; then
+        RAD3D_INDEPENDENT_DIR="build/ipad-independent/$run/readback" \
+            ./scripts/test-independent-readback.sh "$out/general-modeling-A.stl" "$run"
+    else
+        echo "SKIP independentReadback: Bambu Studio not installed"
+    fi
+fi
 echo "$out"

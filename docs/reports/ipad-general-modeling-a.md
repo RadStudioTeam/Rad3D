@@ -22,12 +22,14 @@ blank XY sketch
 输出：
 
 ```text
-PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 autoSaveSeconds=0.042 volume=23482.407105255377
+PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 autoSaveSeconds=0.043 volume=23482.407105255377
 ```
 
 这补上了 [方向纠正报告](ipad-general-modeling-direction.md) 指出的缺口：此前 free modeling 的矩形/拉伸、独立圆草图、面上圆贯穿和四边圆角分别由 `uiFlowSelfCheck`、`sample()`/kernel 测试覆盖，现在有一条**同一空白工程开始、同一状态流结束**的 A 样件路径。
 
 > 后续已在该路径追加 C 的过大圆角拒绝、自动保存、恢复副本读取和恢复 STEP 导出，见 [通用建模 C 自动验收](ipad-general-modeling-c.md)。上面的输出行是当前包含 C 标记的完整结果。
+
+> 通用 A 导出的 STL 已由独立切片器 Bambu Studio 回读并切片（`manifold=yes`、1 part、80×50×6 mm、524 facets、网格体积 23482.912 mm³、30 层 gcode），见 [独立切片器回读](ipad-independent-readback.md)。Bambu Studio 不能读 STEP，STEP 的独立 CAD 回读仍未完成。
 
 ## 与旧夹具的区别
 
@@ -55,7 +57,7 @@ PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measu
 ## 仍然没有完成
 
 - 这是 **ContentView 状态方法级**的端到端自动验收（与 `uiFlowSelfCheck` 同级），**不是真实触摸/Apple Pencil 事件注入**：没有验证手指/笔事件到状态的完整 UIKit→SwiftUI 路径，也没有人工手感、掌触、压力/倾角、延迟或帧率。
-- 系统 Files picker、工程子菜单、重命名/回收站的新 UI 人工操作；真实磁盘满、后台挂起/强退、独立 CAD/切片器回读。
+- 系统 Files picker、工程子菜单、重命名/回收站的新 UI 人工操作；真实磁盘满、后台挂起/强退、STEP 的独立 CAD 回读（STL 已由 [独立切片器](ipad-independent-readback.md) 回读）。
 - B 首轮（英寸 STEP 导入、复制、副本切槽、隐藏原件、仅导出新体）已由 [B 报告](ipad-step-import-b.md) 自动覆盖，但真实 Files picker、多实体装配/第三方 STEP 和人工 B 仍待签收；C 的拒绝、自动保存和恢复副本读取已由 [C 报告](ipad-general-modeling-c.md) 覆盖首轮，真实 UI 取消/强杀/30 分钟长稳仍待办。
 - Android 真实工程读取范围仍待修；实体 Android 触笔无设备。
 - 旧 `安装板验证.rad3d`、kernel 板件夹具和 `--show-free` 的 `sample()` 仍是测试/调试辅助，不在产品入口；是否彻底移除由后续决定。

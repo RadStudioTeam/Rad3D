@@ -2803,6 +2803,13 @@ struct ContentView: View {
                   ((try? Data(contentsOf: stl))?.count ?? 0) > 0 else {
                 throw fail("general project export artifacts missing")
             }
+            // Stable paths for the host-side independent slicer readback.
+            let qaSTL = fm.temporaryDirectory.appendingPathComponent("general-modeling-A.stl")
+            let qaSTEP = fm.temporaryDirectory.appendingPathComponent("general-modeling-A.step")
+            try? fm.removeItem(at: qaSTL)
+            try? fm.removeItem(at: qaSTEP)
+            try fm.copyItem(at: stl, to: qaSTL)
+            try fm.copyItem(at: step, to: qaSTEP)
 
             // 10. C failure/restore: an over-large fillet must be refused with
             //     the committed history untouched.

@@ -25,8 +25,8 @@ PASS crashResume recovered=1 volume=27396.14162279794 export=1
 
 ## 验证
 
-- `./scripts/test-ipad.sh`：iPad 模拟器 Release 全套通过；`PASS crashResume recovered=1 volume=27396.14162279794 export=1`；samples 在 `build/ipad-samples/58C959F2-57A6-4409-B8AD-F8C7F4CEE2F0`。
-- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick、reopen、fileDelivery、generalModeling、**crashResume**、stepImport、ui-flow 全部通过；报告在 `build/ipad-device/D0811885-305C-4E7D-9BB1-588A3C96BA87/`。
+- `./scripts/test-ipad.sh`：iPad 模拟器 Release 全套通过；`PASS crashResume recovered=1 volume=27396.14162279794 export=1`；samples 在 `build/ipad-samples/902ACEC0-C65D-4FB3-949D-4F661EAF2DAF`。
+- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick、reopen、fileDelivery、generalModeling、**crashResume**、stepImport、ui-flow 全部通过；报告在 `build/ipad-device/A0825ADC-8259-4996-AD8D-D4F08769CEEB/`。
 - 同轮 `geometry.step_import` 仍通过，macOS CTest **35/35**；`interaction` CTest **7/7**。
 
 ## 尚未完成 / 边界
