@@ -12,6 +12,12 @@ private struct ExportItem: Identifiable {
     var id: URL { url }
 }
 
+private func sameFilePath(_ a: URL?, _ b: URL?) -> Bool {
+    guard let a, let b else { return false }
+    return a.standardizedFileURL.resolvingSymlinksInPath().path
+        == b.standardizedFileURL.resolvingSymlinksInPath().path
+}
+
 private struct ExportPicker: UIViewControllerRepresentable {
     let item: ExportItem
     let finished: (Bool) -> Void
@@ -168,13 +174,32 @@ private actor PlateSession {
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
-    func save(_ name: String, diskRevision: UInt64?) throws -> URL {
-        var stem = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if diskRevision == nil && stem.lowercased().hasSuffix(".rad3d") { stem.removeLast(6) }
+    private func trashDirectory() throws -> URL {
+        let folder = try directory().appendingPathComponent(".trash")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    func trashedProjects() throws -> [URL] {
+        let files = try FileManager.default.contentsOfDirectory(at: trashDirectory(),
+                                                               includingPropertiesForKeys: nil,
+                                                               options: .skipsHiddenFiles)
+        return files.filter { $0.pathExtension == "rad3d" }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    private func validatedProjectStem(_ raw: String) throws -> String {
+        var stem = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if stem.lowercased().hasSuffix(".rad3d") { stem.removeLast(6) }
         guard !stem.isEmpty, !stem.hasPrefix("."), !stem.hasSuffix("."), stem.utf8.count <= 220,
               stem.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "/\\:*?\"<>|"))) == nil else {
             throw NSError(domain: "Rad3D", code: 3, userInfo: [NSLocalizedDescriptionKey: "请输入有效的工程名称"])
         }
+        return stem
+    }
+
+    func save(_ name: String, diskRevision: UInt64?) throws -> URL {
+        let stem = try validatedProjectStem(name)
         let url = try directory().appendingPathComponent(stem).appendingPathExtension("rad3d")
         try core.saveProject(url.path, create: diskRevision == nil, revision: diskRevision ?? 0)
         return url
@@ -185,7 +210,17 @@ private actor PlateSession {
         var stem = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: invalid).filter { !$0.isEmpty }.joined(separator: "-")
         if stem.isEmpty { stem = "工程" }
-        if stem.count > 180 { stem = String(stem.prefix(180)) }
+        if stem.utf8.count > 180 {
+            var capped = ""
+            var bytes = 0
+            for character in stem {
+                let size = String(character).utf8.count
+                if bytes + size > 180 { break }
+                capped.append(character)
+                bytes += size
+            }
+            stem = capped.isEmpty ? "工程" : capped
+        }
         return stem
     }
 
@@ -227,6 +262,80 @@ private actor PlateSession {
             suffix += 1
         }
         try fm.copyItem(at: source, to: destination)
+        return destination
+    }
+
+    /// Copies an existing project into a uniquely named sibling. The source
+    /// file is not modified and the live project association stays untouched.
+    func copyProject(_ url: URL) throws -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path), url.pathExtension.lowercased() == "rad3d" else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let base = projectStem(url.deletingPathExtension().lastPathComponent) + "-副本"
+        var destination = try directory().appendingPathComponent(base).appendingPathExtension("rad3d")
+        var suffix = 2
+        while fm.fileExists(atPath: destination.path) {
+            destination = try directory().appendingPathComponent("\(base)\(suffix)")
+                .appendingPathExtension("rad3d")
+            suffix += 1
+        }
+        try fm.copyItem(at: url, to: destination)
+        return destination
+    }
+
+    /// Renames a project file in place. An existing sibling name is rejected
+    /// rather than overwritten; the caller updates `file` if it was open.
+    func renameProject(_ url: URL, to raw: String) throws -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path), url.pathExtension.lowercased() == "rad3d" else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let stem = try validatedProjectStem(raw)
+        let destination = try directory().appendingPathComponent(stem).appendingPathExtension("rad3d")
+        if sameFilePath(destination, url) { return url }
+        if fm.fileExists(atPath: destination.path) {
+            throw NSError(domain: "Rad3D", code: 4,
+                          userInfo: [NSLocalizedDescriptionKey: "同名工程已存在，请换一个名称"])
+        }
+        try fm.moveItem(at: url, to: destination)
+        return destination
+    }
+
+    /// Moves a project into the hidden `.trash` folder so it can be restored.
+    func moveProjectToTrash(_ url: URL) throws -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path), url.pathExtension.lowercased() == "rad3d" else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let trash = try trashDirectory()
+        let base = projectStem(url.deletingPathExtension().lastPathComponent)
+        var destination = trash.appendingPathComponent(base).appendingPathExtension("rad3d")
+        var suffix = 2
+        while fm.fileExists(atPath: destination.path) {
+            destination = trash.appendingPathComponent("\(base)-\(suffix)")
+                .appendingPathExtension("rad3d")
+            suffix += 1
+        }
+        try fm.moveItem(at: url, to: destination)
+        return destination
+    }
+
+    /// Restores a trashed project, avoiding collisions with active projects.
+    func restoreProject(_ url: URL) throws -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path), url.pathExtension.lowercased() == "rad3d" else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let base = projectStem(url.deletingPathExtension().lastPathComponent)
+        var destination = try directory().appendingPathComponent(base).appendingPathExtension("rad3d")
+        var suffix = 2
+        while fm.fileExists(atPath: destination.path) {
+            destination = try directory().appendingPathComponent("\(base)-已恢复\(suffix)")
+                .appendingPathExtension("rad3d")
+            suffix += 1
+        }
+        try fm.moveItem(at: url, to: destination)
         return destination
     }
 
@@ -798,6 +907,16 @@ private actor PlateSession {
             return "FAIL delivery external readback"
         }
 
+        // Long CJK names stay within a safe UTF-8 file-name budget.
+        let longName = String(repeating: "长", count: 100)
+        let longCopy = try await trial.exportProjectCopy(named: longName)
+        let longImported = try await trial.importProject(from: longCopy)
+        guard fm.fileExists(atPath: longCopy.path), fm.fileExists(atPath: longImported.path),
+              longCopy.lastPathComponent.utf8.count <= 220,
+              abs(try Rad3DCoreBridge().openProject(longImported.path).volume().doubleValue - expected) < 1e-5 else {
+            return "FAIL delivery long Chinese name"
+        }
+
         // Import the external copy twice: no overwrite, same geometry.
         let beforeImports = try await trial.projects().count
         let imported = try await trial.importProject(from: copy)
@@ -810,6 +929,42 @@ private actor PlateSession {
         let (importedState, _) = try await trial.load(imported)
         guard importedState.stage == 3, abs(importedState.volume - expected) < 1e-5 else {
             return "FAIL delivery import readback"
+        }
+
+        // R01 project management: copy, rename, trash and restore without
+        // overwriting or losing geometry.
+        let copied = try await trial.copyProject(local)
+        guard copied != local, fm.fileExists(atPath: copied.path),
+              fm.fileExists(atPath: local.path),
+              abs(try Rad3DCoreBridge().openProject(copied.path).volume().doubleValue - expected) < 1e-5 else {
+            return "FAIL delivery project copy"
+        }
+        let renamed = try await trial.renameProject(copied, to: "交付源 改名")
+        guard !fm.fileExists(atPath: copied.path), fm.fileExists(atPath: renamed.path),
+              abs(try Rad3DCoreBridge().openProject(renamed.path).volume().doubleValue - expected) < 1e-5 else {
+            return "FAIL delivery project rename"
+        }
+        var renameCollisionRefused = false
+        do { _ = try await trial.renameProject(renamed, to: "交付源") } catch { renameCollisionRefused = true }
+        guard renameCollisionRefused, fm.fileExists(atPath: renamed.path) else {
+            return "FAIL delivery rename collision guard"
+        }
+        let trashed = try await trial.moveProjectToTrash(renamed)
+        let trashList = try await trial.trashedProjects()
+        let activeList = try await trial.projects()
+        guard !fm.fileExists(atPath: renamed.path), fm.fileExists(atPath: trashed.path),
+              trashList.contains(where: { sameFilePath($0, trashed) }),
+              !activeList.contains(where: { sameFilePath($0, trashed) }) else {
+            return "FAIL delivery project trash"
+        }
+        let restored = try await trial.restoreProject(trashed)
+        let restoredTrashList = try await trial.trashedProjects()
+        let restoredActiveList = try await trial.projects()
+        guard fm.fileExists(atPath: restored.path),
+              !restoredTrashList.contains(where: { sameFilePath($0, trashed) }),
+              restoredActiveList.contains(where: { sameFilePath($0, restored) }),
+              abs(try Rad3DCoreBridge().openProject(restored.path).volume().doubleValue - expected) < 1e-5 else {
+            return "FAIL delivery project restore"
         }
 
         // Invalid files are rejected before being copied into Projects.
@@ -872,7 +1027,7 @@ private actor PlateSession {
               stepBytes > 0, stlBytes > 0 else {
             return "FAIL delivery export artifacts"
         }
-        return "PASS fileDelivery export=1 readback=1 import=1 collision=1 invalid=1 overwrite=1 stale=1 readonly=1 recovery=1 step=1 stl=1"
+        return "PASS fileDelivery export=1 readback=1 import=1 collision=1 copy=1 rename=1 trash=1 restore=1 invalid=1 overwrite=1 stale=1 readonly=1 recovery=1 step=1 stl=1"
     }
     #endif
 }
@@ -913,6 +1068,12 @@ struct ContentView: View {
     @State private var diskRevision: UInt64?
     @State private var projects: [URL] = []
     @State private var recoveries: [URL] = []
+    @State private var trashedProjects: [URL] = []
+    @State private var projectRenamePrompt = false
+    @State private var projectRenameTarget: URL?
+    @State private var projectRenameText = ""
+    @State private var projectTrashPrompt = false
+    @State private var projectTrashTarget: URL?
     @State private var name = ""
     @State private var naming = false
     @State private var discardWarning = false
@@ -1043,7 +1204,7 @@ struct ContentView: View {
         performFile {
             message = "正在导入工程…"
             let imported = try await session.importProject(from: url)
-            projects = try await session.projects()
+            try await refreshProjectLists()
             if dirty {
                 destination = imported
                 discardWarning = true
@@ -1052,6 +1213,70 @@ struct ContentView: View {
                 try await loadProject(imported)
                 message = "已从「文件」导入 " + imported.lastPathComponent
             }
+        }
+    }
+
+    private func refreshProjectLists() async throws {
+        projects = try await session.projects()
+        recoveries = try await session.snapshots()
+        trashedProjects = try await session.trashedProjects()
+    }
+
+    private func copyProject(_ url: URL) {
+        performFile {
+            let copy = try await session.copyProject(url)
+            try await refreshProjectLists()
+            message = "已复制为 " + copy.lastPathComponent
+        }
+    }
+
+    private func beginRenameProject(_ url: URL) {
+        projectRenameTarget = url
+        projectRenameText = url.deletingPathExtension().lastPathComponent
+        projectRenamePrompt = true
+    }
+
+    private func commitProjectRename() {
+        guard let target = projectRenameTarget else { projectRenamePrompt = false; return }
+        let newName = projectRenameText
+        projectRenamePrompt = false
+        projectRenameTarget = nil
+        performFile {
+            let wasCurrent = sameFilePath(file, target)
+            let renamed = try await session.renameProject(target, to: newName)
+            if wasCurrent { file = renamed }
+            try await refreshProjectLists()
+            message = "已重命名为 " + renamed.lastPathComponent
+        }
+    }
+
+    private func beginTrashProject(_ url: URL) {
+        if sameFilePath(file, url) && dirty {
+            failure = "当前工程有未保存的修改，请先保存后再移入回收站"
+            return
+        }
+        projectTrashTarget = url
+        projectTrashPrompt = true
+    }
+
+    private func commitTrashProject() {
+        guard let target = projectTrashTarget else { projectTrashPrompt = false; return }
+        projectTrashPrompt = false
+        projectTrashTarget = nil
+        let wasCurrent = sameFilePath(file, target)
+        performFile {
+            _ = try await session.moveProjectToTrash(target)
+            if wasCurrent { try await loadProject(nil) }
+            try await refreshProjectLists()
+            message = wasCurrent ? "已移入回收站并新建工程" : "已移入回收站"
+        }
+    }
+
+    private func restoreProject(_ url: URL) {
+        performFile {
+            let restored = try await session.restoreProject(url)
+            try await refreshProjectLists()
+            message = "已恢复为 " + restored.lastPathComponent
         }
     }
 
@@ -1073,7 +1298,21 @@ struct ContentView: View {
             Menu("打开本地工程") {
                 if projects.isEmpty { Text("尚无已保存工程") }
                 ForEach(projects, id: \.self) { url in
-                    Button(url.deletingPathExtension().lastPathComponent) { requestSwitch(url) }
+                    Menu(url.deletingPathExtension().lastPathComponent) {
+                        Button("打开") { requestSwitch(url) }
+                        Button("复制") { copyProject(url) }
+                        Button("重命名…") { beginRenameProject(url) }
+                        Button("移入回收站") { beginTrashProject(url) }
+                    }
+                }
+            }
+            if !trashedProjects.isEmpty {
+                Menu("回收站") {
+                    ForEach(trashedProjects, id: \.self) { url in
+                        Button("恢复 " + url.deletingPathExtension().lastPathComponent) {
+                            restoreProject(url)
+                        }
+                    }
                 }
             }
             Divider()
@@ -1110,6 +1349,19 @@ struct ContentView: View {
         .alert("放弃未保存的建模更改？", isPresented: $discardWarning) {
             Button("取消", role: .cancel) {}
             Button("放弃并继续", role: .destructive) { switchProject(destination) }
+        }
+        .alert("重命名工程", isPresented: $projectRenamePrompt) {
+            TextField("工程名称", text: $projectRenameText)
+            Button("取消", role: .cancel) { projectRenameTarget = nil }
+            Button("重命名") { commitProjectRename() }
+        } message: {
+            Text("只重命名应用内的工程文件；同名工程不会被覆盖。")
+        }
+        .alert("移入回收站？", isPresented: $projectTrashPrompt) {
+            Button("取消", role: .cancel) { projectTrashTarget = nil }
+            Button("移入回收站", role: .destructive) { commitTrashProject() }
+        } message: {
+            Text("可在「文件 → 回收站」恢复。当前打开的工程若被移入，会关闭并新建空工程。")
         }
         .fileImporter(isPresented: $importingProject, allowedContentTypes: [.item],
                       allowsMultipleSelection: false) { result in
@@ -2425,7 +2677,11 @@ struct ContentView: View {
     // MARK: Startup and self-check entry points
 
     private func startupTasks() async {
-        do { projects = try await session.projects(); recoveries = try await session.snapshots() }
+        do {
+            projects = try await session.projects()
+            recoveries = try await session.snapshots()
+            trashedProjects = try await session.trashedProjects()
+        }
         catch { failure = error.localizedDescription }
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         let process = ProcessInfo.processInfo

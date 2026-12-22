@@ -185,7 +185,7 @@ iPad 自检的 `verifyKernel` 先运行 `verifySharedReplay`（含 `verifyAdapte
 
 M4 的 3D 验证：iPad `Viewport` 的 `Selection.tap`/`pick` 最近 ID/`FaceDrag` 投影调用 [solid_interaction.h](../core/include/rad3d/solid_interaction.h)，`verifyPicking` 继续检查六向命中、面/边/顶点和推拉投影；主机 `interaction.solid3d` 与 Android `PASS m4 solid3d=1` 覆盖同一数学。跨端文件验证用 `./scripts/test-interop.sh`（[M4 报告](reports/m4-shared-picking-interop.md)）：需要已启动的 iPad 模拟器、已构建的 `build/android/Rad3DAndroid-debug.apk`，Android 未运行时脚本冷启动 `rad3d-m2-api35` 并在退出时关闭。`--verify-interop` 和 Android `mode=interop` 是自动验证入口，不是产品 UI 的导入/导出按钮。
 
-文件交付验证（[文件交付首轮报告](reports/ipad-file-delivery.md)）：`test-ipad.sh` 与 `test-ipad-device.sh` 在既有阶段之外运行 `--verify-file-delivery`，检查 `exportProjectCopy`/`importProject` 使用的外部副本、回读、同名导入、非法文件、覆盖保护、过期 revision、只读目标、恢复副本和 STEP/STL 文件生成；输出前缀 `PASS fileDelivery `。这是 picker 背后逻辑的自动夹具，不是系统文件选择器 UI 的人工验收。
+文件交付验证（[文件交付首轮报告](reports/ipad-file-delivery.md)、[工程管理首轮](reports/ipad-project-management.md)）：`test-ipad.sh` 与 `test-ipad-device.sh` 在既有阶段之外运行 `--verify-file-delivery`，检查 `exportProjectCopy`/`importProject` 使用的外部副本、回读、同名导入、复制/重命名/回收站/恢复、长中文名、非法文件、覆盖保护、过期 revision、只读目标、恢复副本和 STEP/STL 文件生成；输出前缀 `PASS fileDelivery `。这是 picker/工程菜单背后逻辑的自动夹具，不是系统文件选择器或工程菜单 UI 的人工验收。
 
 ## 9. 迁移顺序与 Android 接入
 

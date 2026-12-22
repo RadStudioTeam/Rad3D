@@ -80,3 +80,4 @@ ctest --test-dir build/mac --output-on-failure
 ## 执行记录
 
 - 2026-12-22：确认里程碑为「iPad 可独立完成真实建模与文件交付」。首个增量完成文件菜单「另存到「文件」…」/「从「文件」导入工程…」以及 `--verify-file-delivery` 失败注入夹具；iPad 模拟器与 Air M4 真机自动套件均出现 `PASS fileDelivery export=1 readback=1 import=1 collision=1 invalid=1 overwrite=1 stale=1 readonly=1 recovery=1 step=1 stl=1`。人工系统 picker、真实磁盘满/后台中断、独立 CAD/切片器回读、项目管理其余项和性能仍待办，见 [文件交付首轮报告](reports/ipad-file-delivery.md)。
+- 2026-12-22 后续：R01 本地工程管理首轮完成复制/重命名/移入回收站/恢复，工程子菜单与回收站菜单接入；`--verify-file-delivery` 追加 `copy=1 rename=1 trash=1 restore=1` 与长中文名检查。iPad 模拟器与 Air M4 真机通过，真机暴露并修复 `/var`/`/private/var` URL 比较问题（`sameFilePath`）。人工菜单/重命名/回收站操作、空回收站/永久删除、缩略图、B/C 与性能仍待办，见 [工程管理首轮报告](reports/ipad-project-management.md)。
