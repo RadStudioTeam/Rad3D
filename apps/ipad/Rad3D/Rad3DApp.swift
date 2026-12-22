@@ -1194,7 +1194,9 @@ struct ContentView: View {
     @State private var renameText = ""
     @AppStorage("pencilOnly") private var penOnly = false
     @AppStorage("leftHand") private var leftHand = false
+    @AppStorage("appTheme") private var appTheme = "dark"
 
+    private var preferredScheme: ColorScheme { appTheme == "light" ? .light : .dark }
     private var pullResult: PlateState? { pulling ? dragState : (edit?.op == .pushPull ? preview : nil) }
     private var viewportState: PlateState { edit?.op == .pushPull ? committed : shown }
     private var title: String { file?.deletingPathExtension().lastPathComponent ?? "未命名零件" }
@@ -2304,7 +2306,7 @@ struct ContentView: View {
                 Button("确定") { confirmRename() }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(preferredScheme)
     }
 
     private func sketchPlaneLabel(_ snapshot: SketchSnapshot) -> String {
@@ -2340,7 +2342,7 @@ struct ContentView: View {
                     Button("完成") { showConstraintList = false }
                 }
             }
-        }.preferredColorScheme(.dark)
+        }.preferredColorScheme(preferredScheme)
     }
 
     private func constraintDetail(_ c: SketchConstraint, draft: Draft) -> String {
@@ -2460,7 +2462,7 @@ struct ContentView: View {
             canvas
             editBar
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(preferredScheme)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -2501,6 +2503,9 @@ struct ContentView: View {
         Menu {
             Toggle("三维视图仅用 Apple Pencil 点选", isOn: $penOnly)
             Toggle("左手工具布局", isOn: $leftHand)
+            Toggle("浅色外观", isOn: Binding(
+                get: { appTheme == "light" },
+                set: { appTheme = $0 ? "light" : "dark" }))
         } label: { Label("输入", systemImage: penOnly ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle") }
         .disabled(pulling || busy || edit != nil || preview != nil)
     }

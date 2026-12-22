@@ -4,14 +4,13 @@
 
 ## 结论
 
-Q05 覆盖“离线、默认无上传、无笔、左手、明暗主题和读屏”。本轮只做**静态审计与代码清点**，没有做飞行模式运行、抓包、VoiceOver 人工测试或真实用户测试，因此 **Q05 未通过**，且已发现两项明确缺口：
+Q05 覆盖“离线、默认无上传、无笔、左手、明暗主题和读屏”。本轮做了**静态审计、画布无障碍标签与浅色外观**；没有做飞行模式运行、抓包、VoiceOver 人工测试或真实用户测试，因此 **Q05 仍未通过**：浅色外观已可用，读屏/运行时离线/人工项仍缺。
 
 ```text
 AUDIT q05 staticOnly=1 networkAPIs=0 networkFrameworkRefs=0
-AUDIT q05 themeSchemeDeclarations=3 forcedDark=3 lightTheme=0
+AUDIT q05 themeSchemeDeclarations=3 forcedDark=0 lightThemeToggle=1 appThemeRefs=4
 AUDIT q05 leftHandRefs=5 pencilOnlyRefs=2 accessibilityLabelRefs=7
 AUDIT q05 runtimeOfflineTest=0 voiceOverAudit=0 humanNoPen=0 humanLeftHand=0 humanTheme=0
-GAP q05 forced dark theme (light theme not supported)
 ```
 
 ### 已核实（静态）
@@ -21,26 +20,30 @@ GAP q05 forced dark theme (light theme not supported)
 - **无笔入口**：界面有数值 `TextField`/滑块/按钮，三维选择另有 `pencilOnly` 开关（2 处引用）；现有自动测试用状态方法而不是真实触控，**没有**人工无笔完成 A/B 的记录。
 - **左手布局**：`leftHand` 有 5 处引用，用于左右工具栏/工具区对齐与设置开关；**没有**左手人工操作、握持或误触记录，也没有截图对照。
 
-### 明确缺口
+### 部分改进与仍缺
 
-- **明暗主题**：`Rad3DApp.swift` 有 3 处 `.preferredColorScheme(.dark)`，始终强制深色；产品目前**不支持浅色主题**。视口/草图还有硬编码深色背景与颜色，不能只删掉强制 dark 就宣称支持浅色。Q05 的“明暗主题”未达成。
+- **明暗主题（已加浅色外观开关）**：`Rad3DApp.swift` 增加 `@AppStorage("appTheme")`（默认 `dark`，保持原有深色）与 `preferredScheme`；3 处 `.preferredColorScheme(.dark)` 全部改为 `.preferredColorScheme(preferredScheme)`，设置菜单新增“浅色外观”开关。
+  - 模拟器截图验证：浅色时状态栏/导航/文件-输入文字与标题/副标题切为浅色 chrome（`build/m28-theme-light.png`）；深色保持黑底（`build/m28-theme-dark.png`）。草图网格、三维视口、视角立方体与浮动工具条仍为深色建模表面；这是**浅色 chrome + 深色画布**，不是整套浅色配色。
+  - 未做对比度/WCAG 检查、未做真实设备手动切换与持久化验收、未检查所有 sheet/弹窗，因此只能记为“浅色外观首轮实现”，不把 Q05 主题项签收。
 - **读屏**：本轮给自定义画布补了两处可访问入口（`SketchSurface` 标签/提示 + `allowsDirectInteraction`；`PlateView` 标签/提示 + `allowsDirectInteraction`），全项目 `accessibilityLabel` 从 5 增至 7 处（另有视角立方体面标签和坐标轴）；其余控件主要依赖文字标签/系统语义。仍没有 VoiceOver 遍历、焦点顺序、草图/推拉状态播报与对比度审计，**Q05 的“读屏”未达成**；新增两处标签也只在模拟器常规套件中验证不破坏交互，未做真实 VoiceOver 验证。
 - **运行时与人工**：`runtimeOfflineTest=0`、`voiceOverAudit=0`、`humanNoPen=0`、`humanLeftHand=0`、`humanTheme=0`。
 
 ## 实现
 
 - [audit-ipad-q05.sh](../../scripts/audit-ipad-q05.sh)：只读 grep 清点网络 API、网络框架/ATS 引用、强制主题、左手/仅 Pencil 开关、accessibilityLabel 数量；输出明确的 `staticOnly=1`/`GAP`/`NOTE`，即使网络为 0 也不会输出 Q05 通过。
-- 第二轮只在 [SketchModel.swift](../../apps/ipad/Rad3D/SketchModel.swift) 的 `SketchSurface` 与 [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) 的 `PlateView` 添加画布级无障碍标签/提示与 `allowsDirectInteraction`；不改主题默认值，避免用删掉深色偏好来假装通过浅色验收。
+- 第二轮在 [SketchModel.swift](../../apps/ipad/Rad3D/SketchModel.swift) 的 `SketchSurface` 与 [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) 的 `PlateView` 添加画布级无障碍标签/提示与 `allowsDirectInteraction`。
+- 第三轮在 [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) 增加 `appTheme`/`preferredScheme`/“浅色外观”开关（默认深色）；保持画布与视口深色。模拟器完整套件在加入开关后通过；`audit-ipad-q05.sh` 增加 `lightThemeToggle`/`appThemeRefs` 输出，`forcedDark` 从 3 变 0。
 - 模拟器完整套件在加标签后通过（samples `build/ipad-samples/38D5FB02-D587-4058-817D-AA0C36ED9015`）；真机完整套件也通过（`build/ipad-device/2D92C653-08CA-4A84-BA7D-AA25BAE13CEC/`，frameRate 181 次/60.1 FPS、memoryProbe 181 次/60.1 FPS）；审计输出 `build/m25-q05-audit.log`。
 
 ## 证据
 
-- 首轮静态审计输出：`build/m24-q05-audit.log`；加标签后的审计：`build/m25-q05-audit.log`；命令 `./scripts/audit-ipad-q05.sh`。
+- 首轮静态审计输出：`build/m24-q05-audit.log`；加标签后：`build/m25-q05-audit.log`；浅色外观后：`build/m28-q05-audit.log`；命令 `./scripts/audit-ipad-q05.sh`。
+- 浅色/深色模拟器截图：`build/m28-theme-light.png`、`build/m28-theme-dark.png`；浅色外观后的完整套件 samples：`build/ipad-samples/86C2BEEF-019A-42BB-A968-3F8C587AB9CD`；真机完整套件也通过（`build/ipad-device/ACCBBE45-8E83-40D9-AE61-E0A96761AD7A/`，frameRate 176 次/58.5 FPS、P95 17.0 ms，memoryProbe 181 次/60.1 FPS）。深色保持默认；真机的人工浅色切换未做。
 - 代码位置：`apps/ipad/Rad3D/Rad3DApp.swift`（`preferredColorScheme`、`leftHand`、`pencilOnly`、`fileImporter`/`UIDocumentPicker`）、`apps/ipad/Rad3D/WorkspaceControls.swift`（视角立方体无障碍标签）、`apps/ipad/Viewport/Viewport.swift`（坐标轴标签）。
 
 ## 下一步
 
-1. 明暗主题：定义可切换/跟随系统的主题 token，替换视口 clear color、网格/草图/标注/工具条的硬编码颜色，增加浅色截图与对比度检查。
+1. 明暗主题：已有 chrome 浅色开关与截图；仍需对比度/WCAG 检查、所有 sheet/弹窗检查、真实设备人工切换与持久化测试；若要完整浅色画布，再 token 化视口/网格/草图/标注颜色。
 2. 读屏：为无文字图标按钮、草图工具、尺寸/约束/推拉预览与错误提示补可访问标签、值与播报；做 VoiceOver 全流程人工测试。
 3. 运行时离线：飞行模式/断网下完成打开、编辑、自动保存、恢复、STEP/STL 导出、系统 picker 取消；用抓包/网络日志佐证无上传。
 4. 人工无笔、左手布局、明暗主题、读屏四组任务记录；Q06 10 人可用性测试仍独立待做。

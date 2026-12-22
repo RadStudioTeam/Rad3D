@@ -10,11 +10,13 @@ framework=$( (grep -RInE 'Network\.framework|CFNetwork|NSAppTransportSecurity|NS
     apps/ipad build/iphoneos/Rad3D.xcodeproj/project.pbxproj 2>/dev/null || true) | wc -l | tr -d ' ')
 forced_dark=$( (grep -RIn 'preferredColorScheme(.dark)' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
 dark_scheme=$( (grep -RIn 'preferredColorScheme(' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
+light_toggle=$( (grep -RIn '浅色外观' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
+theme_pref=$( (grep -RIn 'appTheme' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
 labels=$( (grep -RIn 'accessibilityLabel' apps/ipad/Rad3D apps/ipad/Viewport || true) | wc -l | tr -d ' ')
 left=$( (grep -RIn 'leftHand' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
 pencil_only=$( (grep -RIn 'pencilOnly' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
 echo "AUDIT q05 staticOnly=1 networkAPIs=$network networkFrameworkRefs=$framework"
-echo "AUDIT q05 themeSchemeDeclarations=$dark_scheme forcedDark=$forced_dark lightTheme=0"
+echo "AUDIT q05 themeSchemeDeclarations=$dark_scheme forcedDark=$forced_dark lightThemeToggle=$light_toggle appThemeRefs=$theme_pref"
 echo "AUDIT q05 leftHandRefs=$left pencilOnlyRefs=$pencil_only accessibilityLabelRefs=$labels"
 echo "AUDIT q05 runtimeOfflineTest=0 voiceOverAudit=0 humanNoPen=0 humanLeftHand=0 humanTheme=0"
 if [[ "$network" != 0 || "$framework" != 0 ]]; then
@@ -23,5 +25,8 @@ if [[ "$network" != 0 || "$framework" != 0 ]]; then
 fi
 if [[ "$forced_dark" != 0 ]]; then
     echo "GAP q05 forced dark theme (light theme not supported)"
+fi
+if [[ "$light_toggle" == 0 ]]; then
+    echo "GAP q05 no light-theme toggle"
 fi
 echo "NOTE q05 static audit only; Q05 is not accepted by this script"
