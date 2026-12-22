@@ -21,6 +21,11 @@ RAD3D_C_API const char* rad3d_last_error(void);
 RAD3D_C_API uint64_t rad3d_revision(const rad3d_session* session);
 RAD3D_C_API int rad3d_body_count(const rad3d_session* session);
 RAD3D_C_API int rad3d_volume_mm3(const rad3d_session* session, double* result);
+// Undo/redo history depth and conservative payload estimate. This is the
+// same historyBytes() value used by the document history budget, exposed for
+// memory attribution in long-running soak diagnostics.
+RAD3D_C_API int rad3d_history_stats(const rad3d_session* session,
+    int* steps, uint64_t* bytes);
 // Visible triangles in mm, 9 XYZ floats per triangle. Copy before callback returns.
 typedef void (*rad3d_mesh_sink)(void* context, const float* xyz, size_t triangle_count);
 RAD3D_C_API int rad3d_mesh(const rad3d_session* session, rad3d_mesh_sink sink, void* context);

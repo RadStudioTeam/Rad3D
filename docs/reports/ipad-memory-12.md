@@ -1,6 +1,6 @@
 # 30 分钟长稳相关首轮探针：12 个独立实体的驻留内存与视口绘制
 
-2026-12-22 · [帧率探针](ipad-frame-rate.md) · [启动/打开探针](ipad-startup-open.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [帧率探针](ipad-frame-rate.md) · [启动/打开探针](ipad-startup-open.md) · [长稳内存归因](ipad-soak-diagnostic.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

@@ -57,6 +57,13 @@ extern "C" int rad3d_volume_mm3(const rad3d_session* s, double* result) {
         *result = volume;
     });
 }
+extern "C" int rad3d_history_stats(const rad3d_session* s, int* steps, uint64_t* bytes) {
+    return guard([&] {
+        if (!s) throw std::invalid_argument("Session is required");
+        if (steps) *steps = static_cast<int>(s->document.historySteps());
+        if (bytes) *bytes = s->document.historyBytes();
+    });
+}
 extern "C" int rad3d_mesh(const rad3d_session* s, rad3d_mesh_sink sink, void* context) {
     return guard([&] {
         if (!s || !sink) throw std::invalid_argument("Session and mesh callback required");

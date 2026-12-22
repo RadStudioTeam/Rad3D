@@ -139,6 +139,16 @@ static NSError *Rad3DError(void) {
     return nil;
 }
 - (unsigned long long)revision { return rad3d_revision(_session); }
+- (NSInteger)historySteps {
+    int steps = 0;
+    rad3d_history_stats(_session, &steps, nullptr);
+    return steps;
+}
+- (unsigned long long)historyBytes {
+    uint64_t bytes = 0;
+    rad3d_history_stats(_session, nullptr, &bytes);
+    return bytes;
+}
 - (BOOL)undo:(NSError **)error { if (!rad3d_undo(_session)) return YES; if (error) *error = Rad3DError(); return NO; }
 - (BOOL)redo:(NSError **)error { if (!rad3d_redo(_session)) return YES; if (error) *error = Rad3DError(); return NO; }
 @end

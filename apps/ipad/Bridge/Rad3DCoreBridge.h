@@ -21,6 +21,8 @@ typedef struct {
 @property(nonatomic, readonly) NSInteger stage;
 @property(nonatomic, readonly) BOOL canRedo;
 @property(nonatomic, readonly) BOOL canUndo;
+@property(nonatomic, readonly) NSInteger historySteps;
+@property(nonatomic, readonly) unsigned long long historyBytes;
 - (nullable Rad3DCoreBridge *)edit:(rad3d_edit)edit revision:(uint64_t)revision
                             values:(NSArray<NSNumber *> *)values error:(NSError **)error;
 - (nullable NSArray<NSArray<NSNumber *> *> *)itemsWithError:(NSError **)error;

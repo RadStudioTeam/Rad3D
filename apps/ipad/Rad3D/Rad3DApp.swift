@@ -169,6 +169,10 @@ private actor PlateSession {
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         return folder
     }
+    func historyStats() -> (steps: Int, bytes: UInt64) {
+        (core.historySteps, core.historyBytes)
+    }
+
     func snapshots() throws -> [URL] {
         let files = try FileManager.default.contentsOfDirectory(at:recoveryDirectory(),
             includingPropertiesForKeys:[.contentModificationDateKey])
@@ -3303,6 +3307,17 @@ struct ContentView: View {
         return result == KERN_SUCCESS ? Double(info.resident_size) / 1_048_576 : 0
     }
 
+    private func memoryFootprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { integerPointer in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), integerPointer, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+
     /// Q03-first probe: build 12 independent plate bodies (12 × 524 mesh
     /// facets, not 120k triangles), sample resident memory before/after and
     /// run the real MTKView draw probe on the 12-body scene.
@@ -3415,7 +3430,10 @@ struct ContentView: View {
                 throw fail("soak baseline volume mismatch: \(committed.volume)")
             }
             let baseline = residentMemoryMB()
+            let footprintBaseline = memoryFootprintMB()
+            let historyBaseline = session.historyStats()
             var peak = baseline
+            var footprintPeak = footprintBaseline
             let memoryInterval = max(5.0, min(30.0, seconds / 6.0))
             var lastSample = Date()
             let started = Date()
@@ -3454,11 +3472,16 @@ struct ContentView: View {
                 let now = Date()
                 if now.timeIntervalSince(lastSample) >= memoryInterval || now >= deadline {
                     let mb = residentMemoryMB()
+                    let footprint = memoryFootprintMB()
+                    let history = session.historyStats()
                     peak = max(peak, mb)
+                    footprintPeak = max(footprintPeak, footprint)
                     lastSample = now
                     writeSoakProgress(
                         "progress elapsed=\(String(format: "%.0f", now.timeIntervalSince(started))) " +
                         "edits=\(cycles) residentMB=\(String(format: "%.1f", mb)) " +
+                        "physFootprintMB=\(String(format: "%.1f", footprint)) " +
+                        "historySteps=\(history.steps) historyBytes=\(history.bytes) " +
                         "maxAutoSaveSeconds=\(String(format: "%.3f", maxAutoSaveSeconds))", run: run)
                 }
                 let remaining = 2.0 - Date().timeIntervalSince(opStart)
@@ -3468,7 +3491,10 @@ struct ContentView: View {
             guard cycles >= 5 else { throw fail("too few soak edits: \(cycles)") }
             let endVolume = committed.volume
             let endMemory = residentMemoryMB()
+            let endFootprint = memoryFootprintMB()
+            let endHistory = session.historyStats()
             peak = max(peak, endMemory)
+            footprintPeak = max(footprintPeak, endFootprint)
             var undo30 = 0
             if cycles >= 30 {
                 for _ in 1...30 {
@@ -3496,6 +3522,11 @@ struct ContentView: View {
                 "residentBaselineMB=\(String(format: "%.1f", baseline)) " +
                 "residentPeakMB=\(String(format: "%.1f", peak)) " +
                 "residentEndMB=\(String(format: "%.1f", endMemory)) " +
+                "physFootprintBaselineMB=\(String(format: "%.1f", footprintBaseline)) " +
+                "physFootprintPeakMB=\(String(format: "%.1f", footprintPeak)) " +
+                "physFootprintEndMB=\(String(format: "%.1f", endFootprint)) " +
+                "historyBaselineSteps=\(historyBaseline.steps) historyEndSteps=\(endHistory.steps) " +
+                "historyEndBytes=\(endHistory.bytes) " +
                 "maxAutoSaveSeconds=\(String(format: "%.3f", maxAutoSaveSeconds)) " +
                 "autoSaveUnder5=\(maxAutoSaveSeconds < 5 ? 1 : 0) " +
                 "undo30=\(undo30) redo30=\(undo30) bodies=12 smallMeshes=1", run: run)
