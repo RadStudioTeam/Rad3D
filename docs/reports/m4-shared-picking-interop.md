@@ -4,13 +4,13 @@
 
 ## 结论
 
-本轮把 M4 可在无真机条件下推进的部分收口：
+本轮把 M4 共享层、自动互读与性能基线收口；随后在 iPad Air 11-inch (M4) 真机完成自动验收（见 [真机验收报告](ipad-m4-device-acceptance.md)）：
 
 1. **共享三维选择与面推拉意图**：`rad_selection3d_tap_v1`、`rad_pick3d_nearest_v1`、`rad_face_drag_init_v1`/`rad_face_drag_distance_v1` 进入 `core/interaction`；iPad 的 `Selection.tap`、`Viewport.pick` 的最近 ID 选择、`FaceDrag` 的法线投影/屏幕缩放/取整/正视回退都改用共享实现。GPU ID/depth 读回、手势和渲染仍留在平台。
 2. **双端 `.rad3d` 互读、编辑、回存**：新增 iPad `--verify-interop`（[InteropCheck.swift](../../apps/ipad/Rad3D/InteropCheck.swift)）和 Android `mode=interop`（[rad3d_jni.cpp](../../apps/android/native/rad3d_jni.cpp)、[MainActivity.java](../../apps/android/app/src/main/java/org/rad3d/android/MainActivity.java)）；[test-interop.sh](../../scripts/test-interop.sh) 自动完成 iPad 创建 → Android 切孔 → iPad 圆角 → Android 重存 → iPad 重开，以及 Android 创建 → iPad 重开和自由建模文件 Android 读取/回存。
 3. **回归与回退**：主机 interaction CTest **7/7**、macOS CTest **34/34**、iPad 模拟器全套、Android 模拟器全部探针、iPhoneOS Release 编译和自动互读脚本通过。旧 Swift `SketchMotion`/`EdgeMeasurements.legacyCommand` 仅作显式回退保留。
 
-**没有完成产品级 M4 移动验收。** 本轮是共享层与自动互读的工程收尾：没有 Android 实体触笔，也没有 iPad 真机重装；没有 Q01–Q06、60 FPS、P95 输入/预览延迟、30 分钟长稳或 100k 三角形性能数据。Android 交互 UI 仍是 M2 最小直线草图——互读测试里的 Android 编辑通过 C ABI 的板件步骤完成，自由建模文件仅由 Android 打开、核验、回存，未经 Android UI 编辑。
+**没有完成产品级 M4 移动验收。** 本轮是共享层与自动互读的工程收尾，并在 iPad Air 11-inch (M4) 上通过自动真机套件与真机互读；仍没有 Android 实体触笔、人工 Apple Pencil 实测或真机性能数据，没有 Q01–Q06、60 FPS、P95 输入/预览延迟、30 分钟长稳或 100k 三角形数据。Android 交互 UI 仍是 M2 最小直线草图——互读测试里的 Android 编辑通过 C ABI 的板件步骤完成，自由建模文件仅由 Android 打开、核验、回存，未经 Android UI 编辑。
 
 ## 交付
 
@@ -53,10 +53,11 @@
 - `ctest --test-dir build/interaction --output-on-failure`：**7/7 通过**，新增 `interaction.solid3d`（`tests/interaction_solid.cpp`）。
 - `ctest --test-dir build/mac --output-on-failure`：**34/34 通过**（约 8.6 s）。
 - `./scripts/test-ipad.sh`：iPad 模拟器完整套件通过，包括 `verifyPicking`/`FaceDrag` 投影、`verifySharedSelection`、`verifySharedMeasure`、`verifySharedSlot`、内核/重开/导出/UI-flow；`--verify-interop` 另由 `test-interop.sh` 驱动。
+- **iPad 真机**：`./scripts/test-ipad-device.sh` 在 iPad Air 11-inch (M4)、iPadOS 27.2.1 上重建/安装 Debug 版，kernel、pick、reopen、ui-flow 全部通过；真机 `--verify-interop` 完成新建、打开 Android 工程编辑、核验和回存，Android 模拟器验证了真机回存文件。详见 [iPad 真机验收报告](ipad-m4-device-acceptance.md) 与 [真机推拉截图](../references/m4-device-pushpull.png)。
 - `./scripts/test-android.sh`：Android 模拟器通过 M2 文档/合成触笔、M3 `selection/measure/motion/edit/recognition/slot` 探针和新增 `PASS m4 solid3d=1`。
 - `./scripts/test-interop.sh`：A–G 全流程通过；自动断言文件均在 `build/interop/`。脚本在 Android 未运行时冷启动 `rad3d-m2-api35` 并在退出时关闭它（已有设备时复用不关闭）。
-- `cmake --build build/iphoneos ... CODE_SIGNING_ALLOWED=NO`：iPhoneOS Release 编译通过（未真机部署）。
-- 回退：`--legacy-sketch-drag`、`--legacy-sketch-hit` 仍在；`verifySharedReplay` 对照旧/新拖动路径通过。**没有删除旧 Swift 回退代码的完整证明**，因为真机与全文件样例未覆盖。
+- `cmake --build build/iphoneos ... CODE_SIGNING_ALLOWED=NO`：iPhoneOS Release 编译通过；另以 Debug 真机签名构建部署并完成上述真机验收。
+- 回退：`--legacy-sketch-drag`、`--legacy-sketch-hit` 仍在；`verifySharedReplay` 对照旧/新拖动路径通过。**没有删除旧 Swift 回退代码的完整证明**，因为人工触笔、长稳与全文件样例未覆盖。
 
 ### 主机共享数学微基准（不是产品性能验收）
 
@@ -70,15 +71,16 @@
 
 ## 未完成 / 不能宣称完成 M4 移动验收
 
-- **真机与性能**：没有 Android 触笔实体机或 iPad 真机复测；没有输入/拾取/预览/提交的 P95 延迟、帧率、内存、长稳数据，也没有 100k 三角形 60 FPS 场景；不能引用 Q01–Q06 或硬件 Q06 用户测试通过。
+- **真机与性能**：iPad Air 11-inch (M4) 的自动真机套件和真机互读已通过（[报告](ipad-m4-device-acceptance.md)），但这不含人工 Apple Pencil 触控、手感和真实文件选择器；没有 Android 触笔实体机；没有输入/拾取/预览/提交的 P95 延迟、帧率、内存、长稳数据，也没有 100k 三角形 60 FPS 场景；不能引用 Q01–Q06 或硬件 Q06 用户测试通过。
 - **Android 产品 UI**：仍是 M2 最小直线画布/单边拖动；M3 的多选/弧/笔迹/数值和本轮 3D 选择/面推拉只有共享 C ABI 探针；互读中的 Android 编辑是板件 C API 步骤，自由建模文件只读/回存。没有 Android UI 的创建草图→成型全路径，也没有 Android 文件导入界面。
 - **互读边界**：未覆盖 iPad UI 导入 Android 文件、Android UI 导入 iPad 文件、`.recovery` 跨端、STEP/STL 导出互回读、约束/特征复杂工程、权限与系统文件选择器。自身 `.rad3d` v7 格式和 C API 的往返已验证。
-- **完整清理**：旧 `SketchMotion`、`EdgeMeasurements.legacyCommand`、`--legacy-*` 仍保留；`recognize`/`arc tracker` 的 Swift 旧算法已删除。删去剩余回退前需要真机/全样例验收。
+- **完整清理**：旧 `SketchMotion`、`EdgeMeasurements.legacyCommand`、`--legacy-*` 仍保留；`recognize`/`arc tracker` 的 Swift 旧算法已删除。删去剩余回退前需要人工触笔/全样例验收。
 - **腰形槽**：仍是共享生成器 + `--show-slot` 调试入口，不是常驻工具栏工具。
 - **M2/M3 遗留**：Android 仍不编译 NDK 27 `std::stop_token` 限制的异步 `PreviewJob`。
 
 ## 工作量（本轮会话）
 
 - 本轮从 09:48 左右开始，到 10:05 前后完成共享 3D 模块、iPad 接入、Android 互读桥、自动互读脚本、冷启动复跑、微基准、回归和文档；约 17 分钟墙钟，不等同人工工期。
+- iPad Air 11-inch (M4) 真机验收于 10:08–10:13 前后另补完成（Debug 重建/安装、kernel/pick/reopen/ui-flow、真机互读与截图），详见 [真机报告](ipad-m4-device-acceptance.md)。
 - 新增共享 3D 源码约 140 行及主机测试/微基准约 200 行；iPad 校验/接入约 130 行；Android interop/JNI 与 Java 约 180 行；互读脚本约 190 行。没有新增触摸事件类型；3D 选择/推拉的平台坐标与 GPU 读回仍由 Viewport 负责。
 - 共享用例通过率：主机 interaction 7/7、macOS 34/34、iPad 模拟器全套、Android 模拟器全套探针、自动互读 A–G 全通过。没有真人持笔数据。

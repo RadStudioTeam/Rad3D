@@ -2,7 +2,7 @@
 
 [开发者与 Agent 入口](AGENTS.md) · [平板输入、图元与约束开发规则](docs/06-interaction-rules.md)
 
-面向平板的开源 CAD 项目。iPad 已接入 Apple Pencil 和 OCCT 8.0.2，画布中心工作区、视角立方体、草图约束、尺寸标注和独立草图对象已通过模拟器与 iPad Air M4 真机自检；实体笔手感与部分高级编辑待续，详见 [iPad 构建与开发计划](docs/05-ipad-plan.md) 与 [本轮报告](docs/reports/ipad-sketch-workspace.md)。Android 已完成 [M2 最小交互与文档的模拟器验证](docs/reports/m2-android.md)（见 [Android 构建说明](apps/android/README.md)），实体触笔设备仍待验证。M3 共享交互迁移已完成（选择/多选、端点传播、弧变径、笔迹识别、数值意图、标注锚点与腰形槽），iPad 默认使用，Android 以原生 C ABI 探针通过。M4 共享收尾完成三维选择/面推拉共享与 iPad↔Android `.rad3d` 新建、板件编辑、回存互读（C ABI 级，自动脚本 A–G），但 Android 全工具 UI、真机性能和产品级移动验收仍未完成，见 [M3 报告](docs/reports/m3-shared-interaction.md) 与 [M4 报告](docs/reports/m4-shared-picking-interop.md)。Android 和 iPad 均未发布。
+面向平板的开源 CAD 项目。iPad 已接入 Apple Pencil 和 OCCT 8.0.2，画布中心工作区、视角立方体、草图约束、尺寸标注和独立草图对象已通过模拟器与 iPad Air M4 真机自检；实体笔手感与部分高级编辑待续，详见 [iPad 构建与开发计划](docs/05-ipad-plan.md) 与 [本轮报告](docs/reports/ipad-sketch-workspace.md)。Android 已完成 [M2 最小交互与文档的模拟器验证](docs/reports/m2-android.md)（见 [Android 构建说明](apps/android/README.md)），实体触笔设备仍待验证。M3 共享交互迁移已完成（选择/多选、端点传播、弧变径、笔迹识别、数值意图、标注锚点与腰形槽），iPad 默认使用，Android 以原生 C ABI 探针通过。M4 共享收尾完成三维选择/面推拉共享与 iPad↔Android `.rad3d` 新建、板件编辑、回存互读（C ABI 级，自动脚本 A–G）；iPad Air 11-inch (M4) 真机自动验收与真机互读已通过（见 [真机报告](docs/reports/ipad-m4-device-acceptance.md)）。但 Android 全工具 UI、人工 Apple Pencil 触控/手感、真机性能和产品级移动验收仍未完成，见 [M3 报告](docs/reports/m3-shared-interaction.md) 与 [M4 报告](docs/reports/m4-shared-picking-interop.md)。Android 和 iPad 均未发布。
 
 > Windows x64 的 1.0.0 仅为桌面开发基线记录。移动产品的版本与验收进度见 [STATUS.md](STATUS.md)。
 
