@@ -80,6 +80,9 @@ public final class NativeEngine implements AutoCloseable {
     public boolean isReadOnly() { return nativeReadOnly(requireHandle()); }
     public String readOnlyReason() { return nativeReadOnlyReason(requireHandle()); }
 
+    /** Select a straight sketch by id (editable if allowed, otherwise read-only). */
+    public boolean selectSketch(int id) { return nativeSelectSketch(requireHandle(), id); }
+
     public boolean beginDrag(double x, double y, long timeUs, long pointerId,
                              double originX, double originY, double scale, double rotation) {
         return nativeBeginDrag(requireHandle(), x, y, timeUs, pointerId,
@@ -128,6 +131,7 @@ public final class NativeEngine implements AutoCloseable {
     private static native void nativeCancelDrag(long handle);
     private static native boolean nativeUndo(long handle);
     private static native boolean nativeReadOnly(long handle);
+    private static native boolean nativeSelectSketch(long handle, int id);
     private static native String nativeReadOnlyReason(long handle);
     private static native boolean nativeSave(long handle, String path);
 }

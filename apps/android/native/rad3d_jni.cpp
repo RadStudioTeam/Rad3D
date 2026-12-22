@@ -164,7 +164,7 @@ void buildFlatGeometry(Engine& e) {
     if (e.selected >= static_cast<int>(e.edges.size())) e.selected = 0;
 }
 
-void reloadSketch(Engine& e) {
+void reloadSketch(Engine& e, int wantedId = 0) {
     const char* json = rad3d_sketches_json(e.doc);
     if (!json) throw std::runtime_error(rad3d_last_error());
     rapidjson::Document snapshot;
@@ -202,6 +202,7 @@ void reloadSketch(Engine& e) {
             !item.HasMember("profiles") || !item["profiles"].IsArray())
             continue;
         if (!item.HasMember("id") || !item["id"].IsInt()) continue;
+        if (wantedId != 0 && item["id"].GetInt() != wantedId) continue;
         bool compatible = true;
         std::vector<ProfileState> profiles;
         for (const auto& raw : item["profiles"].GetArray()) {
@@ -850,6 +851,27 @@ bool readScopeProbe(const std::string& dir) {
     const char* before = rad3d_sketches_json(e->doc);
     if (!before) throw std::runtime_error("read-scope: sketches JSON missing");
     verifyOther(before);
+    const int firstId = e->sketchId;
+    int secondId = 0;
+    {
+        rapidjson::Document parsed;
+        parsed.Parse(before);
+        if (!parsed.HasParseError() && parsed.IsArray()) {
+            for (const auto& item : parsed.GetArray()) {
+                if (item.IsObject() && item.HasMember("id") && item["id"].IsInt() &&
+                    item.HasMember("name") && item["name"].IsString() &&
+                    std::string(item["name"].GetString(), item["name"].GetStringLength()) == second)
+                    secondId = item["id"].GetInt();
+            }
+        }
+    }
+    if (secondId == 0) throw std::runtime_error("read-scope: second sketch id missing");
+    reloadSketch(*e, secondId);
+    if (e->sketchName != second || e->points.size() != 2)
+        throw std::runtime_error("read-scope: selecting second sketch by id failed");
+    reloadSketch(*e, firstId);
+    if (e->sketchName != first || e->points.size() != 3)
+        throw std::runtime_error("read-scope: selecting first sketch by id failed");
 
     std::vector<rad_uv> moved = e->points;
     moved[1] = rad_uv{25.0, 12.0};
@@ -1153,6 +1175,21 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_org_rad3d_android_NativeEngine_nativeReadOnlyReason(JNIEnv* env, jclass, jlong handle) {
     Engine* e = fromHandle(handle);
     return env->NewStringUTF(e ? e->readOnlyReason.c_str() : "");
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_rad3d_android_NativeEngine_nativeSelectSketch(JNIEnv* env, jclass, jlong handle, jint id) {
+    Engine* e = fromHandle(handle);
+    if (!e || !e->doc) return JNI_FALSE;
+    try {
+        e->error.clear();
+        e->discardDrag();
+        reloadSketch(*e, static_cast<int>(id));
+        return JNI_TRUE;
+    } catch (const std::exception& ex) {
+        e->error = ex.what();
+        return JNI_FALSE;
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
