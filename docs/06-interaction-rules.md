@@ -187,6 +187,8 @@ M4 的 3D 验证：iPad `Viewport` 的 `Selection.tap`/`pick` 最近 ID/`FaceDra
 
 文件交付验证（[文件交付首轮报告](reports/ipad-file-delivery.md)、[工程管理首轮](reports/ipad-project-management.md)）：`test-ipad.sh` 与 `test-ipad-device.sh` 在既有阶段之外运行 `--verify-file-delivery`，检查 `exportProjectCopy`/`importProject` 使用的外部副本、回读、同名导入、复制/重命名/回收站/恢复、长中文名、非法文件、覆盖保护、过期 revision、只读目标、恢复副本和 STEP/STL 文件生成；输出前缀 `PASS fileDelivery `。这是 picker/工程菜单背后逻辑的自动夹具，不是系统文件选择器或工程菜单 UI 的人工验收。
 
+通用建模路径验证（[通用建模 A 报告](reports/ipad-general-modeling-a.md)）：`test-ipad.sh`、`test-ipad-device.sh` 运行 `--verify-general-modeling`，从空白 XY 草图和使用产品状态方法完成矩形→拉伸→顶面圆草图→贯穿→四边圆角→测量→撤销重做→保存重开→STEP/STL，输出前缀 `PASS generalModeling `；不调用安装板向导/板件命令。该夹具是 ContentView 状态方法级，不替代真实触摸、Apple Pencil、人机手感或独立 CAD 回读。
+
 ## 9. 迁移顺序与 Android 接入
 
 依次按一条用户操作交付。每步保留可运行的 iPad，迁移结果等价后删掉对应旧实现。未迁移的模块继续沿用当前实现，紧急缺陷就地修复并留下可迁移样例。

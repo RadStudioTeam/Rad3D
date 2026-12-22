@@ -131,7 +131,8 @@ private actor PlateSession {
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         let process = ProcessInfo.processInfo
         if process.arguments.contains("--verify-kernel") || process.arguments.contains("--verify-reopen") ||
-            process.arguments.contains("--verify-file-delivery"),
+            process.arguments.contains("--verify-file-delivery") ||
+            process.arguments.contains("--verify-general-modeling"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -2396,6 +2397,12 @@ struct ContentView: View {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private func writeGeneralModelingReport(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("general-modeling-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     // Exercises the same ContentView state transitions used by the rails and
     // object sheet: persist a Pencil-recognized contour, constrain it, drive a
     // dimension, form a solid, manage another sketch object, and edit the
@@ -2557,6 +2564,174 @@ struct ContentView: View {
             writeUIFlowReport("FAIL ui-flow \(error.localizedDescription)", run: run)
         }
     }
+
+    /// General-modeling acceptance sample from a blank project: no wizard,
+    /// no preset plate. The same UI state methods the rails use build the A
+    /// sample with a freehand rectangle, face sketch circle, through cut,
+    /// selected-edge fillet, measurement, undo/redo, save/reopen and export.
+    private func generalModelingSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.GeneralModeling", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        do {
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            committed = PlateState()
+            session = PlateSession()
+            busy = false
+            failure = nil
+            target = 0
+            selection = Selection()
+
+            // 1. Blank XY sketch: 80 x 50 freehand rectangle.
+            var rectangle = makeDraft(plane: 0)
+            let points = [SketchUV(u: 0, v: 0), SketchUV(u: 80, v: 0),
+                          SketchUV(u: 80, v: 50), SketchUV(u: 0, v: 50),
+                          SketchUV(u: 0, v: 0)]
+            for (a, b) in zip(points, points.dropFirst()) {
+                rectangle.addSegment(from: a, to: b, through: nil)
+            }
+            guard rectangle.ready, rectangle.constraints.isEmpty else {
+                throw fail("freehand rectangle was not closed")
+            }
+            draft = rectangle
+            lastStableDraft = rectangle
+            persistStroke(rectangle)
+            guard await waitForIdle(), failure == nil, let stored = draft, stored.id != 0 else {
+                throw fail("persisting the blank sketch failed: \(failure ?? "no id")")
+            }
+
+            // 2. General Extrude: the default anchor amount is 6 mm.
+            begin(.extrude)
+            guard let extrude = edit else { throw fail("extrude command was not prepared") }
+            runModel(extrude)
+            guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
+                  abs(committed.volume - 80 * 50 * 6) < 0.05 else {
+                throw fail("blank sketch extrude failed: \(failure ?? "\(committed.volume)")")
+            }
+
+            // 3. Top-face sketch: pick the top planar face and draw the
+            //    through-hole circle in the face's world-aligned plane.
+            guard let top = committed.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) else {
+                throw fail("no top face after extrude")
+            }
+            let body = UInt32(top.body)
+            startFace(PickID(body, UInt32(top.element)))
+            guard var hole = draft, hole.planeIndex == 3, hole.support.x == body else {
+                throw fail("top-face sketch was not started")
+            }
+            hole.addCircle(center: SketchUV(u: 40, v: 25), radius: 5)
+            draft = hole
+            lastStableDraft = hole
+            persistStroke(hole)
+            guard await waitForIdle(), failure == nil, let storedHole = draft,
+                  storedHole.id != 0, storedHole.ready, storedHole.planeIndex == 3 else {
+                throw fail("face circle was not persisted: \(failure ?? "not ready")")
+            }
+
+            // 4. Through cut from the face sketch.
+            begin(.through)
+            guard let cutCommand = edit, cutCommand.sketchId == storedHole.id else {
+                throw fail("through command was not prepared")
+            }
+            runModel(cutCommand)
+            let expectedHole = 6 * (4000 - 25 * Double.pi)
+            guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
+                  abs(committed.volume - expectedHole) < 0.05 else {
+                throw fail("through cut failed: \(failure ?? "\(committed.volume)")")
+            }
+
+            // 5. Select the four outer vertical edges from the scene and fillet.
+            guard let cutMesh = committed.mesh,
+                  let lines = cutMesh.buffers["segments"], let refs = cutMesh.buffers["edges"] else {
+                throw fail("no scene buffers after cut")
+            }
+            var edgeIDs = Set<UInt32>()
+            for i in 0..<(refs.count / 8) {
+                func coord(_ j: Int) -> Float {
+                    lines.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 24 + j * 4, as: Float.self) }
+                }
+                if (coord(0) == 0 || coord(0) == 80) && abs(coord(2) - coord(5)) > 5.99 {
+                    edgeIDs.insert(refs.withUnsafeBytes {
+                        $0.loadUnaligned(fromByteOffset: i * 8 + 4, as: UInt32.self)
+                    })
+                }
+            }
+            guard edgeIDs.count == 4 else { throw fail("expected four outer vertical edges, got \(edgeIDs.count)") }
+            selection.kind = .edge
+            selection.ids = edgeIDs.sorted().map { PickID(body, $0) }
+            begin(.fillet)
+            guard var fillet = edit, fillet.data.count == 4 else {
+                throw fail("fillet command did not receive four edges")
+            }
+            fillet.amount = 3
+            edit = fillet
+            runModel(fillet)
+            let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
+            guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
+                  abs(committed.volume - expected) < 0.05 else {
+                throw fail("four-edge fillet failed: \(failure ?? "\(committed.volume)")")
+            }
+
+            // 6. Measure thickness across top/bottom faces and the hole diameter.
+            guard let finalMesh = committed.mesh,
+                  let topFace = finalMesh.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }),
+                  let bottomFace = finalMesh.metrics.first(where: { $0.kind == 0 && $0.nz < -0.99 }),
+                  let holeEdge = finalMesh.metrics.first(where: { $0.kind == 1 && abs($0.diameter - 10) < 0.01 }) else {
+                throw fail("final measurement metrics missing")
+            }
+            var span = Selection()
+            span.kind = .face
+            span.ids = [PickID(UInt32(topFace.body), UInt32(topFace.element)),
+                        PickID(UInt32(bottomFace.body), UInt32(bottomFace.element))]
+            guard finalMesh.measurement(span, digits: 3).contains("间距 6.000 mm") else {
+                throw fail("thickness measurement failed: \(finalMesh.measurement(span, digits: 3))")
+            }
+            var diameter = Selection()
+            diameter.kind = .edge
+            diameter.ids = [PickID(UInt32(holeEdge.body), UInt32(holeEdge.element))]
+            guard finalMesh.measurement(diameter, digits: 3).contains("直径 Ø10.000 mm") else {
+                throw fail("hole diameter measurement failed: \(finalMesh.measurement(diameter, digits: 3))")
+            }
+
+            // 7. Undo/redo the fillet as a single step.
+            runModel(ModelEdit(op: .undo))
+            guard await waitForIdle(), failure == nil, abs(committed.volume - expectedHole) < 0.05 else {
+                throw fail("fillet undo failed: \(failure ?? "\(committed.volume)")")
+            }
+            runModel(ModelEdit(op: .redo))
+            guard await waitForIdle(), failure == nil, abs(committed.volume - expected) < 0.05 else {
+                throw fail("fillet redo failed: \(failure ?? "\(committed.volume)")")
+            }
+
+            // 8. Save/reopen and verify the same geometry survives.
+            let saved = try await session.save("通用建模A-\(run.uuidString.prefix(8))", diskRevision: nil)
+            let (reopened, _) = try await PlateSession().load(saved)
+            guard reopened.bodies.count == 1, abs(reopened.volume - expected) < 0.05 else {
+                throw fail("general project reopen failed: \(reopened.volume)")
+            }
+
+            // 9. Export STEP and STL from the general project.
+            let step = try await session.export("通用建模A", format: "step")
+            let stl = try await session.export("通用建模A", format: "stl")
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: step.path), fm.fileExists(atPath: stl.path),
+                  ((try? Data(contentsOf: step))?.count ?? 0) > 0,
+                  ((try? Data(contentsOf: stl))?.count ?? 0) > 0 else {
+                throw fail("general project export artifacts missing")
+            }
+            writeGeneralModelingReport(
+                "PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 " +
+                "measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 " +
+                "volume=\(committed.volume)", run: run)
+        } catch {
+            writeGeneralModelingReport("FAIL generalModeling \(error.localizedDescription)", run: run)
+        }
+    }
 #endif
 
     // MARK: Startup and self-check entry points
@@ -2671,6 +2846,11 @@ struct ContentView: View {
         if process.arguments.contains("--verify-ui-flow") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await uiFlowSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--verify-general-modeling") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await generalModelingSelfCheck(run)
             return
         }
         if process.arguments.contains("--verify-interop") {
