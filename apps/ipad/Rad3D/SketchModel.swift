@@ -902,6 +902,8 @@ struct SketchPad: UIViewRepresentable {
         view.onDimensionTap = onDimensionTap
         view.selectedRegion = selectedRegion
         view.onRegionTap = { selectedRegion = $0 }
+        let state = draft.paused ? "区域选择" : "编辑中"
+        view.accessibilityValue = "\(draft.name)，\(draft.profiles.count) 个轮廓，\(state)"
         view.setNeedsDisplay()
     }
 }

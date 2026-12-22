@@ -295,6 +295,8 @@ struct Viewport: UIViewRepresentable {
         view.sketchRegions = sketchRegions
         view.onRegionTap = onRegionTap
         view.onRegionMiss = onRegionMiss
+        let selected = mesh.measurement(selection, digits: 1)
+        view.accessibilityValue = selected.isEmpty ? "未选择" : selected
         view.setNeedsDisplay()
     }
 }
@@ -547,6 +549,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 #endif
         let failure = NSError(domain: "Rad3D", code: 1,
                               userInfo: [NSLocalizedDescriptionKey: "无法创建 Metal 视口或加载网格"])
+        currentScene = scene
         guard let device,
               let mesh = scene.buffers["vertices"], !mesh.isEmpty, mesh.count % 36 == 0,
               let ids = scene.buffers["faces"], ids.count == mesh.count / 36 * 8,
@@ -701,6 +704,13 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         return hit
     }
 
+    private func announceSelection() {
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        let sel = selection?.wrappedValue ?? Selection()
+        let text = currentScene?.measurement(sel, digits: 1) ?? ""
+        UIAccessibility.post(notification: .announcement, argument: text.isEmpty ? "已清除选择" : text)
+    }
+
     /// Automatic local picking: a tap near a vertex picks the vertex, otherwise
     /// near an edge picks the edge, otherwise the face under the tap. There is
     /// no face/edge/vertex mode switch; long-press picks the whole body.
@@ -732,6 +742,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             selection?.wrappedValue.kind = kind
         }
         selection?.wrappedValue.tap(id)
+        announceSelection()
     }
 
     @objc private func selectBodyAtLongPress(_ gesture: UILongPressGestureRecognizer) {
@@ -740,6 +751,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         guard raw != .zero else { return }
         hoverID = .zero
         selection?.wrappedValue.selectBody(raw.x)
+        announceSelection()
     }
 
     // A small orthographic crop centred on the touch. One sample per UIKit point.
@@ -791,6 +803,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
     private var testScene: SceneMesh?
+    private var currentScene: SceneMesh?
     private var checked = false
     private func verifyPicking() {
         let process = ProcessInfo.processInfo
