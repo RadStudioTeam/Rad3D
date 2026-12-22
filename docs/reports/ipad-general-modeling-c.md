@@ -1,6 +1,6 @@
 # 通用建模 C：过大圆角拒绝、自动保存与恢复副本自动验收
 
-2026-12-22 · [通用建模 A](ipad-general-modeling-a.md) · [跨进程恢复补充](ipad-crash-resume.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [通用建模 A](ipad-general-modeling-a.md) · [跨进程恢复补充](ipad-crash-resume.md) · [撤销深度补充](ipad-undo-depth.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
 
 ## 范围
 
@@ -13,10 +13,10 @@
 `--verify-general-modeling` 现在输出：
 
 ```text
-PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 autoSaveSeconds=0.043 volume=23482.407105255377
+PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 autoSaveSeconds=0.042 volume=23482.407105255377
 ```
 
-`autoSaveSeconds` 是本次小模型从开始提交到检查点副本写完的实测值（iPad Air 11-inch (M4) 真机 0.043 秒，模拟器 0.043 秒）；它不是多设备/大模型/存储压力下的 P95，也不是 Q02 的预览或 Q04 的 30 分钟记录。
+`autoSaveSeconds` 是本次小模型从开始提交到检查点副本写完的实测值（iPad Air 11-inch (M4) 真机 0.042 秒，模拟器 0.043 秒）；它不是多设备/大模型/存储压力下的 P95，也不是 Q02 的预览或 Q04 的 30 分钟记录。
 
 ## 实现
 
@@ -31,14 +31,16 @@ PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measu
 ## 验证
 
 - `./scripts/test-ipad.sh`：iPad 模拟器 Release 完整套件通过，`autoSaveSeconds=0.043`。
-- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick（`navigation=true`）、reopen、fileDelivery、generalModeling（含 C 标记）、crashResume、stepImport、ui-flow 全部通过，`autoSaveSeconds=0.043`；报告在 `build/ipad-device/474139BD-4803-4B37-9A4C-FECE9FD3CB13/`。
+- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick（`navigation=true`）、reopen、fileDelivery、generalModeling（含 C 标记）、crashResume、undoDepth、stepImport、ui-flow 全部通过，`autoSaveSeconds=0.042`；报告在 `build/ipad-device/D0811885-305C-4E7D-9BB1-588A3C96BA87/`。
 
 ## 跨进程补充
 
 `--verify-crash-resume` 在 generalModeling 结束后由脚本启动新进程，读取磁盘 `.recovery`，沿 `loadProject`（恢复副本菜单同一路径）恢复 7 mm 状态并导出；输出 `PASS crashResume recovered=1 volume=27396.14162279794 export=1`，模拟器与 Air M4 真机均通过，详见 [跨进程恢复补充](ipad-crash-resume.md)。
 
+`--verify-undo-depth` 用同一通用草图/拉伸/推拉路径做 30 次有效编辑、30 次撤销、30 次重做并逐步核对体积，输出 `PASS undoDepth edits=30 undo=30 redo=30 volume=144000 ...`，详见 [撤销深度补充](ipad-undo-depth.md)。这是 30 次相同操作的合成深度测试，不是 30 分钟编辑。
+
 ## 未完成 / 下一步
 
-- 在真实 UI 里触发过大圆角并点「取消」，检查预览与历史；写盘中途强杀/系统杀进程后的恢复；连续 30 分钟、至少 30 次撤销；满盘/后台挂起/文件 provider 延迟下的自动保存。
+- 在真实 UI 里触发过大圆角并点「取消」，检查预览与历史；写盘中途强杀/系统杀进程后的恢复；连续 30 分钟编辑（30 次撤销/重做已由 [撤销深度](ipad-undo-depth.md) 覆盖）；满盘/后台挂起/文件 provider 延迟下的自动保存。
 - 真实文件选择器人工验收、多实体/第三方 STEP、独立 CAD/切片器回读；B 首轮自动路径见 [B 报告](ipad-step-import-b.md)。
 - 人工 Apple Pencil、帧率/内存/发热、Android 真实工程读取与实体触笔。

@@ -22,7 +22,7 @@ blank XY sketch
 输出：
 
 ```text
-PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 autoSaveSeconds=0.043 volume=23482.407105255377
+PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 autoSaveSeconds=0.042 volume=23482.407105255377
 ```
 
 这补上了 [方向纠正报告](ipad-general-modeling-direction.md) 指出的缺口：此前 free modeling 的矩形/拉伸、独立圆草图、面上圆贯穿和四边圆角分别由 `uiFlowSelfCheck`、`sample()`/kernel 测试覆盖，现在有一条**同一空白工程开始、同一状态流结束**的 A 样件路径。

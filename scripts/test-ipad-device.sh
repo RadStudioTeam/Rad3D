@@ -52,6 +52,8 @@ launch_test general-modeling
 read_report general-modeling 'PASS generalModeling '
 launch_test crash-resume
 read_report crash-resume 'PASS crashResume '
+launch_test undo-depth
+read_report undo-depth 'PASS undoDepth '
 launch_test step-import
 read_report step-import 'PASS stepImport '
 launch_test ui-flow

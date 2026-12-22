@@ -136,7 +136,8 @@ private actor PlateSession {
             process.arguments.contains("--verify-file-delivery") ||
             process.arguments.contains("--verify-general-modeling") ||
             process.arguments.contains("--verify-step-import") ||
-            process.arguments.contains("--verify-crash-resume"),
+            process.arguments.contains("--verify-crash-resume") ||
+            process.arguments.contains("--verify-undo-depth"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -2475,6 +2476,12 @@ struct ContentView: View {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private func writeUndoDepthReport(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("undo-depth-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     // Exercises the same ContentView state transitions used by the rails and
     // object sheet: persist a Pencil-recognized contour, constrain it, drive a
     // dimension, form a solid, manage another sketch object, and edit the
@@ -3030,6 +3037,92 @@ struct ContentView: View {
             writeCrashResumeReport("FAIL crashResume \(error.localizedDescription)", run: run)
         }
     }
+
+    /// One general extrude followed by 30 real push-pull commits, 30 undos
+    /// and 30 redos. This checks history depth on the real document path; it
+    /// is a synthetic depth test, not a 30-minute human editing session.
+    private func undoDepthSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.UndoDepth", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        do {
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            committed = PlateState()
+            session = PlateSession()
+            busy = false
+            failure = nil
+            target = 0
+            selection = Selection()
+            var rectangle = makeDraft(plane: 0)
+            let points = [SketchUV(u: 0, v: 0), SketchUV(u: 80, v: 0),
+                          SketchUV(u: 80, v: 50), SketchUV(u: 0, v: 50),
+                          SketchUV(u: 0, v: 0)]
+            for (a, b) in zip(points, points.dropFirst()) {
+                rectangle.addSegment(from: a, to: b, through: nil)
+            }
+            guard rectangle.ready else { throw fail("undo-depth rectangle not closed") }
+            draft = rectangle
+            lastStableDraft = rectangle
+            persistStroke(rectangle)
+            guard await waitForIdle(), failure == nil, draft?.id != 0 else {
+                throw fail("undo-depth rectangle persist failed")
+            }
+            begin(.extrude)
+            guard let extrude = edit else { throw fail("undo-depth extrude missing") }
+            runModel(extrude)
+            guard await waitForIdle(), failure == nil, abs(committed.volume - 24000) < 0.05 else {
+                throw fail("undo-depth base extrude failed: \(failure ?? "\(committed.volume)")")
+            }
+            let editingStart = Date()
+            for step in 1...30 {
+                guard let top = committed.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) else {
+                    throw fail("undo-depth top face missing at edit \(step)")
+                }
+                let push = ModelEdit(op: .pushPull, body: Int32(top.body),
+                                     face: Int32(top.element), amount: 1)
+                runModel(push)
+                let expected = 80 * 50 * (6 + Double(step))
+                guard await waitForIdle(), failure == nil,
+                      abs(committed.volume - expected) < 0.1 else {
+                    throw fail("undo-depth edit \(step) failed: \(failure ?? "\(committed.volume)")")
+                }
+            }
+            let editsDone = Date()
+            guard committed.canUndo else { throw fail("undo-depth has no undo after edits") }
+            for step in 1...30 {
+                runModel(ModelEdit(op: .undo))
+                let expected = 80 * 50 * (36 - Double(step))
+                guard await waitForIdle(), failure == nil,
+                      abs(committed.volume - expected) < 0.1 else {
+                    throw fail("undo-depth undo \(step) failed: \(failure ?? "\(committed.volume)")")
+                }
+            }
+            guard committed.canRedo else { throw fail("undo-depth has no redo after 30 undos") }
+            for step in 1...30 {
+                runModel(ModelEdit(op: .redo))
+                let expected = 80 * 50 * (6 + Double(step))
+                guard await waitForIdle(), failure == nil,
+                      abs(committed.volume - expected) < 0.1 else {
+                    throw fail("undo-depth redo \(step) failed: \(failure ?? "\(committed.volume)")")
+                }
+            }
+            let redoDone = Date()
+            guard abs(committed.volume - 144000) < 0.1 else {
+                throw fail("undo-depth final volume wrong: \(committed.volume)")
+            }
+            writeUndoDepthReport(
+                "PASS undoDepth edits=30 undo=30 redo=30 volume=144000 " +
+                "editSeconds=\(String(format: "%.2f", editsDone.timeIntervalSince(editingStart))) " +
+                "undoRedoSeconds=\(String(format: "%.2f", redoDone.timeIntervalSince(editsDone)))", run: run)
+        } catch {
+            writeUndoDepthReport("FAIL undoDepth \(error.localizedDescription)", run: run)
+        }
+    }
 #endif
 
     // MARK: Startup and self-check entry points
@@ -3159,6 +3252,11 @@ struct ContentView: View {
         if process.arguments.contains("--verify-crash-resume") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await recoveryResumeSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--verify-undo-depth") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await undoDepthSelfCheck(run)
             return
         }
         if process.arguments.contains("--verify-interop") {

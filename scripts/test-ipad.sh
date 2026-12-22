@@ -13,6 +13,7 @@ pick="$container/tmp/pick-$run_id.txt"
 delivery="$container/tmp/file-delivery-$run_id.txt"
 general_modeling="$container/tmp/general-modeling-$run_id.txt"
 crash_resume="$container/tmp/crash-resume-$run_id.txt"
+undo_depth="$container/tmp/undo-depth-$run_id.txt"
 step_import="$container/tmp/step-import-$run_id.txt"
 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
     "$device" "$bundle" --verify-kernel
@@ -71,6 +72,19 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 crashResult=$(<"$crash_resume")
                 echo "$crashResult"
                 [[ "$crashResult" == "PASS crashResume "* ]] || exit 1
+                SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
+                    "$device" "$bundle" --verify-undo-depth
+                for ((undotry=0; undotry<180; ++undotry)); do
+                    if [[ -f "$undo_depth" ]]; then break; fi
+                    sleep 0.5
+                done
+                if [[ ! -f "$undo_depth" ]]; then
+                    echo "Missing undo-depth report after 90 seconds" >&2
+                    exit 1
+                fi
+                undoResult=$(<"$undo_depth")
+                echo "$undoResult"
+                [[ "$undoResult" == "PASS undoDepth "* ]] || exit 1
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-step-import
                 for ((steptry=0; steptry<120; ++steptry)); do
