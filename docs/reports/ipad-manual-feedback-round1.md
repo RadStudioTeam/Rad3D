@@ -45,16 +45,35 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
   - `begin` 在暂停/区域状态下要求已选区域；当前**一次只支持单轮廓草图**，多轮廓草图会提示先拆分为单个闭合轮廓（避免把其他未选轮廓一起拉伸/切除）。
 - **边界**：区域在当前草图平面视图里点选，还不是在 3D 实体表面上直接点选/叠加投影（Shapr3D 式 3D 区域高亮）。A3 退出后正在编辑的圆所在平面视图会显示圆；选中后“贯穿切除”作用于该草图/所支持的实体，但三维实体不会在这个暂停视图里同时显示。请按下面复测步骤确认这是否满足操作预期；如必须在 3D 实体上直接点区域，我下一轮再做 3D 投影命中/高亮。
 
-### A8：项目管理页面（尚未做）
+### A8：项目管理页面（已完成）
 
-- 现有自动/手动管理仍通过“文件 → 打开本地工程”子菜单（打开/复制/重命名/移入回收站/回收站恢复、另存到「文件」、从「文件」导入工程），但没有独立项目管理页面；**本轮未完成**，下一步补一个工程列表页（名称/时间/最近修改、新建/打开/复制/重命名/移入回收站/恢复/导入导出入口）。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：新增 `projectBrowser` 工程管理页；「文件 → 工程管理…」打开：
+  - 当前工程、已保存工程（名称/修改时间/大小，当前标记，打开/复制/重命名/移入回收站）；
+  - 恢复副本（打开后另存）、回收站（恢复）；
+  - 新建工程、从「文件」导入工程、另存到「文件」；
+  - 关闭/新建按钮，打开/重命名/回收站等切换后关闭页面再动作，避免弹窗被 sheet 遮住；复制/恢复在页内更新列表。
+- 旧的“文件 → 打开本地工程”嵌套菜单被“工程管理…”页面替代（恢复副本菜单仍保留在文件菜单作为快捷入口）。移入回收站提示改为“可在「工程管理」的回收站恢复”。
+- 模拟器工程管理页截图：`build/m34-projects.png`（`--show-free --show-projects`；该次模拟器已保存工程为空，但恢复副本与页面操作可见）。
+
+## 用户追加反馈（本轮）：不要“选面/选边/选点”选项，要智能选择
+
+- 已移除 `selectionTools` 里的“选择类型”分段 Picker；不再要求用户先选面/边/点/实体模式。
+- [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) 新增 `smartPick`：
+  - 点选靠近顶点（12 px 内）→ 选顶点；
+  - 否则靠近边（10 px 内）→ 选边；
+  - 否则选点中的面；
+  - **长按 0.45 秒**选中整个实体（显示整实体尺寸/体积）；
+  - 选边时默认累计多选；点面会切回单面；显式“多选”按钮保留（用于选择两个面测距）；Pencil 双击/挤压快捷不再切换面/边模式，改为清空选择；
+  - 顶部提示改为“点选面/边/点 · 长按选实体”。
+- 自动 kernel 探针增加 `smartPick=true smartKinds=面,边,点`（顶视图点位）。
+- 该交互仍需真实 Pencil 复测：靠近边/顶点的手感、长按选实体、点面与点多选之间的切换。
 
 ## 回归验证
 
-- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/F641DF09-7297-47A1-9493-28386208C306`。
-- 真机完整套件通过；报告 `build/ipad-device/F597ADE2-8624-41FC-ACFA-C8D052D42B0C/`；`generalModeling autoSaveSeconds=0.040`，`frameRate 176 次/58.5 FPS`，`memoryProbe 181 次/60.1 FPS`。
-- 自动探针增加 `edgeMulti`/`edgeReset`/`body` 检查（`PASS faces=... edgeMulti=true edgeReset=true body=true bodyMeasure=...`）。
-- **未做**：真实 Apple Pencil 复测新区域点击/多选边/实体选择；自动化主要验证状态与测量，手势点击 `tapRegion` 仍需真机人工确认。
+- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/C73BA69E-D664-4C5E-8B18-316A3599B7FB`（smart 选择后）；工程管理页截图 `build/m34-projects.png`。
+- 真机完整套件通过；报告 `build/ipad-device/4115B7FA-AE4D-473A-AEDB-0CF641FADEA4/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 176 次/58.2 FPS`，`memoryProbe 181 次/60.1 FPS`。
+- 自动探针 `PASS faces=... edgeMulti=true edgeReset=true body=true smartPick=true smartKinds=面,边,点 bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 mm³`。
+- **未做**：真实 Apple Pencil 复测新的智能点选（近边/顶点容差手感、长按选实体、区域点击）、区域选择再成型与项目管理页实际使用；自动化主要验证状态与测量，手势 `smartPick`/`tapRegion` 仍需真机人工确认。
 
 ## 请复测的最短步骤
 

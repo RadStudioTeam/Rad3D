@@ -1183,6 +1183,7 @@ struct ContentView: View {
     @State private var target: Int32 = 0
     @State private var palette = false
     @State private var showLibrary = false
+    @State private var showProjects = false
     @State private var showConstraintList = false
     @State private var dimensionPrompt = false
     @State private var pendingDimension: DimensionPrompt?
@@ -1402,6 +1403,115 @@ struct ContentView: View {
         else { switchProject(url) }
     }
 
+    private func closeProjectsAnd(_ action: @escaping () -> Void) {
+        showProjects = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: action)
+    }
+
+    private func projectModified(_ url: URL) -> String {
+        let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let date = values?.contentModificationDate?.formatted(.dateTime.month().day().hour().minute()) ?? "—"
+        if let bytes = values?.fileSize {
+            return date + " · " + ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        }
+        return date
+    }
+
+    private var projectBrowser: some View {
+        NavigationStack {
+            List {
+                if let file {
+                    Section("当前工程") {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(file.deletingPathExtension().lastPathComponent).font(.headline)
+                            Text(projectModified(file)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section("已保存工程") {
+                    if projects.isEmpty {
+                        Text("尚无已保存工程").foregroundStyle(.secondary)
+                    }
+                    ForEach(projects, id: \.self) { url in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(url.deletingPathExtension().lastPathComponent).font(.headline)
+                                    Text(projectModified(url)).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if sameFilePath(file, url) {
+                                    Text("当前").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Button("打开") { closeProjectsAnd { requestSwitch(url) } }
+                                    .buttonStyle(.borderedProminent)
+                                Menu("更多") {
+                                    Button("复制") { copyProject(url) }
+                                    Button("重命名…") { closeProjectsAnd { beginRenameProject(url) } }
+                                    Button("移入回收站", role: .destructive) { closeProjectsAnd { beginTrashProject(url) } }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !recoveries.isEmpty {
+                    Section("恢复副本（打开后另存）") {
+                        ForEach(recoveries, id: \.self) { url in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(url.deletingPathExtension().lastPathComponent).font(.subheadline)
+                                    Text(projectModified(url)).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("打开并另存") { closeProjectsAnd { requestSwitch(url) } }
+                            }
+                        }
+                    }
+                }
+                if !trashedProjects.isEmpty {
+                    Section("回收站") {
+                        ForEach(trashedProjects, id: \.self) { url in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(url.deletingPathExtension().lastPathComponent).font(.subheadline)
+                                    Text(projectModified(url)).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("恢复") { restoreProject(url) }
+                            }
+                        }
+                    }
+                }
+                Section("更多") {
+                    Button("从「文件」导入工程…") {
+                        closeProjectsAnd { importMode = .project; importingFile = true }
+                    }
+                    Button("另存到「文件」…") {
+                        guard let file else { return }
+                        closeProjectsAnd {
+                            performFile {
+                                message = "正在准备工程副本…"
+                                exporting = ExportItem(url: try await session.exportProjectCopy(named: file.deletingPathExtension().lastPathComponent))
+                                message = ""
+                            }
+                        }
+                    }.disabled(empty)
+                }
+            }
+            .navigationTitle("工程管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showProjects = false }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("新建工程") { closeProjectsAnd { requestSwitch(nil) } }
+                }
+            }
+            .task { try? await refreshProjectLists() }
+        }
+    }
+
     private var fileMenu: some View {
         Menu {
             Button("新建工程") { requestSwitch(nil) }
@@ -1412,17 +1522,7 @@ struct ContentView: View {
                     }
                 }
             }
-            Menu("打开本地工程") {
-                if projects.isEmpty { Text("尚无已保存工程") }
-                ForEach(projects, id: \.self) { url in
-                    Menu(url.deletingPathExtension().lastPathComponent) {
-                        Button("打开") { requestSwitch(url) }
-                        Button("复制") { copyProject(url) }
-                        Button("重命名…") { beginRenameProject(url) }
-                        Button("移入回收站") { beginTrashProject(url) }
-                    }
-                }
-            }
+            Button("工程管理…") { showProjects = true }
             if !trashedProjects.isEmpty {
                 Menu("回收站") {
                     ForEach(trashedProjects, id: \.self) { url in
@@ -1479,7 +1579,7 @@ struct ContentView: View {
             Button("取消", role: .cancel) { projectTrashTarget = nil }
             Button("移入回收站", role: .destructive) { commitTrashProject() }
         } message: {
-            Text("可在「文件 → 回收站」恢复。当前打开的工程若被移入，会关闭并新建空工程。")
+            Text("可在「工程管理」的回收站恢复。当前打开的工程若被移入，会关闭并新建空工程。")
         }
         .alert("导入 STEP 的装配关系可能丢失", isPresented: $stepImportNotice) {
             Button("取消", role: .cancel) {}
@@ -1866,7 +1966,7 @@ struct ContentView: View {
         guard !busy, !pulling, edit == nil else { return }
         if squeeze && free { palette = true }
         else if draft != nil { undoSketch() }
-        else { selection.kind = selection.kind == .face ? .edge : .face }
+        else { selection.ids.removeAll() }
     }
 
     // MARK: Modeling commands
@@ -2202,11 +2302,8 @@ struct ContentView: View {
     private func selectionTools(_ scene: SceneMesh) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Picker("选择类型", selection: $selection.kind) {
-                    ForEach(PickKind.allCases, id: \.self) { kind in
-                        Text("选" + kind.label).tag(kind)
-                    }
-                }.pickerStyle(.segmented).frame(width: 230)
+                Text("点选面/边/点 · 长按选实体").font(.caption).foregroundStyle(.secondary)
+                Spacer()
                 Toggle("多选", isOn: $selection.multiple).toggleStyle(.button)
             }
             if !selection.ids.isEmpty {
@@ -2498,6 +2595,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showLibrary) { objectLibrary }
+        .sheet(isPresented: $showProjects) { projectBrowser }
         .sheet(isPresented: $showConstraintList) { constraintListSheet }
         .onChange(of: edit) { _ in preview = nil }
         .task(id: edit) {
@@ -3929,6 +4027,7 @@ struct ContentView: View {
                     pullFace(ModelEdit(op: .pushPull, body: Int32(top.body), face: Int32(top.element), amount: 8), finished: true)
                 }
                 if process.arguments.contains("--show-library") { showLibrary = true }
+                if process.arguments.contains("--show-projects") { showProjects = true }
             } catch { failure = error.localizedDescription }
             return
         }

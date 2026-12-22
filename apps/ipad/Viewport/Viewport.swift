@@ -49,7 +49,7 @@ struct Selection {
             // multi-selection passed to init/measurement stays untouched.
             if kind == .edge {
                 multiple = true
-            } else if kind == .face && oldValue == .edge {
+            } else if oldValue == .edge {
                 multiple = false
             }
         }
@@ -77,6 +77,12 @@ struct Selection {
                                    id.x, id.y, multiple ? 1 : 0)
         }
         ids = (0..<Int(count)).map { PickID(items[$0].body, items[$0].element) }
+    }
+
+    mutating func selectBody(_ body: UInt32) {
+        if kind != .body { kind = .body }
+        multiple = false
+        ids = [PickID(body, 0)]
     }
 }
 
@@ -293,6 +299,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var onShortcut: ((Bool) -> Void)?
     var onInvalidFace: (() -> Void)?
     private weak var facePan: UIPanGestureRecognizer?
+    private weak var bodyPress: UILongPressGestureRecognizer?
     private var penDown = CGPoint.zero
     private var dragging: FaceDrag?
     private var metrics: [Rad3DMetric] = []
@@ -484,6 +491,15 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             pinch.delegate = self
             let tap = UITapGestureRecognizer(target: self, action: #selector(selectAtTap))
             tap.require(toFail: drag)
+            let hold = UILongPressGestureRecognizer(target: self, action: #selector(selectBodyAtLongPress))
+            hold.minimumPressDuration = 0.45
+            hold.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
+                                      NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+            hold.cancelsTouchesInView = false
+            hold.delegate = self
+            addGestureRecognizer(hold)
+            tap.require(toFail: hold)
+            bodyPress = hold
             for recognizer in [drag, pinch, tap] {
                 recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
                 addGestureRecognizer(recognizer)
@@ -620,20 +636,46 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         camera?.wrappedValue = c
     }
 
+    /// Automatic local picking: a tap near a vertex picks the vertex, otherwise
+    /// near an edge picks the edge, otherwise the face under the tap. There is
+    /// no face/edge/vertex mode switch; long-press picks the whole body.
+    private func smartPick(_ point: CGPoint, from viewpoint: Camera? = nil) -> (PickID, PickKind) {
+        // Vertices get a tighter tolerance than edges so a tap near the middle
+        // of an edge selects the edge, not the nearest endpoint.
+        let vertex = pick(point, edge: false, vertex: true, from: viewpoint, radiusPixels: 12)
+        if vertex != .zero { return (PickID(vertex.x, vertex.y), .vertex) }
+        let edge = pick(point, edge: true, from: viewpoint, radiusPixels: 10)
+        if edge != .zero { return (PickID(edge.x, edge.y), .edge) }
+        let face = pick(point, edge: false, from: viewpoint)
+        return (PickID(face.x, face.y), .face)
+    }
+
     @objc private func selectAtTap(_ tap: UITapGestureRecognizer) {
         guard dragging == nil, previewBuffers == nil else { return }
         if pencilOnly && !tap.allowedTouchTypes.contains(NSNumber(value: UITouch.TouchType.pencil.rawValue)) { return }
         hoverID = .zero
-        let raw = pick(tap.location(in: self), edge: edgeMode,
-                       vertex: selection?.wrappedValue.kind == .vertex)
-        let id = selection?.wrappedValue.kind == .body ? PickID(raw.x, 0) : raw
+        guard selection != nil else { return }
+        let (id, kind) = smartPick(tap.location(in: self))
+        guard id != .zero else { selection?.wrappedValue.ids.removeAll(); return }
+        if selection?.wrappedValue.kind != kind {
+            selection?.wrappedValue.kind = kind
+        }
         selection?.wrappedValue.tap(id)
     }
 
+    @objc private func selectBodyAtLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard dragging == nil, previewBuffers == nil, gesture.state == .began else { return }
+        let raw = pick(gesture.location(in: self), edge: false)
+        guard raw != .zero else { return }
+        hoverID = .zero
+        selection?.wrappedValue.selectBody(raw.x)
+    }
+
     // A small orthographic crop centred on the touch. One sample per UIKit point.
-    func pick(_ point: CGPoint, edge: Bool, vertex: Bool = false, from viewpoint: Camera? = nil) -> SIMD2<UInt32> {
-        let radius = edge || vertex ? 12 : 0
-        let side = 2 * radius + 1
+    func pick(_ point: CGPoint, edge: Bool, vertex: Bool = false, from viewpoint: Camera? = nil,
+              radiusPixels: UInt32? = nil) -> SIMD2<UInt32> {
+        let radius = radiusPixels ?? (edge || vertex ? 12 : 0)
+        let side = 2 * Int(radius) + 1
         guard let device, let cmd = queue?.makeCommandBuffer() else { return .zero }
         func texture(_ format: MTLPixelFormat, storage: MTLStorageMode) -> MTLTexture? {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: side,
@@ -749,13 +791,21 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         bodySel.tap(PickID(1, 0))
         let bodyMeasure = testScene.measurement(bodySel, digits: 3)
         let bodyOK = bodyMeasure.contains("尺寸 80.000 × 50.000 × 6.000 mm") && bodyMeasure.contains("体积")
+        let facePoint = CGPoint(x: bounds.midX + 20 * unit * top.scale + top.offset.width,
+                                y: bounds.midY + top.offset.height)
+        let edgePoint = CGPoint(x: bounds.midX + (-5) * unit * top.scale + top.offset.width,
+                                y: bounds.midY + top.offset.height)
+        let vertexPoint = CGPoint(x: bounds.midX - 37 * unit, y: bounds.midY + 25 * unit)
+        let sf = smartPick(facePoint, from: top).1, se = smartPick(edgePoint, from: top).1, sv = smartPick(vertexPoint, from: top).1
+        let smartOK = sf == .face && se == .edge && sv == .vertex
+        let smartDebug = "\(sf.label),\(se.label),\(sv.label)"
         let valid = navigationOK && projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
             diameter.hasPrefix("直径 Ø" + mm(10)) && !directions.contains(0) && Set(directions).count == 6 &&
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
-            edgeMultiOK && edgeResetOK && bodyOK
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) bodyMeasure=\(bodyMeasure)"
+            edgeMultiOK && edgeResetOK && bodyOK && smartOK
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) smartPick=\(smartOK) smartKinds=\(smartDebug) bodyMeasure=\(bodyMeasure)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {
