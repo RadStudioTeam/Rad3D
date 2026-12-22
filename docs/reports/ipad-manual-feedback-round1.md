@@ -41,7 +41,7 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 - [SketchModel.swift](../../apps/ipad/Rad3D/SketchModel.swift) / [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) / [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) / [WorkspaceControls.swift](../../apps/ipad/Rad3D/WorkspaceControls.swift)：
   - 编辑草图时不再显示“拉伸/成型/贯穿切除”按钮；只保留“退出草图”。
-  - **有实体时**：退出已闭合草图 → 直接回到 3D 实体视图；刚退出的草图成为区域候选，其闭合轮廓投影到当前 3D 相机下；点轮廓内部 → 投影命中（`hitSketchRegion`）→ 轮廓高亮橙色，左侧出现“拉伸/成型”（定深/贯穿切除、合并拉伸、旋转等），“取消区域”可退出。最近退出的草图才参与命中，避免底层旧草图抢走 3D 点选；点到区域外会退出区域选择状态（候选仍保留，之后可再点区域），并按智能点选处理。
+  - **有实体时**：退出已闭合草图 → 直接回到 3D 实体视图；刚退出的草图成为区域候选，其闭合轮廓投影到当前 3D 相机下；底部提示“已退出草图 · 点选 3D 中的闭合草图区域，再选择拉伸/成型”。点轮廓内部 → 投影命中（`hitSketchRegion`）→ 轮廓高亮橙色，左侧出现“拉伸/成型”（定深/贯穿切除、合并拉伸、旋转等），“取消区域”可退出。最近退出的草图才参与命中，避免底层旧草图抢走 3D 点选；点到区域外会退出区域选择状态（候选仍保留，之后可再点区域），并按智能点选处理。
   - **无实体时**：退出后保留草图平面视图作区域选择（无实体可显示）；点闭合轮廓高亮橙色，左侧“拉伸/成型”；“继续编辑”可回草图，“完成”回三维。
   - `begin` 在暂停/区域状态下要求已选区域；当前**一次只支持单轮廓草图**，多轮廓草图会提示先拆分为单个闭合轮廓（避免把其他未选轮廓一起拉伸/切除）。
 - **边界**：3D 区域命中是屏幕投影多边形命中（不是 GPU 拾取），高亮由 SketchOverlay 画橙色填充/描边；仅候选草图参与；无实体时仍为平面视图区域选择；多轮廓草图仍不支持按单个区域成型。自动探针增加 `region3d=true`（投影命中/空白未命中）。
@@ -72,8 +72,8 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ## 回归验证
 
-- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/C935416B-DEE4-4FE0-AB65-594C8C1F19D3`（回收站永久删除后）；项目管理页截图 `build/m37-projects.png`。
-- 真机完整套件通过；报告 `build/ipad-device/D300BF52-96B8-41A6-949B-92E4712DA763/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
+- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/89259616-7216-40F7-A7CF-C10E1D1F0FA6`（3D 区域引导提示后）；项目管理页截图 `build/m37-projects.png`。
+- 真机完整套件通过；报告 `build/ipad-device/6C35DDE9-C045-4EBC-A17C-A8D6FEAF3AEC/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
 - 自动探针 `PASS faces=... edgeMulti=true edgeReset=true body=true smartPick=true smartKinds=面,边,点 region3d=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 mm³`。
 - `--verify-general-modeling` 的贯穿步骤已改为走真实新路径：顶面圆草图 → `exitSketch()` 进入 3D 区域候选 → 取回刚退出草图的圆区域 → `beginRegion(.through)` → `runModel`；模拟器/真机均 `through=1 ... volume=23482.407105255377`。这验证了状态/命令路径；手势点区域仍需人工复测。
 - **未做**：真实 Apple Pencil 复测新的智能点选（近边/顶点容差手感、长按选实体、区域点击）、区域选择再成型与项目管理页实际使用；自动化主要验证状态与测量，手势 `smartPick`/`tapRegion` 仍需真机人工确认。

@@ -2501,6 +2501,9 @@ struct ContentView: View {
         if let sketch = regionSketch {
             return "已选草图区域「" + sketch.name + "」· 选择拉伸/成型，或「取消区域」"
         }
+        if regionSketchID != nil, draft == nil, edit == nil {
+            return "已退出草图 · 点选 3D 中的闭合草图区域，再选择拉伸/成型"
+        }
         if let pending = pendingEdgeTool {
             return (pending == .fillet ? "圆角" : "倒角") + "工具 · 点选边（可多选），再点「确认」；或取消工具"
         }
