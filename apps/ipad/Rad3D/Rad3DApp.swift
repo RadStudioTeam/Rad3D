@@ -2724,10 +2724,57 @@ struct ContentView: View {
                   ((try? Data(contentsOf: stl))?.count ?? 0) > 0 else {
                 throw fail("general project export artifacts missing")
             }
+
+            // 10. C failure/restore: an over-large fillet must be refused with
+            //     the committed history untouched.
+            let beforeInvalid = committed
+            let invalid = ModelEdit(op: .fillet, body: Int32(body), amount: 100,
+                                    data: edgeIDs.sorted().map { Double($0) })
+            runModel(invalid)
+            guard await waitForIdle(), failure != nil,
+                  committed.revision == beforeInvalid.revision,
+                  committed.items.count == beforeInvalid.items.count,
+                  abs(committed.volume - expected) < 0.05 else {
+                throw fail("over-large fillet was not safely refused: \(failure ?? "no error")")
+            }
+            failure = nil
+
+            // 11. A valid edit auto-checkpoints; a new session can recover and
+            //     export the recovered state as after a force quit.
+            guard let pullFace = committed.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) else {
+                throw fail("no top face for C push-pull")
+            }
+            let push = ModelEdit(op: .pushPull, body: Int32(pullFace.body),
+                                 face: Int32(pullFace.element), amount: 1)
+            let saveStart = Date()
+            runModel(push)
+            let raisedExpected = expected * 7 / 6
+            guard await waitForIdle(), failure == nil,
+                  abs(committed.volume - raisedExpected) < 0.05 else {
+                throw fail("C valid push-pull failed: \(failure ?? "\(committed.volume)")")
+            }
+            let autoSaveSeconds = Date().timeIntervalSince(saveStart)
+            guard autoSaveSeconds < 5 else {
+                throw fail("C auto-save exceeded 5 seconds: \(autoSaveSeconds)")
+            }
+            let snapshots = try await session.snapshots()
+            guard let recovery = snapshots.first else { throw fail("C recovery snapshot missing") }
+            let recoverySession = PlateSession()
+            let (recovered, _) = try await recoverySession.load(recovery)
+            guard recovered.bodies.count == 1, abs(recovered.volume - raisedExpected) < 0.05 else {
+                throw fail("C recovery readback failed: \(recovered.volume)")
+            }
+            let recoveredStep = try await recoverySession.export("通用建模C-恢复", format: "step")
+            guard fm.fileExists(atPath: recoveredStep.path),
+                  ((try? Data(contentsOf: recoveredStep))?.count ?? 0) > 0 else {
+                throw fail("C recovered export missing")
+            }
+
             writeGeneralModelingReport(
                 "PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 " +
                 "measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 " +
-                "volume=\(committed.volume)", run: run)
+                "invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 " +
+                "autoSaveSeconds=\(String(format: "%.3f", autoSaveSeconds)) volume=\(expected)", run: run)
         } catch {
             writeGeneralModelingReport("FAIL generalModeling \(error.localizedDescription)", run: run)
         }
