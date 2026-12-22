@@ -946,6 +946,47 @@ bool readScopeProbe(const std::string& dir) {
     if (!readOnly || !readOnly->readOnly || readOnly->sketchName != "引用矩形" ||
         readOnly->points.size() < 4)
         throw std::runtime_error("read-scope: referenced sketch was not displayed read-only");
+
+    // A constrained straight sketch is also displayable read-only, not editable.
+    SessionPtr consDoc(rad3d_session_create());
+    if (!consDoc) throw std::runtime_error("read-scope: cannot create constrained session");
+    rad3d_session* consNext =
+        rad3d_edit_next(consDoc.get(), rad3d_revision(consDoc.get()), extrude, rectangle, 4);
+    if (!consNext) throw std::runtime_error(std::string("read-scope cons body: ") + rad3d_last_error());
+    consDoc.reset(consNext);
+    const char* consSketch = R"json({"action":"put","id":0,"name":"约束矩形","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[0,0],"radius":0,"chain":[{"end":[80,0],"through":null,"restart":null},{"end":[80,50],"through":null,"restart":null},{"end":[0,50],"through":null,"restart":null},{"end":[0,0],"through":null,"restart":null}]}],"constraints":[]})json";
+    consNext = rad3d_sketch_next(consDoc.get(), rad3d_revision(consDoc.get()), consSketch);
+    if (!consNext) throw std::runtime_error(std::string("read-scope cons sketch: ") + rad3d_last_error());
+    consDoc.reset(consNext);
+    int consSketchId = 0;
+    {
+        const char* snaps = rad3d_sketches_json(consDoc.get());
+        rapidjson::Document parsed;
+        parsed.Parse(snaps ? snaps : "");
+        if (!parsed.HasParseError() && parsed.IsArray()) {
+            for (const auto& item : parsed.GetArray()) {
+                if (item.IsObject() && item.HasMember("id") && item["id"].IsInt() &&
+                    item.HasMember("name") && item["name"].IsString() &&
+                    std::string(item["name"].GetString(), item["name"].GetStringLength()) == "约束矩形")
+                    consSketchId = item["id"].GetInt();
+            }
+        }
+    }
+    if (consSketchId == 0) throw std::runtime_error("read-scope: constrained sketch id missing");
+    std::string constraint = std::string(R"json({"action":"constraint","id":)json") +
+        std::to_string(consSketchId) +
+        R"json(,"constraint":{"id":0,"kind":"horizontal","contour":0,"vertex":0,"edge":0,"contourB":0,"vertexB":0,"edgeB":0,"value":0}})json";
+    consNext = rad3d_sketch_next(consDoc.get(), rad3d_revision(consDoc.get()), constraint.c_str());
+    if (!consNext) throw std::runtime_error(std::string("read-scope cons apply: ") + rad3d_last_error());
+    consDoc.reset(consNext);
+    const std::string consPath = join("read-scope-constrained.rad3d");
+    std::remove(consPath.c_str());
+    if (rad3d_save_project(consDoc.get(), consPath.c_str(), 1, 0) != 0)
+        throw std::runtime_error(std::string("read-scope cons save: ") + rad3d_last_error());
+    auto consReadOnly = openEngine(consPath);
+    if (!consReadOnly || !consReadOnly->readOnly || consReadOnly->sketchName != "约束矩形" ||
+        consReadOnly->points.size() < 4)
+        throw std::runtime_error("read-scope: constrained sketch was not displayed read-only");
     return true;
 }
 

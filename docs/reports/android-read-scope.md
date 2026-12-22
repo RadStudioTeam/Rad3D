@@ -7,7 +7,7 @@
 按计划“先修复读写范围，再开放工具”，本轮修掉了 Android JNI 写死 `M2 Android` 草图和 `name` 的限制，新增最小 JNI 探针并在 Android 15 / API 35 arm64 模拟器上通过：
 
 ```text
-PASS m2 readScope=1 arbitraryName=1 otherSketch=1 refusedArc=1 readOnlyRef=1
+PASS m2 readScope=1 arbitraryName=1 otherSketch=1 refusedArc=1 readOnlyRef=1 readOnlyConstrained=1
 ...
 Android M2 verification passed. Reports are in build/android
 ```
@@ -20,6 +20,7 @@ Android M2 verification passed. Reports are in build/android
 - 保存、重开、再保存后再打开，编辑后的“两线样件”和未改动的“另一草图”都保留；
 - 另创建一个仅含圆（radius 5）草图的工程，`openEngine` 被明确拒绝（`refusedArc=1`），不会把弧压成直线或改写原文件。
 - 再创建一个**被 feature 引用的普通直线矩形草图**工程：`openEngine` 成功但为**只读快照**（`readOnlyRef=1`），可显示 4 个点；`beginDrag`、`undo` 被 JNI 拒绝并返回只读原因；`SketchView` 在按下时提示“只读快照”而不改写文件。隐藏的自动生成 helper 草图不会冒充只读内容。
+- 另创建一个含 **horizontal 约束的普通直线矩形草图**工程：`openEngine` 同样只读展示（`readOnlyConstrained=1`），不进入编辑。
 
 ## 实现
 
@@ -32,8 +33,8 @@ Android M2 verification passed. Reports are in build/android
 
 ## 证据
 
-- 构建：`./scripts/build-android.sh app` 通过；日志 `build/m30-android-app-build.log`。
-- 模拟器：Android 15 / API 35 / arm64-v8a / 2560×1600，`./scripts/test-android.sh`；日志 `build/m30-android-test.log`。
+- 构建：`./scripts/build-android.sh app` 通过；日志 `build/m31-android-app-build.log`。
+- 模拟器：Android 15 / API 35 / arm64-v8a / 2560×1600，`./scripts/test-android.sh`；日志 `build/m31-android-test.log`。
 - 同一次 M2/M3/M4 回归全部通过：`PASS m2 load/core/preview/commit/reopen/undo/cancel/stale`、`PASS m3 selection/motion/edit/recognition/slot`、`PASS m4 solid3d=1`、`PASS ui stylus=1 history=1 ...`。
 
 ## 边界（仍未完成）
