@@ -1,4 +1,4 @@
-# Q03 首轮探针：12 个独立实体的驻留内存与视口绘制
+# 30 分钟长稳相关首轮探针：12 个独立实体的驻留内存与视口绘制
 
 2026-12-22 · [帧率探针](ipad-frame-rate.md) · [启动/打开探针](ipad-startup-open.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
 
@@ -22,12 +22,12 @@ PASS memoryProbe bodies=12 volume=98322.38399999996 residentBaselineMB=135.8 res
 PASS memoryProbe bodies=12 volume=98322.38399999996 residentBaselineMB=280.2 residentAfterImportMB=304.6 residentPeakMB=304.6 residentAfterMB=278.2 deltaFromBaselineMB=24.4 frames=179 fps=59.6 p50ms=16.6 p95ms=22.0 smallMeshes=1
 ```
 
-## 边界（不是完整 Q03）
+## 边界（不是完整 Q04 长稳）
 
 - **不是约 12 万三角面**：每块板是 524 面的网格，12 块约 6288 面；没有高面数装配 STEP/曲面。
 - **不是 60 秒持续旋转**：只做了 3 秒合成相机 yaw 更新，没有真实手指/触笔输入；没有 GPU 时间、CPU/温度、掉帧原因或 Instruments 采样。
 - 内存是 `resident_size` 快照/采样峰值，不是 VM footprint/physical footprint；结束值低于基线说明分配器回收了临时缓冲，不能用单点 after-before 代表峰值。不同运行会波动（模拟器基线约 280 MB，真机约 136 MB；之前单块板空闲探针也有约 270 MB 的模拟器值）。
-- 没有 30 分钟编辑（Q04）、Q01 输入延迟、Q05 多轮冷启动或 Q06 100 MB 工程；没有真机手工建模。
+- 没有 30 分钟连续编辑（Q04 仍未完成）、Q01 10 万面/60 秒、Q02 输入延迟、Q05 离线/读屏/主题、Q06 用户测试或 100 MB 工程打开；没有真机手工建模。
 
 ## 实现
 
@@ -44,5 +44,5 @@ PASS memoryProbe bodies=12 volume=98322.38399999996 residentBaselineMB=280.2 res
 ## 尚未完成 / 下一步
 
 - 约 12 万三角面真实装配、60 秒持续旋转、真实手指/触笔、GPU/CPU/温度与掉帧分析。
-- Q04 30 分钟长稳与内存增长曲线；Q01 输入延迟；Q05 多轮冷启动；Q06 100 MB 工程。
+- Q04 30 分钟长稳与内存增长曲线；Q02 输入延迟；多轮冷启动；100 MB 工程打开。
 - 真人 A/B 建模、系统 picker/确认框、写盘中途强杀、异构 CAD 内核与 Android 真实工程编辑范围。

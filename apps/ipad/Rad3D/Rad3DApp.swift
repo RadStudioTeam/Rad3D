@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import Darwin
+import UIKit
 
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
 /// Initialized when the app module loads; used only by startup timing probes.
@@ -152,7 +153,8 @@ private actor PlateSession {
             process.arguments.contains("--verify-undo-depth") ||
             process.arguments.contains("--verify-frame-rate") ||
             process.arguments.contains("--verify-startup-probe") ||
-            process.arguments.contains("--verify-memory"),
+            process.arguments.contains("--verify-memory") ||
+            process.arguments.contains("--verify-soak"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -2515,6 +2517,18 @@ struct ContentView: View {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private func writeSoakReport(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("soak-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func writeSoakProgress(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("soak-progress-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     // Exercises the same ContentView state transitions used by the rails and
     // object sheet: persist a Pencil-recognized contour, constrain it, drive a
     // dimension, form a solid, manage another sketch object, and edit the
@@ -3357,6 +3371,140 @@ struct ContentView: View {
             writeMemoryProbeReport("FAIL memoryProbe \(error.localizedDescription)", run: run)
         }
     }
+
+    /// Q04-first soak: 12 bodies, continuous pushpull +1/-1 edits for the
+    /// configured duration, periodic resident-memory sampling, then last-30
+    /// undo/redo verification. Default 1800 s; RAD3D_SOAK_SECONDS shortens it
+    /// for a smoke run. Idle timer is disabled while the soak is active.
+    private func soakSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.Soak", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        var idleWasDisabled = UIApplication.shared.isIdleTimerDisabled
+        do {
+            let configured = Double(ProcessInfo.processInfo.environment["RAD3D_SOAK_SECONDS"] ?? "") ?? 1800
+            let seconds = max(5, min(3600, configured))
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            committed = PlateState()
+            session = PlateSession()
+            busy = false
+            failure = nil
+            target = 0
+            selection = Selection()
+            guard let fixture = Bundle.main.url(forResource: "inch-plate", withExtension: "step") else {
+                throw fail("bundled inch-plate.step missing")
+            }
+            let plate = 50.8 * 25.4 * 6.35
+            let state = try await session.importStep(from: fixture)
+            committed = state
+            draft = nil
+            lastStableDraft = nil
+            for index in 1...11 {
+                runModel(ModelEdit(op: .copy, body: 1, vector: SIMD3(Double(index) * 60, 0, 0)))
+                guard await waitForIdle(), failure == nil, committed.bodies.count == index + 1 else {
+                    throw fail("soak copy \(index) failed: \(failure ?? "\(committed.bodies.count)")")
+                }
+            }
+            let baseVolume = plate * 12
+            guard abs(committed.volume - baseVolume) < 0.05 else {
+                throw fail("soak baseline volume mismatch: \(committed.volume)")
+            }
+            let baseline = residentMemoryMB()
+            var peak = baseline
+            let memoryInterval = max(5.0, min(30.0, seconds / 6.0))
+            var lastSample = Date()
+            let started = Date()
+            let deadline = started.addingTimeInterval(seconds)
+            // Keep the test device awake; restore the prior setting afterwards.
+            idleWasDisabled = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+            var cycles = 0
+            var offset = 0
+            var maxAutoSaveSeconds = 0.0
+            let topArea = 50.8 * 25.4
+            while Date() < deadline {
+                guard cycles >= 0,
+                      let top = committed.mesh?.metrics.first(where: {
+                          $0.kind == 0 && $0.nz > 0.99 && $0.body == 1
+                      }) else {
+                    throw fail("soak top face missing at edit \(cycles)")
+                }
+                let sign = cycles % 2 == 0 ? 1.0 : -1.0
+                let command = ModelEdit(op: .pushPull, body: Int32(top.body),
+                                        face: Int32(top.element), amount: sign)
+                let opStart = Date()
+                runModel(command)
+                let idle = await waitForIdle()
+                let opSeconds = Date().timeIntervalSince(opStart)
+                maxAutoSaveSeconds = max(maxAutoSaveSeconds, opSeconds)
+                guard idle, failure == nil else {
+                    throw fail("soak edit \(cycles) failed: \(failure ?? "timeout")")
+                }
+                offset += sign > 0 ? 1 : -1
+                let expected = baseVolume + topArea * Double(offset)
+                guard abs(committed.volume - expected) < 0.1 else {
+                    throw fail("soak volume mismatch at edit \(cycles): \(committed.volume) vs \(expected)")
+                }
+                cycles += 1
+                let now = Date()
+                if now.timeIntervalSince(lastSample) >= memoryInterval || now >= deadline {
+                    let mb = residentMemoryMB()
+                    peak = max(peak, mb)
+                    lastSample = now
+                    writeSoakProgress(
+                        "progress elapsed=\(String(format: "%.0f", now.timeIntervalSince(started))) " +
+                        "edits=\(cycles) residentMB=\(String(format: "%.1f", mb)) " +
+                        "maxAutoSaveSeconds=\(String(format: "%.3f", maxAutoSaveSeconds))", run: run)
+                }
+                let remaining = 2.0 - Date().timeIntervalSince(opStart)
+                if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
+            }
+            UIApplication.shared.isIdleTimerDisabled = idleWasDisabled
+            guard cycles >= 5 else { throw fail("too few soak edits: \(cycles)") }
+            let endVolume = committed.volume
+            let endMemory = residentMemoryMB()
+            peak = max(peak, endMemory)
+            var undo30 = 0
+            if cycles >= 30 {
+                for _ in 1...30 {
+                    runModel(ModelEdit(op: .undo))
+                    guard await waitForIdle(), failure == nil else {
+                        throw fail("soak undo-30 failed: \(failure ?? "timeout")")
+                    }
+                }
+                guard committed.canRedo else { throw fail("soak no redo after 30 undos") }
+                for _ in 1...30 {
+                    runModel(ModelEdit(op: .redo))
+                    guard await waitForIdle(), failure == nil else {
+                        throw fail("soak redo-30 failed: \(failure ?? "timeout")")
+                    }
+                }
+                guard abs(committed.volume - endVolume) < 0.1 else {
+                    throw fail("soak redo-30 volume mismatch: \(committed.volume) vs \(endVolume)")
+                }
+                undo30 = 1
+            }
+            let elapsed = Date().timeIntervalSince(started)
+            writeSoakReport(
+                "PASS soak seconds=\(String(format: "%.1f", elapsed)) edits=\(cycles) " +
+                "volume=\(String(format: "%.3f", committed.volume)) " +
+                "residentBaselineMB=\(String(format: "%.1f", baseline)) " +
+                "residentPeakMB=\(String(format: "%.1f", peak)) " +
+                "residentEndMB=\(String(format: "%.1f", endMemory)) " +
+                "maxAutoSaveSeconds=\(String(format: "%.3f", maxAutoSaveSeconds)) " +
+                "autoSaveUnder5=\(maxAutoSaveSeconds < 5 ? 1 : 0) " +
+                "undo30=\(undo30) redo30=\(undo30) bodies=12 smallMeshes=1", run: run)
+        } catch {
+            UIApplication.shared.isIdleTimerDisabled = idleWasDisabled
+            ViewportFrameProbe.active = false
+            writeSoakReport("FAIL soak \(error.localizedDescription)", run: run)
+        }
+    }
 #endif
 
     // MARK: Startup and self-check entry points
@@ -3506,6 +3654,11 @@ struct ContentView: View {
         if process.arguments.contains("--verify-memory") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await memoryProbeSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--verify-soak") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await soakSelfCheck(run)
             return
         }
         if process.arguments.contains("--verify-interop") {
