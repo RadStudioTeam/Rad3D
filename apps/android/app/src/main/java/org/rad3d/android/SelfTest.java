@@ -45,7 +45,7 @@ final class SelfTest {
             check(NativeEngine.m4Probe() == 1, "shared M4 3D probe failed");
             report.append("PASS m4 solid3d=1\n");
             check(NativeEngine.readScopeProbe(dir.getAbsolutePath()), "M2 read-scope probe failed");
-            report.append("PASS m2 readScope=1 arbitraryName=1 otherSketch=1\n");
+            report.append("PASS m2 readScope=1 arbitraryName=1 otherSketch=1 refusedArc=1\n");
             check(engine.bodyCount() == 1, "expected one independent body");
             check(engine.revision() > 0, "new document has no revision");
             checkPoints(engine.points(), INITIAL, "initial sketch");

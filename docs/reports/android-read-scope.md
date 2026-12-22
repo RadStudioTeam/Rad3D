@@ -7,7 +7,7 @@
 按计划“先修复读写范围，再开放工具”，本轮修掉了 Android JNI 写死 `M2 Android` 草图和 `name` 的限制，新增最小 JNI 探针并在 Android 15 / API 35 arm64 模拟器上通过：
 
 ```text
-PASS m2 readScope=1 arbitraryName=1 otherSketch=1
+PASS m2 readScope=1 arbitraryName=1 otherSketch=1 refusedArc=1
 ...
 Android M2 verification passed. Reports are in build/android
 ```
@@ -17,7 +17,8 @@ Android M2 verification passed. Reports are in build/android
 - 选中并读到“两线样件”的 3 个点/2 条边，而不是要求名称为 `M2 Android`；
 - 把共享点 `(20,0)` 移到 `(25,12)` 并 reshape 后，草图**名称保持不变**；
 - “另一草图”的起点/终点 `(5,5)`/`(15,5)`、两个草图和实体都仍在；
-- 保存、重开、再保存后再打开，编辑后的“两线样件”和未改动的“另一草图”都保留。
+- 保存、重开、再保存后再打开，编辑后的“两线样件”和未改动的“另一草图”都保留；
+- 另创建一个仅含圆（radius 5）草图的工程，`openEngine` 被明确拒绝（`refusedArc=1`），不会把弧压成直线或改写原文件。
 
 ## 实现
 
@@ -30,8 +31,8 @@ Android M2 verification passed. Reports are in build/android
 
 ## 证据
 
-- 构建：`./scripts/build-android.sh app` 通过；日志 `build/m26-android-app-build.log`。
-- 模拟器：Android 15 / API 35 / arm64-v8a / 2560×1600，`ANDROID_SERIAL=emulator-5554 ./scripts/test-android.sh`；日志 `build/m26-android-test.log`。
+- 构建：`./scripts/build-android.sh app` 通过；日志 `build/m27-android-app-build.log`。
+- 模拟器：Android 15 / API 35 / arm64-v8a / 2560×1600，`./scripts/test-android.sh`；日志 `build/m27-android-test.log`。
 - 同一次 M2/M3/M4 回归全部通过：`PASS m2 load/core/preview/commit/reopen/undo/cancel/stale`、`PASS m3 selection/motion/edit/recognition/slot`、`PASS m4 solid3d=1`、`PASS ui stylus=1 history=1 ...`。
 
 ## 边界（仍未完成）

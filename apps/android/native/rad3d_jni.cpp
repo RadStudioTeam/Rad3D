@@ -828,6 +828,31 @@ bool readScopeProbe(const std::string& dir) {
     const char* reopenedJson = rad3d_sketches_json(reopened->doc);
     if (!reopenedJson) throw std::runtime_error("read-scope: reopened sketches JSON missing");
     verifyOther(reopenedJson);
+
+    // A circle/arc profile is outside the first edit scope: opening must fail
+    // clearly instead of flattening or rewriting the sketch.
+    SessionPtr refuseDoc(rad3d_session_create());
+    if (!refuseDoc) throw std::runtime_error("read-scope: cannot create refuse session");
+    rad3d_session* refuseNext =
+        rad3d_edit_next(refuseDoc.get(), rad3d_revision(refuseDoc.get()), extrude, rectangle, 4);
+    if (!refuseNext) throw std::runtime_error(std::string("read-scope refuse body: ") + rad3d_last_error());
+    refuseDoc.reset(refuseNext);
+    const char* circleSketch = R"json({"action":"put","id":0,"name":"圆草图","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[40,25],"radius":5,"chain":[]}],"constraints":[]})json";
+    refuseNext = rad3d_sketch_next(refuseDoc.get(), rad3d_revision(refuseDoc.get()), circleSketch);
+    if (!refuseNext) throw std::runtime_error(std::string("read-scope refuse sketch: ") + rad3d_last_error());
+    refuseDoc.reset(refuseNext);
+    const std::string refusePath = join("read-scope-arc.rad3d");
+    std::remove(refusePath.c_str());
+    if (rad3d_save_project(refuseDoc.get(), refusePath.c_str(), 1, 0) != 0)
+        throw std::runtime_error(std::string("read-scope refuse save: ") + rad3d_last_error());
+    bool refused = false;
+    try {
+        auto bad = openEngine(refusePath);
+        (void)bad;
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    if (!refused) throw std::runtime_error("read-scope: circle sketch was not refused");
     return true;
 }
 
