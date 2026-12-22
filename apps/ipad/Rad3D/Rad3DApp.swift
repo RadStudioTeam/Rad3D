@@ -155,7 +155,8 @@ private actor PlateSession {
             process.arguments.contains("--verify-startup-probe") ||
             process.arguments.contains("--verify-memory") ||
             process.arguments.contains("--verify-soak") ||
-            process.arguments.contains("--verify-frame-rate-large"),
+            process.arguments.contains("--verify-frame-rate-large") ||
+            process.arguments.contains("--verify-input-latency"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -2550,6 +2551,12 @@ struct ContentView: View {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private func writeInputLatencyReport(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("input-latency-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     private func writeStartupProbeReport(_ text: String, run: UUID) {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("startup-probe-\(run.uuidString).txt")
@@ -3392,6 +3399,108 @@ struct ContentView: View {
         return (url, count)
     }
 
+    /// Q02-first internal latency probe: 100 synthetic strokes through the
+    /// same PencilArcTracker/PencilStroke/applySketch CPU path used by the
+    /// sketch UI. It excludes UIKit touch delivery, SwiftUI/CA drawing and
+    /// real Apple Pencil input, and does not measure through-cut visibility.
+    private func inputLatencySelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.InputLatency", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        do {
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            committed = PlateState()
+            session = PlateSession()
+            busy = false
+            failure = nil
+            draft = nil
+            lastStableDraft = nil
+            let count = 100
+            var updateSamples: [Double] = []
+            var recognitionSamples: [Double] = []
+            var commitSamples: [Double] = []
+            var sketchId: Int32 = 0
+            for i in 0..<count {
+                let points: [CGPoint]
+                if i % 2 == 0 {
+                    let x = 20 + Double(i % 7)
+                    let y = 24 + Double(i % 5) * 4
+                    let dx = 45 + Double(i % 11)
+                    let dy = Double(i % 9) - 4
+                    points = (0..<60).map { k in
+                        let t = Double(k) / 59
+                        return CGPoint(x: x + t * dx,
+                                       y: y + t * dy + sin(t * Double.pi * 2) * 0.8)
+                    }
+                } else {
+                    let cx = 100 + Double(i % 5)
+                    let cy = 80 + Double(i % 3)
+                    let radius = 18 + Double(i % 6)
+                    let start = Double(i % 4) * 0.4
+                    points = (0..<60).map { k in
+                        let t = Double(k) / 59
+                        let angle = start + t * 1.3
+                        return CGPoint(x: cx + radius * cos(angle) + sin(t * 20) * 0.3,
+                                       y: cy + radius * sin(angle) + cos(t * 17) * 0.3)
+                    }
+                }
+                let tracker = PencilArcTracker()
+                var ink: [CGPoint] = []
+                for point in points {
+                    ink.append(point)
+                    let sampleStart = Date()
+                    tracker.update(ink, start: ink[0], tip: point)
+                    updateSamples.append(Date().timeIntervalSince(sampleStart) * 1000)
+                }
+                let recognitionStart = Date()
+                let shape = PencilStroke.recognize(points)
+                recognitionSamples.append(Date().timeIntervalSince(recognitionStart) * 1000)
+                var proposed = Draft(plane: 0)
+                proposed.name = "输入延迟探针"
+                proposed.id = sketchId
+                var through: SketchUV?
+                if let shape, case .arc(let fit) = shape {
+                    through = SketchUV(u: Double(fit.through.x), v: Double(fit.through.y))
+                }
+                let first = points[0]
+                let last = points[points.count - 1]
+                proposed.addSegment(from: SketchUV(u: Double(first.x), v: Double(first.y)),
+                                    to: SketchUV(u: Double(last.x), v: Double(last.y)),
+                                    through: through)
+                let commitStart = Date()
+                let state = try await session.applySketch(.put(proposed))
+                commitSamples.append(Date().timeIntervalSince(commitStart) * 1000)
+                if sketchId == 0 { sketchId = state.sketches.last?.id ?? 0 }
+            }
+            guard updateSamples.count == count * 60,
+                  recognitionSamples.count == count, commitSamples.count == count else {
+                throw fail("unexpected latency sample counts")
+            }
+            writeInputLatencyReport(
+                "PASS inputLatency strokes=\(count) previewSamples=\(updateSamples.count) " +
+                "updateP50ms=\(String(format: "%.2f", probePercentile(updateSamples, 0.50))) " +
+                "updateP95ms=\(String(format: "%.2f", probePercentile(updateSamples, 0.95))) " +
+                "recognizeP50ms=\(String(format: "%.2f", probePercentile(recognitionSamples, 0.50))) " +
+                "recognizeP95ms=\(String(format: "%.2f", probePercentile(recognitionSamples, 0.95))) " +
+                "commitP50ms=\(String(format: "%.2f", probePercentile(commitSamples, 0.50))) " +
+                "commitP95ms=\(String(format: "%.2f", probePercentile(commitSamples, 0.95))) " +
+                "feedbackTargetMs=30 previewTargetMs=50 cutMeasured=0 syntheticOnly=1", run: run)
+        } catch {
+            writeInputLatencyReport("FAIL inputLatency \(error.localizedDescription)", run: run)
+        }
+    }
+
+    private func probePercentile(_ values: [Double], _ quantile: Double) -> Double {
+        let sorted = values.sorted()
+        guard !sorted.isEmpty else { return 0 }
+        return sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * quantile))]
+    }
+
     @MainActor
     private func frameRateAnimation(duration: Double = 3.0) async {
         try? await Task.sleep(nanoseconds: 600_000_000)
@@ -3849,6 +3958,11 @@ struct ContentView: View {
         if process.arguments.contains("--verify-frame-rate-large") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await frameRateLargeSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--verify-input-latency") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await inputLatencySelfCheck(run)
             return
         }
         if process.arguments.contains("--verify-interop") {
