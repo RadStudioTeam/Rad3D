@@ -2,11 +2,11 @@
 
 涉及手写笔、触控、拾取、草图图元、标注、吸附、约束或 Android 平板接入时，先读 [跨平台交互与草图开发规则](docs/06-interaction-rules.md)。该文档区分了现有实现与待建模块。不要假设规划中的目录、ABI 或测试已存在。
 
-M0/M1 的首轮实现范围、回放入口与未验证项见 [M0/M1 报告](docs/reports/m0-m1-interaction.md)。M1 的共享拖动只接管单个选中直线；M3 共享交互迁移已完成，见 [M3 完成报告](docs/reports/m3-shared-interaction.md)：选择/多选、端点传播、弧变径、笔迹识别、数值意图、标注锚点与腰形槽生成已在 `core/interaction`，iPad 默认使用，旧 Swift `SketchMotion`/`EdgeMeasurements.legacyCommand` 仅作兜底。**Android 交互画布仍是 M2 最小直线草图，未接多选/弧/笔迹/数值 UI**；实体触笔、iPad 真机复测和跨端互读未验收。
+M0/M1 的首轮实现范围、回放入口与未验证项见 [M0/M1 报告](docs/reports/m0-m1-interaction.md)。M1 的共享拖动只接管单个选中直线；M3 共享交互迁移已完成，见 [M3 完成报告](docs/reports/m3-shared-interaction.md)：选择/多选、端点传播、弧变径、笔迹识别、数值意图、标注锚点与腰形槽生成已在 `core/interaction`，iPad 默认使用，旧 Swift `SketchMotion`/`EdgeMeasurements.legacyCommand` 仅作兜底。M4 共享收尾见 [M4 报告](docs/reports/m4-shared-picking-interop.md)：三维选择 tap/最近 ID/面推拉投影已共享，iPad/Android 通过同一 C ABI 完成 `.rad3d` 新建、板件编辑、回存与互读。**Android 交互画布仍是 M2 最小直线草图，未接多选/弧/笔迹/数值/三维编辑 UI；没有实体触笔/真机性能；M4 产品级移动验收未完成。**
 
 Android M2 的构建/自检入口和模拟器证据见 [Android README](apps/android/README.md) 与 [M2 报告](docs/reports/m2-android.md)；Android 实体触笔设备、掌触/压力/倾角/悬停及跨端互读仍未验证。不要把合成 MotionEvent 或模拟器结果当成硬件验收。
 
-M3 的 `PASS m3 selection=1 measure=1` 与 `PASS m3 motion=1 edit=1 recognition=1 slot=1` 是 Android 上的共享 C ABI 原生探针，不是 UI 选择/编辑验收；改共享几何、选择、运动、识别或数值 ABI 时先跑 `build/interaction` 的 6 个 `interaction.*` 测试、iPad 模拟器自检和 Android 模拟器探针。
+M3/M4 的 `PASS m3 selection=1 measure=1`、`PASS m3 motion=1 edit=1 recognition=1 slot=1`、`PASS m4 solid3d=1` 是 Android 上的共享 C ABI 原生探针，不是 UI 选择/编辑验收；改共享几何、选择、运动、识别、数值或三维 intent ABI 时先跑 `build/interaction` 的 7 个 `interaction.*` 测试、iPad 模拟器自检和 Android 模拟器探针。跨端 `.rad3d` 往返用 `./scripts/test-interop.sh`（需启动 iPad 模拟器和 Android 设备/AVD；自动结果见 [M4 报告](docs/reports/m4-shared-picking-interop.md)）。
 
 1. 开始前定位当前行为和测试。按规则第 7 节写明操作、命中优先级、固定量、可变量、失败恢复和验收样例。小改动可写在任务说明或提交说明里。
 2. 平台层采集输入、绘制反馈、处理系统生命周期。可复用的几何判断和约束策略只维护一份。迁移前在现有职责最接近的位置修复并补回归，不为一个功能平行实现 Swift、Kotlin 和 C++ 三套算法。

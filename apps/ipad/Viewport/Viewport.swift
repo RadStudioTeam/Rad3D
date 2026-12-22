@@ -28,10 +28,15 @@ struct Selection {
     }
     var ids: [PickID] = []
     mutating func tap(_ id: PickID) {
-        if id.y == 0 { ids.removeAll() }
-        else if !multiple { ids = [id] }
-        else if let index = ids.firstIndex(of: id) { ids.remove(at: index) }
-        else { ids.append(id) }
+        let capacity = UInt32(max(8, ids.count + 1))
+        var items = ids.map { rad_ref3d(body:$0.x, element:$0.y) }
+        items.append(contentsOf: repeatElement(rad_ref3d(body:0, element:0),
+                                               count:Int(capacity) - items.count))
+        let count = items.withUnsafeMutableBufferPointer { buffer in
+            rad_selection3d_tap_v1(buffer.baseAddress, UInt32(ids.count), capacity,
+                                   id.x, id.y, multiple ? 1 : 0)
+        }
+        ids = (0..<Int(count)).map { PickID(items[$0].body, items[$0].element) }
     }
 }
 
@@ -137,30 +142,26 @@ struct SceneMesh {
 struct FaceDrag {
     let id: PickID
     let origin: CGPoint
-    let axis: SIMD2<Double>
-    let pointsPerMM: Double
-    let frontFacing: Bool
+    private let shared: rad_face_drag
+
+    var axis: SIMD2<Double> { SIMD2(shared.axis_x, shared.axis_y) }
+    var pointsPerMM: Double { shared.points_per_mm }
+    var frontFacing: Bool { shared.front_facing != 0 }
 
     init(id: PickID, origin: CGPoint, normal n: SIMD3<Double>, camera: Camera,
          viewport: CGSize, radius: Float) {
         self.id = id
         self.origin = origin
-        let a = Double(camera.yaw), b = Double(camera.tilt)
-        let xy = sin(a)*n.x + cos(a)*n.y
-        let projected = SIMD2(cos(a)*n.x - sin(a)*n.y, sin(b)*n.z - cos(b)*xy)
-        let magnitude = length(projected)
-        // Looking straight at a face gives no usable projected direction.
-        frontFacing = magnitude < 0.25
-        axis = frontFacing ? SIMD2(0,-1) : projected/magnitude
-        let fit = 0.415 * min(viewport.width,viewport.height) * camera.scale / CGFloat(radius)
-        pointsPerMM = max(0.01,Double(fit) * (frontFacing ? 1 : magnitude))
+        var drag = rad_face_drag()
+        _ = rad_face_drag_init_v1(&drag, id.x, id.y, Double(origin.x), Double(origin.y),
+                                  n.x, n.y, n.z, Double(camera.yaw), Double(camera.tilt),
+                                  Double(camera.scale), Double(viewport.width),
+                                  Double(viewport.height), Double(radius))
+        shared = drag
     }
 
     func distance(to point: CGPoint) -> Double {
-        let delta = SIMD2(Double(point.x-origin.x),Double(point.y-origin.y))
-        let along = dot(delta,axis)
-        guard abs(along) >= 3 else { return 0 }
-        return (along / pointsPerMM * 10).rounded()/10
+        rad_face_drag_distance_v1(shared, Double(point.x), Double(point.y))
     }
 }
 
@@ -547,14 +548,17 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             color.getBytes($0.baseAddress!, bytesPerRow: side * 8,
                            from: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0)
         }
-        var best = radius * radius + 1
-        var hit = SIMD2<UInt32>.zero
-        for (i, ref) in samples.enumerated() where ref.y != 0 {
-            let dx = i % side - radius, dy = i / side - radius
-            let distance = dx*dx + dy*dy
-            if distance < best { best = distance; hit = ref }
+        var raw: [UInt32] = []
+        raw.reserveCapacity(samples.count * 2)
+        for sample in samples {
+            raw.append(sample.x)
+            raw.append(sample.y)
         }
-        return hit
+        var hit = rad_ref3d()
+        guard rad_pick3d_nearest_v1(raw, UInt32(side), UInt32(radius), &hit) == 1 else {
+            return .zero
+        }
+        return SIMD2(hit.body, hit.element)
     }
 
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST

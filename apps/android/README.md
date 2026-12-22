@@ -1,6 +1,6 @@
 # Rad3D Android M2
 
-最小 Android 15 arm64 交互验证客户端：原生 `SketchView` 画布 + JNI 批次 + 共享 C++20 `rad3d_interaction` + 现有 `rad3d_core`/OCCT 的 C ABI。完整范围、实测和未验证项见 [M2 报告](../../docs/reports/m2-android.md)。M3 在 APK 的原生库中加入共享选择/测量/motion/edit/recognition/slot C ABI 探针并全部通过；**Android 画布仍固定选中第一条直线，没有 UI 选择、多选、弧/笔迹/数值编辑**，M3 的 Android 验证是原生探针而非 UI 操作，见 [M3 完成报告](../../docs/reports/m3-shared-interaction.md)。
+最小 Android 15 arm64 交互验证客户端：原生 `SketchView` 画布 + JNI 批次 + 共享 C++20 `rad3d_interaction` + 现有 `rad3d_core`/OCCT 的 C ABI。完整范围、实测和未验证项见 [M2 报告](../../docs/reports/m2-android.md)。M3 在 APK 的原生库中加入共享选择/测量/motion/edit/recognition/slot C ABI 探针并全部通过；M4 增加共享 3D 选择/面推拉探针 `PASS m4 solid3d=1`，并通过 `mode=interop` 的 C ABI 路径与 iPad 验证 `.rad3d` 新建、板件编辑、回存与互读。**Android 画布仍固定选中第一条直线，没有 UI 选择、多选、弧/笔迹/数值/三维编辑**，这些 Android 验证是原生探针/文件测试而非 UI 操作，见 [M3 完成报告](../../docs/reports/m3-shared-interaction.md) 与 [M4 报告](../../docs/reports/m4-shared-picking-interop.md)。
 
 ## 前置
 
@@ -49,6 +49,7 @@ Gradle 8.9（SHA-256 `d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef1
 
 - 正常启动：显示两条线，选中第一条边；触笔或鼠标拖动端点，抬起提交；`撤销`、`重置`、`保存并重开` 三个按钮使用应用内部文件。
 - 调试自检：`adb shell am start -W -n org.rad3d.android/.MainActivity --es mode verify` 写 `files/m2-report.txt` 后结束；现在包含 `PASS m3 selection=1 measure=1` 与 `PASS m3 motion=1 edit=1 recognition=1 slot=1`（共享 C ABI 原生探针，不是 Android UI 选择/编辑）。
+- M4 互读：仓库根目录的 `./scripts/test-interop.sh` 自动在 iPad 模拟器和 Android 设备/AVD 间传输 `.rad3d`，通过 `am start ... --es mode interop --ei action <0|1|2|3>`（create/edit/verify/resave）运行同一 C API；结果写 `files/interop-report.txt`。这是 C ABI 文件级互读，不是用户 UI 的导入/导出；自由建模文件在 Android 仅验证/回存。
 - 合成 UI 探针：`adb shell am start -W -n org.rad3d.android/.MainActivity --es mode ui` 通过 `SketchView.dispatchTouchEvent` 注入带一个历史样本的 `TOOL_TYPE_STYLUS` MotionEvent，写 `files/ui-report.txt`。这是适配器的模拟验证，不是 Android 实体笔设备验证。
 
-当前范围是 M2 模拟器验证；实体 Android 触笔设备、真实硬件延迟和跨端互读仍是后续工作。
+当前范围是 M2 模拟器最小画布 + M3/M4 共享 C ABI 探针与文件级互读；实体 Android 触笔设备、真实硬件延迟、Android 全工具 UI 和产品级移动验收仍是后续工作。

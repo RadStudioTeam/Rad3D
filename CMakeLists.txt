@@ -6,7 +6,8 @@ option(RAD3D_INTERACTION_ONLY "Build tablet interaction and replay without OCCT"
 option(RAD3D_ANDROID_CLIENT "Build the minimal Android JNI client bridge" OFF)
 add_library(rad3d_interaction STATIC core/interaction/drag.cpp core/interaction/selection.cpp
   core/interaction/motion.cpp core/interaction/sketch_edit.cpp
-  core/interaction/recognition.cpp core/interaction/slot.cpp)
+  core/interaction/recognition.cpp core/interaction/slot.cpp
+  core/interaction/solid_interaction.cpp)
 target_include_directories(rad3d_interaction PUBLIC core/include)
 target_compile_features(rad3d_interaction PUBLIC cxx_std_20)
 set_target_properties(rad3d_interaction PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -32,6 +33,9 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   add_executable(rad3d_slot_test tests/interaction_slot.cpp)
   target_link_libraries(rad3d_slot_test PRIVATE rad3d_interaction)
   add_test(NAME interaction.slot COMMAND rad3d_slot_test)
+  add_executable(rad3d_solid_test tests/interaction_solid.cpp)
+  target_link_libraries(rad3d_solid_test PRIVATE rad3d_interaction)
+  add_test(NAME interaction.solid3d COMMAND rad3d_solid_test)
 endif()
 if(RAD3D_INTERACTION_ONLY)
   return()

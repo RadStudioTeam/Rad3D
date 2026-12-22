@@ -2,6 +2,8 @@
 
 2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [第一阶段：共享命中、选择与标注锚点](m3-shared-hit-selection.md) · [M2 Android](m2-android.md) · [当前状态](../../STATUS.md)
 
+> 后续：M4 已补充共享三维选择/面推拉与双端 C ABI 互读，见 [M4 报告](m4-shared-picking-interop.md)；本报告保留 M3 交付时的范围与未覆盖项。
+
 ## 结论
 
 M3 的共享交互迁移已完成：选择与多选、端点传播与成组拖动、弧/圆/直线拖动、弧变径、数值意图、笔迹识别与实时弧跟踪、通用测量/标注锚点，以及腰形槽轮廓生成，都在无 OCCT/UIKit 的 `core/interaction` 中实现。iPad 默认交互路径使用这些共享实现；Android arm64 编入同一 `rad3d_interaction` 并运行同一组 C ABI 的原生 M3 探针（motion/edit/recognition/slot）。

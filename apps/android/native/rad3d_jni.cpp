@@ -7,6 +7,7 @@
 #include <rad3d/selection.h>
 #include <rad3d/sketch_edit.h>
 #include <rad3d/slot.h>
+#include <rad3d/solid_interaction.h>
 
 #include <rapidjson/document.h>
 
@@ -572,6 +573,118 @@ int m3ToolsProbe() {
     return bits;
 }
 
+bool solidProbe() {
+    rad_ref3d items[4]{};
+    uint32_t count = 0;
+    count = rad_selection3d_tap_v1(items, count, 4, 1, 2, 1);
+    if (count != 1 || items[0].body != 1 || items[0].element != 2) return false;
+    count = rad_selection3d_tap_v1(items, count, 4, 3, 4, 1);
+    count = rad_selection3d_tap_v1(items, count, 4, 1, 2, 1);
+    if (count != 1 || items[0].body != 3) return false;
+    count = rad_selection3d_tap_v1(items, count, 4, 0, 0, 1);
+    if (count != 0) return false;
+
+    constexpr uint32_t side = 5, radius = 2;
+    uint32_t samples[side * side * 2]{};
+    auto put = [&](uint32_t x, uint32_t y, uint32_t body, uint32_t element) {
+        const uint32_t i = y * side + x;
+        samples[i * 2] = body;
+        samples[i * 2 + 1] = element;
+    };
+    put(0, 0, 9, 9);
+    put(2, 2, 1, 10);
+    put(3, 2, 2, 20);
+    rad_ref3d picked{};
+    if (rad_pick3d_nearest_v1(samples, side, radius, &picked) != 1 ||
+        picked.body != 1 || picked.element != 10)
+        return false;
+
+    rad_face_drag drag{};
+    if (rad_face_drag_init_v1(&drag, 1, 2, 0, 0, 0, 0, 1, 0, 0, 1, 100, 100, 10) != 1 ||
+        drag.front_facing != 1 || drag.points_per_mm < 4.149 || drag.points_per_mm > 4.151)
+        return false;
+    const double unit = 0.415 * 100.0 / 10.0;
+    if (std::abs(rad_face_drag_distance_v1(drag, 0, -unit * 5) - 5) > 1e-9 ||
+        std::abs(rad_face_drag_distance_v1(drag, 0, unit * 5) + 5) > 1e-9)
+        return false;
+    if (rad_face_drag_init_v1(&drag, 1, 2, 0, 0, -1, 0, 0, 0, 0, 1.5, 100, 100, 10) != 1 ||
+        drag.front_facing != 0 || drag.axis_x != -1 || drag.axis_y != 0)
+        return false;
+    const double sideUnit = 0.415 * 100.0 / 10.0 * 1.5;
+    return std::abs(rad_face_drag_distance_v1(drag, -sideUnit * 4, 0) - 4) < 1e-9;
+}
+
+struct SessionDeleter {
+    void operator()(rad3d_session* session) const {
+        if (session) rad3d_session_destroy(session);
+    }
+};
+using SessionPtr = std::unique_ptr<rad3d_session, SessionDeleter>;
+
+std::string interopSummary(const char* verb, rad3d_session* session) {
+    double volume = 0;
+    if (rad3d_volume_mm3(session, &volume) != 0) throw std::runtime_error(rad3d_last_error());
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::fixed << std::setprecision(6) << volume;
+    return std::string("PASS ") + verb + " stage=" + std::to_string(rad3d_plate_stage(session)) +
+           " body=" + std::to_string(rad3d_body_count(session)) + " volume=" + out.str() +
+           " revision=" + std::to_string(rad3d_revision(session));
+}
+
+std::string runInterop(int action, const std::string& input, const std::string& output) {
+    auto open = [](const std::string& path) {
+        SessionPtr session(rad3d_open_project(path.c_str()));
+        if (!session) throw std::runtime_error(rad3d_last_error());
+        return session;
+    };
+    if (action == 0) {
+        if (output.empty()) throw std::runtime_error("Missing interop output path");
+        SessionPtr base(rad3d_session_create());
+        if (!base) throw std::runtime_error("Failed to create session");
+        SessionPtr next(rad3d_plate_next(base.get(), rad3d_revision(base.get()), RAD3D_BLANK,
+                                         80, 50, 6));
+        if (!next) throw std::runtime_error(rad3d_last_error());
+        if (rad3d_save_project(next.get(), output.c_str(), 1, 0) != 0)
+            throw std::runtime_error(rad3d_last_error());
+        return interopSummary("android create", next.get());
+    }
+    if (action == 1) {
+        if (output.empty()) throw std::runtime_error("Missing interop output path");
+        SessionPtr opened = open(input);
+        const int stage = rad3d_plate_stage(opened.get());
+        int plateAction = 0;
+        double a = 0, b = 0, c = 0;
+        if (stage == 1) {
+            plateAction = RAD3D_BORE; a = 40; b = 25; c = 10;
+        } else if (stage == 2) {
+            plateAction = RAD3D_ROUND; a = 3;
+        } else {
+            throw std::runtime_error("No next plate stage in input project");
+        }
+        SessionPtr next(rad3d_plate_next(opened.get(), rad3d_revision(opened.get()), plateAction,
+                                         a, b, c));
+        if (!next) throw std::runtime_error(rad3d_last_error());
+        if (rad3d_save_project(next.get(), output.c_str(), 1, 0) != 0)
+            throw std::runtime_error(rad3d_last_error());
+        return interopSummary("android edit", next.get());
+    }
+    if (action == 2) {
+        SessionPtr opened = open(input);
+        return interopSummary("android verify", opened.get());
+    }
+    if (action == 3) {
+        if (output.empty()) throw std::runtime_error("Missing interop output path");
+        SessionPtr opened = open(input);
+        if (rad3d_save_project(opened.get(), output.c_str(), 1, 0) != 0)
+            throw std::runtime_error(rad3d_last_error());
+        return interopSummary("android resave", opened.get());
+    }
+    throw std::runtime_error("Unknown interop action");
+}
+
+int m4SolidProbe() { return solidProbe() ? 1 : 0; }
+
 }  // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -596,6 +709,32 @@ Java_org_rad3d_android_NativeEngine_nativeSelectionProbe(JNIEnv*, jclass) {
 extern "C" JNIEXPORT jint JNICALL
 Java_org_rad3d_android_NativeEngine_nativeM3Probe(JNIEnv*, jclass) {
     return m3ToolsProbe();
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_rad3d_android_NativeEngine_nativeM4Probe(JNIEnv*, jclass) {
+    return m4SolidProbe();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_rad3d_android_NativeEngine_nativeInterop(
+    JNIEnv* env, jclass, jint action, jstring input, jstring output) {
+    auto stringOf = [env](jstring value) {
+        if (!value) return std::string();
+        const char* chars = env->GetStringUTFChars(value, nullptr);
+        if (!chars) return std::string();
+        std::string copy(chars);
+        env->ReleaseStringUTFChars(value, chars);
+        return copy;
+    };
+    try {
+        const std::string report = runInterop(action, stringOf(input), stringOf(output));
+        return env->NewStringUTF(report.c_str());
+    } catch (const std::exception& error) {
+        return env->NewStringUTF((std::string("FAIL ") + error.what()).c_str());
+    } catch (...) {
+        return env->NewStringUTF("FAIL unknown interop error");
+    }
 }
 
 extern "C" JNIEXPORT jlong JNICALL

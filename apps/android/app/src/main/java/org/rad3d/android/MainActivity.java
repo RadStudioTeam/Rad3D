@@ -39,6 +39,21 @@ public final class MainActivity extends Activity implements SketchView.Listener 
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         String mode = getIntent() == null ? null : getIntent().getStringExtra("mode");
+        if ("interop".equals(mode)) {
+            int action = getIntent().getIntExtra("action", 2);
+            String inputName = getIntent().getStringExtra("input");
+            String outputName = getIntent().getStringExtra("output");
+            File input = inputName == null || inputName.isEmpty()
+                    ? null : new File(getFilesDir(), inputName);
+            File output = outputName == null || outputName.isEmpty()
+                    ? null : new File(getFilesDir(), outputName);
+            String result = NativeEngine.interop(action,
+                    input == null ? "" : input.getAbsolutePath(),
+                    output == null ? "" : output.getAbsolutePath());
+            writeReport("interop-report.txt", result + "\n");
+            finish();
+            return;
+        }
         if ("verify".equals(mode)) {
             writeReport("m2-report.txt", SelfTest.run(getFilesDir()));
             finish();

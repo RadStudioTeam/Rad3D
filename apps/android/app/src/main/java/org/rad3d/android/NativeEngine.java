@@ -39,6 +39,14 @@ public final class NativeEngine implements AutoCloseable {
     /** M3 shared motion/edit/recognition/slot probe bits: motion=1, edit=2, recognition=4, slot=8. */
     public static int m3Probe() { return nativeM3Probe(); }
 
+    /** M4 shared 3D selection/push-pull probe bit. */
+    public static int m4Probe() { return nativeM4Probe(); }
+
+    /** M4 cross-platform .rad3d interchange: 0 create, 1 edit next plate stage, 2 verify, 3 resave. */
+    public static String interop(int action, String input, String output) {
+        return nativeInterop(action, input, output);
+    }
+
     public static NativeEngine open(String path) {
         long handle = nativeOpen(path);
         if (handle == 0) throw new IllegalStateException("native open failed");
@@ -92,6 +100,8 @@ public final class NativeEngine implements AutoCloseable {
     private static native long nativeCreate();
     private static native boolean nativeSelectionProbe();
     private static native int nativeM3Probe();
+    private static native int nativeM4Probe();
+    private static native String nativeInterop(int action, String input, String output);
     private static native long nativeOpen(String path);
     private static native void nativeDestroy(long handle);
     private static native long nativeRevision(long handle);

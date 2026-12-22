@@ -42,6 +42,8 @@ final class SelfTest {
             int m3Bits = NativeEngine.m3Probe();
             check(m3Bits == 15, "shared M3 probe bits=" + m3Bits);
             report.append("PASS m3 motion=1 edit=1 recognition=1 slot=1\n");
+            check(NativeEngine.m4Probe() == 1, "shared M4 3D probe failed");
+            report.append("PASS m4 solid3d=1\n");
             check(engine.bodyCount() == 1, "expected one independent body");
             check(engine.revision() > 0, "new document has no revision");
             checkPoints(engine.points(), INITIAL, "initial sketch");

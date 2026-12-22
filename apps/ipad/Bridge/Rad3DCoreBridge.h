@@ -5,6 +5,7 @@
 #include "../../../core/include/rad3d/sketch_edit.h"
 #include "../../../core/include/rad3d/recognition.h"
 #include "../../../core/include/rad3d/slot.h"
+#include "../../../core/include/rad3d/solid_interaction.h"
 #include "../../../core/include/rad3d/c_api.h"
 
 NS_ASSUME_NONNULL_BEGIN

@@ -23,6 +23,7 @@ else()
   set_source_files_properties("${replay}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
   target_sources(Rad3DiPad PRIVATE Rad3D/SharedDrag.swift Rad3D/SharedSelection.swift
     Rad3D/SharedMeasure.swift Rad3D/SharedMotion.swift Rad3D/SharedSlot.swift
+    Rad3D/InteropCheck.swift
     Rad3D/DragReplay.swift "${replay}")
   target_link_libraries(Rad3DiPad PRIVATE Rad3D::Core rad3d_interaction)
   set_target_properties(Rad3DiPad PROPERTIES

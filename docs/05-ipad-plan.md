@@ -2,7 +2,7 @@
 
 2026-12-21 · 工作区、约束/标注与独立草图对象完成，模拟器和 iPad Air M4 真机自检通过，待人工手感验收 · [产品需求与样件](01-product.md) · [共享架构](02-architecture.md) · [仓库状态](../STATUS.md) · [本轮报告](reports/ipad-sketch-workspace.md)
 
-2026-12-22 · M0/M1 交互回放与共享端点拖动已实现并通过自动化，范围与未验证项见 [M0/M1 报告](reports/m0-m1-interaction.md)。后续 M2–M4 仍待开展。
+2026-12-22 · M0/M1 交互回放与共享端点拖动见 [M0/M1 报告](reports/m0-m1-interaction.md)；M2 Android 最小模拟器验证见 [M2 报告](reports/m2-android.md)；M3 共享交互迁移见 [M3 报告](reports/m3-shared-interaction.md)；M4 的共享三维选择/面推拉与双端 C ABI 互读收尾见 [M4 报告](reports/m4-shared-picking-interop.md)。**M4 的产品级移动验收（真机、性能、Android 全工具 UI）仍未完成。**
 
 本轮优先用 iPad 验证移动建模链路，调整原路线图中 Android 先行的顺序。0.1 允许固定模板。0.5 仍需双端完成 P0 和工程互读。下列目录、接口、时间和设备范围均为提案。
 

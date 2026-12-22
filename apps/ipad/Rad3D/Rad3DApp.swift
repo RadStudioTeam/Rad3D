@@ -2334,6 +2334,16 @@ struct ContentView: View {
             await uiFlowSelfCheck(run)
             return
         }
+        if process.arguments.contains("--verify-interop") {
+            let env = process.environment
+            let report = env["RAD3D_INTEROP_REPORT"] ?? FileManager.default.temporaryDirectory
+                .appendingPathComponent("interop-report.txt").path
+            let text: String
+            do { text = try InteropCheck.run() }
+            catch { text = "FAIL \(error.localizedDescription)" }
+            try? text.write(toFile: report, atomically: true, encoding: .utf8)
+            return
+        }
         if process.arguments.contains("--show-edges") { selection.kind = .edge }
         guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
         free = false; draft = nil; lastStableDraft = nil
