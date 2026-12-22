@@ -42,8 +42,8 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
   - 编辑草图时不显示“拉伸/成型/贯穿切除”按钮；只有“完成草图”（可点空白网格完成）。
   - **完成草图一步回 3D**：`exitSketch()` 直接 `completeSketch()`，不再进入“继续编辑”的暂停中间界面；刚完成的草图留在 3D 中，闭合轮廓带淡蓝填充（可拉伸），开放轮廓只有描边。
   - **无实体时**也能在 3D 里操作：空白世界有网格/世界坐标轴；点闭合轮廓 → 橙色高亮 → 左侧“拉伸/成型”；`beginRegion(.extrude)` 用 body 0 创建第一个实体，不再回到草图平面选区域。
-  - **有实体时**：点 3D 中投影的闭合区域 → 橙色高亮 → 拉伸/合并/定深切除/贯穿切除/旋转；刚退出的草图才是区域候选，旧草图不抢点选；点空白区域外会清除选区（候选保留，可再点）。
-  - 底部提示：未选时“已退出草图 · 点选 3D 中的闭合草图区域，再选择拉伸/成型”；选中后“已选草图区域「…」· 选择拉伸/成型，或「取消区域」”。
+  - **有实体时**：点 3D 中投影的闭合区域 → 橙色高亮 → **自动激活拉伸**（`edit.op = .extrude`，默认 6 mm）并显示蓝色箭头/数值；底部编辑条可切换“类型：拉伸/合并拉伸/定深切除/贯穿切除/旋转”；可用 **Apple Pencil 拖动蓝色箭头上下调整**（`extrudePan` + `FaceDrag`），也可输入数值；“取消”保留选区，确认后提交；刚退出的草图才是区域候选，旧草图不抢点选；点空白区域外会清除选区（候选保留，可再点）。
+  - 底部提示：未选时“已退出草图 · 点选 3D 中的闭合草图区域，再选择拉伸/成型”；选中后“已选草图区域「…」· 选择拉伸/成型，或「取消区域」”；自动激活后“拉伸工具已激活 · 用 Apple Pencil 拖动蓝色箭头上下调整，或输入距离后确认”。
   - 当前**一次只支持单轮廓草图**，多轮廓草图仍提示拆分；3D 区域命中是屏幕投影多边形命中，不是 GPU 拾取。
 - 截图：`build/m45-finished-sketch-world.png`（完成草图后的 3D 网格 + 填充矩形）、`build/m45-selected-region-world.png`（选中橙色 + 拉伸/成型）、`build/m45-blank-world.png`（新工程空白世界）。
 - 自动验证：`--verify-general-modeling` 第一段拉伸与贯穿均改为 `exitSketch → 选 3D 区域 → beginRegion(...)`；`ui-flow` 的退出语义更新；`region3d=true`。详见 [Shapr3D 交互调查与对照](shapr3d-interaction-research.md)。
@@ -71,6 +71,16 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
   4. **双击面选整实体**（Shapr3D：tap twice with pen），长按保留；取消“双击平面进入草图”，面草图改走“草图 → 在所选面上绘制”。
 - 仍与 Shapr3D 有差距（详见调查报告）：未做 Pencil 在空白世界直接起笔自动建草图（需点左侧“草图”；无笔可用数值图形）；无 gizmo/拖动拉伸预览；多轮廓/多选/框选未做；草图编辑走“对象”列表；自适应工具顺序不同。
 
+## 用户第 3 轮追加反馈（2026-12-23）：Z 轴、构造平面、自动拉伸与 Pencil 拖拽
+
+> “1.三维世界应该增加z轴 2.在点击草图按钮后，以原点为基准，根据xyz轴显示三个透明灰白色矩形代表xy/xz/yz平面，pencil点击后进入对应平面绘制草图 3.点击封闭轮廓面后，直接默认激活拉伸，并且允许通过pencil上拉下拉来向对应方向拉伸，参考图片”（附 Shapr3D 选中椭圆 + 拉伸箭头的截图）
+
+- **Z 轴与世界坐标**：空白世界/无实体草图世界/构造平面模式显示 X 红、Y 绿、Z 蓝三轴；默认相机从顶视改为斜 3D 视角（`Camera()`），所以 Z 轴可见；世界坐标原点与网格 shader 的 X/Y 轴颜色改为 Shapr3D 对应（X 红、Y 绿）。增量 `SketchOverlay` 负责蓝色 Z 轴；为了保持有实体视图的 60 FPS，有实体且非平面选择时只保留 shader 的 X/Y 网格轴（此时不叠加 Canvas 轴，设备 `memoryProbe=60.2 FPS`、`frameRate=58.6 FPS`；模拟器本轮波动 57–59）。`m45-blank-world.png` 已更新为斜 3D 视角。
+- **草图构造平面**：点击左侧“草图”（不再弹菜单）→ 3D 原点显示三个半透明灰白矩形（XY/XZ/YZ，`SketchOverlay showConstructionPlanes`）；Pencil/手指点平面 → 进入对应平面草图（`onSketchPlane`）；点到一个平面/面 → 在该面起草图（`onSketchFace` → `startFace`）；也可“取消平面”。三个平面在屏幕上重叠，命中用**反投影射线-平面求交取最近交点**（`hitConstructionPlane`），自动探针 `planeHit=true planeKinds=0,1,2`。截图 `build/m47-planes.png`。
+- **自动激活拉伸 + Pencil 拖拽**：点闭合轮廓后不再只是“左侧可选拉伸”，而是直接 `beginRegion(.extrude)`（保留该区域为选中橙色高亮）：顶部进入预览/编辑条（默认 6 mm，body=0 时创建首实体），左侧显示“类型：拉伸”下拉可改合并/定深/贯穿/旋转；3D 中显示蓝色箭头与 `6 mm` 标签（`extrudeArrow…`）；**Apple Pencil 在 3D 中拖动**通过 `extrudePan` + `FaceDrag` 按平面法线投影把上下位移换算成 mm，实时更新 `edit.amount` 并预览；确认/取消仍沿用编辑条。截图 `build/m47-extrude-arrow.png`。
+- **Pencil 在空白世界起笔**：`plateView` 识别空白世界的 Pencil 按下并 `onBlankPen → newSketch(plane: 0)`；当前是“按下即进入 XY 草图”，首次移动笔画不自动捕获（用户抬起后再画）；无笔可用“草图→平面/面”或“数值图形”。
+- 自动验证：`planeHit=true`（三个构造平面各自命中），`region3d=true`；`generalModeling` 仍从空白世界经 `exitSketch → 3D 区域 → beginRegion` 完成拉伸/贯穿；真机 `B4493C66…`、模拟器 `AB70A021…` 套件通过。**Pencil 拖拽箭头、点构造平面、点空白完成草图的真实手感尚未人工复测**。
+
 ## 用户追加反馈（本轮）：不要“选面/选边/选点”选项，要智能选择
 
 - 已移除 `selectionTools` 里的“选择类型”分段 Picker；不再要求用户先选面/边/点/实体模式。
@@ -86,15 +96,15 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ## 回归验证
 
-- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/56FDC71B-D640-43B2-AC09-993BDA3A754D`（Pencil 点空白完成草图后）；项目管理页截图 `build/m37-projects.png`。
-- 真机完整套件通过；报告 `build/ipad-device/0EA2B3DC-FE5C-474D-8DD4-29790A77540B/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
+- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/AB70A021-573E-40EE-BF3B-9B4D949E7790`（Z 轴/构造平面/自动拉伸后）；项目管理页截图 `build/m37-projects.png`。
+- 真机完整套件通过；报告 `build/ipad-device/B4493C66-F444-468B-99C9-CCDF2D478D5A/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
 - 自动探针 `PASS faces=... edgeMulti=true edgeReset=true body=true smartPick=true smartKinds=面,边,点 region3d=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 mm³`。
 - `--verify-general-modeling` 的贯穿步骤已改为走真实新路径：顶面圆草图 → `exitSketch()` 进入 3D 区域候选 → 取回刚退出草图的圆区域 → `beginRegion(.through)` → `runModel`；模拟器/真机均 `through=1 ... volume=23482.407105255377`。这验证了状态/命令路径；手势点区域仍需人工复测。
 - **未做**：真实 Apple Pencil 复测新的智能点选（近边/顶点容差手感、长按选实体、区域点击）、区域选择再成型与项目管理页实际使用；自动化主要验证状态与测量，手势 `smartPick`/`tapRegion` 仍需真机人工确认。
 
 ## 请复测的最短步骤
 
-1. **A2/A3**：新建工程应看到空白 3D 网格/世界轴 → 左栏“草图 → XY 顶面” → 画矩形（或“数值图形→矩形”）→ 点“完成草图”或点空白网格 → 3D 中矩形应淡蓝填充 → 点矩形内部 → 橙色高亮 → “拉伸”→ 输入 6 → 确认。顶面圆：选顶面 → 草图 → 在所选面上绘制 → 画圆/数值圆 → 完成草图 → 点圆区域 → “成型 → 贯穿切除” → 确认。请记录：是否还有“继续编辑”中间屏、完成草图后是否有网格和草图、区域是否可点、结果是否正确。
+1. **新 3D 交互**：新建工程应看到斜 3D 网格 + X 红/Y 绿/Z 蓝世界轴 → 点“草图”应显示三个半透明灰白 XY/XZ/YZ 矩形 → Pencil 点一个平面进入草图 → 画矩形/数值矩形 → Pencil 点空白或“完成草图” → 3D 中矩形淡蓝填充 → 点矩形内部应**自动激活拉伸**并出现蓝色箭头/`6 mm` → 用 Pencil 上下拖动箭头看数值/预览变化 → 确认。顶面圆：点“草图”→ 点顶面（或先选面）→ 画圆/数值圆 → 完成 → 点圆区域 → 自动拉伸后把“类型”改为“贯穿切除”→ 确认。请记录：Z 轴是否可见、三个平面是否显示/可点、自动拉伸和拖拽是否生效、是否还有中间屏。
 2. **A4**：进入三维，“选择类型”切“选边”（多选应自动打开）→ 依次点四条竖边（应累计 4 条）→ 点“圆角” → 输入 3 → 确认。请记录：是否能累计 4 条、是否容易误触、是否还想改成“先点圆角再选边”。
 3. **A5**：“选择类型”切“实体” → 点板件 → 顶部测量卡应显示“尺寸 80.000 × 50.000 × 6.000 mm · 体积 …”；请确认是否满足“选择整个实体”的预期（若你要的是实体级样式/拖动而非测量，请说明）。
 4. **A8**：“文件 → 项目管理…”检查已保存工程列表、打开/复制/重命名/移入回收站/恢复/新建/导入/另存到「文件」是否满足。

@@ -63,10 +63,19 @@
 - 智能点选（近点/近边/否则面）、边多选、tool-first 圆角/倒角、长按/双击整实体、区域选择、工程管理（含回收站永久删除/清空）、数值图形（无笔）、VoiceOver 值/播报等继续保留。
 - `--show-sketch-world` / `--show-sketch-world-selected` 仅用于截图验证“完成草图后 3D 世界 + 闭合轮廓 + 选区”状态。
 
+## 用户第 3 轮补充（Z 轴、构造平面、自动拉伸与 Pencil 拖拽）
+
+- **Z 轴**：`SketchOverlay` 增加世界坐标轴叠加；空白/无实体草图/构造平面模式画 X 红、Y 绿、Z 蓝。默认相机改为斜 3D 视角（`Camera()`），Z 轴可见；grid shader 的 X/Y 轴颜色改为 X 红、Y 绿。**有实体且非构造平面模式时为避免 Canvas 逐帧开销暂只显示 shader 的 X/Y 网格轴**（设备 `memoryProbe=60.2 FPS`；如必须所有视图都有 Z 轴，下一步把 Z 轴移入 Metal shader）。截图 `build/m45-blank-world.png`。
+- **三个构造平面**：点击“草图”进入平面选择；在原点绘制三个半透明灰白矩形（XY/XZ/YZ）并标注；Pencil/手指点矩形进入对应平面草图；点一个面可进入该面草图；可取消。重叠处用反投影射线与平面求交取最近交点。截图 `build/m47-planes.png`；自动探针 `planeHit=true planeKinds=0,1,2`。
+- **点击闭合轮廓自动激活拉伸 + Pencil 拖拽**：点区域不再只显示“可选拉伸”，而是自动进入 `.extrude` 编辑（默认 6 mm），区域保持橙色，显示蓝色箭头/`6 mm` 标签，顶部编辑条出现“类型：拉伸”下拉（可改合并/定深/贯穿/旋转）；Pencil 在 3D 中上下拖动经 `FaceDrag` 换算为法线方向 mm 并实时预览。截图 `build/m47-extrude-arrow.png`。
+- **Pencil 空白世界起笔**：Pencil 在空白 3D 世界按下会开始 XY 草图（首次笔画不自动绘制，抬起后可继续画）；没有 Pencil 时从“草图”选平面或数值图形。
+- 自动验证：`planeHit=true`、`region3d=true`；`generalModeling` 仍从空白世界 `exitSketch→3D区域→beginRegion` 完成拉伸/贯穿；真机 `B4493C66…`、模拟器 `AB70A021…` 套件通过。**拖拽箭头/点平面/空白点按的真实触感仍需人工复测**。
+
 ## 与 Shapr3D 的差距（未假装完全一致）
 
-- **草图内直接绘制后，未做 Pencil 空白世界起笔自动建草图**：需先点左侧“草图”或“平面”；数值图形可无笔。
-- **无 gizmo/拖拉拉伸预览**：3D 区域选中后通过下拉/数值输入确认拉伸/切除，仍不是 Shapr3D 的 gizmo + 直接拖动预览；推拉仍有 Apple Pencil 拖动、无实体时只支持区域→拉伸/旋转。
+- **Pencil 空白世界起笔**：Pencil 按下可进入 XY 草图，但首次移动笔画不自动绘制（需再画）；世界平面选择也可用“草图”按钮或数值图形。
+- **拉伸拖拽**：已有自动激活的拉伸编辑、蓝色箭头/数值和 Pencil 上下拖动；仍不是完整三轴 gizmo/多方向手柄，且拖拽只沿平面法线方向；其他方向可改类型/反向。
+- **Z 轴显示范围**：空白/无实体草图/构造平面模式显示 Z 轴；有实体视图为性能暂只显示网格 X/Y 轴。
 - **一次只支持单轮廓区域**：多轮廓草图仍拒绝按单个区域成型；Shapr3D 支持多闭合面/多选。
 - **未做区域/框选、Shift 多选、选择过滤器快捷键**；我们移除了面/边/点模式 Picker，用智能点选 + 双击整实体替代，但不支持鼠标式 Shift 多选（键盘外设）。
 - **工具适配顺序/菜单形式不同**：选中面出现推拉/抽壳、选中边出现圆角/倒角、选中区域出现拉伸/成型；不是 Shapr3D 完整自适应工具集；无“先 Tools > Extrude 再选 profile”的 tool-first 拉伸（当前是选中区域后拉伸；圆角/倒角已 tool-first）。
@@ -76,12 +85,12 @@
 
 ## 验证
 
-- 模拟器完整套件通过（最终样本 `build/ipad-samples/56FDC71B-D640-43B2-AC09-993BDA3A754D`）：
+- 模拟器完整套件通过（最终样本 `build/ipad-samples/AB70A021-573E-40EE-BF3B-9B4D949E7790`）：
   - `generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 ... volume=23482.407105255377`，第一段拉伸与贯穿都走新的 3D region 路径；
-  - `faces=... edgeMulti=true body=true smartPick=true region3d=true`；
+  - `faces=... edgeMulti=true body=true smartPick=true region3d=true planeHit=true planeKinds=0,1,2`；
   - `ui-flow ... numericShapes=ok`；
   - `fileDelivery ... deleteTrash=1 emptyTrash=1`。
-- 真机完整套件通过：`build/ipad-device/0EA2B3DC-FE5C-474D-8DD4-29790A77540B/`（autoSave 0.040 s，frameRate 176 次/58.4 FPS，memoryProbe 181 次/59.9 FPS）。
+- 真机完整套件通过：`build/ipad-device/B4493C66-F444-468B-99C9-CCDF2D478D5A/`（autoSave 0.040 s，frameRate 176 次/58.4 FPS，memoryProbe 181 次/59.9 FPS）。
 - 截图：`build/m45-blank-world.png`、`build/m45-finished-sketch-world.png`、`build/m45-selected-region-world.png`。
 - 仍**未人工复测**：新空白世界、点空白/完成草图的真实手指、3D 区域选中、无实体拉伸、双击整实体、面草图菜单；自动项验证状态/命令/点击命中数学，不替代真实 Pencil/手指。
 

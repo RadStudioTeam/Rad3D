@@ -1175,7 +1175,7 @@ struct ContentView: View {
     @State private var digits = 3
     @State private var grid = true
     @State private var failure: String?
-    @State private var camera = Direction.top.camera
+    @State private var camera = Camera()
     @State private var inputs = ["80", "50", "6"]
     @State private var recipes = [["80","50","6"], ["40","25","10"], ["3"]]
     @State private var busy = false
@@ -1212,6 +1212,8 @@ struct ContentView: View {
     @State private var regionSketchID: Int32?
     @State private var regionProfile: Int = 0
     @State private var pendingEdgeTool: Operation?
+    @State private var sketchPlaneMode = false
+    @State private var extrudeDragBase: Double = 6
     @State private var numericShapePrompt = false
     @State private var numericShapeIsCircle = false
     @State private var numericShapeX = "80"
@@ -1242,6 +1244,18 @@ struct ContentView: View {
     private var preferredScheme: ColorScheme { appTheme == "light" ? .light : .dark }
     private var pullResult: PlateState? { pulling ? dragState : (edit?.op == .pushPull ? preview : nil) }
     private var viewportState: PlateState { edit?.op == .pushPull ? committed : shown }
+
+    private var regionArrowOrigin: SIMD3<Double>? {
+        guard let sketch = regionSketch, sketch.profiles.indices.contains(regionProfile) else { return nil }
+        let points = sketch.profiles[regionProfile].samplePoints.map { sketch.plane.world($0) }
+        guard !points.isEmpty else { return nil }
+        return points.reduce(SIMD3<Double>.zero, +) / Double(points.count)
+    }
+
+    private var showExtrudeArrow: Bool {
+        guard edit?.sketchId != 0, let sketch = regionSketch else { return false }
+        return sketch.profiles.indices.contains(regionProfile) && edit?.op != .revolve
+    }
 
     /// A grid-only world when there is no visible solid, so a new project is a
     /// real 3D workspace (not an empty panel). Sketch bounds give the camera a
@@ -1340,7 +1354,7 @@ struct ContentView: View {
         selection = Selection()
         recipes = values
         inputs = state.stage < 3 ? values[state.stage] : []
-        camera = url == nil ? Direction.top.camera : Camera()
+        camera = Camera()
         showLibrary = false
         showConstraintList = false
         edit = nil
@@ -1349,6 +1363,7 @@ struct ContentView: View {
         regionSketch = nil
         regionProfile = 0
         pendingEdgeTool = nil
+        sketchPlaneMode = false
         // A saved project that contains only sketches should still expose its
         // closed profiles for selection in the 3D world.
         regionSketchID = (url != nil && state.bodies.isEmpty)
@@ -1765,6 +1780,7 @@ struct ContentView: View {
         selectedRegion = nil
         regionSketch = nil
         regionSketchID = nil
+        sketchPlaneMode = false
         selection.ids.removeAll()
         failure = nil
         field = nil
@@ -1785,6 +1801,7 @@ struct ContentView: View {
         selectedRegion = nil
         regionSketch = nil
         regionSketchID = nil
+        sketchPlaneMode = false
         showLibrary = false
         selection.ids.removeAll()
         failure = nil
@@ -2079,6 +2096,7 @@ struct ContentView: View {
         regionSketch = nil
         regionSketchID = nil
         regionProfile = 0
+        sketchPlaneMode = false
         selection.ids.removeAll()
         failure = nil
         camera = Camera()
@@ -2154,12 +2172,14 @@ struct ContentView: View {
         persistStroke(d)
     }
 
-    private func beginRegion(_ op: Operation) {
-        guard let sketch = regionSketch else {
+    private func beginRegion(_ op: Operation, sketch explicitSketch: SketchSnapshot? = nil,
+                             profile explicitProfile: Int? = nil) {
+        guard let sketch = explicitSketch ?? regionSketch else {
             failure = "请先点选一个封闭草图区域"
             return
         }
-        guard sketch.profiles.indices.contains(regionProfile), sketch.profiles[regionProfile].closed else {
+        let profile = explicitProfile ?? regionProfile
+        guard sketch.profiles.indices.contains(profile), sketch.profiles[profile].closed else {
             failure = "该区域未闭合，无法成型"
             return
         }
@@ -2169,11 +2189,24 @@ struct ContentView: View {
         }
         failure = nil
         pendingEdgeTool = nil
+        sketchPlaneMode = false
+        regionSketch = sketch
+        regionProfile = profile
         var cmd = ModelEdit(op: op, body: currentBody)
         cmd.sketchId = sketch.id
         if op == .revolve { cmd.amount = 360 }
-        regionSketch = nil
-        regionSketchID = nil
+        edit = cmd
+    }
+
+    private func setRegionOp(_ op: Operation) {
+        guard var cmd = edit, cmd.sketchId != 0 else { return }
+        if [.join, .cut, .through].contains(op) && currentBody <= 0 {
+            failure = "当前没有可切除/合并的实体，请先拉伸一个实体"
+            return
+        }
+        cmd.op = op
+        if op == .revolve { cmd.amount = 360 }
+        failure = nil
         edit = cmd
     }
 
@@ -2373,8 +2406,14 @@ struct ContentView: View {
                     }
                     Divider().frame(width: 38)
                 }
-                Menu { sketchPlaneButtons } label: {
-                    RailLabel(title: "草图", systemImage: "square.and.pencil")
+                RailButton(title: "草图", systemImage: "square.and.pencil", active: sketchPlaneMode) {
+                    sketchPlaneMode = true
+                    pendingEdgeTool = nil
+                    failure = nil
+                    message = ""
+                }
+                if sketchPlaneMode {
+                    RailButton(title: "取消平面", systemImage: "xmark") { sketchPlaneMode = false }
                 }
                 if selection.kind == .face, selection.ids.count == 1, currentBody > 0 {
                     RailButton(title: "推拉", systemImage: "arrow.up.and.down.and.arrow.left.and.right") {
@@ -2500,6 +2539,18 @@ struct ContentView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     EditFields(cmd: binding, bodies: committed.bodies)
+                    if activeEdit.sketchId != 0 {
+                        Menu {
+                            Button("拉伸") { setRegionOp(.extrude) }
+                            Button("旋转成型") { setRegionOp(.revolve) }
+                            Divider()
+                            Button("合并拉伸") { setRegionOp(.join) }.disabled(currentBody <= 0)
+                            Button("定深切除") { setRegionOp(.cut) }.disabled(currentBody <= 0)
+                            Button("贯穿切除") { setRegionOp(.through) }.disabled(currentBody <= 0)
+                        } label: {
+                            Text("类型：" + activeEdit.op.label)
+                        }
+                    }
                     Button("取消") { cancelEditCommand() }
                     Button("预览") { if let edit { runModel(edit, testing: true) } }
                     Button("确认") { if let edit { runModel(edit) } }
@@ -2524,7 +2575,13 @@ struct ContentView: View {
         }
         if pulling { return "拖动平面推拉 · 抬笔后输入精确距离" }
         if let sketch = regionSketch {
+            if edit?.sketchId == sketch.id {
+                return "拉伸工具已激活 · 用 Apple Pencil 拖动蓝色箭头上下调整，或输入距离后确认"
+            }
             return "已选草图区域「" + sketch.name + "」· 选择拉伸/成型，或「取消区域」"
+        }
+        if sketchPlaneMode {
+            return "选择草图平面：点选灰白 XY/XZ/YZ 矩形，或点选一个平面/面"
         }
         if regionSketchID != nil, draft == nil, edit == nil {
             return "已退出草图 · 点选 3D 中的闭合草图区域，再选择拉伸/成型"
@@ -2537,7 +2594,7 @@ struct ContentView: View {
             return "用笔拖动平面推拉 · 正视时向上拉伸、向下切除"
         }
         if free, draft == nil, edit == nil, viewportState.mesh == nil {
-            return empty ? "空白世界 · 从左侧「草图」选择平面开始" : "实体已隐藏 · 从左侧「对象」显示实体"
+            return empty ? "空白世界 · 用 Apple Pencil 直接起笔，或从左侧「草图」选择平面" : "实体已隐藏 · 从左侧「对象」显示实体"
         }
         return nil
     }
@@ -2773,16 +2830,44 @@ struct ContentView: View {
                              selection.ids.removeAll()
                              pendingEdgeTool = nil
                              failure = nil
+                             // Shapr3D: tapping a closed profile immediately
+                             // activates Extrude; Pencil can then drag the arrow.
+                             beginRegion(.extrude, sketch: sketch, profile: index)
                          },
                          onRegionMiss: {
-                             if regionSketch != nil {
+                             if edit == nil, regionSketch != nil {
                                  regionSketch = nil
                                  regionProfile = 0
                              }
+                         },
+                         onBlankPen: (viewportState.mesh == nil && regionSketchID == nil
+                                      && draft == nil && edit == nil && free && !busy) ? { newSketch(plane: 0) } : nil,
+                         pickSketchPlanes: sketchPlaneMode,
+                         onSketchPlane: { index in
+                             sketchPlaneMode = false
+                             newSketch(plane: Int32(index))
+                         },
+                         onSketchFace: { id in
+                             sketchPlaneMode = false
+                             startFace(id)
+                         },
+                         extrudeDragEnabled: free && !busy && edit?.sketchId != 0 && edit?.op == .extrude,
+                         extrudeNormal: regionSketch?.plane.normalSIMD,
+                         onExtrudeDragStart: { extrudeDragBase = edit?.amount ?? 6 },
+                         onExtrudeDrag: { delta in
+                             guard var cmd = edit, cmd.sketchId != 0, cmd.op == .extrude else { return }
+                             cmd.amount = extrudeDragBase + delta
+                             edit = cmd
                          })
                 SketchOverlay(sketches: committed.sketches, camera: camera, mesh: mesh,
                               selectedSketchID: regionSketch?.id,
-                              selectedProfile: regionSketch == nil ? nil : regionProfile)
+                              selectedProfile: regionSketch == nil ? nil : regionProfile,
+                              showAxes: empty || viewportState.mesh == nil || sketchPlaneMode,
+                              showHorizontalAxes: empty || viewportState.mesh == nil || sketchPlaneMode,
+                              showConstructionPlanes: sketchPlaneMode,
+                              extrudeArrowOrigin: showExtrudeArrow ? regionArrowOrigin : nil,
+                              extrudeArrowNormal: showExtrudeArrow ? regionSketch?.plane.normalSIMD : nil,
+                              extrudeArrowAmount: edit?.amount ?? 0)
                     .allowsHitTesting(false)
             }
 
@@ -4251,6 +4336,7 @@ struct ContentView: View {
         catch { failure = error.localizedDescription }
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         let process = ProcessInfo.processInfo
+        if process.arguments.contains("--show-planes") { sketchPlaneMode = true }
         if process.arguments.contains("--show-live-arc") {
             draft = Draft(plane:0)
             lastStableDraft = draft
@@ -4341,6 +4427,9 @@ struct ContentView: View {
                    let sketch = state.sketches.first {
                     regionSketch = sketch
                     regionProfile = 0
+                    if process.arguments.contains("--show-sketch-world-extrude") {
+                        beginRegion(.extrude, sketch: sketch, profile: 0)
+                    }
                 }
                 camera = Camera()
             } catch { failure = error.localizedDescription }

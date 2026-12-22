@@ -438,6 +438,12 @@ struct SketchOverlay: View {
     let mesh: SceneMesh
     var selectedSketchID: Int32?
     var selectedProfile: Int?
+    var showAxes = true
+    var showHorizontalAxes = true
+    var showConstructionPlanes = false
+    var extrudeArrowOrigin: SIMD3<Double>?
+    var extrudeArrowNormal: SIMD3<Double>?
+    var extrudeArrowAmount = 0.0
 
     private func project(_ world: SIMD3<Double>, viewport: CGSize) -> CGPoint {
         let p = (world - mesh.center) / mesh.radius
@@ -452,6 +458,48 @@ struct SketchOverlay: View {
     var body: some View {
         GeometryReader { geometry in
             Canvas { context, size in
+                let axisLength = max(20, min(80, mesh.radius * 0.8))
+                if showConstructionPlanes {
+                    let e = max(24, min(60, mesh.radius * 0.75))
+                    let planes: [(String, [SIMD3<Double>])] = [
+                        ("XY", [SIMD3(-e,-e,0), SIMD3(e,-e,0), SIMD3(e,e,0), SIMD3(-e,e,0)]),
+                        ("XZ", [SIMD3(-e,0,-e), SIMD3(e,0,-e), SIMD3(e,0,e), SIMD3(-e,0,e)]),
+                        ("YZ", [SIMD3(0,-e,-e), SIMD3(0,e,-e), SIMD3(0,e,e), SIMD3(0,-e,e)])
+                    ]
+                    for (label, corners) in planes {
+                        var path = Path()
+                        let pts = corners.map { project($0, viewport: size) }
+                        path.move(to: pts[0])
+                        for point in pts.dropFirst() { path.addLine(to: point) }
+                        path.closeSubpath()
+                        context.fill(path, with: .color(Color.white.opacity(0.075)))
+                        context.stroke(path, with: .color(Color.white.opacity(0.50)),
+                                       style: StrokeStyle(lineWidth: 1.3))
+                        // Put the label near a free corner so the three
+                        // origin-anchored plane labels do not overlap.
+                        let corner = corners[2] * 0.92
+                        context.draw(Text(label).font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Color.white.opacity(0.85)),
+                                     at: project(corner, viewport: size))
+                    }
+                }
+                if showAxes {
+                    var axes: [(SIMD3<Double>, Color, String)] = [
+                        (SIMD3(0,0,axisLength), Color(red: 0.32, green: 0.58, blue: 1.0), "Z")
+                    ]
+                    if showHorizontalAxes {
+                        axes += [(SIMD3(axisLength,0,0), Color(red: 0.86, green: 0.37, blue: 0.32), "X"),
+                                 (SIMD3(0,axisLength,0), Color(red: 0.26, green: 0.65, blue: 0.45), "Y")]
+                    }
+                    for (end, color, _) in axes {
+                        var path = Path()
+                        let a = project(.zero, viewport: size)
+                        let b = project(end, viewport: size)
+                        path.move(to: a); path.addLine(to: b)
+                        context.stroke(path, with: .color(color.opacity(0.95)),
+                                       style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                    }
+                }
                 for sketch in sketches where sketch.visible {
                     for (pi, profile) in sketch.profiles.enumerated() {
                         let selected = sketch.id == selectedSketchID && pi == selectedProfile
@@ -487,6 +535,31 @@ struct SketchOverlay: View {
                                        with: .color(selected ? Color.orange : Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.78)),
                                        style: StrokeStyle(lineWidth: selected ? 3.0 : 1.7, lineCap: .round, lineJoin: .round))
                     }
+                }
+                if let origin = extrudeArrowOrigin, let normal = extrudeArrowNormal {
+                    let sign = extrudeArrowAmount < 0 ? -1.0 : 1.0
+                    let length = max(14.0, min(60.0, abs(extrudeArrowAmount)))
+                    let tipWorld = origin + normal * sign * length
+                    let a = project(origin, viewport: size)
+                    let b = project(tipWorld, viewport: size)
+                    let blue = Color(red: 0.32, green: 0.58, blue: 1.0)
+                    var shaft = Path()
+                    shaft.move(to: a); shaft.addLine(to: b)
+                    context.stroke(shaft, with: .color(blue), style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
+                    let angle = atan2(b.y - a.y, b.x - a.x)
+                    let head: CGFloat = 10
+                    var arrow = Path()
+                    arrow.move(to: b)
+                    arrow.addLine(to: CGPoint(x: b.x - head * cos(angle - .pi / 6),
+                                              y: b.y - head * sin(angle - .pi / 6)))
+                    arrow.move(to: b)
+                    arrow.addLine(to: CGPoint(x: b.x - head * cos(angle + .pi / 6),
+                                              y: b.y - head * sin(angle + .pi / 6)))
+                    context.stroke(arrow, with: .color(blue), style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
+                    let label = extrudeArrowAmount.formatted(.number.precision(.fractionLength(0...1))) + " mm"
+                    context.draw(Text(label).font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Color.white),
+                                 at: CGPoint(x: b.x + 28, y: b.y - 10))
                 }
             }
             .allowsHitTesting(false)

@@ -280,6 +280,14 @@ struct Viewport: UIViewRepresentable {
     var sketchRegions: [SketchSnapshot] = []
     var onRegionTap: ((SketchSnapshot, Int) -> Void)?
     var onRegionMiss: (() -> Void)?
+    var onBlankPen: (() -> Void)?
+    var pickSketchPlanes = false
+    var onSketchPlane: ((Int) -> Void)?
+    var onSketchFace: ((PickID) -> Void)?
+    var extrudeDragEnabled = false
+    var extrudeNormal: SIMD3<Double>?
+    var onExtrudeDragStart: (() -> Void)?
+    var onExtrudeDrag: ((Double) -> Void)?
 
     func makeUIView(context: Context) -> PlateView {
         let view = PlateView(frame: .zero, device: MTLCreateSystemDefaultDevice())
@@ -303,6 +311,14 @@ struct Viewport: UIViewRepresentable {
         view.sketchRegions = sketchRegions
         view.onRegionTap = onRegionTap
         view.onRegionMiss = onRegionMiss
+        view.onBlankPen = onBlankPen
+        view.pickSketchPlanes = pickSketchPlanes
+        view.onSketchPlane = onSketchPlane
+        view.onSketchFace = onSketchFace
+        view.extrudeDragEnabled = extrudeDragEnabled
+        view.extrudeNormal = extrudeNormal
+        view.onExtrudeDragStart = onExtrudeDragStart
+        view.onExtrudeDrag = onExtrudeDrag
         let selected = mesh.measurement(selection, digits: 1)
         view.accessibilityValue = selected.isEmpty ? "未选择" : selected
         view.setNeedsDisplay()
@@ -317,7 +333,19 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var sketchRegions: [SketchSnapshot] = []
     var onRegionTap: ((SketchSnapshot, Int) -> Void)?
     var onRegionMiss: (() -> Void)?
+    var onBlankPen: (() -> Void)?
+    var pickSketchPlanes = false
+    var onSketchPlane: ((Int) -> Void)?
+    var onSketchFace: ((PickID) -> Void)?
+    var extrudeDragEnabled = false
+    var extrudeNormal: SIMD3<Double>?
+    var onExtrudeDragStart: (() -> Void)?
+    var onExtrudeDrag: ((Double) -> Void)?
     private weak var facePan: UIPanGestureRecognizer?
+    private weak var blankPen: UIPanGestureRecognizer?
+    private weak var extrudePan: UIPanGestureRecognizer?
+    private var extrudeDragStart: CGPoint = .zero
+    private var extrudeDragActive = false
     private weak var bodyPress: UILongPressGestureRecognizer?
     private var penDown = CGPoint.zero
     private var dragging: FaceDrag?
@@ -492,6 +520,22 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             pull.delegate = self
             facePan = pull
             addGestureRecognizer(pull)
+            // Shapr3D: start sketching with the pen on the blank world. The
+            // current pen-down starts an XY sketch; the user then draws.
+            let startPen = UIPanGestureRecognizer(target: self, action: #selector(startBlankSketch(_:)))
+            startPen.maximumNumberOfTouches = 1
+            startPen.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+            startPen.delegate = self
+            startPen.cancelsTouchesInView = false
+            addGestureRecognizer(startPen)
+            blankPen = startPen
+            let extrude = UIPanGestureRecognizer(target: self, action: #selector(dragExtrude(_:)))
+            extrude.maximumNumberOfTouches = 1
+            extrude.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+            extrude.delegate = self
+            extrude.cancelsTouchesInView = false
+            addGestureRecognizer(extrude)
+            extrudePan = extrude
             guide.fillColor = UIColor.white.cgColor
             guide.lineWidth = 3
             guide.isHidden = true
@@ -625,6 +669,12 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
         if squeeze.phase == .ended { onShortcut?(true) }
     }
+    @objc private func startBlankSketch(_ gesture: UIPanGestureRecognizer) {
+        guard gesture.state == .began, let onBlankPen,
+              selection?.wrappedValue.ids.isEmpty == true else { return }
+        onBlankPen()
+    }
+
     @objc private func openPlane(_ tap: UITapGestureRecognizer) {
         let face = pick(tap.location(in: self),edge: false)
         if face.y != 0 { onPlane?(face) }
@@ -642,7 +692,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        gestureRecognizer is UIPinchGestureRecognizer &&
+        if gestureRecognizer === blankPen || other === blankPen { return true }
+        if gestureRecognizer === extrudePan || other === extrudePan { return true }
+        return gestureRecognizer is UIPinchGestureRecognizer &&
             (other as? UIPanGestureRecognizer)?.maximumNumberOfTouches == 2
     }
 
@@ -665,6 +717,75 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         c.zoom(g.scale, around: CGSize(width: a.x - bounds.midX, height: a.y - bounds.midY))
         g.scale = 1
         camera?.wrappedValue = c
+    }
+
+    /// Hit-test the three origin construction planes (XY/XZ/YZ) used by the
+    /// Sketch tool. Because the rectangles overlap on screen, invert the tap
+    /// ray and choose the nearest plane intersection (not the average depth).
+    private func hitConstructionPlane(at point: CGPoint) -> Int? {
+        guard let camera = camera?.wrappedValue, centerRadius.w > 0,
+              bounds.width > 0, bounds.height > 0 else { return nil }
+        let center = SIMD3<Double>(Double(centerRadius.x), Double(centerRadius.y), Double(centerRadius.z))
+        let radius = Double(centerRadius.w)
+        let fit = 0.415 * Double(min(bounds.width, bounds.height)) * Double(camera.scale)
+        guard fit > 0 else { return nil }
+        let nx = (Double(point.x) - Double(bounds.width) / 2 - Double(camera.offset.width)) / fit
+        let viewY = -(Double(point.y) - Double(bounds.height) / 2 - Double(camera.offset.height)) / fit
+        let a = Double(camera.yaw), b = Double(camera.tilt)
+        let ca = cos(a), sa = sin(a), cb = cos(b), sb = sin(b)
+        func world(viewZ: Double) -> SIMD3<Double> {
+            let xy = cb * viewY + sb * viewZ
+            let pz = -sb * viewY + cb * viewZ
+            let px = ca * nx + sa * xy
+            let py = -sa * nx + ca * xy
+            return center + radius * SIMD3<Double>(px, py, pz)
+        }
+        let e = max(24.0, min(60.0, radius * 0.75))
+        var hits: [(Int, Double)] = []
+        // XY plane: world z = 0.
+        if abs(cb) > 1e-6 {
+            let pz = -center.z / radius
+            let viewZ = (pz + sb * viewY) / cb
+            let w = world(viewZ: viewZ)
+            if abs(w.x) <= e, abs(w.y) <= e { hits.append((0, viewZ)) }
+        }
+        // XZ plane: world y = 0.
+        if abs(ca) > 1e-6, abs(sb) > 1e-6 {
+            let py = -center.y / radius
+            let xy = (py + sa * nx) / ca
+            let viewZ = (xy - cb * viewY) / sb
+            let w = world(viewZ: viewZ)
+            if abs(w.x) <= e, abs(w.z) <= e { hits.append((1, viewZ)) }
+        }
+        // YZ plane: world x = 0.
+        if abs(sa) > 1e-6, abs(sb) > 1e-6 {
+            let px = -center.x / radius
+            let xy = (px - ca * nx) / sa
+            let viewZ = (xy - cb * viewY) / sb
+            let w = world(viewZ: viewZ)
+            if abs(w.y) <= e, abs(w.z) <= e { hits.append((2, viewZ)) }
+        }
+        return hits.max(by: { $0.1 < $1.1 })?.0
+    }
+
+    @objc private func dragExtrude(_ gesture: UIPanGestureRecognizer) {
+        guard extrudeDragEnabled, let normal = extrudeNormal,
+              let camera = camera?.wrappedValue else { return }
+        switch gesture.state {
+        case .began:
+            extrudeDragStart = gesture.location(in: self)
+            extrudeDragActive = true
+            onExtrudeDragStart?()
+        case .changed:
+            guard extrudeDragActive else { return }
+            let drag = FaceDrag(id: PickID(0, 0), origin: extrudeDragStart, normal: normal,
+                                camera: camera, viewport: bounds.size, radius: Float(centerRadius.w))
+            onExtrudeDrag?(drag.distance(to: gesture.location(in: self)))
+        case .ended, .cancelled, .failed:
+            extrudeDragActive = false
+        default:
+            break
+        }
     }
 
     /// Hit-test closed sketch regions projected into the current 3D view.
@@ -749,6 +870,19 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         if pencilOnly && !tap.allowedTouchTypes.contains(NSNumber(value: UITouch.TouchType.pencil.rawValue)) { return }
         hoverID = .zero
         guard selection != nil else { return }
+        if pickSketchPlanes {
+            if let plane = hitConstructionPlane(at: tap.location(in: self)) {
+                selection?.wrappedValue.ids.removeAll()
+                onSketchPlane?(plane)
+                return
+            }
+            let rawFace = pick(tap.location(in: self), edge: false)
+            if rawFace != .zero {
+                selection?.wrappedValue.ids.removeAll()
+                onSketchFace?(PickID(rawFace.x, rawFace.y))
+                return
+            }
+        }
         if let (sketch, profile) = hitSketchRegion(at: tap.location(in: self)) {
             selection?.wrappedValue.ids.removeAll()
             onRegionTap?(sketch, profile)
@@ -932,13 +1066,27 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
                                   y: bounds.height / 2 + rc.offset.height - CGFloat(viewY * regionFit))
         let regionOK = hitSketchRegion(at: regionPoint)?.0.id == 77 && hitSketchRegion(at: CGPoint(x: 3, y: 3)) == nil
         sketchRegions = []
+        let pe = max(24.0, min(60.0, Double(centerRadius.w) * 0.75))
+        func projectWorld(_ world: SIMD3<Double>) -> CGPoint {
+            let rel = (world - cc) / Double(centerRadius.w)
+            let qx = cos(Double(rc.yaw)) * rel.x - sin(Double(rc.yaw)) * rel.y
+            let qy = sin(Double(rc.yaw)) * rel.x + cos(Double(rc.yaw)) * rel.y
+            let vy = cos(Double(rc.tilt)) * qy - sin(Double(rc.tilt)) * rel.z
+            return CGPoint(x: bounds.width / 2 + rc.offset.width + CGFloat(qx * regionFit),
+                           y: bounds.height / 2 + rc.offset.height - CGFloat(vy * regionFit))
+        }
+        let hp0 = hitConstructionPlane(at: projectWorld(SIMD3(pe * 0.8, pe * 0.8, 0)))
+        let hp1 = hitConstructionPlane(at: projectWorld(SIMD3(pe * 0.8, 0, pe * 0.8)))
+        let hp2 = hitConstructionPlane(at: projectWorld(SIMD3(0, pe * 0.8, pe * 0.8)))
+        let planeOK = hp0 == 0 && hp1 == 1 && hp2 == 2
+        let planeDebug = "\(hp0 ?? -1),\(hp1 ?? -1),\(hp2 ?? -1) e=\(pe)"
         let valid = navigationOK && projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
             diameter.hasPrefix("直径 Ø" + mm(10)) && !directions.contains(0) && Set(directions).count == 6 &&
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
-            edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) smartPick=\(smartOK) smartKinds=\(smartDebug) region3d=\(regionOK) bodyMeasure=\(bodyMeasure)"
+            edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK && planeOK
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) smartPick=\(smartOK) smartKinds=\(smartDebug) region3d=\(regionOK) planeHit=\(planeOK) planeKinds=\(planeDebug) bodyMeasure=\(bodyMeasure)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {
@@ -1044,8 +1192,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         float2 line=(1-smoothstep(.2,1.2,d))*(1-smoothstep(1.,3.,pixel));
         float3 color=mix(base,float3(.16,.20,.25),max(line.x,line.y));
         float2 axis=1-smoothstep(.8,2.,abs(xy)/pixel);
-        color=mix(color,float3(.26,.65,.45),axis.x);
-        color=mix(color,float3(.86,.37,.32),axis.y);
+        color=mix(color,float3(.86,.37,.32),axis.x);
+        color=mix(color,float3(.26,.65,.45),axis.y);
         return float4(color,1);
     }
     bool containsID(constant uint2 *selected, uint2 ref) {
