@@ -37,6 +37,8 @@ final class SelfTest {
             engine = NativeEngine.create();
             long createUs = (System.nanoTime() - loadStart) / 1000;
             report.append("PASS m2 load=1 create_us=").append(createUs).append('\n');
+            check(NativeEngine.selectionProbe(), "shared selection probe failed");
+            report.append("PASS m3 selection=1 measure=1\n");
             check(engine.bodyCount() == 1, "expected one independent body");
             check(engine.revision() > 0, "new document has no revision");
             checkPoints(engine.points(), INITIAL, "initial sketch");

@@ -492,6 +492,14 @@ private actor PlateSession {
             SketchSurface(frame:CGRect(x:0,y:0,width:960,height:720)).verifyLinePlacement()
         }
         guard freePlacement else { return "FAIL line forced onto grid" }
+        let sharedSelection = await MainActor.run {
+            SketchSurface(frame:CGRect(x:0,y:0,width:960,height:720)).verifySharedSelection()
+        }
+        if let issue = sharedSelection { return "FAIL shared selection " + issue }
+        let sharedMeasure = await MainActor.run {
+            SketchSurface(frame:CGRect(x:0,y:0,width:960,height:720)).verifySharedMeasure()
+        }
+        if let issue = sharedMeasure { return "FAIL shared measure " + issue }
         for mode in 0...3 {
             var tracker = PencilArcTracker()
             var path = [CGPoint]()

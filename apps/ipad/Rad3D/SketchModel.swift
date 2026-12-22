@@ -544,8 +544,10 @@ struct EdgeMeasurements {
     let center: SketchUV?
     let sweep: Double
     let radius: Double
+    private let shared: rad_measure?
     var circle: Bool { pick.kind == .circle }
     var arc: Bool { center != nil && !circle }
+    var sharedBacked: Bool { shared != nil }
     var angle: Double { atan2(b.v-a.v,b.u-a.u) }
     var fields: [MeasureField] {
         circle ? [.radius] : arc ? [.radius,.sweep,.arcLength] : [.length,.direction]
@@ -557,6 +559,17 @@ struct EdgeMeasurements {
         guard let pick = d.picks.last, d.profiles.indices.contains(pick.contour) else { return nil }
         let p = d.profiles[pick.contour]
         self.pick = pick
+        if let shared = SharedMeasure.measure(d,pick:pick) {
+            self.shared = shared
+            a = SketchUV(u:shared.a.u,v:shared.a.v)
+            b = SketchUV(u:shared.b.u,v:shared.b.v)
+            center = shared.kind == UInt32(RAD_MEASURE_LINE) ? nil :
+                SketchUV(u:shared.center.u,v:shared.center.v)
+            sweep = shared.sweep
+            radius = shared.radius
+            return
+        }
+        self.shared = nil
         if pick.kind == .circle && p.isCircle {
             a = p.start; b = p.start; center = p.start; radius = p.radius; sweep = 2 * .pi
             return
@@ -576,6 +589,7 @@ struct EdgeMeasurements {
         return SketchUV(u:c.u+r*cos(t),v:c.v+r*sin(t))
     }
     func point(_ f: MeasureField) -> SketchUV {
+        if let shared, let point = SharedMeasure.point(shared,field:f) { return point }
         switch f {
         case .start: return a
         case .end: return b
@@ -584,6 +598,7 @@ struct EdgeMeasurements {
         }
     }
     func value(_ f: MeasureField, y: Bool = false) -> Double {
+        if let shared, let value = SharedMeasure.value(shared,field:f,y:y) { return value }
         switch f {
         case .length: return a.distance(to:b)
         case .radius: return radius
@@ -867,6 +882,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var editing = false
     var revision: UInt64 = 0
     private var sharedEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-drag")
+    private var sharedHitEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-hit")
     private struct Drag {
         let source: Draft
         let edge: EdgeMeasurements
@@ -957,6 +973,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         onMove = { result.commands.append($0) }
         revision = base
         sharedEnabled = shared
+        sharedHitEnabled = shared
         for event in trace.events {
             switch event.phase {
             case "down":
@@ -1026,6 +1043,161 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let (_,origin,_) = lineGeometry(screen(a),screen(CGPoint(x:0.1,y:0.1)))
         return hypot(start.x-a.x,start.y-a.y)<1e-7 && hypot(end.x-b.x,end.y-b.y)<1e-7 &&
             kind == nil && abs(sloped.y-17.72)<1e-7 && origin == .zero
+    }
+
+    func verifySharedSelection() -> String? {
+        var sample = Draft()
+        sample.rotation = 0.37
+        sample.scale = 1.4
+        sample.offset = CGSize(width:-23,height:17)
+        sample.center = CGPoint(x:30,y:10)
+        sample.profiles = [
+            SketchProfile(start:SketchUV(u:0,v:0),chain:[
+                SketchSegment(end:SketchUV(u:20,v:0)),
+                SketchSegment(end:SketchUV(u:20,v:20)),
+                SketchSegment(end:SketchUV(u:0,v:0))]),
+            SketchProfile(start:SketchUV(u:50,v:10),radius:5),
+            SketchProfile(start:SketchUV(u:60,v:0),chain:[
+                SketchSegment(end:SketchUV(u:70,v:0)),
+                SketchSegment(end:SketchUV(u:90,v:0),through:SketchUV(u:80,v:10)),
+                SketchSegment(end:SketchUV(u:100,v:0))]),
+            SketchProfile(start:SketchUV(u:0,v:30),chain:[
+                SketchSegment(end:SketchUV(u:10,v:30)),
+                SketchSegment(end:SketchUV(u:40,v:40),restart:SketchUV(u:30,v:30))])
+        ]
+        model = Binding(get:{ sample },set:{ sample = $0 })
+        let saved = sharedHitEnabled
+        defer { sharedHitEnabled = saved; model = nil }
+        func viewPoint(_ uv: SketchUV) -> CGPoint {
+            let base = screen(uv)
+            let dx = base.x-pivot.x, dy = base.y-pivot.y
+            return CGPoint(x:pivot.x+dx*cos(sample.rotation)-dy*sin(sample.rotation),
+                           y:pivot.y+dx*sin(sample.rotation)+dy*cos(sample.rotation))
+        }
+        var probes: [CGPoint] = []
+        let worlds = [
+            SketchUV(u:20,v:0), SketchUV(u:20.5,v:0.3), SketchUV(u:10,v:0),
+            SketchUV(u:10,v:0.8), SketchUV(u:0,v:0), SketchUV(u:20,v:20),
+            SketchUV(u:55,v:10), SketchUV(u:50,v:10), SketchUV(u:53,v:10),
+            SketchUV(u:80,v:10), SketchUV(u:70,v:0), SketchUV(u:90,v:0),
+            SketchUV(u:30,v:30), SketchUV(u:35,v:35), SketchUV(u:200,v:200)
+        ]
+        for world in worlds {
+            let base = viewPoint(world)
+            for dx in [-9,-4,0,4,9] {
+                for dy in [-9,-4,0,4,9] {
+                    probes.append(CGPoint(x:base.x+CGFloat(dx),y:base.y+CGFloat(dy)))
+                }
+            }
+        }
+        for x in stride(from:0.0,through:Double(bounds.width),by:37.0) {
+            for y in stride(from:0.0,through:Double(bounds.height),by:41.0) {
+                probes.append(CGPoint(x:x,y:y))
+            }
+        }
+        for vertices in [true,false] {
+            sharedHitEnabled = false
+            let legacy = probes.map { pick(at:$0,vertices:vertices) }
+            sharedHitEnabled = true
+            for index in probes.indices {
+                let sharedPick = pick(at:probes[index],vertices:vertices)
+                if sharedPick != legacy[index] {
+                    return "pick vertices=\(vertices) point=\(probes[index]) legacy=\(String(describing:legacy[index])) shared=\(String(describing:sharedPick))"
+                }
+            }
+            if vertices {
+                let kinds = Set(legacy.compactMap { $0?.kind })
+                if !(kinds.contains(.vertex) && kinds.contains(.edge) && kinds.contains(.circle)) {
+                    return "pick kinds \(kinds)"
+                }
+            }
+        }
+        let taps = [
+            viewPoint(SketchUV(u:20,v:0)), viewPoint(SketchUV(u:10,v:0)),
+            viewPoint(SketchUV(u:80,v:10)), viewPoint(SketchUV(u:55,v:10)),
+            viewPoint(SketchUV(u:20,v:0)), viewPoint(SketchUV(u:200,v:200))
+        ]
+        func selectionSequence(shared: Bool) -> ([[SketchPick]],[String])? {
+            var current = sample
+            current.picks = []
+            model = Binding(get:{ current },set:{ current = $0 })
+            sharedHitEnabled = shared
+            var picks: [[SketchPick]] = []
+            var hints: [String] = []
+            for tap in taps {
+                selectSketch(screenPoint:tap)
+                picks.append(current.picks)
+                hints.append(current.hint)
+            }
+            return (picks,hints)
+        }
+        guard let legacy = selectionSequence(shared:false),
+              let shared = selectionSequence(shared:true) else { return "selection sequence nil" }
+        if legacy.0 != shared.0 { return "picks legacy=\(legacy.0) shared=\(shared.0)" }
+        if legacy.1 != shared.1 { return "hints differ" }
+        if shared.0.map(\.count) != [1,2,3,4,3,0] { return "counts \(shared.0.map(\.count))" }
+        guard shared.0[0].first?.kind == .vertex,
+              shared.0[1].last?.kind == .edge,
+              shared.0[2].last?.kind == .edge,
+              shared.0[3].last?.kind == .circle,
+              !shared.0[4].contains(shared.0[0][0]) else { return "selection kinds \(shared.0)" }
+        return nil
+    }
+
+    func verifySharedMeasure() -> String? {
+        var sample = Draft()
+        sample.profiles = [
+            SketchProfile(start:SketchUV(u:0,v:0),chain:[
+                SketchSegment(end:SketchUV(u:20,v:0)),
+                SketchSegment(end:SketchUV(u:20,v:20)),
+                SketchSegment(end:SketchUV(u:0,v:0))]),
+            SketchProfile(start:SketchUV(u:50,v:10),radius:5),
+            SketchProfile(start:SketchUV(u:0,v:30),chain:[
+                SketchSegment(end:SketchUV(u:10,v:30)),
+                SketchSegment(end:SketchUV(u:40,v:40),restart:SketchUV(u:30,v:30))]),
+            SketchProfile(start:SketchUV(u:60,v:0),chain:[
+                SketchSegment(end:SketchUV(u:70,v:0)),
+                SketchSegment(end:SketchUV(u:90,v:0),through:SketchUV(u:80,v:10)),
+                SketchSegment(end:SketchUV(u:100,v:0))])
+        ]
+        func measured(_ pick: SketchPick, _ check: (EdgeMeasurements) -> String?) -> String? {
+            sample.picks = [pick]
+            guard let edge = EdgeMeasurements(sample) else { return "no measurement for \(pick)" }
+            guard edge.sharedBacked else { return "legacy fallback for \(pick)" }
+            return check(edge)
+        }
+        let lineIssue = measured(SketchPick(kind:.edge,contour:0,index:0)) { edge in
+            guard edge.a == SketchUV(u:0,v:0), edge.b == SketchUV(u:20,v:0),
+                  edge.center == nil, abs(edge.value(.length)-20) < 1e-9,
+                  abs(edge.value(.direction)) < 1e-9,
+                  edge.point(.middle) == SketchUV(u:10,v:0),
+                  edge.point(.center) == SketchUV(u:0,v:0) else { return "line measure" }
+            return nil
+        }
+        if let issue = lineIssue { return issue }
+        let circleIssue = measured(SketchPick(kind:.circle,contour:1,index:0)) { edge in
+            guard edge.circle, edge.center == SketchUV(u:50,v:10),
+                  abs(edge.radius-5) < 1e-9, abs(edge.value(.sweep)-360) < 1e-9,
+                  abs(edge.value(.arcLength)-10 * .pi) < 1e-9,
+                  edge.point(.center) == SketchUV(u:50,v:10) else { return "circle measure" }
+            return nil
+        }
+        if let issue = circleIssue { return issue }
+        let arcIssue = measured(SketchPick(kind:.edge,contour:3,index:1)) { edge in
+            let middle = edge.point(.middle)
+            guard edge.arc, edge.center == SketchUV(u:80,v:0),
+                  abs(edge.radius-10) < 1e-9, abs(edge.value(.sweep)-180) < 1e-9,
+                  abs(edge.value(.arcLength)-10 * .pi) < 1e-9,
+                  abs(middle.u-80) < 1e-9, abs(middle.v-10) < 1e-9
+            else { return "arc measure" }
+            return nil
+        }
+        if let issue = arcIssue { return issue }
+        let restart = SketchPick(kind:.edge,contour:2,index:1)
+        sample.picks = [restart]
+        guard EdgeMeasurements(sample) == nil, SharedMeasure.measure(sample,pick:restart) == nil
+        else { return "restart measure should be unavailable" }
+        return nil
     }
 #endif
     private func unsnappedWorld(_ p: CGPoint) -> CGPoint {
@@ -1215,10 +1387,12 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         var m = d
         if let hit {
-            if let index = m.picks.firstIndex(of: hit) {
-                m.picks.remove(at: index)
-            } else {
-                m.picks.append(hit)
+            if !(sharedHitEnabled && SharedSelection.toggle(&m.picks,hit:hit) == true) {
+                if let index = m.picks.firstIndex(of: hit) {
+                    m.picks.remove(at: index)
+                } else {
+                    m.picks.append(hit)
+                }
             }
         } else {
             m.picks.removeAll()
@@ -1302,6 +1476,17 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
 
     private func pick(at point: CGPoint, vertices: Bool = true) -> SketchPick? {
+        // Legacy pick() went through world(...,snap:false), which clears the
+        // sticky snap label. Keep that side effect before taking the shared
+        // early return so the next free stroke can re-enter H/V snapping.
+        tip = ""
+        if sharedHitEnabled,
+           let result = SharedSelection.pick(d,pivot:pivot,scale:scale,viewPoint:point,vertices:vertices) {
+            switch result {
+            case .miss: return nil
+            case .hit(let pick): return pick
+            }
+        }
         let q = world(point, snap: false)
         let tolerance = Double(14 / scale)
         var best: (SketchPick, Double)?

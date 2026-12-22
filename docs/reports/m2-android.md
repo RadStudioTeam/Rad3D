@@ -2,6 +2,8 @@
 
 2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [M0/M1 报告](m0-m1-interaction.md) · [iPad 计划](../05-ipad-plan.md) · [状态](../../STATUS.md)
 
+> 后续（M3 第一阶段）：Android 自检追加了 `PASS m3 selection=1 measure=1` 并重新打包；这是共享 C ABI 的原生冒烟，不改 M2 的文档/画布范围，见 [M3 第一阶段报告](m3-shared-hit-selection.md)。本报告保留 M2 当时的输出；当前脚本还会校验新增的 `m3` 行。
+
 ## 结论
 
 M2 的模拟器验证已完成：Android NDK arm64 使用同一顶层 CMake 目标构建 `rad3d_interaction` 和 `rad3d_core`，JNI 适配器调用 C ABI 与共享交互层，最小二维画布完成了「选中直线端点拖动 → 吸附预览 → 抬笔提交 → 保存并重开 → 一次撤销」，并验证取消与旧 revision 中止。自检运行在 Android 15（API 35）arm64 模拟器上，不是 Android 实体笔设备。

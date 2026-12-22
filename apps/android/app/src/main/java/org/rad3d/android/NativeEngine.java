@@ -33,6 +33,9 @@ public final class NativeEngine implements AutoCloseable {
         return new NativeEngine(handle);
     }
 
+    /** M3 read-only shared hit/selection C ABI smoke probe; does not touch a document. */
+    public static boolean selectionProbe() { return nativeSelectionProbe(); }
+
     public static NativeEngine open(String path) {
         long handle = nativeOpen(path);
         if (handle == 0) throw new IllegalStateException("native open failed");
@@ -84,6 +87,7 @@ public final class NativeEngine implements AutoCloseable {
     public boolean save(String path) { return nativeSave(requireHandle(), path); }
 
     private static native long nativeCreate();
+    private static native boolean nativeSelectionProbe();
     private static native long nativeOpen(String path);
     private static native void nativeDestroy(long handle);
     private static native long nativeRevision(long handle);

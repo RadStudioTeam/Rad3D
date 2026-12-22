@@ -2,6 +2,7 @@
 
 #include <rad3d/c_api.h>
 #include <rad3d/interaction.h>
+#include <rad3d/selection.h>
 
 #include <rapidjson/document.h>
 
@@ -313,6 +314,77 @@ jdoubleArray frameArray(JNIEnv* env, uint32_t status, const rad_drag_frame& fram
     return toDoubleArray(env, values);
 }
 
+// M3 read-only hit/selection/measure smoke probe. It runs the same shared C
+// ABI that the iPad adapter uses, on the Android arm64 build, without
+// altering the M2 document bridge. UI selection on Android remains future work.
+bool selectionProbe() {
+    const rad_segment_view segments[] = {
+        {{20, 0}, {0, 0}, {0, 0}, 0, 0},
+        {{20, 20}, {0, 0}, {0, 0}, 0, 0},
+        {{0, 0}, {0, 0}, {0, 0}, 0, 0},
+        {{70, 0}, {0, 0}, {0, 0}, 0, 0},
+        {{90, 0}, {80, 10}, {0, 0}, RAD_SEGMENT_ARC, 0},
+        {{100, 0}, {0, 0}, {0, 0}, 0, 0},
+        {{10, 30}, {0, 0}, {0, 0}, 0, 0},
+        {{40, 40}, {0, 0}, {30, 30}, RAD_SEGMENT_RESTART, 0},
+    };
+    const rad_profile_view profiles[] = {
+        {{0, 0}, 0, 0, 3},
+        {{50, 10}, 5, 3, 0},
+        {{60, 0}, 0, 3, 3},
+        {{0, 30}, 0, 6, 2},
+    };
+    rad_hit_config config{};
+    config.size = sizeof(config);
+    config.include_vertices = 1;
+    config.origin_x = 100;
+    config.origin_y = 300;
+    config.scale = 5;
+    config.rotation = 0;
+    config.tolerance = 14;
+    config.vertex_priority = 7;
+    auto view = [](rad_uv world) { return rad_uv{100 + world.u * 5, 300 - world.v * 5}; };
+    auto hit = [&](rad_uv world, uint32_t kind, uint32_t contour, uint32_t index) {
+        const rad_uv point = view(world);
+        rad_hit out{};
+        return rad_pick_v1(&config, profiles, 4, segments, 8, point.u, point.v, &out) == 1 &&
+               out.pick.kind == kind && out.pick.contour == contour && out.pick.index == index;
+    };
+    if (!hit({20.5, 0.3}, RAD_HIT_VERTEX, 0, 1)) return false;
+    if (!hit({10, 0.8}, RAD_HIT_EDGE, 0, 0)) return false;
+    if (!hit({55, 10}, RAD_HIT_CIRCLE, 1, 0)) return false;
+    if (!hit({80, 10}, RAD_HIT_EDGE, 2, 1)) return false;
+    if (!hit({30, 30}, RAD_HIT_EDGE, 3, 1)) return false;
+    const rad_uv blank = view({200, 200});
+    rad_hit out{};
+    if (rad_pick_v1(&config, profiles, 4, segments, 8, blank.u, blank.v, &out) != 0)
+        return false;
+    rad_pick items[2]{};
+    uint32_t count = 0;
+    rad_hit first{{RAD_HIT_VERTEX, 0, 1}, 0};
+    rad_hit second{{RAD_HIT_CIRCLE, 1, 0}, 0};
+    if (rad_selection_toggle_v1(items, &count, 2, &first) != 1 || count != 1) return false;
+    if (rad_selection_toggle_v1(items, &count, 2, &second) != 1 || count != 2) return false;
+    if (rad_selection_toggle_v1(items, &count, 2, &first) != 1 || count != 1 ||
+        items[0].kind != RAD_HIT_CIRCLE)
+        return false;
+    rad_hit_config bad = config;
+    bad.size = 0;
+    if (rad_pick_v1(&bad, profiles, 4, segments, 8, 100, 300, &out) != -1) return false;
+    rad_measure measure{};
+    if (rad_measure_v1(profiles, 4, segments, 8, {RAD_HIT_EDGE, 2, 1}, &measure) != 1 ||
+        measure.kind != RAD_MEASURE_ARC)
+        return false;
+    double value = 0;
+    rad_uv anchor{};
+    if (rad_measure_value_v1(&measure, RAD_MEASURE_RADIUS, 0, &value) != 1 ||
+        std::abs(value - 10) > 1e-9 ||
+        rad_measure_point_v1(&measure, RAD_MEASURE_MIDDLE, &anchor) != 1 ||
+        std::abs(anchor.u - 80) > 1e-9 || std::abs(anchor.v - 10) > 1e-9)
+        return false;
+    return true;
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -322,6 +394,15 @@ Java_org_rad3d_android_NativeEngine_nativeCreate(JNIEnv* env, jclass) {
     } catch (const std::exception& ex) {
         throwJava(env, ex.what());
         return 0;
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_rad3d_android_NativeEngine_nativeSelectionProbe(JNIEnv*, jclass) {
+    try {
+        return selectionProbe() ? JNI_TRUE : JNI_FALSE;
+    } catch (...) {
+        return JNI_FALSE;
     }
 }
 
