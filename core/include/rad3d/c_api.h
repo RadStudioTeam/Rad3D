@@ -60,6 +60,11 @@ RAD3D_C_API rad3d_session* rad3d_open_project(const char* path);
 // is unchanged. Returns null with rad3d_last_error() on failure.
 RAD3D_C_API rad3d_session* rad3d_import_step(const rad3d_session* source,
     uint64_t revision, const char* path);
+// Imports a binary/ASCII STL mesh as one mesh body into a candidate copy of a
+// general project (millimetres). The source file is only read; the source
+// session is unchanged. Returns null with rad3d_last_error() on failure.
+RAD3D_C_API rad3d_session* rad3d_import_stl(const rad3d_session* source,
+    uint64_t revision, const char* path);
 RAD3D_C_API int rad3d_plate_values(const rad3d_session*, double values[7]);
 // General feature editor. Sketch plane 0=XY,1=XZ,2=YZ,3=selected planar face.
 // Profiles 0=rectangle (x,y,width,height),1=circle (x,y,diameter),2=closed

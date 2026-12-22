@@ -458,6 +458,22 @@ extern "C" rad3d_session* rad3d_import_step(const rad3d_session* source,
     });
     return failed ? nullptr : result.release();
 }
+extern "C" rad3d_session* rad3d_import_stl(const rad3d_session* source,
+                                            uint64_t revision, const char* path) {
+    std::unique_ptr<rad3d_session> result;
+    int failed=guard([&] {
+        if (!source || !path || !*path) throw std::invalid_argument("Session and STL path are required");
+        if (source->document.revision()!=revision)
+            throw std::invalid_argument("工程已更新，请重新确认");
+        auto input=std::filesystem::u8path(path);
+        std::string ext=input.extension().string();
+        std::ranges::transform(ext,ext.begin(),[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+        if (ext!=".stl") throw std::invalid_argument("请选择 .stl 文件");
+        result=std::make_unique<rad3d_session>(*source);
+        rad3d::files::importFile(result->document,input,1);
+    });
+    return failed ? nullptr : result.release();
+}
 
 extern "C" int rad3d_export(rad3d_session* s, const char* path, int format) {
     if (!s || !path) { error = "Session and path are required"; return 1; }

@@ -34,6 +34,12 @@ static NSError *Rad3DError(void) {
     if (error) *error = Rad3DError();
     return nil;
 }
+- (Rad3DCoreBridge *)importSTL:(NSString *)path revision:(uint64_t)revision error:(NSError **)error {
+    auto next = rad3d_import_stl(_session,revision,path.UTF8String);
+    if (next) return [[Rad3DCoreBridge alloc] initWithSession:next];
+    if (error) *error = Rad3DError();
+    return nil;
+}
 - (BOOL)saveProject:(NSString *)path create:(BOOL)create revision:(uint64_t)revision error:(NSError **)error {
     if (!rad3d_save_project(_session,path.UTF8String,create,revision)) return YES;
     if (error) *error = Rad3DError();

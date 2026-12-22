@@ -1,6 +1,6 @@
 # 首轮 Q01 帧时间探针：真实 MTKView 绘制调用（小模型）
 
-2026-12-22 · [独立 STEP 回读](ipad-independent-step.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [大模型 10 万面探针](ipad-frame-rate-large.md) · [独立 STEP 回读](ipad-independent-step.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

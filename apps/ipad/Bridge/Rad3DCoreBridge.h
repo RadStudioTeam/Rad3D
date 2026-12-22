@@ -30,6 +30,8 @@ typedef struct {
 - (nullable Rad3DCoreBridge *)openProject:(NSString *)path error:(NSError **)error;
 - (nullable Rad3DCoreBridge *)importSTEP:(NSString *)path revision:(uint64_t)revision
                                     error:(NSError **)error;
+- (nullable Rad3DCoreBridge *)importSTL:(NSString *)path revision:(uint64_t)revision
+                                   error:(NSError **)error;
 - (BOOL)saveProject:(NSString *)path create:(BOOL)create revision:(uint64_t)revision error:(NSError **)error;
 - (BOOL)exportProject:(NSString *)path format:(int)format error:(NSError **)error;
 - (nullable Rad3DCoreBridge *)candidate:(NSInteger)action revision:(uint64_t)revision

@@ -154,7 +154,8 @@ private actor PlateSession {
             process.arguments.contains("--verify-frame-rate") ||
             process.arguments.contains("--verify-startup-probe") ||
             process.arguments.contains("--verify-memory") ||
-            process.arguments.contains("--verify-soak"),
+            process.arguments.contains("--verify-soak") ||
+            process.arguments.contains("--verify-frame-rate-large"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -309,6 +310,47 @@ private actor PlateSession {
         recovery = nil
         discard()
         return state
+    }
+
+    /// Imports an STL mesh (millimetres) as a single mesh body. Used by the
+    /// Q01 high-poly viewport probe; it does not change the STEP import path.
+    func importSTL(from source: URL) throws -> PlateState {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        guard source.pathExtension.lowercased() == "stl" else {
+            throw NSError(domain: "Rad3D", code: 6,
+                          userInfo: [NSLocalizedDescriptionKey: "请选择 .stl 文件"])
+        }
+        let next = try core.importSTL(source.path, revision: core.revision())
+        // Mesh bodies intentionally have no exact B-rep properties, so the
+        // regular snapshot (which asks for exact volume) cannot be used here.
+        // Build the state from the same scene/items and a signed mesh volume.
+        let items = try next.items().map(ModelItem.init)
+        let sketches = try sketchSnapshots(next)
+        let scene = SceneMesh(revision: next.revision(), buffers: try next.scene())
+        let state = PlateState(revision: next.revision(), canRedo: next.canRedo, canUndo: next.canUndo,
+                               mesh: scene, volume: meshVolume(scene),
+                               dimensions: "\(next.bodyCount()) 个实体（STL 网格）",
+                               items: items, sketches: sketches)
+        core = next
+        recovery = nil
+        discard()
+        return state
+    }
+
+    private func meshVolume(_ mesh: SceneMesh) -> Double {
+        guard let data = mesh.buffers["vertices"] else { return 0 }
+        return data.withUnsafeBytes { raw -> Double in
+            let values = raw.bindMemory(to: Float.self)
+            var volume = 0.0
+            for i in stride(from: 0, to: values.count, by: 9) {
+                let ax = Double(values[i]), ay = Double(values[i + 1]), az = Double(values[i + 2])
+                let bx = Double(values[i + 3]), by = Double(values[i + 4]), bz = Double(values[i + 5])
+                let cx = Double(values[i + 6]), cy = Double(values[i + 7]), cz = Double(values[i + 8])
+                volume += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+            }
+            return abs(volume) / 6
+        }
     }
 
     /// Copies an existing project into a uniquely named sibling. The source
@@ -3184,7 +3226,7 @@ struct ContentView: View {
         }
     }
 
-    /// Q02-first probe: drive real SwiftUI camera updates on the 3D viewport
+    /// Q01-first probe: drive real SwiftUI camera updates on the 3D viewport
     /// and sample timestamps from actual MTKView draw calls. Uses the small
     /// imported inch plate, not a 100k-triangle model or real touch input.
     private func frameRateSelfCheck(_ run: UUID) async {
@@ -3237,12 +3279,125 @@ struct ContentView: View {
         }
     }
 
+    /// Q01 first large-model probe: generate a ~100k-triangle closed sphere
+    /// STL, import it as a mesh body, then measure actual MTKView draws while
+    /// the synthetic camera rotates for the configured duration (default 60 s).
+    private func frameRateLargeSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.FrameRateLarge", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        var temporary: URL?
+        do {
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            committed = PlateState()
+            session = PlateSession()
+            busy = false
+            failure = nil
+            target = 0
+            selection = Selection()
+            draft = nil
+            lastStableDraft = nil
+            let duration = min(120, max(5, Double(ProcessInfo.processInfo.environment["RAD3D_FRAME_SECONDS"] ?? "") ?? 60))
+            let generated = try makeHighPolySphereSTL(run: run)
+            temporary = generated.url
+            let importStart = Date()
+            let state = try await session.importSTL(from: generated.url)
+            let importSeconds = Date().timeIntervalSince(importStart)
+            guard state.bodies.count == 1 else {
+                throw fail("expected one imported mesh body, got \(state.bodies.count)")
+            }
+            let triangles = (state.mesh?.buffers["vertices"]?.count ?? 0) / 36
+            guard triangles >= 99_000 else {
+                throw fail("high-poly mesh lost triangles: \(triangles) (generated \(generated.triangles))")
+            }
+            committed = state
+            camera = Camera()
+            await frameRateAnimation(duration: duration)
+            let stamps = ViewportFrameProbe.finish()
+            guard stamps.count >= 10, let first = stamps.first, let last = stamps.last,
+                  last > first else {
+                throw fail("only \(stamps.count) actual MTKView draw calls during \(Int(duration)) seconds")
+            }
+            let intervals = zip(stamps, stamps.dropFirst()).map { ($1 - $0) * 1000 }
+            let sorted = intervals.sorted()
+            let fps = Double(stamps.count - 1) / (last - first)
+            let p50 = sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.50))]
+            let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.95))]
+            writeFrameRateReport(
+                "PASS frameRateLarge triangles=\(triangles) generated=\(generated.triangles) " +
+                "frames=\(stamps.count) fps=\(String(format: "%.1f", fps)) " +
+                "p50ms=\(String(format: "%.1f", p50)) p95ms=\(String(format: "%.1f", p95)) " +
+                "seconds=\(String(format: "%.2f", last - first)) " +
+                "importSeconds=\(String(format: "%.2f", importSeconds)) " +
+                "bodies=1 target=100000 syntheticCamera=1", run: run)
+        } catch {
+            ViewportFrameProbe.active = false
+            writeFrameRateReport("FAIL frameRateLarge \(error.localizedDescription)", run: run)
+        }
+        if let temporary { try? FileManager.default.removeItem(at: temporary) }
+    }
+
+    /// Binary STL UV sphere with exactly 2 * latitude * longitude triangles.
+    /// The default 200 x 250 gives 100,000 triangles at radius 30 mm.
+    private func makeHighPolySphereSTL(run: UUID, latitude: Int = 200,
+                                      longitude: Int = 250,
+                                      radius: Double = 30) throws -> (url: URL, triangles: Int) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("q01-sphere-\(run.uuidString).stl")
+        let count = latitude * longitude * 2
+        var data = Data(capacity: 84 + count * 50)
+        data.append(Data(count: 80))
+        var headerCount = UInt32(count)
+        withUnsafeBytes(of: &headerCount) { data.append(contentsOf: $0) }
+        func point(_ lat: Int, _ lon: Int) -> (Double, Double, Double) {
+            let theta = Double(lat) / Double(latitude) * .pi
+            let phi = Double(lon % longitude) / Double(longitude) * 2 * .pi
+            return (radius * sin(theta) * cos(phi),
+                    radius * sin(theta) * sin(phi),
+                    radius * cos(theta))
+        }
+        func appendFloat(_ value: Double) {
+            var f = Float(value)
+            withUnsafeBytes(of: &f) { data.append(contentsOf: $0) }
+        }
+        for lat in 0..<latitude {
+            for lon in 0..<longitude {
+                let a = point(lat, lon)
+                let b = point(lat + 1, lon)
+                let c = point(lat + 1, lon + 1)
+                let d = point(lat, lon + 1)
+                for tri in [(a, b, c), (a, c, d)] {
+                    let ux = tri.1.0 - tri.0.0, uy = tri.1.1 - tri.0.1, uz = tri.1.2 - tri.0.2
+                    let vx = tri.2.0 - tri.0.0, vy = tri.2.1 - tri.0.1, vz = tri.2.2 - tri.0.2
+                    let nx = uy * vz - uz * vy
+                    let ny = uz * vx - ux * vz
+                    let nz = ux * vy - uy * vx
+                    let length = max(1e-12, sqrt(nx * nx + ny * ny + nz * nz))
+                    appendFloat(nx / length)
+                    appendFloat(ny / length)
+                    appendFloat(nz / length)
+                    for p in [tri.0, tri.1, tri.2] {
+                        appendFloat(p.0); appendFloat(p.1); appendFloat(p.2)
+                    }
+                    data.append(contentsOf: [0, 0])
+                }
+            }
+        }
+        try data.write(to: url, options: .atomic)
+        return (url, count)
+    }
+
     @MainActor
-    private func frameRateAnimation() async {
+    private func frameRateAnimation(duration: Double = 3.0) async {
         try? await Task.sleep(nanoseconds: 600_000_000)
         ViewportFrameProbe.begin()
         let start = Date()
-        while Date().timeIntervalSince(start) < 3.0 {
+        while Date().timeIntervalSince(start) < duration {
             // About 120 update attempts/s; the display link / main run loop may
             // coalesce these. Success is measured from actual draw timestamps.
             camera.yaw += 0.012
@@ -3689,6 +3844,11 @@ struct ContentView: View {
         if process.arguments.contains("--verify-soak") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await soakSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--verify-frame-rate-large") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await frameRateLargeSelfCheck(run)
             return
         }
         if process.arguments.contains("--verify-interop") {

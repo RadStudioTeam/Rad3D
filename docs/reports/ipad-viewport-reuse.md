@@ -42,7 +42,11 @@
 - 它可能降低了视口重建带来的瞬时物理足迹/缓存压力；需要完整 30 分钟（带 footprint/history 采样）和 Instruments 才能定论；
 - 复用后的 30 分钟长稳尚未运行；上一次 30 分钟是复用前（`ipad-soak-30min.md`）。
 
+## 30 分钟复跑尝试（中断）
+
+复用后尝试再跑 1800 秒带诊断长稳：进度到 **949 秒/466 次编辑**（resident 133.4 MB、phys_footprint 241.5 MB、history 50 步/9.45 MB）后停止更新；设备随后处于锁屏/挂起状态，应用进程仍在但不再推进，脚本在等待最终报告时超时（无 `soak.txt`）。这是一次**未完成**的运行，不能替代 30 分钟数据；只保留 `build/ipad-soak/141D4142-063F-474C-950B-58F2906C0D03/soak-progress.txt` 作为部分证据。复用后的完整 30 分钟仍需在设备保持解锁/前台时复跑。
+
 ## 尚未完成
 
-- 复用后的 30 分钟带诊断复跑；Instruments Allocations/Leaks 与 GPU 资源归因。
+- 复用后的 30 分钟带诊断复跑（上一次在 949 秒因锁屏/挂起中断）；Instruments Allocations/Leaks 与 GPU 资源归因。
 - 真实手指导航/Apple Pencil、系统 picker/强杀、Q01–Q06 其余项、异构 CAD 内核与 Android 真实工程编辑范围。

@@ -193,7 +193,9 @@ M4 的 3D 验证：iPad `Viewport` 的 `Selection.tap`/`pick` 最近 ID/`FaceDra
 
 独立 STEP 回读（[独立 STEP 回读](reports/ipad-independent-step.md)）：`scripts/test-independent-step.sh` 用 Gmsh 4.15.2 Python API 导入导出的 STEP，断言实体数、包围盒与体积；通用 A 为 1 个实体、80×50×6 mm、23482.407105 mm³，B 仅新体为 1 个实体、60,0,0→110.8,25.4,6.35 mm、7558.532 mm³，输出 `PASS independentStepReadback engine=gmsh ...`。Gmsh 与 Rad3D 都基于 OpenCASCADE 生态，不是异构内核；未覆盖复杂装配/曲面 STEP。
 
-帧时间验证（[帧率探针](reports/ipad-frame-rate.md)）：`--verify-frame-rate` 导入 524 面片英寸板并显示真实 3D 视口，约 120 Hz 合成相机 yaw 更新 3 秒，记录 `PlateView.draw` 中真实 MTKView 绘制时间戳；真机 181 次/3.00 s = 60.1 FPS，P50 16.7 ms、P95 16.8 ms（模拟器 180 次/2.99 s、P95 18.3 ms），输出 `PASS frameRate ... smallModel=1`。这是 Q01 首轮小模型探针，不是 10 万面/60 秒/真实触摸的 Q01，也没有覆盖 Q02 输入延迟、Q04 长稳、Q05/Q06。
+Q01 大网格验证（[报告](reports/ipad-frame-rate-large.md)）：`--verify-frame-rate-large` 生成 100,000 面 UV 球 STL（渲染 99,750 面），60 秒合成相机旋转；真机 3601 次/60.0 FPS、P95 16.9 ms，模拟器 3465 次/57.8 FPS、P95 23.1 ms；真机单次达到数值目标，但不是真实手指旋转/完整 Q01，STL 导入仅探针路径。
+
+帧时间验证（[帧率探针](reports/ipad-frame-rate.md)）：`--verify-frame-rate` 导入 524 面片英寸板并显示真实 3D 视口，约 120 Hz 合成相机 yaw 更新 3 秒，记录 `PlateView.draw` 中真实 MTKView 绘制时间戳；真机 181 次/3.00 s = 60.1 FPS，P50 16.7 ms、P95 16.9 ms（模拟器 180 次/3.00 s = 59.7 FPS、P95 18.5 ms），输出 `PASS frameRate ... smallModel=1`。这是 Q01 首轮小模型探针，不是 10 万面/60 秒/真实触摸的 Q01，也没有覆盖 Q02 输入延迟、Q04 长稳、Q05/Q06。
 
 启动/打开验证（[启动/打开探针](reports/ipad-startup-open.md)）：`--verify-startup-probe` 在新进程从 `Rad3DApp.init` 计时到通用 A 小工程打开并验证，输出 `PASS startupProbe appInitSeconds=... openSeconds=... smallProject=1`；真机 0.16 s / 0.017 s，模拟器 0.71 s / 0.103 s（模拟器重装后另一次 3.11 s，冷启有波动）。不含 dyld/系统调度/首帧呈现；不是 100 MB 工程，也不是 Q05/Q06。
 
