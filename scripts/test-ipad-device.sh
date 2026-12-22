@@ -46,6 +46,8 @@ read_report kernel 'PASS sessions=10 bodies=1 volume_mm3='
 read_report pick 'PASS faces='
 launch_test reopen
 read_report reopen 'PASS reopen STEP STL'
+launch_test file-delivery
+read_report file-delivery 'PASS fileDelivery '
 launch_test ui-flow
 read_report ui-flow 'PASS ui-flow '
 xcrun devicectl device process launch --device "$device" --terminate-existing "$bundle"

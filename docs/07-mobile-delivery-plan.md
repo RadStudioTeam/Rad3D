@@ -76,3 +76,7 @@ ctest --test-dir build/mac --output-on-failure
 ```
 
 后续共享交互修改先跑上述测试，再按 [iPad 构建说明](05-ipad-plan.md) 和 [Android 说明](../apps/android/README.md) 重建对应应用，执行 `./scripts/test-ipad.sh`、`./scripts/test-android.sh`。文件链路另跑 `./scripts/test-interop.sh`，真机自动检查使用 `./scripts/test-ipad-device.sh`。本轮未重跑这些脚本、人工触笔、独立工具回读、性能或用户测试。
+
+## 执行记录
+
+- 2026-12-22：确认里程碑为「iPad 可独立完成真实建模与文件交付」。首个增量完成文件菜单「另存到「文件」…」/「从「文件」导入工程…」以及 `--verify-file-delivery` 失败注入夹具；iPad 模拟器与 Air M4 真机自动套件均出现 `PASS fileDelivery export=1 readback=1 import=1 collision=1 invalid=1 overwrite=1 stale=1 readonly=1 recovery=1 step=1 stl=1`。人工系统 picker、真实磁盘满/后台中断、独立 CAD/切片器回读、项目管理其余项和性能仍待办，见 [文件交付首轮报告](reports/ipad-file-delivery.md)。

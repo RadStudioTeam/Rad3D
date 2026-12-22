@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct Rad3DApp: App {
@@ -123,7 +124,8 @@ private actor PlateSession {
                                                 appropriateFor: nil, create: true).appendingPathComponent("Projects")
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         let process = ProcessInfo.processInfo
-        if process.arguments.contains("--verify-kernel") || process.arguments.contains("--verify-reopen"),
+        if process.arguments.contains("--verify-kernel") || process.arguments.contains("--verify-reopen") ||
+            process.arguments.contains("--verify-file-delivery"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -176,6 +178,56 @@ private actor PlateSession {
         let url = try directory().appendingPathComponent(stem).appendingPathExtension("rad3d")
         try core.saveProject(url.path, create: diskRevision == nil, revision: diskRevision ?? 0)
         return url
+    }
+
+    private func projectStem(_ raw: String) -> String {
+        let invalid = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:*?\"<>|"))
+        var stem = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: invalid).filter { !$0.isEmpty }.joined(separator: "-")
+        if stem.isEmpty { stem = "工程" }
+        if stem.count > 180 { stem = String(stem.prefix(180)) }
+        return stem
+    }
+
+    /// Writes a self-contained project snapshot to a temporary file suitable
+    /// for UIDocumentPicker export. The live project and its file association
+    /// are unchanged; a cancelled or failed picker leaves the original intact.
+    func exportProjectCopy(named name: String) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rad3d-export-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let url = folder.appendingPathComponent(projectStem(name)).appendingPathExtension("rad3d")
+        do {
+            try core.saveProject(url.path, create: true, revision: 0)
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    /// Validates a project chosen in the system document picker and copies it
+    /// into the app's writable Projects directory without overwriting existing
+    /// names. The source file is never modified. Returns the imported URL.
+    func importProject(from source: URL) throws -> URL {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        guard source.pathExtension.lowercased() == "rad3d" else {
+            throw NSError(domain: "Rad3D", code: 5,
+                          userInfo: [NSLocalizedDescriptionKey: "请选择 .rad3d 工程文件"])
+        }
+        _ = try Rad3DCoreBridge().openProject(source.path)
+        let fm = FileManager.default
+        let base = projectStem(source.deletingPathExtension().lastPathComponent)
+        var suffix = 2
+        var destination = try directory().appendingPathComponent(base).appendingPathExtension("rad3d")
+        while fm.fileExists(atPath: destination.path) {
+            destination = try directory().appendingPathComponent("\(base)-导入\(suffix)")
+                .appendingPathExtension("rad3d")
+            suffix += 1
+        }
+        try fm.copyItem(at: source, to: destination)
+        return destination
     }
 
     func load(_ url: URL) throws -> (PlateState, [[String]]) {
@@ -716,6 +768,112 @@ private actor PlateSession {
         _ = try await model.save("推拉验证",diskRevision:nil)
         return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok"
     }
+
+    /// Automated file-delivery and failure-injection checks that do not need
+    /// the system document picker UI. They exercise the same temp-copy /
+    /// readback / import-copy / overwrite / stale-write code the picker uses.
+    func verifyFileDelivery() async throws -> String {
+        let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent("rad3d-delivery-" + UUID().uuidString)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let trial = PlateSession()
+        _ = try await trial.run(PlateCommand(action: 1, revision: 0, values: [80, 50, 6]), preview: false)
+        _ = try await trial.run(PlateCommand(action: 2, revision: 1, values: [40, 25, 10]), preview: false)
+        let done = try await trial.run(PlateCommand(action: 3, revision: 2, values: [3]), preview: false)
+        guard done.stage == 3, abs(done.volume - expected) < 1e-5 else { return "FAIL delivery model" }
+
+        // App-local project, then a standalone snapshot for a Files export.
+        let local = try await trial.save("交付源", diskRevision: nil)
+        let copy = try await trial.exportProjectCopy(named: "交付源")
+        guard fm.fileExists(atPath: copy.path),
+              copy.deletingLastPathComponent() != local.deletingLastPathComponent(),
+              let copyBytes = try? Data(contentsOf: copy), !copyBytes.isEmpty else {
+            return "FAIL delivery export copy"
+        }
+        let opened = try Rad3DCoreBridge().openProject(copy.path)
+        guard opened.stage == 3, opened.bodyCount() == 1,
+              abs(try opened.volume().doubleValue - expected) < 1e-5 else {
+            return "FAIL delivery external readback"
+        }
+
+        // Import the external copy twice: no overwrite, same geometry.
+        let beforeImports = try await trial.projects().count
+        let imported = try await trial.importProject(from: copy)
+        guard imported != local, fm.fileExists(atPath: imported.path) else { return "FAIL delivery import" }
+        let importedAgain = try await trial.importProject(from: copy)
+        guard importedAgain != imported, fm.fileExists(atPath: importedAgain.path),
+              try await trial.projects().count == beforeImports + 2 else {
+            return "FAIL delivery import collision"
+        }
+        let (importedState, _) = try await trial.load(imported)
+        guard importedState.stage == 3, abs(importedState.volume - expected) < 1e-5 else {
+            return "FAIL delivery import readback"
+        }
+
+        // Invalid files are rejected before being copied into Projects.
+        let invalid = temp.appendingPathComponent("not-a-project.rad3d")
+        try Data("not a rad3d project".utf8).write(to: invalid)
+        let beforeInvalid = try await trial.projects().count
+        do {
+            _ = try await trial.importProject(from: invalid)
+            return "FAIL delivery invalid import accepted"
+        } catch {}
+        guard try await trial.projects().count == beforeInvalid else {
+            return "FAIL delivery invalid import wrote a file"
+        }
+
+        // Existing-file and stale-revision writes must fail without touching bytes.
+        let originalBytes = try Data(contentsOf: copy)
+        var refusedExisting = false
+        do { try opened.saveProject(copy.path, create: true, revision: 0) } catch { refusedExisting = true }
+        guard refusedExisting, try Data(contentsOf: copy) == originalBytes else {
+            return "FAIL delivery existing-file guard"
+        }
+        let stalePath = temp.appendingPathComponent("stale.rad3d")
+        let blank = Rad3DCoreBridge()
+        let staged = try blank.candidate(1, revision: 0, a: 80, b: 50, c: 6)
+        try staged.saveProject(stalePath.path, create: true, revision: 0)
+        let staleBytes = try Data(contentsOf: stalePath)
+        let nextStage = try staged.candidate(2, revision: staged.revision(), a: 40, b: 25, c: 10)
+        var refusedStale = false
+        do { try nextStage.saveProject(stalePath.path, create: false, revision: 0) } catch { refusedStale = true }
+        guard refusedStale, try Data(contentsOf: stalePath) == staleBytes else {
+            return "FAIL delivery stale-revision guard"
+        }
+
+        // A generator failure must surface as an error, never a success state.
+        let readOnly = temp.appendingPathComponent("readonly")
+        try fm.createDirectory(at: readOnly, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: readOnly.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: readOnly.path) }
+        let denied = readOnly.appendingPathComponent("denied.rad3d")
+        var refusedDisk = false
+        do { try opened.saveProject(denied.path, create: true, revision: 0) } catch { refusedDisk = true }
+        guard refusedDisk, !fm.fileExists(atPath: denied.path) else {
+            return "FAIL delivery read-only guard"
+        }
+
+        // A recovery copy is independently readable and matches the committed model.
+        let snapshots = try await trial.checkpoint("交付恢复")
+        guard let recovery = snapshots.first else { return "FAIL delivery recovery checkpoint" }
+        let (recovered, _) = try await PlateSession().load(recovery)
+        guard recovered.stage == 3, abs(recovered.volume - expected) < 1e-5 else {
+            return "FAIL delivery recovery readback"
+        }
+
+        // Export artifacts are non-empty; reopen/export validation remains in verifyKernel.
+        let step = try await trial.export("交付验收", format: "step")
+        let stl = try await trial.export("交付验收", format: "stl")
+        let stepBytes = (try? Data(contentsOf: step))?.count ?? 0
+        let stlBytes = (try? Data(contentsOf: stl))?.count ?? 0
+        guard fm.fileExists(atPath: step.path), fm.fileExists(atPath: stl.path),
+              stepBytes > 0, stlBytes > 0 else {
+            return "FAIL delivery export artifacts"
+        }
+        return "PASS fileDelivery export=1 readback=1 import=1 collision=1 invalid=1 overwrite=1 stale=1 readonly=1 recovery=1 step=1 stl=1"
+    }
     #endif
 }
 #endif
@@ -760,6 +918,7 @@ struct ContentView: View {
     @State private var discardWarning = false
     @State private var destination: URL?
     @State private var exporting: ExportItem?
+    @State private var importingProject = false
     @State private var message = ""
     @State private var free = true
     @State private var draft: Draft? = ContentView.starterDraft()
@@ -839,42 +998,60 @@ struct ContentView: View {
         }
     }
 
+    private func loadProject(_ url: URL?) async throws {
+        let state: PlateState
+        let values: [[String]]
+        if let url {
+            (state, values) = try await session.load(url)
+        } else {
+            session = PlateSession()
+            state = PlateState()
+            values = [["80","50","6"],["40","25","10"],["3"]]
+        }
+        free = state.stage == 0
+        if url == nil {
+            var fresh = Draft()
+            fresh.name = Self.sketchName(state.sketches)
+            draft = fresh
+            lastStableDraft = fresh
+        } else {
+            draft = nil
+            lastStableDraft = nil
+        }
+        target = 0
+        let recovering = url?.deletingLastPathComponent().lastPathComponent == ".recovery"
+        file = recovering ? nil : url
+        diskRevision = file == nil ? nil : state.revision
+        committed = state
+        selection = Selection()
+        recipes = values
+        inputs = state.stage < 3 ? values[state.stage] : []
+        camera = url == nil ? Direction.top.camera : Camera()
+        showLibrary = false
+        showConstraintList = false
+        edit = nil
+        preview = nil
+        failure = nil
+        message = ""
+    }
+
     private func switchProject(_ url: URL?) {
+        performFile { try await loadProject(url) }
+    }
+
+    private func importProject(_ url: URL) {
         performFile {
-            let state: PlateState
-            let values: [[String]]
-            if let url {
-                (state, values) = try await session.load(url)
+            message = "正在导入工程…"
+            let imported = try await session.importProject(from: url)
+            projects = try await session.projects()
+            if dirty {
+                destination = imported
+                discardWarning = true
+                message = ""
             } else {
-                session = PlateSession()
-                state = PlateState()
-                values = [["80","50","6"],["40","25","10"],["3"]]
+                try await loadProject(imported)
+                message = "已从「文件」导入 " + imported.lastPathComponent
             }
-            free = state.stage == 0
-            if url == nil {
-                var fresh = Draft()
-                fresh.name = Self.sketchName(state.sketches)
-                draft = fresh
-                lastStableDraft = fresh
-            } else {
-                draft = nil
-                lastStableDraft = nil
-            }
-            target = 0
-            let recovering = url?.deletingLastPathComponent().lastPathComponent == ".recovery"
-            file = recovering ? nil : url
-            diskRevision = file == nil ? nil : state.revision
-            committed = state
-            selection = Selection()
-            recipes = values
-            inputs = state.stage < 3 ? values[state.stage] : []
-            camera = url == nil ? Direction.top.camera : Camera()
-            showLibrary = false
-            showConstraintList = false
-            edit = nil
-            preview = nil
-            failure = nil
-            message = ""
         }
     }
 
@@ -905,6 +1082,14 @@ struct ContentView: View {
                 else { save(title, updating: true) }
             }.disabled(empty || !dirty)
             Button("另存为…") { name = title + " 副本"; naming = true }.disabled(empty)
+            Button("另存到「文件」…") {
+                performFile {
+                    message = "正在准备工程副本…"
+                    exporting = ExportItem(url: try await session.exportProjectCopy(named: title))
+                    message = ""
+                }
+            }.disabled(empty)
+            Button("从「文件」导入工程…") { importingProject = true }
             Divider()
             ForEach(["step","stl"], id: \.self) { format in
                 Button(format == "step" ? "导出 STEP…" : "导出 STL（精细 · mm）…") {
@@ -926,9 +1111,22 @@ struct ContentView: View {
             Button("取消", role: .cancel) {}
             Button("放弃并继续", role: .destructive) { switchProject(destination) }
         }
+        .fileImporter(isPresented: $importingProject, allowedContentTypes: [.item],
+                      allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first { Task { @MainActor in importProject(url) } }
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError {
+                    failure = error.localizedDescription
+                }
+            }
+        }
         .sheet(item: $exporting) { item in
             ExportPicker(item: item) { success in
-                message = success ? "已导出 " + item.url.lastPathComponent : ""
+                let prefix = item.url.pathExtension.lowercased() == "rad3d"
+                    ? "已保存到「文件」 " : "已导出 "
+                message = success ? prefix + item.url.lastPathComponent : ""
                 exporting = nil
             }.onDisappear { try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent()) }
         }
@@ -2348,6 +2546,13 @@ struct ContentView: View {
         if process.arguments.contains("--show-edges") { selection.kind = .edge }
         guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
         free = false; draft = nil; lastStableDraft = nil
+        if process.arguments.contains("--verify-file-delivery") {
+            let result = FileManager.default.temporaryDirectory
+                .appendingPathComponent("file-delivery-\(run.uuidString).txt")
+            do { try await session.verifyFileDelivery().write(to: result, atomically: true, encoding: .utf8) }
+            catch { try? "FAIL \(error.localizedDescription)".write(to: result, atomically: true, encoding: .utf8) }
+            return
+        }
         if process.arguments.contains("--verify-reopen") {
             let result = FileManager.default.temporaryDirectory.appendingPathComponent("reopen-\(run.uuidString).txt")
             do {
