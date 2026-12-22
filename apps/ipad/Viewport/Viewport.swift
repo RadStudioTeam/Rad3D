@@ -29,17 +29,45 @@ enum Direction: String, CaseIterable {
 
 typealias PickID = SIMD2<UInt32>
 enum PickKind: Int32, CaseIterable {
-    case face, edge, vertex
-    var label: String { self == .face ? "面" : self == .edge ? "边" : "点" }
+    case face, edge, vertex, body
+    var label: String {
+        switch self {
+        case .face: return "面"
+        case .edge: return "边"
+        case .vertex: return "点"
+        case .body: return "实体"
+        }
+    }
 }
 
 struct Selection {
-    var kind: PickKind = .face { didSet { ids.removeAll() } }
+    var kind: PickKind = .face {
+        didSet {
+            ids.removeAll()
+            // Shapr3D-like edge picking: a second tap adds to the same edge set;
+            // the explicit multi-select toggle can still turn it off. Explicit
+            // multi-selection passed to init/measurement stays untouched.
+            if kind == .edge {
+                multiple = true
+            } else if kind == .face && oldValue == .edge {
+                multiple = false
+            }
+        }
+    }
     var multiple = false {
         didSet { if !multiple { ids = Array(ids.suffix(1)) } }
     }
     var ids: [PickID] = []
     mutating func tap(_ id: PickID) {
+        if kind == .body {
+            let body = PickID(id.x, 0)
+            if multiple {
+                if let i = ids.firstIndex(of: body) { ids.remove(at: i) } else { ids.append(body) }
+            } else {
+                ids = [body]
+            }
+            return
+        }
         let capacity = UInt32(max(8, ids.count + 1))
         var items = ids.map { rad_ref3d(body:$0.x, element:$0.y) }
         items.append(contentsOf: repeatElement(rad_ref3d(body:0, element:0),
@@ -138,9 +166,38 @@ struct SceneMesh {
 
     func measurement(_ selection: Selection, digits: Int) -> String {
         let ids = Set(selection.ids)
+        func number(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(digits))) }
+        if selection.kind == .body {
+            guard let vdata = buffers["vertices"], let fdata = buffers["faces"],
+                  vdata.count % 36 == 0, fdata.count == vdata.count / 36 * 8,
+                  !selection.ids.isEmpty else { return "" }
+            let wanted = Set(selection.ids.map { $0.x })
+            var low = SIMD3<Double>(repeating: .infinity)
+            var high = SIMD3<Double>(repeating: -.infinity)
+            var volume = 0.0
+            var found = false
+            vdata.withUnsafeBytes { rawV in
+                fdata.withUnsafeBytes { rawF in
+                    let values = rawV.bindMemory(to: Float.self)
+                    let refs = rawF.bindMemory(to: rad_ref3d.self)
+                    for tri in 0..<refs.count where wanted.contains(refs[tri].body) {
+                        found = true
+                        let base = tri * 9
+                        let a = SIMD3<Double>(Double(values[base]), Double(values[base+1]), Double(values[base+2]))
+                        let b = SIMD3<Double>(Double(values[base+3]), Double(values[base+4]), Double(values[base+5]))
+                        let c = SIMD3<Double>(Double(values[base+6]), Double(values[base+7]), Double(values[base+8]))
+                        low = simd_min(low, a); low = simd_min(low, b); low = simd_min(low, c)
+                        high = simd_max(high, a); high = simd_max(high, b); high = simd_max(high, c)
+                        volume += dot(a, cross(b, c)) / 6
+                    }
+                }
+            }
+            guard found else { return "" }
+            let size = high - low
+            return "尺寸 \(number(size.x)) × \(number(size.y)) × \(number(size.z)) mm · 体积 \(number(abs(volume))) mm³"
+        }
         let items = metrics.filter { $0.kind == selection.kind.rawValue && ids.contains(PickID($0.body,$0.element)) }
         guard let a = items.first else { return "" }
-        func number(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(digits))) }
         func position(_ m: Rad3DMetric) -> SIMD3<Double> { SIMD3(m.x,m.y,m.z) }
         func normal(_ m: Rad3DMetric) -> SIMD3<Double> { SIMD3(m.nx,m.ny,m.nz) }
         let total = number(items.reduce(0) { $0 + $1.size })
@@ -159,6 +216,8 @@ struct SceneMesh {
             if items.count == 1 { return "XYZ (\(number(a.x)), \(number(a.y)), \(number(a.z))) mm" }
             guard items.count == 2 else { return "请选择两个顶点测距" }
             return "距离 \(number(distance(position(a),position(items[1])))) mm"
+        case .body:
+            return ""
         }
     }
 }
@@ -565,8 +624,10 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         guard dragging == nil, previewBuffers == nil else { return }
         if pencilOnly && !tap.allowedTouchTypes.contains(NSNumber(value: UITouch.TouchType.pencil.rawValue)) { return }
         hoverID = .zero
-        selection?.wrappedValue.tap(pick(tap.location(in: self), edge: edgeMode,
-                                         vertex: selection?.wrappedValue.kind == .vertex))
+        let raw = pick(tap.location(in: self), edge: edgeMode,
+                       vertex: selection?.wrappedValue.kind == .vertex)
+        let id = selection?.wrappedValue.kind == .body ? PickID(raw.x, 0) : raw
+        selection?.wrappedValue.tap(id)
     }
 
     // A small orthographic crop centred on the touch. One sample per UIKit point.
@@ -677,12 +738,24 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             rotated.offset == .zero && rotated.scale == 1 && enlarged &&
             navigation.yaw == rotated.yaw && navigation.tilt == rotated.tilt &&
             navigation.offset == moved.offset && navigation.scale == 1
+        var edgeMulti = Selection()
+        edgeMulti.kind = .edge
+        edgeMulti.tap(PickID(1, rim))
+        edgeMulti.tap(PickID(1, lower))
+        let edgeMultiOK = edgeMulti.ids.count == 2 && edgeMulti.multiple
+        edgeMulti.kind = .face
+        let edgeResetOK = !edgeMulti.multiple && edgeMulti.ids.isEmpty
+        var bodySel = Selection(kind: .body)
+        bodySel.tap(PickID(1, 0))
+        let bodyMeasure = testScene.measurement(bodySel, digits: 3)
+        let bodyOK = bodyMeasure.contains("尺寸 80.000 × 50.000 × 6.000 mm") && bodyMeasure.contains("体积")
         let valid = navigationOK && projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
             diameter.hasPrefix("直径 Ø" + mm(10)) && !directions.contains(0) && Set(directions).count == 6 &&
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
-            hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) navigation=\(navigationOK)"
+            hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
+            edgeMultiOK && edgeResetOK && bodyOK
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) bodyMeasure=\(bodyMeasure)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {
@@ -733,6 +806,11 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
         var ids = selection?.wrappedValue.ids ?? []
+        if let sel = selection?.wrappedValue, sel.kind == .body {
+            let wanted = Set(sel.ids.map { $0.x })
+            ids = metrics.filter { $0.kind == PickKind.face.rawValue && wanted.contains($0.body) }
+                .map { PickID($0.body, $0.element) }
+        }
         if !picking && hoverID.y != 0 { ids.append(hoverID) }
         if let dragging { ids = [dragging.id] }
         if live != nil { ids = [] }

@@ -2,6 +2,8 @@
 
 2026-12-22 · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md) · [通用建模 A](ipad-general-modeling-a.md) · [B 首轮](ipad-step-import-b.md) · [C 首轮](ipad-general-modeling-c.md) · [Q05 审计](ipad-q05-audit.md)
 
+> 第 1 轮人工结果与修复记录见 [人工验收反馈第 1 轮](ipad-manual-feedback-round1.md)：A1/A6/A7/A9 通过；A2/A3 交互需改为退出草图后选封闭区域；A4/A5 不通过；A8 缺项目管理页。复测步骤在反馈报告末尾。
+
 这份清单只覆盖**自动测试不能替代的人工项**。自动路径（A/B/C 状态方法、独立回读、撤销、恢复、Q01/Q02/Q04 探针、Android 读范围）已有证据；下面重点看真实 Apple Pencil/手指、系统「文件」、浅色/左手/无笔、VoiceOver 与离线。请按实际结果勾选，失败也照实记录。
 
 ## 0. 准备

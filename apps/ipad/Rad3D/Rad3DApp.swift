@@ -1174,6 +1174,7 @@ struct ContentView: View {
     @State private var free = true
     @State private var draft: Draft? = ContentView.starterDraft()
     @State private var lastStableDraft: Draft? = ContentView.starterDraft()
+    @State private var selectedRegion: Int?
     @State private var edit: ModelEdit?
     @State private var pulling = false
     @State private var dragCommand: ModelEdit?
@@ -1548,6 +1549,7 @@ struct ContentView: View {
         let fresh = makeDraft(plane: plane, support: support)
         draft = fresh
         lastStableDraft = fresh
+        selectedRegion = nil
         selection.ids.removeAll()
         failure = nil
         field = nil
@@ -1565,6 +1567,7 @@ struct ContentView: View {
         guard !busy, !pulling, edit == nil else { return }
         draft = Draft(snapshot: snapshot, scene: committed.mesh)
         lastStableDraft = draft
+        selectedRegion = nil
         showLibrary = false
         selection.ids.removeAll()
         failure = nil
@@ -1838,12 +1841,14 @@ struct ContentView: View {
     private func exitSketch() {
         draft?.paused = true
         draft?.picks.removeAll()
+        selectedRegion = nil
         lastStableDraft = draft
         failure = nil
     }
 
     private func resumeSketch() {
         draft?.paused = false
+        selectedRegion = nil
         lastStableDraft = draft
         failure = nil
     }
@@ -1851,6 +1856,7 @@ struct ContentView: View {
     private func completeSketch() {
         draft = nil
         lastStableDraft = nil
+        selectedRegion = nil
         selection.ids.removeAll()
         failure = nil
         camera = Camera()
@@ -1895,6 +1901,17 @@ struct ContentView: View {
         if let d = draft {
             guard d.id != 0 else { failure = "请先用 Apple Pencil 绘制草图"; return }
             guard d.ready else { failure = "请先闭合全部草图轮廓"; return }
+            if d.paused {
+                guard let region = selectedRegion, d.profiles.indices.contains(region),
+                      d.profiles[region].closed else {
+                    failure = "请先点选一个封闭区域，再选择拉伸/切除"
+                    return
+                }
+                guard d.profiles.count == 1 else {
+                    failure = "当前区域选择仅支持单轮廓草图；请继续编辑或拆成单个闭合轮廓"
+                    return
+                }
+            }
             cmd.sketchId = d.id
             if d.planeIndex == 3, d.support.x != 0 {
                 cmd.body = Int32(d.support.x)
@@ -1982,7 +1999,7 @@ struct ContentView: View {
         RailPanel {
             if showingSketch, let active = draft {
                 if active.paused {
-                    RailButton(title: "继续", systemImage: "pencil.tip", active: true) { resumeSketch() }
+                    RailButton(title: "继续编辑", systemImage: "pencil.tip", active: true) { resumeSketch() }
                     RailButton(title: "完成", systemImage: "checkmark") { completeSketch() }
                 } else {
                     RailButton(title: "退出草图", systemImage: "xmark") { exitSketch() }
@@ -1995,19 +2012,27 @@ struct ContentView: View {
                 RailLabel(title: "直线/弧", systemImage: "scribble.variable", active: !active.paused)
                 RailButton(title: "尺寸", systemImage: "ruler") { askDimension() }
                     .disabled(active.paused || active.dimensionTarget == nil)
-                if active.ready {
-                    RailButton(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) { begin(.extrude) }
-                    Menu {
-                        Button("旋转成型") { begin(.revolve) }
-                        if currentBody > 0 {
-                            Divider()
-                            Button("合并拉伸") { begin(.join) }
-                            Button("定深切除") { begin(.cut) }
-                            Button("贯穿切除") { begin(.through) }
+                if active.paused {
+                    if selectedRegion != nil, active.ready {
+                        RailButton(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) { begin(.extrude) }
+                        Menu {
+                            Button("旋转成型") { begin(.revolve) }
+                            if currentBody > 0 {
+                                Divider()
+                                Button("合并拉伸") { begin(.join) }
+                                Button("定深切除") { begin(.cut) }
+                                Button("贯穿切除") { begin(.through) }
+                            }
+                        } label: {
+                            RailLabel(title: "成型", systemImage: "cube")
                         }
-                    } label: {
-                        RailLabel(title: "成型", systemImage: "cube")
+                    } else if active.ready {
+                        RailLabel(title: "选区域", systemImage: "hand.tap")
+                    } else {
+                        RailLabel(title: "待闭合", systemImage: "lock.open")
                     }
+                } else if active.ready {
+                    RailLabel(title: "退出后成型", systemImage: "cube")
                 } else {
                     RailLabel(title: "待闭合", systemImage: "lock.open")
                 }
@@ -2148,7 +2173,10 @@ struct ContentView: View {
         if let failure { return failure }
         if !message.isEmpty { return message }
         if let active = draft, edit == nil {
-            if active.paused { return "草图已保留 · \(active.name) · 点「继续」编辑，或「完成」返回三维" }
+            if active.paused {
+                if selectedRegion != nil { return "已选封闭区域 · 选择拉伸/成型，或「继续编辑」返回草图" }
+                return "已退出草图 · 点选一个封闭区域，再选择拉伸/切除；「继续编辑」可返回"
+            }
             return active.hint.isEmpty
                 ? "Apple Pencil 绘制 · 单指平移 · 双指旋转或缩放 · 笔杆双击撤销"
                 : active.hint
@@ -2178,7 +2206,7 @@ struct ContentView: View {
                     ForEach(PickKind.allCases, id: \.self) { kind in
                         Text("选" + kind.label).tag(kind)
                     }
-                }.pickerStyle(.segmented).frame(width: 174)
+                }.pickerStyle(.segmented).frame(width: 230)
                 Toggle("多选", isOn: $selection.multiple).toggleStyle(.button)
             }
             if !selection.ids.isEmpty {
@@ -2369,7 +2397,7 @@ struct ContentView: View {
         ZStack {
             if let active = draft, edit == nil {
                 let binding = Binding<Draft>(get: { draft ?? active }, set: { if draft != nil { draft = $0 } })
-                SketchPad(draft: binding, shortcut: shortcut, onStroke: persistStroke,
+                SketchPad(draft: binding, selectedRegion: $selectedRegion, shortcut: shortcut, onStroke: persistStroke,
                           onDimensionTap: dimensionTapped, preview:dimensionPreview, moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
                           editing:dimensionPrompt,revision:committed.revision)

@@ -879,6 +879,7 @@ struct SketchMotion {
 
 struct SketchPad: UIViewRepresentable {
     @Binding var draft: Draft
+    @Binding var selectedRegion: Int?
     var shortcut: (Bool) -> Void
     var onStroke: (Draft) -> Void
     var onDimensionTap: (Int, Int) -> Void
@@ -899,6 +900,8 @@ struct SketchPad: UIViewRepresentable {
         view.shortcut = shortcut
         view.onStroke = onStroke
         view.onDimensionTap = onDimensionTap
+        view.selectedRegion = selectedRegion
+        view.onRegionTap = { selectedRegion = $0 }
         view.setNeedsDisplay()
     }
 }
@@ -913,6 +916,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var onMove: ((SketchCommand) -> Void)?
     var editing = false
     var revision: UInt64 = 0
+    var selectedRegion: Int?
+    var onRegionTap: ((Int) -> Void)?
     private var sharedEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-drag")
     private var sharedHitEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-hit")
     private struct Drag {
@@ -1286,6 +1291,12 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             g.delegate = self
             addGestureRecognizer(g)
         }
+        let regionTap = UITapGestureRecognizer(target: self, action: #selector(tapRegion(_:)))
+        regionTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
+                                       NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        regionTap.cancelsTouchesInView = false
+        regionTap.delegate = self
+        addGestureRecognizer(regionTap)
         let fingerDimension = UITapGestureRecognizer(target: self, action: #selector(tapDimension(_:)))
         fingerDimension.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         fingerDimension.cancelsTouchesInView = false
@@ -1609,6 +1620,46 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         setNeedsDisplay()
     }
+    private func regionIndex(at p: SketchUV) -> Int? {
+        var hit: Int?
+        for (ci, profile) in d.profiles.enumerated() where profile.closed {
+            if profile.isCircle {
+                if hypot(p.u - profile.start.u, p.v - profile.start.v) <= profile.radius { hit = ci }
+                continue
+            }
+            var vertices = [profile.start]
+            for edge in profile.chain.indices {
+                if profile.isStraight(edge) {
+                    vertices.append(profile.to(edge))
+                } else {
+                    vertices.append(contentsOf: profile.arcSamples(edge: edge, steps: 20).dropFirst())
+                }
+            }
+            guard vertices.count >= 3 else { continue }
+            var inside = false
+            var j = vertices.count - 1
+            for i in 0..<vertices.count {
+                let a = vertices[i], b = vertices[j]
+                if ((a.v > p.v) != (b.v > p.v)) &&
+                    p.u < (b.u - a.u) * (p.v - a.v) / (b.v - a.v) + a.u {
+                    inside.toggle()
+                }
+                j = i
+            }
+            if inside { hit = ci }
+        }
+        return hit
+    }
+
+    @objc private func tapRegion(_ gesture: UITapGestureRecognizer) {
+        guard d.paused, gesture.state == .ended else { return }
+        let p = SketchUV(unsnappedWorld(gesture.location(in: self)))
+        guard let index = regionIndex(at: p) else { return }
+        selectedRegion = index
+        onRegionTap?(index)
+        setNeedsDisplay()
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !d.paused, let pen = touches.first(where: { $0.type == .pencil }), stroke == nil else { return }
         cancel()
@@ -1784,17 +1835,19 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             ctx.strokePath()
         }
 
-        // Sketch geometry. Closed profiles get a subtle translucent fill.
-        for profile in draft.profiles {
+        // Sketch geometry. Closed profiles get a subtle translucent fill; the
+        // region picked after leaving sketch mode is highlighted for extrusion.
+        for (ci, profile) in draft.profiles.enumerated() {
             let path = profilePath(profile)
-            if profile.closed && !draft.paused {
-                UIColor.systemTeal.withAlphaComponent(0.10).setFill()
+            let picked = selectedRegion == ci && profile.closed
+            if profile.closed && (!draft.paused || picked) {
+                UIColor.systemTeal.withAlphaComponent(picked ? 0.28 : 0.10).setFill()
                 path.fill()
             }
             path.lineJoinStyle = .round
             path.lineCapStyle = .round
-            path.lineWidth = 2.1
-            UIColor(red: 0.34, green: 0.76, blue: 1.0, alpha: 1).setStroke()
+            path.lineWidth = picked ? 3.2 : 2.1
+            (picked ? UIColor.systemOrange : UIColor(red: 0.34, green: 0.76, blue: 1.0, alpha: 1)).setStroke()
             path.stroke()
         }
 
