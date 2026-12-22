@@ -428,6 +428,21 @@ private actor PlateSession {
         return destination
     }
 
+    /// Permanently deletes one project from the app trash. Only files that
+    /// actually live in the app's `.trash` folder are accepted.
+    func permanentlyDeleteTrash(_ url: URL) throws {
+        let fm = FileManager.default
+        guard url.pathExtension.lowercased() == "rad3d", fm.fileExists(atPath: url.path),
+              sameFilePath(url.deletingLastPathComponent(), try trashDirectory()) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        try fm.removeItem(at: url)
+    }
+
+    func emptyTrash() throws {
+        for url in try trashedProjects() { try permanentlyDeleteTrash(url) }
+    }
+
     func load(_ url: URL) throws -> (PlateState, [[String]]) {
         let opened = try core.openProject(url.path)
         let p = opened.plateValues.map { $0.doubleValue }
@@ -1055,6 +1070,20 @@ private actor PlateSession {
               abs(try Rad3DCoreBridge().openProject(restored.path).volume().doubleValue - expected) < 1e-5 else {
             return "FAIL delivery project restore"
         }
+        let deleteCopy = try await trial.copyProject(restored)
+        let deleteTrash = try await trial.moveProjectToTrash(deleteCopy)
+        try await trial.permanentlyDeleteTrash(deleteTrash)
+        guard !fm.fileExists(atPath: deleteTrash.path),
+              !(try await trial.trashedProjects()).contains(where: { sameFilePath($0, deleteTrash) }) else {
+            return "FAIL delivery permanent trash delete"
+        }
+        let emptyCopy = try await trial.copyProject(restored)
+        let emptyTrashFile = try await trial.moveProjectToTrash(emptyCopy)
+        try await trial.emptyTrash()
+        guard (try await trial.trashedProjects()).isEmpty,
+              !fm.fileExists(atPath: emptyTrashFile.path) else {
+            return "FAIL delivery empty trash"
+        }
 
         // Invalid files are rejected before being copied into Projects.
         let invalid = temp.appendingPathComponent("not-a-project.rad3d")
@@ -1116,7 +1145,7 @@ private actor PlateSession {
               stepBytes > 0, stlBytes > 0 else {
             return "FAIL delivery export artifacts"
         }
-        return "PASS fileDelivery export=1 readback=1 import=1 collision=1 copy=1 rename=1 trash=1 restore=1 invalid=1 overwrite=1 stale=1 readonly=1 recovery=1 step=1 stl=1"
+        return "PASS fileDelivery export=1 readback=1 import=1 collision=1 copy=1 rename=1 trash=1 restore=1 deleteTrash=1 emptyTrash=1 invalid=1 overwrite=1 stale=1 readonly=1 recovery=1 step=1 stl=1"
     }
     #endif
 }
@@ -1162,6 +1191,9 @@ struct ContentView: View {
     @State private var projectRenameText = ""
     @State private var projectTrashPrompt = false
     @State private var projectTrashTarget: URL?
+    @State private var projectDeletePrompt = false
+    @State private var projectDeleteTarget: URL?
+    @State private var projectEmptyTrashPrompt = false
     @State private var name = ""
     @State private var naming = false
     @State private var discardWarning = false
@@ -1477,7 +1509,7 @@ struct ContentView: View {
                     }
                 }
                 if !trashedProjects.isEmpty {
-                    Section("回收站") {
+                    Section {
                         ForEach(trashedProjects, id: \.self) { url in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -1486,7 +1518,20 @@ struct ContentView: View {
                                 }
                                 Spacer()
                                 Button("恢复") { restoreProject(url) }
+                                Menu("更多") {
+                                    Button("永久删除…", role: .destructive) {
+                                        projectDeleteTarget = url
+                                        projectDeletePrompt = true
+                                    }
+                                }
                             }
+                        }
+                    } header: {
+                        HStack {
+                            Text("回收站")
+                            Spacer()
+                            Button("清空回收站…", role: .destructive) { projectEmptyTrashPrompt = true }
+                                .font(.caption)
                         }
                     }
                 }
@@ -1517,6 +1562,32 @@ struct ContentView: View {
                 }
             }
             .task { try? await refreshProjectLists() }
+            .confirmationDialog("永久删除这个工程？", isPresented: $projectDeletePrompt,
+                                presenting: projectDeleteTarget) { url in
+                Button("永久删除", role: .destructive) {
+                    projectDeleteTarget = nil
+                    performFile {
+                        try await session.permanentlyDeleteTrash(url)
+                        try await refreshProjectLists()
+                        message = "已永久删除 " + url.lastPathComponent
+                    }
+                }
+                Button("取消", role: .cancel) { projectDeleteTarget = nil }
+            } message: { url in
+                Text("将永久删除「\(url.deletingPathExtension().lastPathComponent)」，无法恢复。")
+            }
+            .confirmationDialog("清空回收站？", isPresented: $projectEmptyTrashPrompt) {
+                Button("清空回收站", role: .destructive) {
+                    performFile {
+                        try await session.emptyTrash()
+                        try await refreshProjectLists()
+                        message = "回收站已清空"
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("回收站内工程将全部永久删除，无法恢复。")
+            }
         }
     }
 

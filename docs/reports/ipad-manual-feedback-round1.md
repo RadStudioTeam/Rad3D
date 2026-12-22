@@ -50,11 +50,12 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 - [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：新增 `projectBrowser` 项目管理页；「文件 → 项目管理…」打开：
   - 当前工程、已保存工程（名称/修改时间/大小，当前标记，打开/复制/重命名/移入回收站）；
-  - 恢复副本（打开后另存）、回收站（恢复）；
+  - 恢复副本（打开后另存）、回收站（恢复、更多 → 永久删除…、清空回收站…，均有二次确认）；
   - 新建工程、从「文件」导入工程、另存到「文件」；
   - 关闭/新建按钮，打开/重命名/回收站等切换后关闭页面再动作，避免弹窗被 sheet 遮住；复制/恢复在页内更新列表。
 - 旧的“文件 → 打开本地工程”嵌套菜单被“项目管理…”页面替代（恢复副本菜单仍保留在文件菜单作为快捷入口）。移入回收站提示改为“可在「项目管理」的回收站恢复”。
 - 模拟器项目管理页截图：`build/m37-projects.png`（`--show-free --show-projects`，模拟器 Projects 中放入“演示板件.rad3d”：页面显示已保存工程、打开/更多、恢复副本与新建工程；`build/m34-projects.png` 为早先空工程列表版本）。
+- 追加回收站管理：`PlateSession.permanentlyDeleteTrash`（只允许删除 `.trash` 内 `.rad3d`）、`emptyTrash`；`--verify-file-delivery` 增加 `deleteTrash=1 emptyTrash=1`。页面内“永久删除…/清空回收站…”均弹确认框；仍保留“恢复”。
 
 ## 用户追加反馈（本轮）：不要“选面/选边/选点”选项，要智能选择
 
@@ -71,8 +72,8 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ## 回归验证
 
-- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/B9A2A213-2CBE-4606-8B79-4E6CCE7421ED`（读屏值/播报后）；项目管理页截图 `build/m37-projects.png`。
-- 真机完整套件通过；报告 `build/ipad-device/AA672738-C67C-4317-89AA-481D395CD1D4/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
+- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/C935416B-DEE4-4FE0-AB65-594C8C1F19D3`（回收站永久删除后）；项目管理页截图 `build/m37-projects.png`。
+- 真机完整套件通过；报告 `build/ipad-device/D300BF52-96B8-41A6-949B-92E4712DA763/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
 - 自动探针 `PASS faces=... edgeMulti=true edgeReset=true body=true smartPick=true smartKinds=面,边,点 region3d=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 mm³`。
 - `--verify-general-modeling` 的贯穿步骤已改为走真实新路径：顶面圆草图 → `exitSketch()` 进入 3D 区域候选 → 取回刚退出草图的圆区域 → `beginRegion(.through)` → `runModel`；模拟器/真机均 `through=1 ... volume=23482.407105255377`。这验证了状态/命令路径；手势点区域仍需人工复测。
 - **未做**：真实 Apple Pencil 复测新的智能点选（近边/顶点容差手感、长按选实体、区域点击）、区域选择再成型与项目管理页实际使用；自动化主要验证状态与测量，手势 `smartPick`/`tapRegion` 仍需真机人工确认。
