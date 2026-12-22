@@ -23,7 +23,7 @@
 ### A4：边多选（部分修复）
 
 - [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift)：切换到“选边”时默认打开多选；点第二条边会追加，点已选边会取消；切回“选面”会关闭多选并清空边选择。显式初始化的多选状态（自动测试）保持原有语义。
-- 已补 **tool-first**：未选边时左侧有“圆角/倒角”菜单；点“圆角…”进入边工具模式（橙色提示“圆角工具 · 点选边（可多选）”），逐条点边累计，再点“确认圆角/倒角” → 输入半径 → 确认；点“取消工具”退出。原有的“先选边再点圆角”仍保留作为兼容路径。
+- 已补 **tool-first**：未选边时左侧有“圆角/倒角”菜单；点“圆角…”进入边工具模式（橙色提示“圆角工具 · 点选边（可多选）”），逐条点边累计，再点“确认圆角/倒角” → 输入半径 → 确认；点“取消工具”退出。原有的“先选边再点圆角”仍保留作为兼容路径。边工具待确认时若点到面/顶点（选择类型不再是边），待确认工具会自动取消，避免误执行。
 - 自动探针新增 `edgeMulti=true edgeReset=true`。
 
 ### A5：整个实体选择/测量（已实现）
@@ -41,7 +41,7 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 - [SketchModel.swift](../../apps/ipad/Rad3D/SketchModel.swift) / [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) / [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) / [WorkspaceControls.swift](../../apps/ipad/Rad3D/WorkspaceControls.swift)：
   - 编辑草图时不再显示“拉伸/成型/贯穿切除”按钮；只保留“退出草图”。
-  - **有实体时**：退出已闭合草图 → 直接回到 3D 实体视图；刚退出的草图成为区域候选，其闭合轮廓投影到当前 3D 相机下；点轮廓内部 → 投影命中（`hitSketchRegion`）→ 轮廓高亮橙色，左侧出现“拉伸/成型”（定深/贯穿切除、合并拉伸、旋转等），“取消区域”可退出。最近退出的草图才参与命中，避免底层旧草图抢走 3D 点选；点空白按智能点选处理。
+  - **有实体时**：退出已闭合草图 → 直接回到 3D 实体视图；刚退出的草图成为区域候选，其闭合轮廓投影到当前 3D 相机下；点轮廓内部 → 投影命中（`hitSketchRegion`）→ 轮廓高亮橙色，左侧出现“拉伸/成型”（定深/贯穿切除、合并拉伸、旋转等），“取消区域”可退出。最近退出的草图才参与命中，避免底层旧草图抢走 3D 点选；点到区域外会退出区域选择状态（候选仍保留，之后可再点区域），并按智能点选处理。
   - **无实体时**：退出后保留草图平面视图作区域选择（无实体可显示）；点闭合轮廓高亮橙色，左侧“拉伸/成型”；“继续编辑”可回草图，“完成”回三维。
   - `begin` 在暂停/区域状态下要求已选区域；当前**一次只支持单轮廓草图**，多轮廓草图会提示先拆分为单个闭合轮廓（避免把其他未选轮廓一起拉伸/切除）。
 - **边界**：3D 区域命中是屏幕投影多边形命中（不是 GPU 拾取），高亮由 SketchOverlay 画橙色填充/描边；仅候选草图参与；无实体时仍为平面视图区域选择；多轮廓草图仍不支持按单个区域成型。自动探针增加 `region3d=true`（投影命中/空白未命中）。
@@ -71,8 +71,8 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ## 回归验证
 
-- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/AD453100-7230-459C-9557-7A17000C9B27`（3D 区域建模路径后）；项目管理页截图 `build/m37-projects.png`。
-- 真机完整套件通过；报告 `build/ipad-device/1FC0CA78-4C4D-4B54-8F7B-FF2D4F45ADEF/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
+- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/93C89D38-7E59-4FA2-9DC9-9DB9B19FF2E2`（区域落空/工具自动取消后）；项目管理页截图 `build/m37-projects.png`。
+- 真机完整套件通过；报告 `build/ipad-device/816CA1C9-E7B4-493E-A786-073B31A285A0/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
 - 自动探针 `PASS faces=... edgeMulti=true edgeReset=true body=true smartPick=true smartKinds=面,边,点 region3d=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 mm³`。
 - `--verify-general-modeling` 的贯穿步骤已改为走真实新路径：顶面圆草图 → `exitSketch()` 进入 3D 区域候选 → 取回刚退出草图的圆区域 → `beginRegion(.through)` → `runModel`；模拟器/真机均 `through=1 ... volume=23482.407105255377`。这验证了状态/命令路径；手势点区域仍需人工复测。
 - **未做**：真实 Apple Pencil 复测新的智能点选（近边/顶点容差手感、长按选实体、区域点击）、区域选择再成型与项目管理页实际使用；自动化主要验证状态与测量，手势 `smartPick`/`tapRegion` 仍需真机人工确认。

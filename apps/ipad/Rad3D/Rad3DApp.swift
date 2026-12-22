@@ -2608,6 +2608,12 @@ struct ContentView: View {
                              selection.ids.removeAll()
                              pendingEdgeTool = nil
                              failure = nil
+                         },
+                         onRegionMiss: {
+                             if regionSketch != nil {
+                                 regionSketch = nil
+                                 regionProfile = 0
+                             }
                          })
                 if draft == nil {
                     SketchOverlay(sketches: committed.sketches, camera: camera, mesh: mesh,
@@ -2703,6 +2709,9 @@ struct ContentView: View {
         .sheet(isPresented: $showProjects) { projectBrowser }
         .sheet(isPresented: $showConstraintList) { constraintListSheet }
         .onChange(of: edit) { _ in preview = nil }
+        .onChange(of: selection.kind) { kind in
+            if kind != .edge { pendingEdgeTool = nil }
+        }
         .task(id: edit) {
             guard let active = edit else { return }
             do {

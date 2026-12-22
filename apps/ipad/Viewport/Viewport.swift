@@ -271,6 +271,7 @@ struct Viewport: UIViewRepresentable {
     let onFailure: (String) -> Void
     var sketchRegions: [SketchSnapshot] = []
     var onRegionTap: ((SketchSnapshot, Int) -> Void)?
+    var onRegionMiss: (() -> Void)?
 
     func makeUIView(context: Context) -> PlateView {
         let view = PlateView(frame: .zero, device: MTLCreateSystemDefaultDevice())
@@ -293,6 +294,7 @@ struct Viewport: UIViewRepresentable {
         view.onShortcut = onShortcut
         view.sketchRegions = sketchRegions
         view.onRegionTap = onRegionTap
+        view.onRegionMiss = onRegionMiss
         view.setNeedsDisplay()
     }
 }
@@ -304,6 +306,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var onInvalidFace: (() -> Void)?
     var sketchRegions: [SketchSnapshot] = []
     var onRegionTap: ((SketchSnapshot, Int) -> Void)?
+    var onRegionMiss: (() -> Void)?
     private weak var facePan: UIPanGestureRecognizer?
     private weak var bodyPress: UILongPressGestureRecognizer?
     private var penDown = CGPoint.zero
@@ -722,6 +725,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             onRegionTap?(sketch, profile)
             return
         }
+        if !sketchRegions.isEmpty { onRegionMiss?() }
         let (id, kind) = smartPick(tap.location(in: self))
         guard id != .zero else { selection?.wrappedValue.ids.removeAll(); return }
         if selection?.wrappedValue.kind != kind {
