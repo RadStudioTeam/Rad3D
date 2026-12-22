@@ -1,6 +1,6 @@
 # 长稳内存归因诊断：history 步数/字节、resident 与 phys_footprint
 
-2026-12-22 · [30 分钟长稳](ipad-soak-30min.md) · [视口复用对照](ipad-viewport-reuse.md) · [内存探针](ipad-memory-12.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [30 分钟长稳](ipad-soak-30min.md) · [视口复用对照](ipad-viewport-reuse.md) · [Allocations 补记](ipad-memory-instruments.md) · [内存探针](ipad-memory-12.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 
@@ -30,6 +30,6 @@ PASS soak seconds=303.7 edits=148 volume=98322.384 residentBaselineMB=113.8 resi
 
 ## 尚未完成
 
-- Instruments Allocations/Leaks、VM/GPU 资源分解；resident 慢增长（30 分钟约 +36–37 MB）仍未归因。
+- Allocations 10 秒空闲补记（[报告](ipad-memory-instruments.md)）：heap persistent 13.53 MB / 81,211 allocations，resident 约 272–303 MB，VM Tracker 空；仍不能解释 +36–37 MB resident。需要更长/真机 trace 与 VM/GPU 分解。
 - 若确认视口重建（`.id(viewportState.id)` 每次提交新建 MTKView）带来的缓存增长，优化为复用 MTKView 并做同条件对照。
 - 真实混合建模/Apple Pencil 的 30 分钟、Q01–Q06 其余项、系统 picker/强杀、异构 CAD 内核与 Android 真实工程编辑范围。
