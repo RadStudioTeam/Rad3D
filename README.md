@@ -71,4 +71,4 @@ iPad 和 Android 共用 C++ 几何与交互逻辑，通过 C ABI 调用。iPad �
 
 使用 Rad3D 创作的模型可以自行保留、分享或用于商业项目。
 
-[开发计划](docs/04-development-plan.md) · [产品需求](docs/01-product.md) · [移动端交付计划](https://github.com/RadStudioTeam/Rad3D/blob/9bf03288267c0ab1c3398e1fdfc691560c8a32df/docs/07-mobile-delivery-plan.md) · [开发与操作指南](DEVELOPMENT.md) · [更新日志](CHANGELOG.md)
+[开发计划](docs/04-development-plan.md#移动端交付与长期发展) · [产品需求](docs/01-product.md) · [移动端交付计划](https://github.com/RadStudioTeam/Rad3D/blob/9bf03288267c0ab1c3398e1fdfc691560c8a32df/docs/07-mobile-delivery-plan.md) · [开发与操作指南](DEVELOPMENT.md) · [更新日志](CHANGELOG.md)

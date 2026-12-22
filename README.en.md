@@ -72,4 +72,4 @@ Unless otherwise noted, Rad3D's own source code is licensed under the [Mozilla P
 
 You can keep your own designs private, share them, or sell products you make from them.
 
-[Development plan](docs/04-development-plan.md) · [Product requirements](docs/01-product.md) · [Mobile delivery plan](https://github.com/RadStudioTeam/Rad3D/blob/9bf03288267c0ab1c3398e1fdfc691560c8a32df/docs/07-mobile-delivery-plan.md) · [Developer manual](DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
+[Long-term roadmap](docs/04-development-plan.md#long-term-roadmap) · [Product requirements](docs/01-product.md) · [Mobile delivery plan](https://github.com/RadStudioTeam/Rad3D/blob/9bf03288267c0ab1c3398e1fdfc691560c8a32df/docs/07-mobile-delivery-plan.md) · [Developer manual](DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
