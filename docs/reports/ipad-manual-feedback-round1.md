@@ -71,8 +71,8 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ## 回归验证
 
-- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/997B730C-B25E-462E-8883-14BE3FF19DAE`（读屏标签补充后）；项目管理页截图 `build/m37-projects.png`。
-- 真机完整套件通过；报告 `build/ipad-device/0C06D4D8-BFE3-4423-9268-A2BE4A9B343C/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
+- 模拟器完整套件通过（含 `generalModeling`、`ui-flow`、`frameRate`、`memoryProbe`、Bambu/Gmsh 独立回读）；samples `build/ipad-samples/101459DB-037A-428D-8F60-049DA75A78B2`（数值图形/无笔入口后）；项目管理页截图 `build/m37-projects.png`。
+- 真机完整套件通过；报告 `build/ipad-device/13402442-B6AB-4032-9508-D664147A4A60/`；`generalModeling autoSaveSeconds=0.041`，`frameRate 181 次/60.2 FPS`，`memoryProbe 182 次/60.3 FPS`。
 - 自动探针 `PASS faces=... edgeMulti=true edgeReset=true body=true smartPick=true smartKinds=面,边,点 region3d=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 mm³`。
 - `--verify-general-modeling` 的贯穿步骤已改为走真实新路径：顶面圆草图 → `exitSketch()` 进入 3D 区域候选 → 取回刚退出草图的圆区域 → `beginRegion(.through)` → `runModel`；模拟器/真机均 `through=1 ... volume=23482.407105255377`。这验证了状态/命令路径；手势点区域仍需人工复测。
 - **未做**：真实 Apple Pencil 复测新的智能点选（近边/顶点容差手感、长按选实体、区域点击）、区域选择再成型与项目管理页实际使用；自动化主要验证状态与测量，手势 `smartPick`/`tapRegion` 仍需真机人工确认。

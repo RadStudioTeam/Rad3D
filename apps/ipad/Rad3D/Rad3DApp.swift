@@ -1179,6 +1179,10 @@ struct ContentView: View {
     @State private var regionSketchID: Int32?
     @State private var regionProfile: Int = 0
     @State private var pendingEdgeTool: Operation?
+    @State private var numericShapePrompt = false
+    @State private var numericShapeIsCircle = false
+    @State private var numericShapeX = "80"
+    @State private var numericShapeY = "50"
     @State private var edit: ModelEdit?
     @State private var pulling = false
     @State private var dragCommand: ModelEdit?
@@ -1578,6 +1582,14 @@ struct ContentView: View {
             Button("重命名") { commitProjectRename() }
         } message: {
             Text("只重命名应用内的工程文件；同名工程不会被覆盖。")
+        }
+        .alert("数值图形", isPresented: $numericShapePrompt) {
+            TextField("宽 / 直径 (mm)", text: $numericShapeX)
+            TextField("高 (mm，圆忽略)", text: $numericShapeY)
+            Button("取消", role: .cancel) {}
+            Button("插入") { insertNumericShape() }
+        } message: {
+            Text("以草图原点为基准插入矩形（宽×高）或圆（直径）；不依赖 Apple Pencil，适合无笔或精确输入。")
         }
         .alert("移入回收站？", isPresented: $projectTrashPrompt) {
             Button("取消", role: .cancel) { projectTrashTarget = nil }
@@ -2018,6 +2030,40 @@ struct ContentView: View {
         }
     }
 
+    private static func numericShape(_ base: Draft, isCircle: Bool, x: Double, y: Double) -> Draft? {
+        guard x > 0.001, isCircle || y > 0.001 else { return nil }
+        var d = base
+        d.picks.removeAll()
+        if isCircle {
+            d.addCircle(center: SketchUV(u: 0, v: 0), radius: x / 2)
+        } else {
+            let points = [SketchUV(u: 0, v: 0), SketchUV(u: x, v: 0),
+                          SketchUV(u: x, v: y), SketchUV(u: 0, v: y), SketchUV(u: 0, v: 0)]
+            for (a, b) in zip(points, points.dropFirst()) {
+                d.addSegment(from: a, to: b, through: nil)
+            }
+        }
+        d.fitToContent()
+        return d
+    }
+
+    private func insertNumericShape() {
+        guard var d = draft, d.id != 0 else { failure = "请先新建草图"; return }
+        guard let x = Double(numericShapeX), x > 0.001 else { failure = "请输入有效的宽/直径（mm）"; return }
+        let y = numericShapeIsCircle ? 0 : (Double(numericShapeY) ?? 0)
+        guard numericShapeIsCircle || y > 0.001 else { failure = "请输入有效的高度（mm）"; return }
+        guard let shaped = Self.numericShape(d, isCircle: numericShapeIsCircle, x: x, y: y) else {
+            failure = "无法生成数值图形"; return
+        }
+        d = shaped
+        draft = d
+        lastStableDraft = d
+        selectedRegion = nil
+        failure = nil
+        numericShapePrompt = false
+        persistStroke(d)
+    }
+
     private func beginRegion(_ op: Operation) {
         guard let sketch = regionSketch, currentBody > 0 else {
             failure = "请先点选一个封闭草图区域，并选择实体"
@@ -2162,6 +2208,21 @@ struct ContentView: View {
                     }
                 }
                 RailLabel(title: "直线/弧", systemImage: "scribble.variable", active: !active.paused)
+                Menu {
+                    Button("矩形…") {
+                        numericShapeIsCircle = false
+                        numericShapeX = "80"
+                        numericShapeY = "50"
+                        numericShapePrompt = true
+                    }
+                    Button("圆…") {
+                        numericShapeIsCircle = true
+                        numericShapeX = "10"
+                        numericShapeY = ""
+                        numericShapePrompt = true
+                    }
+                } label: { RailLabel(title: "数值图形", systemImage: "plus.square.dashed") }
+                .disabled(active.paused)
                 RailButton(title: "尺寸", systemImage: "ruler") { askDimension() }
                     .disabled(active.paused || active.dimensionTarget == nil)
                 if active.paused {
@@ -2987,8 +3048,19 @@ struct ContentView: View {
                 deleteSketch(firstNow)
             }
             guard failure != nil else { throw fail("referenced sketch delete must be refused") }
+            let numericBase = makeDraft(plane: 0)
+            guard let numericRect = Self.numericShape(numericBase, isCircle: false, x: 80, y: 50),
+                  numericRect.ready, numericRect.profiles.count == 1,
+                  numericRect.profiles[0].edgeCount == 4,
+                  let numericCircle = Self.numericShape(numericBase, isCircle: true, x: 10, y: 0),
+                  numericCircle.ready, numericCircle.profiles.count == 1,
+                  numericCircle.profiles[0].isCircle,
+                  abs(numericCircle.profiles[0].radius - 5) < 1e-9,
+                  Self.numericShape(numericBase, isCircle: false, x: 0, y: 50) == nil else {
+                throw fail("numeric shape insertion failed")
+            }
             writeUIFlowReport("PASS ui-flow sketches=\(committed.sketches.count) objects=copy/rename/visibility/delete " +
-                              "constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok", run: run)
+                              "constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok", run: run)
         } catch {
             writeUIFlowReport("FAIL ui-flow \(error.localizedDescription)", run: run)
         }
