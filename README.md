@@ -22,7 +22,7 @@ Rad3DiPad 的目标是 iPadOS 16+、仅 iPad 的 SwiftUI/UIKit/Metal 应用，�
 
 ```sh
 cmake --build build/mac --target rad3d_verify -j 4
-ctest --test-dir build/mac --output-on-failure   # 27/27
+ctest --test-dir build/mac --output-on-failure   # M4 基线 34/34
 ./scripts/build-ipad.sh iphonesimulator
 ./scripts/build-ipad.sh iphoneos
 ./scripts/test-ipad.sh
