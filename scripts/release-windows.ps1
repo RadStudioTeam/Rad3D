@@ -54,6 +54,7 @@ foreach ($dll in Get-ChildItem $occt -Filter "*.dll") {
 Copy-Item (Join-Path $root "README.md") $stage
 foreach ($relative in @(
     "LICENSE",
+    "README.en.md",
     "DEVELOPMENT.md",
     "STATUS.md",
     "docs/vision.md",
