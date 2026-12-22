@@ -1,6 +1,18 @@
 import SwiftUI
 import MetalKit
 
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+/// Test-only probe: timestamps of real MTKView draw calls while a harness
+/// drives camera changes. It never affects the production pipeline.
+enum ViewportFrameProbe {
+    static var active = false
+    static var stamps: [TimeInterval] = []
+    static func begin() { stamps = []; active = true }
+    static func record() { if active { stamps.append(Date().timeIntervalSinceReferenceDate) } }
+    static func finish() -> [TimeInterval] { active = false; return stamps }
+}
+#endif
+
 enum Direction: String, CaseIterable {
     case top = "顶视", bottom = "底视", front = "前视", back = "后视", left = "左视", right = "右视"
     var camera: Camera {
@@ -664,6 +676,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         cmd.commit()
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         verifyPicking()
+        ViewportFrameProbe.record()
 #endif
     }
 

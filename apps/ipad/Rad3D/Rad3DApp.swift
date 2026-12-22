@@ -137,7 +137,8 @@ private actor PlateSession {
             process.arguments.contains("--verify-general-modeling") ||
             process.arguments.contains("--verify-step-import") ||
             process.arguments.contains("--verify-crash-resume") ||
-            process.arguments.contains("--verify-undo-depth"),
+            process.arguments.contains("--verify-undo-depth") ||
+            process.arguments.contains("--verify-frame-rate"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -2482,6 +2483,12 @@ struct ContentView: View {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private func writeFrameRateReport(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("frame-rate-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     // Exercises the same ContentView state transitions used by the rails and
     // object sheet: persist a Pencil-recognized contour, constrain it, drive a
     // dimension, form a solid, manage another sketch object, and edit the
@@ -3133,6 +3140,74 @@ struct ContentView: View {
             writeUndoDepthReport("FAIL undoDepth \(error.localizedDescription)", run: run)
         }
     }
+
+    /// Q02-first probe: drive real SwiftUI camera updates on the 3D viewport
+    /// and sample timestamps from actual MTKView draw calls. Uses the small
+    /// imported inch plate, not a 100k-triangle model or real touch input.
+    private func frameRateSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.FrameRate", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        do {
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            committed = PlateState()
+            session = PlateSession()
+            busy = false
+            failure = nil
+            target = 0
+            selection = Selection()
+            guard let fixture = Bundle.main.url(forResource: "inch-plate", withExtension: "step") else {
+                throw fail("bundled inch-plate.step missing")
+            }
+            let importStart = Date()
+            let state = try await session.importStep(from: fixture)
+            let importSeconds = Date().timeIntervalSince(importStart)
+            committed = state
+            draft = nil
+            lastStableDraft = nil
+            camera = Camera()
+            await frameRateAnimation()
+            let stamps = ViewportFrameProbe.finish()
+            guard stamps.count >= 10, let first = stamps.first, let last = stamps.last,
+                  last > first else {
+                throw fail("only \(stamps.count) actual MTKView draw calls during 3 seconds")
+            }
+            let intervals = zip(stamps, stamps.dropFirst()).map { ($1 - $0) * 1000 }
+            let sorted = intervals.sorted()
+            let fps = Double(stamps.count - 1) / (last - first)
+            let p50 = sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.50))]
+            let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.95))]
+            writeFrameRateReport(
+                "PASS frameRate frames=\(stamps.count) fps=\(String(format: "%.1f", fps)) " +
+                "p50ms=\(String(format: "%.1f", p50)) p95ms=\(String(format: "%.1f", p95)) " +
+                "seconds=\(String(format: "%.2f", last - first)) " +
+                "importSeconds=\(String(format: "%.2f", importSeconds)) " +
+                "bodies=\(committed.bodies.count) smallModel=1", run: run)
+        } catch {
+            ViewportFrameProbe.active = false
+            writeFrameRateReport("FAIL frameRate \(error.localizedDescription)", run: run)
+        }
+    }
+
+    @MainActor
+    private func frameRateAnimation() async {
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        ViewportFrameProbe.begin()
+        let start = Date()
+        while Date().timeIntervalSince(start) < 3.0 {
+            // About 120 update attempts/s; the display link / main run loop may
+            // coalesce these. Success is measured from actual draw timestamps.
+            camera.yaw += 0.012
+            try? await Task.sleep(nanoseconds: 8_333_333)
+        }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        ViewportFrameProbe.active = false
+    }
 #endif
 
     // MARK: Startup and self-check entry points
@@ -3267,6 +3342,11 @@ struct ContentView: View {
         if process.arguments.contains("--verify-undo-depth") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await undoDepthSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--verify-frame-rate") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await frameRateSelfCheck(run)
             return
         }
         if process.arguments.contains("--verify-interop") {

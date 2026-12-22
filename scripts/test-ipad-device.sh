@@ -65,6 +65,8 @@ launch_test crash-resume
 read_report crash-resume 'PASS crashResume '
 launch_test undo-depth
 read_report undo-depth 'PASS undoDepth '
+launch_test frame-rate
+read_report frame-rate 'PASS frameRate '
 launch_test step-import
 read_report step-import 'PASS stepImport '
 xcrun devicectl device copy from --device "$device" \

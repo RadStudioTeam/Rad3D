@@ -33,8 +33,8 @@ PASS stepImport unitMM=1 bounds=1 sourceUnchanged=1 copy=1 slot=1 hidden=1 onlyN
 
 ## 证据
 
-- `./scripts/test-ipad.sh`：iPad 模拟器 Release 全套通过；`PASS stepImport …`；samples 在 `build/ipad-samples/AF42E040-F4E0-4F70-80F5-363332090EB1`。
-- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick、reopen、fileDelivery、generalModeling、**stepImport**、ui-flow 全部通过；报告在 `build/ipad-device/9DF1F1F4-4983-4238-AEC2-EBF488D9F337/`。
+- `./scripts/test-ipad.sh`：iPad 模拟器 Release 全套通过；`PASS stepImport …`；samples 在 `build/ipad-samples/39E1B294-4E77-4480-B632-7B3A7FFE5279`。
+- `./scripts/test-ipad-device.sh <UDID> <TEAM>`：iPad Air 11-inch (M4)、iPadOS 27.2.1 (24B156)，Debug 重建/安装后 kernel、pick、reopen、fileDelivery、generalModeling、**stepImport**、ui-flow 全部通过；报告在 `build/ipad-device/78E387A0-0BBE-4FFC-AFC6-9AFFDE8517CD/`。
   - 首次真机运行 `FAIL stepImport bundled inch-plate.step missing`：`build/iphoneos` 的 Xcode 工程尚未重新生成，fixture 未进 Bundle；`cmake -S . -B build/iphoneos` 后通过。
 - `ctest --test-dir build/mac --output-on-failure`：**35/35**，包含新增 `geometry.step_import`。
 
