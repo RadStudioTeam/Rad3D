@@ -265,6 +265,11 @@ final class SketchView extends View {
         if (engine == null) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            if (engine.isReadOnly()) {
+                feedback(engine.readOnlyReason().isEmpty()
+                        ? "只读快照；Android 首版不编辑，文件不会被改写" : engine.readOnlyReason());
+                return true;
+            }
             if (event.getPointerCount() != 1 || !isDirectTool(event.getToolType(0))) {
                 feedback("仅触笔或鼠标可编辑；手指不写入图元");
                 return false;

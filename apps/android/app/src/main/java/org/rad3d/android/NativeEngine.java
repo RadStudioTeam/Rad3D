@@ -76,6 +76,10 @@ public final class NativeEngine implements AutoCloseable {
     public String lastError() { return nativeLastError(requireHandle()); }
     public String sketchJson() { return nativeSketchJson(requireHandle()); }
 
+    /** True when the active sketch is a read-only snapshot (referenced/constrained). */
+    public boolean isReadOnly() { return nativeReadOnly(requireHandle()); }
+    public String readOnlyReason() { return nativeReadOnlyReason(requireHandle()); }
+
     public boolean beginDrag(double x, double y, long timeUs, long pointerId,
                              double originX, double originY, double scale, double rotation) {
         return nativeBeginDrag(requireHandle(), x, y, timeUs, pointerId,
@@ -123,5 +127,7 @@ public final class NativeEngine implements AutoCloseable {
                                                   double[] xs, double[] ys);
     private static native void nativeCancelDrag(long handle);
     private static native boolean nativeUndo(long handle);
+    private static native boolean nativeReadOnly(long handle);
+    private static native String nativeReadOnlyReason(long handle);
     private static native boolean nativeSave(long handle, String path);
 }

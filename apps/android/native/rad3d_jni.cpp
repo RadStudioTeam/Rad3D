@@ -41,6 +41,8 @@ struct Engine {
     int sketchId = 0;
     std::string sketchName = kSketchName;
     bool sketchVisible = true;
+    bool readOnly = false;
+    std::string readOnlyReason;
     std::array<double, 3> planeOrigin{{0, 0, 0}};
     std::array<double, 3> planeNormal{{0, 0, 1}};
     std::array<double, 3> planeRight{{1, 0, 0}};
@@ -170,26 +172,35 @@ void reloadSketch(Engine& e) {
     if (snapshot.HasParseError() || !snapshot.IsArray())
         throw std::runtime_error("Invalid sketch snapshot from core");
 
+    struct Candidate {
+        bool ready = false;
+        int id = 0;
+        std::string name;
+        bool visible = true;
+        std::array<double, 3> origin{{0, 0, 0}};
+        std::array<double, 3> normal{{0, 0, 1}};
+        std::array<double, 3> right{{1, 0, 0}};
+        std::vector<ProfileState> profiles;
+    };
+    auto readPlane = [](const rapidjson::Value& item, std::array<double, 3>& origin,
+                        std::array<double, 3>& normal, std::array<double, 3>& right) {
+        if (!item.HasMember("plane") || !item["plane"].IsObject()) return;
+        const auto& plane = item["plane"];
+        if (!plane.HasMember("origin") || !plane.HasMember("normal") ||
+            !plane.HasMember("right"))
+            throw std::runtime_error("Sketch plane is incomplete");
+        origin = readVector(plane["origin"]);
+        normal = readVector(plane["normal"]);
+        right = readVector(plane["right"]);
+    };
+
     bool found = false;
+    Candidate candidate;
     std::string refused;
     for (const auto& item : snapshot.GetArray()) {
         if (!item.IsObject() || !item.HasMember("name") || !item["name"].IsString() ||
             !item.HasMember("profiles") || !item["profiles"].IsArray())
             continue;
-        // A first safe Android edit scope: arbitrary-name, unconstrained,
-        // straight-line sketches that are not referenced by a feature. The
-        // name/plane/visibility are preserved; referenced/constrained/arc
-        // sketches are explicitly refused rather than silently rewritten.
-        if (item.HasMember("feature") && item["feature"].IsInt() &&
-            item["feature"].GetInt() != 0) {
-            refused += " referenced";
-            continue;
-        }
-        if (item.HasMember("constraints") && item["constraints"].IsArray() &&
-            !item["constraints"].Empty()) {
-            refused += " constrained";
-            continue;
-        }
         if (!item.HasMember("id") || !item["id"].IsInt()) continue;
         bool compatible = true;
         std::vector<ProfileState> profiles;
@@ -224,26 +235,62 @@ void reloadSketch(Engine& e) {
             refused += " nonStraight";
             continue;
         }
-        e.sketchId = item["id"].GetInt();
-        e.sketchName.assign(item["name"].GetString(), item["name"].GetStringLength());
-        e.sketchVisible = !(item.HasMember("visible") && item["visible"].IsBool()) || item["visible"].GetBool();
-        if (item.HasMember("plane") && item["plane"].IsObject()) {
-            const auto& plane = item["plane"];
-            if (!plane.HasMember("origin") || !plane.HasMember("normal") ||
-                !plane.HasMember("right"))
-                throw std::runtime_error("Sketch plane is incomplete");
-            e.planeOrigin = readVector(plane["origin"]);
-            e.planeNormal = readVector(plane["normal"]);
-            e.planeRight = readVector(plane["right"]);
+        const bool referenced = item.HasMember("feature") && item["feature"].IsInt() &&
+                                item["feature"].GetInt() != 0;
+        const bool constrained = item.HasMember("constraints") &&
+                                 item["constraints"].IsArray() && !item["constraints"].Empty();
+        if (referenced) refused += " referenced";
+        if (constrained) refused += " constrained";
+        std::string name(item["name"].GetString(), item["name"].GetStringLength());
+        const bool visible = !(item.HasMember("visible") && item["visible"].IsBool()) ||
+                             item["visible"].GetBool();
+        if (!visible) {
+            // The legacy extrude editor creates a hidden helper sketch; it is
+            // not a user-visible snapshot and must not mask a real refusal.
+            refused += " hidden";
+            continue;
         }
+        if (referenced || constrained) {
+            // Keep the first straight snapshot available for a read-only view.
+            // It is not editable: beginDrag and undo/redo are refused in JNI.
+            if (!candidate.ready) {
+                candidate.ready = true;
+                candidate.id = item["id"].GetInt();
+                candidate.name = name;
+                candidate.visible = visible;
+                readPlane(item, candidate.origin, candidate.normal, candidate.right);
+                candidate.profiles = std::move(profiles);
+            }
+            continue;
+        }
+        e.sketchId = item["id"].GetInt();
+        e.sketchName = name;
+        e.sketchVisible = visible;
+        readPlane(item, e.planeOrigin, e.planeNormal, e.planeRight);
         e.profiles = std::move(profiles);
+        e.readOnly = false;
+        e.readOnlyReason.clear();
         e.selected = 0;
         buildFlatGeometry(e);
         found = true;
         break;
     }
+    if (!found && candidate.ready) {
+        e.sketchId = candidate.id;
+        e.sketchName = candidate.name;
+        e.sketchVisible = candidate.visible;
+        e.planeOrigin = candidate.origin;
+        e.planeNormal = candidate.normal;
+        e.planeRight = candidate.right;
+        e.profiles = std::move(candidate.profiles);
+        e.readOnly = true;
+        e.readOnlyReason = "只读快照：草图为只读（被特征引用或含约束），Android 首版仅展示，不写入";
+        e.selected = 0;
+        buildFlatGeometry(e);
+        found = true;
+    }
     if (!found)
-        throw std::runtime_error("没有可编辑的无约束直线草图（受约束/圆弧/已引用草图只读拒绝）" + refused);
+        throw std::runtime_error("没有可展示的无约束/只读直线草图（受约束/圆弧/已引用草图拒绝）" + refused);
 }
 
 std::string jsonEscape(const std::string& input) {
@@ -846,13 +893,59 @@ bool readScopeProbe(const std::string& dir) {
     if (rad3d_save_project(refuseDoc.get(), refusePath.c_str(), 1, 0) != 0)
         throw std::runtime_error(std::string("read-scope refuse save: ") + rad3d_last_error());
     bool refused = false;
+    std::string badName;
     try {
         auto bad = openEngine(refusePath);
-        (void)bad;
+        if (bad) badName = bad->sketchName + " points=" + std::to_string(bad->points.size());
     } catch (const std::exception&) {
         refused = true;
     }
-    if (!refused) throw std::runtime_error("read-scope: circle sketch was not refused");
+    if (!refused) {
+        const char* refusedJson = rad3d_sketches_json(refuseDoc.get());
+        throw std::runtime_error("read-scope: circle sketch was not refused; opened=" + badName +
+                                 " json=" + (refusedJson ? refusedJson : ""));
+    }
+
+    // Referenced/constrained straight sketch: displayable as a read-only
+    // snapshot; editing entry points must refuse writes.
+    SessionPtr refDoc(rad3d_session_create());
+    if (!refDoc) throw std::runtime_error("read-scope: cannot create referenced session");
+    rad3d_session* refNext =
+        rad3d_edit_next(refDoc.get(), rad3d_revision(refDoc.get()), extrude, rectangle, 4);
+    if (!refNext) throw std::runtime_error(std::string("read-scope ref body: ") + rad3d_last_error());
+    refDoc.reset(refNext);
+    const char* refSketch = R"json({"action":"put","id":0,"name":"引用矩形","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[0,0],"radius":0,"chain":[{"end":[80,0],"through":null,"restart":null},{"end":[80,50],"through":null,"restart":null},{"end":[0,50],"through":null,"restart":null},{"end":[0,0],"through":null,"restart":null}]}],"constraints":[]})json";
+    refNext = rad3d_sketch_next(refDoc.get(), rad3d_revision(refDoc.get()), refSketch);
+    if (!refNext) throw std::runtime_error(std::string("read-scope ref sketch: ") + rad3d_last_error());
+    refDoc.reset(refNext);
+    int refSketchId = 0;
+    {
+        const char* snaps = rad3d_sketches_json(refDoc.get());
+        rapidjson::Document parsed;
+        parsed.Parse(snaps ? snaps : "");
+        if (!parsed.HasParseError() && parsed.IsArray()) {
+            for (const auto& item : parsed.GetArray()) {
+                if (item.IsObject() && item.HasMember("id") && item["id"].IsInt() &&
+                    item.HasMember("name") && item["name"].IsString() &&
+                    std::string(item["name"].GetString(), item["name"].GetStringLength()) == "引用矩形") {
+                    refSketchId = item["id"].GetInt();
+                }
+            }
+        }
+    }
+    if (refSketchId == 0) throw std::runtime_error("read-scope: referenced sketch id missing");
+    rad3d_session* formed = rad3d_sketch_form(refDoc.get(), rad3d_revision(refDoc.get()),
+                                               refSketchId, 0, 0, 6.0, 0, 0);
+    if (!formed) throw std::runtime_error(std::string("read-scope ref form: ") + rad3d_last_error());
+    refDoc.reset(formed);
+    const std::string refPath = join("read-scope-referenced.rad3d");
+    std::remove(refPath.c_str());
+    if (rad3d_save_project(refDoc.get(), refPath.c_str(), 1, 0) != 0)
+        throw std::runtime_error(std::string("read-scope ref save: ") + rad3d_last_error());
+    auto readOnly = openEngine(refPath);
+    if (!readOnly || !readOnly->readOnly || readOnly->sketchName != "引用矩形" ||
+        readOnly->points.size() < 4)
+        throw std::runtime_error("read-scope: referenced sketch was not displayed read-only");
     return true;
 }
 
@@ -1009,6 +1102,18 @@ Java_org_rad3d_android_NativeEngine_nativeLastError(JNIEnv* env, jclass, jlong h
     return env->NewStringUTF(e ? e->error.c_str() : "Invalid native engine handle");
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_rad3d_android_NativeEngine_nativeReadOnly(JNIEnv*, jclass, jlong handle) {
+    Engine* e = fromHandle(handle);
+    return e && e->readOnly ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_rad3d_android_NativeEngine_nativeReadOnlyReason(JNIEnv* env, jclass, jlong handle) {
+    Engine* e = fromHandle(handle);
+    return env->NewStringUTF(e ? e->readOnlyReason.c_str() : "");
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_rad3d_android_NativeEngine_nativeSketchJson(JNIEnv* env, jclass, jlong handle) {
     try {
@@ -1032,6 +1137,10 @@ Java_org_rad3d_android_NativeEngine_nativeBeginDrag(
         if (!e || !e->doc) throw std::runtime_error("Invalid native engine handle");
         e->error.clear();
         e->discardDrag();
+        if (e->readOnly) {
+            e->error = e->readOnlyReason;
+            return JNI_FALSE;
+        }
         rad_drag_config config{};
         config.size = sizeof(config);
         config.selected = static_cast<uint32_t>(e->selected);
@@ -1152,6 +1261,10 @@ Java_org_rad3d_android_NativeEngine_nativeUndo(JNIEnv* env, jclass, jlong handle
     try {
         Engine* e = fromHandle(handle);
         if (!e || !e->doc) throw std::runtime_error("Invalid native engine handle");
+        if (e->readOnly) {
+            e->error = e->readOnlyReason;
+            return JNI_FALSE;
+        }
         if (e->undoDepth <= 0) return JNI_FALSE;
         e->discardDrag();
         if (rad3d_undo(e->doc) != 0) throw std::runtime_error(rad3d_last_error());

@@ -7,7 +7,7 @@
 按计划“先修复读写范围，再开放工具”，本轮修掉了 Android JNI 写死 `M2 Android` 草图和 `name` 的限制，新增最小 JNI 探针并在 Android 15 / API 35 arm64 模拟器上通过：
 
 ```text
-PASS m2 readScope=1 arbitraryName=1 otherSketch=1 refusedArc=1
+PASS m2 readScope=1 arbitraryName=1 otherSketch=1 refusedArc=1 readOnlyRef=1
 ...
 Android M2 verification passed. Reports are in build/android
 ```
@@ -19,11 +19,12 @@ Android M2 verification passed. Reports are in build/android
 - “另一草图”的起点/终点 `(5,5)`/`(15,5)`、两个草图和实体都仍在；
 - 保存、重开、再保存后再打开，编辑后的“两线样件”和未改动的“另一草图”都保留；
 - 另创建一个仅含圆（radius 5）草图的工程，`openEngine` 被明确拒绝（`refusedArc=1`），不会把弧压成直线或改写原文件。
+- 再创建一个**被 feature 引用的普通直线矩形草图**工程：`openEngine` 成功但为**只读快照**（`readOnlyRef=1`），可显示 4 个点；`beginDrag`、`undo` 被 JNI 拒绝并返回只读原因；`SketchView` 在按下时提示“只读快照”而不改写文件。隐藏的自动生成 helper 草图不会冒充只读内容。
 
 ## 实现
 
 - [rad3d_jni.cpp](../../apps/android/native/rad3d_jni.cpp)：
-  - `Engine` 增加 `sketchName`/`sketchVisible`；`reloadSketch` 不再按固定名称查找，而是选择第一个**未被 feature 引用、无约束、全部为普通直线段**的草图；保留它的 id、名称、平面、可见性；
+  - `Engine` 增加 `sketchName`/`sketchVisible`/`readOnly`/`readOnlyReason`；`reloadSketch` 不再按固定名称查找，而是优先选择第一个**可见、未被 feature 引用、无约束、全部为普通直线段**的草图；保留它的 id、名称、平面、可见性；若没有可编辑草图，则把第一个**可见、被引用或受约束的普通直线草图**作为只读快照显示（`readOnly=true`，`beginDrag`/`undo` 被拒绝），隐藏的 helper 草图跳过；圆弧/圆轮廓仍拒绝；
   - 选中的草图如果受约束/含弧或 through/restart/非普通直线，或被 feature 引用，会被明确拒绝并给出错误，而不是悄悄改写或丢失；
   - `buildReshapeJson` 写出选中草图的真实名称与可见性，并新增 JSON 字符串转义（支持中文/引号/控制字符）；
   - 新增 `readScopeProbe(dir)`：打开 → 校验 → reshape（点 1 移到 `(25,12)`）→ 校验名称/另一草图不变 → 保存重开校验。
@@ -31,13 +32,14 @@ Android M2 verification passed. Reports are in build/android
 
 ## 证据
 
-- 构建：`./scripts/build-android.sh app` 通过；日志 `build/m27-android-app-build.log`。
-- 模拟器：Android 15 / API 35 / arm64-v8a / 2560×1600，`./scripts/test-android.sh`；日志 `build/m27-android-test.log`。
+- 构建：`./scripts/build-android.sh app` 通过；日志 `build/m30-android-app-build.log`。
+- 模拟器：Android 15 / API 35 / arm64-v8a / 2560×1600，`./scripts/test-android.sh`；日志 `build/m30-android-test.log`。
 - 同一次 M2/M3/M4 回归全部通过：`PASS m2 load/core/preview/commit/reopen/undo/cancel/stale`、`PASS m3 selection/motion/edit/recognition/slot`、`PASS m4 solid3d=1`、`PASS ui stylus=1 history=1 ...`。
 
 ## 边界（仍未完成）
 
 - 只开放了**第一个**可编辑无约束直线草图；没有草图列表/多草图选择 UI，没有重命名/新建/删除/约束编辑；仍有 arc/through 限制。
-- 受约束、含弧/through、被 feature 引用的草图是**拒绝打开/编辑**，不是只读展示；一般 A 工程（其矩形草图被拉伸引用、孔草图含约束）因此仍可能在 Android 打开时被拒绝，需要后续“按 ID 读取 + 只读展示 + 已验证编辑”工作。
+- 只读展示只覆盖**一个可见的普通直线快照**；含弧/圆/through 的轮廓仍拒绝打开（`refusedArc=1`）；没有草图列表/多草图切换 UI，没有真实一般 A 文件的人工/自动回放（探针用被引用矩形验证了只读路径）。
+- 被 feature 引用的草图仍不可编辑（只读）；不能把“打开只读矩形”当成完整通用工程读写安全；仍需要只读约束/弧显示、多草图选择与完整往返。
 - Android 画布仍是 M2 最小直线拖动；没有 Android 实体触笔、多选/弧/笔迹/数值/三维编辑 UI、真实工程完整往返或人工验收；本轮只在 Android 模拟器验证。
 - 没有修改 iPad 端；Q01–Q06 其余项、人工 A/B/系统 picker/强杀/异构 CAD 内核仍未完成。
