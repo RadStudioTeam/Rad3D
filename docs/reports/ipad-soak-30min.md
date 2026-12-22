@@ -32,7 +32,7 @@ PASS soak seconds=1804.2 edits=881 volume=99612.704 residentBaselineMB=113.7 res
 
 ## 尚未完成 / 下一步
 
-- 复用后的 30 分钟带诊断复跑：一次尝试在 949 秒因设备锁屏/挂起中断（无最终报告），见 [视口复用报告](ipad-viewport-reuse.md)。
+- 复用后的 30 分钟带诊断复跑：真机一次在 949 秒因设备锁屏/挂起中断（无最终报告）；模拟器一次在 1213 秒/586 次编辑时 `waitForIdle` 超时（`FAIL soak soak edit 598 failed: timeout`）。两次均未完成，见 [视口复用报告](ipad-viewport-reuse.md)。
 - 为内存增长做归因：记录 `historyBytes`/`historySteps`、Malloc/VM、GPU 资源与 `SceneMesh` 生命周期；观察是否随 50 步历史预算达到平台，必要时降低历史预算或修缓存/保留环。
 - 更贴近真实使用的 30 分钟：真实 Apple Pencil/手指操作、草图/约束/特征混合、多次撤销/重做、切换工程、后台挂起与恢复、系统强杀；真实 12 万面大装配。
 - Q01 10 万面/60 秒、Q02 输入反馈、Q05 离线/无上传/无笔/主题/读屏、Q06 10 人可用性测试与 Android 真实工程编辑范围。

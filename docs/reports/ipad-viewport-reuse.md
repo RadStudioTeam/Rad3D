@@ -44,7 +44,12 @@
 
 ## 30 分钟复跑尝试（中断）
 
-复用后尝试再跑 1800 秒带诊断长稳：进度到 **949 秒/466 次编辑**（resident 133.4 MB、phys_footprint 241.5 MB、history 50 步/9.45 MB）后停止更新；设备随后处于锁屏/挂起状态，应用进程仍在但不再推进，脚本在等待最终报告时超时（无 `soak.txt`）。这是一次**未完成**的运行，不能替代 30 分钟数据；只保留 `build/ipad-soak/141D4142-063F-474C-950B-58F2906C0D03/soak-progress.txt` 作为部分证据。复用后的完整 30 分钟仍需在设备保持解锁/前台时复跑。
+复用后尝试再跑 1800 秒带诊断长稳：
+
+- **真机**：进度到 **949 秒/466 次编辑**（resident 133.4 MB、phys_footprint 241.5 MB、history 50 步/9.45 MB）后停止更新；设备随后处于锁屏/挂起状态，应用进程仍在但不再推进，脚本在等待最终报告时超时（无 `soak.txt`）。部分进度在 `build/ipad-soak/141D4142-063F-474C-950B-58F2906C0D03/`。
+- **模拟器**：新增 `scripts/test-ipad-simulator-soak.sh` 后在模拟器复跑 1800 秒；在 **1213 秒/586 次编辑**时一次编辑的 `waitForIdle` 超过 12 秒超时，报告为 `FAIL soak soak edit 598 failed: timeout`（`soak.txt`），`soak-progress` 最后为 resident 114.1 MB、phys_footprint 39.5 MB、history 50 步/9.45 MB；未完成 30 分钟，不能据此判断 30 分钟内存曲线。日志 `build/m24-ipad-simulator-soak-1800.log`，结果 `build/ipad-simulator-soak/3ED080E7-750D-41DD-A703-455D80A1C559/`。
+
+两次复用后的 30 分钟复跑都未完成，因此**不能**替代 30 分钟数据；复用前真机 30 分钟（`ipad-soak-30min.md`）仍是唯一的完整 30 分钟证据。复用后的完整 30 分钟仍需在设备保持解锁/前台时复跑，并调查模拟器长跑后一次编辑超时的原因。
 
 ## 尚未完成
 
