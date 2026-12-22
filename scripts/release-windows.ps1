@@ -52,6 +52,22 @@ foreach ($dll in Get-ChildItem $occt -Filter "*.dll") {
     Copy-Item $dll.FullName (Join-Path $stage $dll.Name)
 }
 Copy-Item (Join-Path $root "README.md") $stage
+foreach ($relative in @(
+    "LICENSE",
+    "DEVELOPMENT.md",
+    "STATUS.md",
+    "docs/vision.md",
+    "docs/01-product.md",
+    "docs/02-architecture.md",
+    "docs/04-development-plan.md",
+    "docs/references/device-workspace.png",
+    "docs/references/device-constraints.png",
+    "docs/references/device-library.png"
+)) {
+    $destination = Join-Path $stage $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+    Copy-Item (Join-Path $root $relative) $destination
+}
 Copy-Item (Join-Path $root "CHANGELOG.md") $stage
 Copy-Item (Join-Path $root "docs\i18n-glossary.md") (Join-Path $stage "docs")
 Copy-Item (Join-Path $root "docs\releases\1.0.0.md") (Join-Path $stage "docs\releases-1.0.0.md")
