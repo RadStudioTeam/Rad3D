@@ -548,6 +548,12 @@ private actor PlateSession {
         let initial = try await trial.applySketch(.put(sketch))
         guard let snapshot = initial.sketches.first else { return false }
         sketch.apply(snapshot)
+        sketch.picks = [SketchPick(kind:.circle,contour:2,index:0)]
+        guard let shift = SharedSketchMotion.translation(sketch,u:-15.1,v:-31.9),
+              let movedCircle = shift.profiles?.last,
+              movedCircle.start.distance(to:SketchUV(u:64.9,v:8.1)) < 1e-8,
+              movedCircle.radius == 6, SharedSketchMotion.translation(sketch,u:0,v:0) == nil
+        else { return false }
         for index in 0...2 {
             sketch.picks = [SketchPick(kind:index == 2 ? .circle : .edge,contour:index,index:0)]
             guard let e = EdgeMeasurements(sketch) else { return false }
@@ -966,6 +972,12 @@ private actor PlateSession {
         guard abs(resizedUndo.volume - 100*50*2) < 1e-4 else { return "FAIL sketch undo" }
         let model = PlateSession()
         let original = try await model.sample()
+        let ring = ModelEdit(op:.circular, body:1, axis:2, copies:4, amount:90, vector:SIMD3(-10,0,0))
+        let pattern = try await model.apply(ring,revision:original.revision,preview:true)
+        guard pattern.bodies.count == 4, abs(pattern.volume - original.volume*4) < 1e-4,
+              pattern.items.contains(where: { $0.operation == .circular && abs($0.amount-90)<1e-6 })
+        else { return "FAIL circular pattern" }
+        await model.discard()
         let copies = try await model.checkpoint("自由建模验证")
         guard copies.count == 1 else { return "FAIL recovery" }
         _ = try await model.save("自由建模验证", diskRevision:nil)
@@ -980,7 +992,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -1216,6 +1228,10 @@ struct ContentView: View {
     @State private var sketchPlaneMode = false
     @State private var canvasSize: CGSize = .zero
     @State private var extrudeDragBase: Double = 6
+    @State private var translating = false
+    @State private var deltaU = "0"
+    @State private var deltaV = "0"
+    @State private var translationPreview: SketchSnapshot?
     @State private var numericShapePrompt = false
     @State private var numericShapeIsCircle = false
     @State private var numericShapeX = "80"
@@ -2320,6 +2336,7 @@ struct ContentView: View {
             camera = Camera()
         } else {
             cmd.amount = op == .rotate ? 45 : 1
+            if op == .circular { cmd.amount = 90; cmd.copies = 4 }
             if [.move,.copy,.array].contains(op) { cmd.vector.x = 20 }
             if [.fillet,.chamfer,.shell].contains(op) {
                 guard selection.ids.allSatisfy({ $0.x == UInt32(cmd.body) }) else { failure = "请选择同一实体上的元素"; return }
@@ -2394,6 +2411,40 @@ struct ContentView: View {
         }
     }
 
+    private func translationCommand(_ d: Draft) -> SketchCommand? {
+        guard let u = Double(deltaU), let v = Double(deltaV) else { return nil }
+        return SharedSketchMotion.translation(d, u:u, v:v)
+    }
+
+    private func translationPanel(_ d: Draft) -> some View {
+        VStack(spacing: 12) {
+            Text("相对平移 (mm)").bold()
+            HStack {
+                Text("ΔU"); TextField("水平", text: $deltaU)
+                Text("ΔV"); TextField("竖直", text: $deltaV)
+            }.textFieldStyle(.roundedBorder)
+            if let failure { Text(failure).font(.caption).foregroundStyle(.orange) }
+            HStack {
+                Button("取消") { translating = false }
+                Button("应用") {
+                    guard let command = translationCommand(d) else { return }
+                    translating = false
+                    editActiveSketch(command, hint:"已平移", clearPicks:false)
+                }.buttonStyle(.borderedProminent).disabled(translationPreview == nil || busy)
+            }
+        }.padding().frame(width: 300)
+        .task(id: [deltaU, deltaV]) {
+            translationPreview = nil
+            failure = nil
+            guard let command = translationCommand(d) else { return }
+            do {
+                let result = try await session.applySketch(command, previewOnly:true, baseRevision:committed.revision)
+                try Task.checkCancellation()
+                translationPreview = result.sketches.first { $0.id == d.id }
+            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        }
+    }
+
     private var leftRail: some View {
         RailPanel {
             if showingSketch, let active = draft {
@@ -2406,6 +2457,16 @@ struct ContentView: View {
                 if active.isEmpty {
                     Menu { sketchPlaneButtons } label: {
                         RailLabel(title: "平面", systemImage: "square.on.square")
+                    }
+                }
+                if !active.picks.isEmpty && !active.paused {
+                    RailButton(title:"平移", systemImage:"arrow.up.and.down.and.arrow.left.and.right") {
+                        deltaU = "0"; deltaV = "0"; translating = true
+                    }
+                    .disabled(busy || dimensionPrompt)
+                    .popover(isPresented: $translating) { translationPanel(active) }
+                    .onChange(of: translating) { open in
+                        if !open { translationPreview = nil; failure = nil }
                     }
                 }
                 RailLabel(title: "直线/弧", systemImage: "scribble.variable", active: !active.paused)
@@ -2515,7 +2576,7 @@ struct ContentView: View {
                 }
                 if currentBody > 0 {
                     Menu {
-                        ForEach([Operation.move,.copy,.rotate,.mirror,.array], id: \.self) { op in
+                        ForEach([Operation.move,.copy,.rotate,.mirror,.array,.circular], id: \.self) { op in
                             Button(op.label) { begin(op) }
                         }
                     } label: { RailLabel(title: "变换", systemImage: "move.3d") }
@@ -2886,7 +2947,7 @@ struct ContentView: View {
             if let active = draft, edit == nil {
                 let binding = Binding<Draft>(get: { draft ?? active }, set: { if draft != nil { draft = $0 } })
                 SketchPad(draft: binding, selectedRegion: $selectedRegion, shortcut: shortcut, onStroke: persistStroke,
-                          onDimensionTap: dimensionTapped, preview:dimensionPreview, moving:$movingSketch,
+                          onDimensionTap: dimensionTapped, preview:translating ? translationPreview : dimensionPreview, moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
                           editing:dimensionPrompt,revision:committed.revision,
                           onFinish: { exitSketch() })

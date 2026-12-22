@@ -3,10 +3,10 @@ import simd
 
 enum Operation: Int32, CaseIterable {
     case extrude, join, cut, through, revolve, fillet, chamfer, shell, move, copy, rotate, mirror, array
-    case update, visibility, undo, redo, union, subtract, intersect, width, height, diameter, pushPull
+    case update, visibility, undo, redo, union, subtract, intersect, width, height, diameter, pushPull, circular, mirrorCopy
     var label: String {
-        ["拉伸","合并拉伸","定深切除","贯穿切除","旋转成型","圆角","倒角","抽壳","移动","复制","旋转","镜像","阵列",
-         "修改特征","显隐","撤销","重做","并集","差集","交集","草图宽度","草图高度","草图直径","推拉面"][Int(rawValue)]
+        ["拉伸","合并拉伸","定深切除","贯穿切除","旋转成型","圆角","倒角","抽壳","移动","复制","旋转","镜像","直线阵列",
+         "修改特征","显隐","撤销","重做","并集","差集","交集","草图宽度","草图高度","草图直径","推拉面","圆周阵列","镜像副本"][Int(rawValue)]
     }
     var boolean: Bool { rawValue >= 17 && rawValue <= 19 }
     var sketch: Bool { rawValue < 5 }
@@ -128,6 +128,11 @@ struct EditFields: View {
         if [.move,.copy,.array].contains(cmd.op) {
             number("X",$cmd.vector.x); number("Y",$cmd.vector.y); number("Z",$cmd.vector.z)
             if cmd.op == .array { Stepper("数量 \(cmd.copies)",value:$cmd.copies,in:2...50).fixedSize() }
+        } else if cmd.op == .circular {
+            Stepper("总数 \(cmd.copies)",value:$cmd.copies,in:2...50).fixedSize()
+            number("间隔 °", $cmd.amount)
+            Button("整圆均布") { cmd.amount = (cmd.amount < 0 ? -360.0 : 360.0) / Double(cmd.copies) }
+            Button("反向") { cmd.amount.negate() }
         } else if cmd.op.boolean {
             Text("目标 \(cmd.body)")
             Picker("工具",selection:$cmd.face) {
@@ -137,7 +142,7 @@ struct EditFields: View {
             Text("合并旧历史为基体，可撤销").foregroundStyle(.secondary)
         } else if cmd.op == .through {
             Button(cmd.amount > 0 ? "向内" : "反向") { cmd.amount.negate() }
-        } else if cmd.op != .mirror {
+        } else if cmd.op != .mirror && cmd.op != .mirrorCopy {
             let angle = cmd.op == .rotate || cmd.op == .revolve
             number(angle ? "°" : "mm",$cmd.amount)
             Slider(value:Binding(get:{ min(angle ? 360 : 100,max(0.1,abs(cmd.amount))) },
@@ -145,10 +150,17 @@ struct EditFields: View {
                    in:0.1...(angle ? 360 : 100),step:0.1).frame(width:145)
             if [.extrude,.join,.pushPull].contains(cmd.op) { Button("反向") { cmd.amount.negate() } }
         }
-        if cmd.op == .rotate || cmd.op == .mirror {
+        if cmd.op == .mirror || cmd.op == .mirrorCopy {
+            Toggle("保留原件", isOn: Binding(get: { cmd.op == .mirrorCopy },
+                set: { cmd.op = $0 ? .mirrorCopy : .mirror })).toggleStyle(.button)
+        }
+        if [.rotate, .circular, .mirror, .mirrorCopy].contains(cmd.op) {
+            Text(cmd.op == .mirror || cmd.op == .mirrorCopy ? "平面法线" : "旋转轴")
             Picker("轴",selection:$cmd.axis) {
                 ForEach(0..<3,id:\.self) { i in Text(["X","Y","Z"][i]).tag(Int32(i)) }
             }.pickerStyle(.segmented).frame(width:135)
+            Text("经过点 (mm)")
+            number("X",$cmd.vector.x); number("Y",$cmd.vector.y); number("Z",$cmd.vector.z)
         }
     }
 }

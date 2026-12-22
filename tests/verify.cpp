@@ -116,6 +116,19 @@ int main(int argc, char** argv) try {
         expect(fused,750);
         expect(edit(fused,{.operation=R3_THROUGH,.body=1,.profile=1,.amount=-1},{5,5,2}),750-5*std::numbers::pi);
         expect(edit(fused,{.operation=R3_UNDO}),1000);
+        auto ring=edit(base,{.operation=R3_CIRCULAR,.body=1,.axis=2,.copies=4,.amount=90,.x=-10});
+        expect(ring,2000);
+        if (rad3d_body_count(ring.get())!=4) throw std::runtime_error("Circular count");
+        auto undoneRing=edit(ring,{.operation=R3_UNDO});
+        expect(undoneRing,500);
+        expect(edit(undoneRing,{.operation=R3_REDO}),2000);
+        expect(edit(base,{.operation=R3_MIRROR_COPY,.body=1,.axis=0,.x=-5}),1000);
+        expect(edit(base,{.operation=R3_MIRROR,.body=1,.axis=0,.x=-5}),500);
+        bool rejected=false;
+        try { edit(base,{.operation=R3_CIRCULAR,.body=1,.axis=2,.copies=5,.amount=90}); }
+        catch (const std::runtime_error&) { rejected=true; }
+        if (!rejected) throw std::runtime_error("Repeated circular position");
+        expect(base,500);
         expect(edit(base,{.operation=R3_ARRAY,.body=1,.copies=3,.x=15}),1500);
         expect(edit(base,{.operation=R3_MOVE,.body=1,.y=5}),500);
         expect(edit(base,{.operation=R3_ROTATE,.body=1,.axis=2,.amount=90}),500);

@@ -13,6 +13,14 @@ struct SharedSketchMotion {
     private let handle: SketchPick?
     private let handleEnd: Bool
 
+    static func translation(_ draft: Draft, u: Double, v: Double) -> SketchCommand? {
+        guard !draft.picks.isEmpty, u.isFinite, v.isFinite, u != 0 || v != 0,
+              let result = SharedSketchMotion(draft).update(from: SketchUV(u:0,v:0),
+                  to: SketchUV(u:u,v:v), tolerance:0),
+              let profiles = result.command.profiles, profiles != draft.profiles else { return nil }
+        return result.command
+    }
+
     init(_ draft: Draft, handle: SketchPick? = nil, end: Bool = false) {
         source = draft
         self.handle = handle
