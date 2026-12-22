@@ -135,7 +135,8 @@ private actor PlateSession {
         if process.arguments.contains("--verify-kernel") || process.arguments.contains("--verify-reopen") ||
             process.arguments.contains("--verify-file-delivery") ||
             process.arguments.contains("--verify-general-modeling") ||
-            process.arguments.contains("--verify-step-import"),
+            process.arguments.contains("--verify-step-import") ||
+            process.arguments.contains("--verify-crash-resume"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -2468,6 +2469,12 @@ struct ContentView: View {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private func writeCrashResumeReport(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("crash-resume-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     // Exercises the same ContentView state transitions used by the rails and
     // object sheet: persist a Pencil-recognized contour, constrain it, drive a
     // dimension, form a solid, manage another sketch object, and edit the
@@ -2981,6 +2988,48 @@ struct ContentView: View {
             writeStepImportReport("FAIL stepImport \(error.localizedDescription)", run: run)
         }
     }
+
+    /// Runs in a fresh process after --verify-general-modeling has left a
+    /// checkpoint on disk. Restores the recovery snapshot through the same
+    /// loadProject path as the recovery menu and exports it.
+    private func recoveryResumeSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.CrashResume", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        do {
+            committed = PlateState()
+            session = PlateSession()
+            file = nil
+            diskRevision = nil
+            free = true
+            draft = nil
+            lastStableDraft = nil
+            edit = nil
+            preview = nil
+            busy = false
+            failure = nil
+            selection = Selection()
+            let snapshots = try await session.snapshots()
+            guard let recovery = snapshots.first else { throw fail("no recovery snapshot on disk") }
+            try await loadProject(recovery)
+            let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi) * 7 / 6
+            guard committed.bodies.count == 1,
+                  abs(committed.volume - expected) < 0.05,
+                  file == nil, draft == nil else {
+                throw fail("recovery load mismatch: \(committed.volume), bodies=\(committed.bodies.count)")
+            }
+            let exported = try await session.export("强退恢复-通用建模", format: "step")
+            let check = try await PlateSession().importStep(from: exported)
+            guard check.bodies.count == 1, abs(check.volume - expected) < 0.05 else {
+                throw fail("recovery export readback failed: \(check.volume)")
+            }
+            writeCrashResumeReport(
+                "PASS crashResume recovered=1 volume=\(expected) export=1", run: run)
+        } catch {
+            writeCrashResumeReport("FAIL crashResume \(error.localizedDescription)", run: run)
+        }
+    }
 #endif
 
     // MARK: Startup and self-check entry points
@@ -3105,6 +3154,11 @@ struct ContentView: View {
         if process.arguments.contains("--verify-step-import") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await stepImportSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--verify-crash-resume") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await recoveryResumeSelfCheck(run)
             return
         }
         if process.arguments.contains("--verify-interop") {

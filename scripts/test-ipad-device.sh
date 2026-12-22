@@ -50,6 +50,8 @@ launch_test file-delivery
 read_report file-delivery 'PASS fileDelivery '
 launch_test general-modeling
 read_report general-modeling 'PASS generalModeling '
+launch_test crash-resume
+read_report crash-resume 'PASS crashResume '
 launch_test step-import
 read_report step-import 'PASS stepImport '
 launch_test ui-flow
