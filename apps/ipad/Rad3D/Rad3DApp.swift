@@ -12,6 +12,8 @@ private struct ExportItem: Identifiable {
     var id: URL { url }
 }
 
+private enum ImportMode { case project, step }
+
 private func sameFilePath(_ a: URL?, _ b: URL?) -> Bool {
     guard let a, let b else { return false }
     return a.standardizedFileURL.resolvingSymlinksInPath().path
@@ -132,7 +134,8 @@ private actor PlateSession {
         let process = ProcessInfo.processInfo
         if process.arguments.contains("--verify-kernel") || process.arguments.contains("--verify-reopen") ||
             process.arguments.contains("--verify-file-delivery") ||
-            process.arguments.contains("--verify-general-modeling"),
+            process.arguments.contains("--verify-general-modeling") ||
+            process.arguments.contains("--verify-step-import"),
            let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
             folder.appendPathComponent(".tests/" + run.uuidString)
         }
@@ -264,6 +267,25 @@ private actor PlateSession {
         }
         try fm.copyItem(at: source, to: destination)
         return destination
+    }
+
+    /// Imports STEP/STP solids into the current general project. OCCT converts
+    /// the file's declared units to mm; the source file is read-only. The
+    /// resulting state is dirty against the current project file until saved.
+    func importStep(from source: URL) throws -> PlateState {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let ext = source.pathExtension.lowercased()
+        guard ext == "step" || ext == "stp" else {
+            throw NSError(domain: "Rad3D", code: 6,
+                          userInfo: [NSLocalizedDescriptionKey: "请选择 .step 或 .stp 文件"])
+        }
+        let next = try core.importSTEP(source.path, revision: core.revision())
+        let state = try snapshot(next)
+        core = next
+        recovery = nil
+        discard()
+        return state
     }
 
     /// Copies an existing project into a uniquely named sibling. The source
@@ -1079,7 +1101,8 @@ struct ContentView: View {
     @State private var discardWarning = false
     @State private var destination: URL?
     @State private var exporting: ExportItem?
-    @State private var importingProject = false
+    @State private var importingFile = false
+    @State private var importMode: ImportMode = .project
     @State private var message = ""
     @State private var free = true
     @State private var draft: Draft? = ContentView.starterDraft()
@@ -1217,6 +1240,27 @@ struct ContentView: View {
         }
     }
 
+    private func importStep(_ url: URL) {
+        performFile {
+            message = "正在导入 STEP…"
+            let state = try await session.importStep(from: url)
+            committed = state
+            preview = nil
+            edit = nil
+            draft = nil
+            lastStableDraft = nil
+            selection = Selection()
+            target = state.bodies.last?.body ?? 0
+            camera = Camera()
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            failure = nil
+            message = "已导入 \(state.bodies.count) 个实体（STEP 装配关系不保留）"
+            await checkpoint()
+        }
+    }
+
     private func refreshProjectLists() async throws {
         projects = try await session.projects()
         recoveries = try await session.snapshots()
@@ -1329,7 +1373,8 @@ struct ContentView: View {
                     message = ""
                 }
             }.disabled(empty)
-            Button("从「文件」导入工程…") { importingProject = true }
+            Button("从「文件」导入工程…") { importMode = .project; importingFile = true }
+            Button("导入 STEP 模型…") { importMode = .step; importingFile = true }
             Divider()
             ForEach(["step","stl"], id: \.self) { format in
                 Button(format == "step" ? "导出 STEP…" : "导出 STL（精细 · mm）…") {
@@ -1364,11 +1409,16 @@ struct ContentView: View {
         } message: {
             Text("可在「文件 → 回收站」恢复。当前打开的工程若被移入，会关闭并新建空工程。")
         }
-        .fileImporter(isPresented: $importingProject, allowedContentTypes: [.item],
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item],
                       allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
-                if let url = urls.first { Task { @MainActor in importProject(url) } }
+                if let url = urls.first {
+                    let mode = importMode
+                    Task { @MainActor in
+                        if mode == .step { importStep(url) } else { importProject(url) }
+                    }
+                }
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError {
                     failure = error.localizedDescription
@@ -2403,6 +2453,12 @@ struct ContentView: View {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private func writeStepImportReport(_ text: String, run: UUID) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("step-import-\(run.uuidString).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     // Exercises the same ContentView state transitions used by the rails and
     // object sheet: persist a Pencil-recognized contour, constrain it, drive a
     // dimension, form a solid, manage another sketch object, and edit the
@@ -2779,6 +2835,124 @@ struct ContentView: View {
             writeGeneralModelingReport("FAIL generalModeling \(error.localizedDescription)", run: run)
         }
     }
+
+    /// B sample: import an inch STEP plate (2 x 1 x 0.25 in), confirm mm
+    /// dimensions, copy it, cut a through slot on the copy, hide the original,
+    /// export only the new visible body and confirm the source file is read-only.
+    private func stepImportSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.StepImport", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        do {
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            committed = PlateState()
+            session = PlateSession()
+            busy = false
+            failure = nil
+            target = 0
+            selection = Selection()
+            guard let fixture = Bundle.main.url(forResource: "inch-plate", withExtension: "step") else {
+                throw fail("bundled inch-plate.step missing")
+            }
+            let sourceBefore = try Data(contentsOf: fixture)
+            let plate = 50.8 * 25.4 * 6.35
+            let importedState = try await session.importStep(from: fixture)
+            committed = importedState
+            guard importedState.bodies.count == 1,
+                  abs(importedState.volume - plate) < 0.05,
+                  let importedMesh = importedState.mesh,
+                  let vertexData = importedMesh.buffers["vertices"] else {
+                throw fail("inch STEP import failed: \(importedState.bodies.count), \(importedState.volume)")
+            }
+            var low = SIMD3<Double>(repeating: .infinity)
+            var high = SIMD3<Double>(repeating: -.infinity)
+            vertexData.withUnsafeBytes { raw in
+                let values = raw.bindMemory(to: Float.self)
+                for i in stride(from: 0, to: values.count, by: 3) {
+                    let x = Double(values[i]), y = Double(values[i + 1]), z = Double(values[i + 2])
+                    low.x = min(low.x, x); low.y = min(low.y, y); low.z = min(low.z, z)
+                    high.x = max(high.x, x); high.y = max(high.y, y); high.z = max(high.z, z)
+                }
+            }
+            guard abs((high.x - low.x) - 50.8) < 0.01,
+                  abs((high.y - low.y) - 25.4) < 0.01,
+                  abs((high.z - low.z) - 6.35) < 0.01 else {
+                throw fail("inch unit conversion bounds wrong: \(high - low)")
+            }
+            guard try Data(contentsOf: fixture) == sourceBefore else {
+                throw fail("source STEP file changed during import")
+            }
+
+            // Copy the original body 60 mm to the right and cut a 20 x 5 slot
+            // through the copy only.
+            runModel(ModelEdit(op: .copy, body: 1, vector: SIMD3(60, 0, 0)))
+            guard await waitForIdle(), failure == nil, committed.bodies.count == 2,
+                  abs(committed.volume - 2 * plate) < 0.05 else {
+                throw fail("STEP body copy failed: \(failure ?? "\(committed.volume)")")
+            }
+            let copyBody = committed.bodies.map(\.body).max() ?? 0
+            guard copyBody != 1,
+                  let top = committed.mesh?.metrics.first(where: {
+                      $0.kind == 0 && $0.nz > 0.99 && $0.body == UInt32(copyBody)
+                  }) else {
+                throw fail("copied body top face missing")
+            }
+            startFace(PickID(UInt32(top.body), UInt32(top.element)))
+            guard var slot = draft, slot.planeIndex == 3 else {
+                throw fail("slot face sketch was not started")
+            }
+            let corners = [SketchUV(u: 62, v: 2), SketchUV(u: 82, v: 2),
+                           SketchUV(u: 82, v: 7), SketchUV(u: 62, v: 7),
+                           SketchUV(u: 62, v: 2)]
+            for (a, b) in zip(corners, corners.dropFirst()) {
+                slot.addSegment(from: a, to: b, through: nil)
+            }
+            guard slot.ready else { throw fail("slot rectangle was not closed") }
+            draft = slot
+            lastStableDraft = slot
+            persistStroke(slot)
+            guard await waitForIdle(), failure == nil, let storedSlot = draft, storedSlot.id != 0 else {
+                throw fail("slot sketch was not persisted: \(failure ?? "not ready")")
+            }
+            begin(.through)
+            guard let cut = edit, cut.sketchId == storedSlot.id else {
+                throw fail("slot through command was not prepared")
+            }
+            runModel(cut)
+            let slotVolume = 20 * 5 * 6.35
+            guard await waitForIdle(), failure == nil,
+                  abs(committed.volume - (2 * plate - slotVolume)) < 0.05 else {
+                throw fail("slot cut failed: \(failure ?? "\(committed.volume)")")
+            }
+
+            // Hide the original and export only the new visible body.
+            runModel(ModelEdit(op: .visibility, body: 1))
+            guard await waitForIdle(), failure == nil,
+                  abs((committed.bodies.first(where: { $0.body == 1 })?.amount ?? 1)) < 0.5 else {
+                throw fail("original body was not hidden")
+            }
+            let exported = try await session.export("B-新实体", format: "step")
+            let check = PlateSession()
+            let checkState = try await check.importStep(from: exported)
+            guard checkState.bodies.count == 1,
+                  abs(checkState.volume - (plate - slotVolume)) < 0.05 else {
+                throw fail("only-new-body export failed: \(checkState.bodies.count), \(checkState.volume)")
+            }
+            guard try Data(contentsOf: fixture) == sourceBefore else {
+                throw fail("source STEP file changed after export")
+            }
+            writeStepImportReport(
+                "PASS stepImport unitMM=1 bounds=1 sourceUnchanged=1 copy=1 slot=1 hidden=1 " +
+                "onlyNewExport=1 exportBodies=1 volume=\(plate) newBody=\(plate - slotVolume)", run: run)
+        } catch {
+            writeStepImportReport("FAIL stepImport \(error.localizedDescription)", run: run)
+        }
+    }
 #endif
 
     // MARK: Startup and self-check entry points
@@ -2898,6 +3072,11 @@ struct ContentView: View {
         if process.arguments.contains("--verify-general-modeling") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await generalModelingSelfCheck(run)
+            return
+        }
+        if process.arguments.contains("--verify-step-import") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await stepImportSelfCheck(run)
             return
         }
         if process.arguments.contains("--verify-interop") {

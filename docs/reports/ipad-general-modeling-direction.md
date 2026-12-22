@@ -25,7 +25,7 @@
 - 闭合草图拉伸、合并拉伸、定深/贯穿切除、旋转成型；在所选平面/面上新建草图；圆角、倒角、抽壳、推拉、平移/旋转/镜像/阵列、布尔与对象/特征历史。
 - 工程 `.rad3d` 的本地保存/重开、恢复副本、Files 副本导出/导入、复制/重命名/移入回收站/恢复、STEP/STL 导出。
 
-**本轮后续已补上通用建模 A 样件自动验收**：`--verify-general-modeling` 从空白 XY 草图开始，用同一组 `ContentView` 状态方法完成 80×50 矩形→6 mm 拉伸→顶面 Ø10 圆草图→贯穿→四选四竖边 R3 圆角→厚度/孔径测量→撤销重做→保存重开→STEP/STL，全程不调用安装板向导或 `rad3d_create_mounting_plate`/`rad3d_plate_next`。输出 `PASS generalModeling ... volume=23482.407105255377`，模拟器与 iPad Air 11-inch (M4) 真机均通过，详见 [通用建模 A 自动验收](ipad-general-modeling-a.md)。人工 Apple Pencil 从空白工程完成 A 的路径仍未实测；下一步是真实笔触/事件和 B/C/性能，而不是再加模板/向导。
+**本轮后续已补上通用建模 A 样件自动验收**：`--verify-general-modeling` 从空白 XY 草图开始，用同一组 `ContentView` 状态方法完成 80×50 矩形→6 mm 拉伸→顶面 Ø10 圆草图→贯穿→四选四竖边 R3 圆角→厚度/孔径测量→撤销重做→保存重开→STEP/STL，全程不调用安装板向导或 `rad3d_create_mounting_plate`/`rad3d_plate_next`。输出 `PASS generalModeling ... volume=23482.407105255377`，模拟器与 iPad Air 11-inch (M4) 真机均通过，详见 [通用建模 A 自动验收](ipad-general-modeling-a.md)。随后 C 首轮（[报告](ipad-general-modeling-c.md)）和 B 首轮（[英寸 STEP 导入/副本切槽/隐藏/仅导出新体](ipad-step-import-b.md)）也通过模拟器与真机；人工 Apple Pencil 从空白工程完成 A、真实 Files picker/多实体第三方 STEP、强杀/30 分钟与性能仍未实测，下一步是这些真实路径，而不是再加模板/向导。
 
 ## 验证
 
@@ -40,5 +40,5 @@
 
 ## 仍未完成 / 下一步
 
-- 人工 Apple Pencil 从空白工程做 A、真实 UI 取消/强杀后的 C、真实文件选择器和手感/性能（Q01–Q06）仍待上机；C 的过大圆角拒绝、自动保存/恢复副本读取已由 [C 首轮报告](ipad-general-modeling-c.md) 做自动覆盖。
+- 人工 Apple Pencil 从空白工程做 A、真实 UI 取消/强杀后的 C、真实文件选择器/多实体第三方 STEP 和手感/性能（Q01–Q06）仍待上机；C 的过大圆角拒绝、自动保存/恢复副本读取已由 [C 首轮报告](ipad-general-modeling-c.md) 自动覆盖，B 首轮自动路径见 [B 报告](ipad-step-import-b.md)。
 - 旧 `安装板验证.rad3d`/板件内核命令仍留在测试链中；后续可把测试夹具与产品代码进一步隔离/改名，但不再暴露为产品入口。

@@ -21,10 +21,12 @@ else()
     Rad3D/Modeling.swift Rad3D/SketchModel.swift Rad3D/WorkspaceControls.swift)
   set(replay "${PROJECT_SOURCE_DIR}/docs/examples/sketch-drag-v1.json")
   set_source_files_properties("${replay}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+  set(stepFixture "${PROJECT_SOURCE_DIR}/docs/examples/inch-plate.step")
+  set_source_files_properties("${stepFixture}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
   target_sources(Rad3DiPad PRIVATE Rad3D/SharedDrag.swift Rad3D/SharedSelection.swift
     Rad3D/SharedMeasure.swift Rad3D/SharedMotion.swift Rad3D/SharedSlot.swift
     Rad3D/InteropCheck.swift
-    Rad3D/DragReplay.swift "${replay}")
+    Rad3D/DragReplay.swift "${replay}" "${stepFixture}")
   target_link_libraries(Rad3DiPad PRIVATE Rad3D::Core rad3d_interaction)
   set_target_properties(Rad3DiPad PROPERTIES
     XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES

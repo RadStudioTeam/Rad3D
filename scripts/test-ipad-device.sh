@@ -50,6 +50,8 @@ launch_test file-delivery
 read_report file-delivery 'PASS fileDelivery '
 launch_test general-modeling
 read_report general-modeling 'PASS generalModeling '
+launch_test step-import
+read_report step-import 'PASS stepImport '
 launch_test ui-flow
 read_report ui-flow 'PASS ui-flow '
 xcrun devicectl device process launch --device "$device" --terminate-existing "$bundle"

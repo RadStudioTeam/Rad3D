@@ -12,6 +12,7 @@ report="$container/tmp/kernel-$run_id.txt"
 pick="$container/tmp/pick-$run_id.txt"
 delivery="$container/tmp/file-delivery-$run_id.txt"
 general_modeling="$container/tmp/general-modeling-$run_id.txt"
+step_import="$container/tmp/step-import-$run_id.txt"
 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
     "$device" "$bundle" --verify-kernel
 for ((attempt=0; attempt<120; ++attempt)); do
@@ -56,6 +57,19 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 generalResult=$(<"$general_modeling")
                 echo "$generalResult"
                 [[ "$generalResult" == "PASS generalModeling "* ]] || exit 1
+                SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
+                    "$device" "$bundle" --verify-step-import
+                for ((steptry=0; steptry<120; ++steptry)); do
+                    if [[ -f "$step_import" ]]; then break; fi
+                    sleep 0.5
+                done
+                if [[ ! -f "$step_import" ]]; then
+                    echo "Missing STEP import report after 60 seconds" >&2
+                    exit 1
+                fi
+                stepResult=$(<"$step_import")
+                echo "$stepResult"
+                [[ "$stepResult" == "PASS stepImport "* ]] || exit 1
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-ui-flow
                 flow="$container/tmp/ui-flow-$run_id.txt"

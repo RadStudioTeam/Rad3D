@@ -161,4 +161,9 @@ set_tests_properties(viewer.windows PROPERTIES TIMEOUT 120
         "PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
     endif()
   endforeach()
+  add_executable(rad3d_step_import_test tests/step_import.cpp)
+  target_link_libraries(rad3d_step_import_test PRIVATE Rad3D::Core)
+  target_compile_definitions(rad3d_step_import_test PRIVATE
+    RAD3D_STEP_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/inch-plate.step")
+  add_test(NAME geometry.step_import COMMAND rad3d_step_import_test)
 endif()

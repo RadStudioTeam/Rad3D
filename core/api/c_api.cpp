@@ -24,6 +24,7 @@
 #include <numbers>
 #include <cmath>
 #include <algorithm>
+#include <cctype>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -430,6 +431,23 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
             if (!(std::abs(m.size_mm[i]-p[i])<1e-5)) throw std::runtime_error("工程尺寸不一致");
         result=std::make_unique<rad3d_session>(rad3d_session{
             std::move(doc),stage,p[0],p[1],p[2],p[3],p[4],r,f});
+    });
+    return failed ? nullptr : result.release();
+}
+
+extern "C" rad3d_session* rad3d_import_step(const rad3d_session* source,
+                                            uint64_t revision, const char* path) {
+    std::unique_ptr<rad3d_session> result;
+    int failed=guard([&] {
+        if (!source || !path || !*path) throw std::invalid_argument("Session and STEP path are required");
+        if (source->document.revision()!=revision)
+            throw std::invalid_argument("工程已更新，请重新确认");
+        auto input=std::filesystem::u8path(path);
+        std::string ext=input.extension().string();
+        std::ranges::transform(ext,ext.begin(),[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+        if (ext!=".step" && ext!=".stp") throw std::invalid_argument("请选择 .step 或 .stp 文件");
+        result=std::make_unique<rad3d_session>(*source);
+        rad3d::files::importFile(result->document,input,1);
     });
     return failed ? nullptr : result.release();
 }
