@@ -500,6 +500,10 @@ private actor PlateSession {
             SketchSurface(frame:CGRect(x:0,y:0,width:960,height:720)).verifySharedMeasure()
         }
         if let issue = sharedMeasure { return "FAIL shared measure " + issue }
+        let sharedSlot = await MainActor.run {
+            SketchSurface(frame:CGRect(x:0,y:0,width:960,height:720)).verifySharedSlot()
+        }
+        if let issue = sharedSlot { return "FAIL shared slot " + issue }
         for mode in 0...3 {
             var tracker = PencilArcTracker()
             var path = [CGPoint]()
@@ -570,7 +574,10 @@ private actor PlateSession {
                           abs(live.radius-90)<1, abs(live.sweep-angle)<0.03 else { return "FAIL tracking at \(i)" }
                 }
                 if i == 18 {
-                    var adjust = tracker
+                    let adjust = PencilArcTracker()
+                    for j in 0...i {
+                        adjust.update(Array(points.prefix(j+1)), start:points[0], tip:points[j])
+                    }
                     let moved = CGPoint(x:30,y:60*direction)
                     adjust.update(points+[moved],start:points[0],tip:moved)
                     guard case let .arc(smaller)? = adjust.result, smaller.end == moved,
@@ -2267,6 +2274,16 @@ struct ContentView: View {
             d.hint = "Apple Pencil 绘制"
             draft = d
             lastStableDraft = d
+            return
+        }
+        if process.arguments.contains("--show-slot") {
+            guard var slot = SharedSlot.makeDraft(a:SketchUV(u:5,v:20), b:SketchUV(u:55,v:20),
+                                                  width:18) else { return }
+            slot.name = "腰形槽"
+            slot.fitToContent()
+            slot.hint = "腰形槽：共享直线 + 半圆轮廓"
+            draft = slot
+            lastStableDraft = slot
             return
         }
         if process.arguments.contains("--show-constraints") {

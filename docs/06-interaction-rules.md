@@ -1,6 +1,6 @@
 # Rad3D 平板输入、图元与约束开发规则
 
-适用于开发者、评审者和 Agent。规则最初以 `f125c0d` 为基线。**M0/M1 的首轮实现与验收见 [交互回放与共享拖动](reports/m0-m1-interaction.md)；M2 的 Android 模拟器最小验证见 [Android M2 报告](reports/m2-android.md)，但 Android 实体触笔设备尚未验证；M3 进行中，第一阶段已迁入共享命中、选择与测量/标注锚点，见 [M3 第一阶段报告](reports/m3-shared-hit-selection.md)。** 当前共享交互覆盖单个选中直线的端点拖动、整体平移、吸附、取消和提交，以及直线/弧/圆的命中、选择切换和测量/锚点；多选成组拖动、完整端点传播/弧变径、笔迹识别、数值命令和真机适配仍待迁移。本文中的完整状态机、跨平台桥接与回放格式用于约定目标；当前可调用的交互 ABI 为 [interaction.h](../core/include/rad3d/interaction.h) 的 `rad_drag_*_v1` 和 [selection.h](../core/include/rad3d/selection.h) 的 `rad_pick_v1`/`rad_selection_toggle_v1`/`rad_measure_*_v1`，回放样例由 [rad3d_replay](../tests/interaction_replay.cpp)、[interaction_selection.cpp](../tests/interaction_selection.cpp) 和 iPad/Android 自检读取。
+适用于开发者、评审者和 Agent。规则最初以 `f125c0d` 为基线。**M0/M1 的首轮实现与验收见 [交互回放与共享拖动](reports/m0-m1-interaction.md)；M2 的 Android 模拟器最小验证见 [Android M2 报告](reports/m2-android.md)，但 Android 实体触笔设备尚未验证；M3 共享交互迁移已完成，见 [M3 完成报告](reports/m3-shared-interaction.md)（含第一阶段 [共享命中/选择/锚点](reports/m3-shared-hit-selection.md)）。** 当前共享交互覆盖选择/多选、直线/弧/圆/腰形槽的命中与测量、端点传播与成组拖动、弧变径、吸附、数值 intent、笔迹识别/实时弧跟踪和腰形槽轮廓生成；iPad 默认使用共享实现，Android 以原生 C ABI 探针复用同一组几何/命令。**Android 交互画布仍是 M2 最小直线演示，未接多选/弧/笔迹/数值 UI；实体触笔、iPad 真机复测和跨端互读仍未验收。** 本文中的完整状态机、跨平台桥接与回放格式用于约定目标；当前 ABI 包括 [interaction.h](../core/include/rad3d/interaction.h) 的 `rad_drag_*_v1`、[selection.h](../core/include/rad3d/selection.h) 的 `rad_pick_v1`/`rad_selection_toggle_v1`/`rad_measure_*_v1`、[motion.h](../core/include/rad3d/motion.h) 的 `rad_motion_update_v1`、[sketch_edit.h](../core/include/rad3d/sketch_edit.h) 的 `rad_measure_edit_v1`、[recognition.h](../core/include/rad3d/recognition.h) 的识别/tracker，以及 [slot.h](../core/include/rad3d/slot.h) 的腰形槽轮廓互操作，回放/对拍样例由 [rad3d_replay](../tests/interaction_replay.cpp)、[interaction_selection.cpp](../tests/interaction_selection.cpp) 及 CTest 其余 `interaction.*` 用例和 iPad/Android 自检读取。
 
 ## 1. 工程判断与决策
 
@@ -12,8 +12,8 @@
 
 | 当前证据 | 已有能力与风险 | 后续归属 |
 |---|---|---|
-| [Modeling.swift](../apps/ipad/Rad3D/Modeling.swift) | PencilStroke、PencilArcTracker 负责识别与连续拟合，直接使用屏幕点 | 采样留在原生端，拟合与抗抖进入共享层 |
-| [SketchModel.swift](../apps/ipad/Rad3D/SketchModel.swift) | SketchSurface 同时处理 UIKit、命中、手势和绘制。SketchMotion 处理端点传播与吸附。EdgeMeasurements 另行改形 | 分离事件归一、状态机、几何查询、编辑意图。数值与拖动共用几何操作 |
+| [Modeling.swift](../apps/ipad/Rad3D/Modeling.swift) | M3 后只做 `CGPoint` → `rad_uv` 与 C 结果 → `PencilStroke` 的包装；识别与连续 tracker 已在 [recognition.cpp](../core/interaction/recognition.cpp)，旧 Swift 算法已删除 | 采样留在原生端；识别、拟合与抗抖只维护共享一份 |
+| [SketchModel.swift](../apps/ipad/Rad3D/SketchModel.swift) | SketchSurface 仍处理 UIKit、手势与绘制；M3 已把命中/选择、拖动的所有图元数学、弧变径、数值 intent 指向共享层。旧 `SketchMotion` 与 `EdgeMeasurements.legacyCommand` 仅作回退保留 | 继续分离事件归一与状态展示；旧回退在真机与文件样例验收后清理 |
 | [WorkspaceControls.swift](../apps/ipad/Rad3D/WorkspaceControls.swift) 与 [Viewport.swift](../apps/ipad/Viewport/Viewport.swift) | 标注投影、UIKit 命中和三维操作各有坐标逻辑 | 共享变换与命中结果，平台负责文字布局、键盘、渲染及系统手势 |
 | [Rad3DApp.swift](../apps/ipad/Rad3D/Rad3DApp.swift) | PlateSession、UI 状态及自检集中。当前有自动化几何样例；M0 回放由 [DragReplay.swift](../apps/ipad/Rad3D/DragReplay.swift) 与 [interaction_replay.cpp](../tests/interaction_replay.cpp) 读取同一合成样例。Android 已有 JNI/模拟器自检；尚未接共享 JSON 回放文件 | 留下会话调度和界面组合。可独立运行的几何断言迁到核心测试，保留桥接冒烟测试 |
 | [C API 实现](../core/api/c_api.cpp)、[求解器](../core/include/rad3d/constraints.hpp) | 已有命令、约束检查、求解、候选会话和重建。Swift 的 reshape 路径检查候选，未自动求解任意拖动 | 复用现有实现，先验证能力缺口，再扩展批量编辑 |
@@ -25,7 +25,7 @@
 | 层 | 接收与输出 | 不应承担 |
 |---|---|---|
 | iPad UIKit / Android 原生 View 适配器 | 原始事件、系统取消、屏幕密度、设备能力 → 有序样本批次 | 判断直线或圆弧、选择约束、计算半径 |
-| `core/interaction`（M1/M3 已有子集） | 样本、变换、选择集、工具状态、只读几何 → 命中、操作意图、标注锚点、预览反馈；当前为 `rad_drag_*_v1` 的直线拖动与吸附，以及 `rad_pick_v1`/`rad_selection_toggle_v1`/`rad_measure_*_v1` 的命中、选择和测量锚点 | 调用 UIKit、JNI、写工程或持有可变 OCCT 实体 |
+| `core/interaction`（M1/M3 共享层） | 样本、变换、选择集、工具状态、只读几何 → 命中、操作意图、标注锚点、预览反馈；M1 的 `rad_drag_*_v1` 直线拖动，M3 的 `rad_pick_*`/`rad_selection_toggle_v1`/`rad_measure_*`、`rad_motion_update_v1`、`rad_measure_edit_v1`、识别/tracker 与腰形槽生成 | 调用 UIKit、JNI、写工程或持有可变 OCCT 实体 |
 | `core/sketch` 与 `core/geometry` | 几何查询、编辑意图、已有约束 → 候选几何、残差、冲突及引用变化 | 处理像素密度、手势时长或弹窗 |
 | `core/document` 与 `core/api` | 版本化命令 → 校验、重建、候选快照、错误 | 接收每个笔尖采样点作为独立文档命令 |
 | 原生展示与会话控制 | 反馈 → SwiftUI/UIKit/Metal 或 Android UI。确认后采纳候选会话 | 重新拟合、偷偷调整几何、直接改持久化数据 |
@@ -160,7 +160,7 @@ JSON 样例只覆盖直线拖动的首批操作。M1 还在 iPad 自检中构造
 ```sh
 # 无 OCCT 的共享交互回放（主机）
 cmake -S . -B build/interaction -DRAD3D_INTERACTION_ONLY=ON -DBUILD_TESTING=ON
-cmake --build build/interaction --target rad3d_replay rad3d_selection_test -j 4
+cmake --build build/interaction -j 4
 ctest --test-dir build/interaction --output-on-failure
 
 # 已配置的 macOS 核心构建
@@ -181,7 +181,7 @@ ctest --test-dir build/mac --output-on-failure
 ./scripts/test-android.sh
 ```
 
-iPad 自检的 `verifyKernel` 先运行 `verifySharedReplay`（含 `verifyAdapter` 专项），再运行原有 `verifySketchDrags`、`verifyEndpointDrags` 和 `verifyLinePlacement`，并运行 `verifySharedSelection`/`verifySharedMeasure` 与旧 Swift 命中、测量对拍。`--legacy-sketch-drag` 会强制旧 Swift 拖动路径，`--legacy-sketch-hit` 可关闭共享命中/选择；`verifySharedReplay` 始终同时对照旧路径与共享路径。现有 Swift 逻辑还需运行 iPad 自检；改笔事件时另列真人持笔用例。Android M2 自检验证 JNI 加载、预览不写、C ABI 提交/保存重开、撤销、取消、旧 revision 和合成 `TOOL_TYPE_STYLUS` View 事件；M3 新增的 `PASS m3 selection=1 measure=1` 是共享 C ABI 的原生冒烟，不是 Android UI 选择或实体笔验收。
+iPad 自检的 `verifyKernel` 先运行 `verifySharedReplay`（含 `verifyAdapter` 专项），再运行原有 `verifySketchDrags`、`verifyEndpointDrags` 和 `verifyLinePlacement`，以及 `verifySharedSelection`/`verifySharedMeasure`/`verifySharedSlot` 与旧路径对拍。默认共享路径下：`SketchSurface` 的命中/选择用 `SharedSelection`，单选中直线拖动用 `SharedDrag`，其余端点传播、多选成组、弧/圆拖动用 `SharedSketchMotion`，弧变径和数值 inspector 用 `rad_measure_edit_v1`，墨迹识别/实时弧用 `recognition.cpp`。`--legacy-sketch-drag` 强制旧 Swift 拖动路径，`--legacy-sketch-hit` 可关闭共享命中/选择；`verifySharedReplay` 始终同时对照旧路径与共享路径；`--show-slot` 以共享腰形槽生成器显示普通草图。改笔事件时仍须另列真人持笔用例。Android M2 自检验证 JNI 加载、预览不写、C ABI 提交/保存重开、撤销、取消、旧 revision 和合成 `TOOL_TYPE_STYLUS` View 事件；M3 新增 `PASS m3 selection=1 measure=1` 与 `PASS m3 motion=1 edit=1 recognition=1 slot=1` 是共享 C ABI 的原生探针，不是 Android UI 选择/编辑或实体笔验收。
 
 ## 9. 迁移顺序与 Android 接入
 
@@ -192,13 +192,13 @@ iPad 自检的 `verifyKernel` 先运行 `verifySharedReplay`（含 `verifyAdapte
 | M0 固定基线（已实现首轮） | QA 与 iPad 开发记录现有行为，补齐抬笔、误判、约束冲突样例。测改动到回归结果的时间 | 原始三个样例加六个回归样例能与现有 Swift 行为对照。明确差异、例外和误差范围 |
 | M1 首个共享操作（已实现首轮） | 交互与核心开发建立无 UI 的 C++ 输入回放目标。先做选中直线的端点拖动、吸附、取消和一次撤销，iPad 通过桥接调用 | 桌面回放、Swift 对照、C ABI 提交及重开一致。当前只覆盖单个选中直线，其余情况回退旧路径；`--legacy-sketch-drag` 可强制旧路径 |
 | M2 Android 最小验证（模拟器首轮已通过） | Android 开发用同一 CMake 源码构建交互库，接原生输入、JNI 批次、最小二维画布。并行验证 Android 端 OCCT 依赖、打包和一次真实文档提交 | **模拟器已完成**预览/提交/重开/撤销/取消/旧版本与合成触笔事件；**Android 触笔实机待验证**。区分输入、库加载、几何回读、取消与延迟。记录独有工作量 |
-| M3 迁移共用工具（进行中：共享命中/选择/测量已入 iPad，Android 仅原生探针） | 逐步迁移选择、多选、端点传播、弧变径、笔迹识别、数值意图。提取通用命中与标注锚点 | 新增一个腰形槽工具时无需新增设备事件分支。两端复用相同几何用例和命令。**尚未达到**：多选成组拖动、弧变径、笔迹识别、数值命令和 Android UI 选择待迁；第一阶段见 [M3 报告](reports/m3-shared-hit-selection.md) |
+| M3 迁移共用工具（共享层已完成；iPad 默认接入，Android C ABI 探针通过） | 迁移选择、多选、端点传播、弧变径、笔迹识别、数值意图；提取通用命中与标注锚点 | 新增腰形槽无需新增设备事件分支（见 `--show-slot` 与 slot 共享生成器）；两端用同一 C ABI 几何用例和命令通过（Android 为原生探针；Android 全工具 UI、真机与跨端互读仍待后续）。见 [M3 完成报告](reports/m3-shared-interaction.md) |
 | M4 扩展与收尾 | 分批迁移三维拾取策略和面推拉意图，平台保留渲染器与原生手势。清理重复路径 | 双端新建、编辑、回存并互读，完成 [移动验收](05-ipad-plan.md) 要求，追踪性能和回退 |
 
 **Android 仍有独立成本。** 原生触笔事件和取消、不同笔型与掌触、密度适配、JNI 生命周期、渲染、NDK 构建、文件系统、权限、发布与设备矩阵均须验证。无压感、无悬停、无专用按键时仍可画线、选择、拖动、编辑。系统只提供普通触摸时保持导航与数值入口，不把所有手指当笔。
 
 2026-12-22 的 M2 首轮是 Android 15 arm64 模拟器验证：同一 `rad3d_interaction`、NDK 27/OCCT Android 构建、JNI 批次和最小 Java View 已通过，限制与数据见 [Android M2 报告](reports/m2-android.md)。实机读数、触笔手感、掌触、延迟分位数和跨端互读仍是未验收项；下一轮先在 Android 触笔设备上重跑同一操作，再考虑 M3 的跨端共用工具迁移。
 
-2026-12-22 的 M3 第一阶段已完成共享命中/选择与测量锚点：`core/interaction` 新增无 OCCT 的 `rad_pick_v1`、`rad_selection_toggle_v1`、`rad_measure_*_v1`，iPad 默认接入选点/选择与 `EdgeMeasurements` 的几何、值和锚点，并用旧 Swift 路径逐点对拍；Android arm64 编入同一库并跑原生探针。多选成组拖动、完整端点传播/弧变径、笔迹识别、数值命令、通用标注布局、Android UI 选择和腰形槽验收尚未完成，见 [M3 第一阶段报告](reports/m3-shared-hit-selection.md)。不要把本阶段当作完整 M3 验收。
+2026-12-22 的 M3 第一阶段先完成共享命中/选择与测量锚点（[第一阶段报告](reports/m3-shared-hit-selection.md)）；随后完成 M3 共享层迁移：`rad_motion_update_v1` 覆盖端点传播/成组平移/弧变径等拖动不变量，`rad_measure_edit_v1` 覆盖数值 reshape/dimension，`recognition.cpp` 覆盖笔迹识别与 tracker 并替换 Swift 算法，`rad_slot_profile_v1` 生成腰形槽并复用现有选择/测量/运动/数值路径。主机 6 个 interaction CTest、macOS 33 个 CTest、iPad 模拟器全套和 Android 模拟器 M3 探针均通过。**Android 交互 UI 仍是 M2 最小直线草图，未接入上述全部工具；Android 实体触笔、iPad 真机复测和跨端互读仍未验收。** 详细范围、证据和未覆盖项见 [M3 完成报告](reports/m3-shared-interaction.md)。
 
 **估时依据。** M0、M1、M2 分别记录实现工时、平台调试工时、最小失败样例到通过的耗时、每次改动涉及的平台文件、共享用例通过率和真人误操作次数。按相同用例量比较两个平台。完成 Android 的第一次真实提交与重开后，再分开估算共享工具迁移、Android 独有工作和真机调校。不要用提交数量或重复利用代码比例直接换算日历工期。

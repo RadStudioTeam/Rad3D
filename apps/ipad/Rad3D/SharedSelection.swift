@@ -69,6 +69,31 @@ enum SharedSelection {
         }
     }
 
+    // Apply a same-shape output view returned by motion/edit C ABI back onto
+    // a Draft copy. Profile and chain counts never change during a preview.
+    static func apply(_ source: Draft, profiles: [rad_profile_view],
+                      segments: [rad_segment_view]) -> Draft {
+        var result = source
+        for ci in result.profiles.indices where ci < profiles.count {
+            let p = profiles[ci]
+            result.profiles[ci].start = SketchUV(u:p.start.u,v:p.start.v)
+            result.profiles[ci].radius = p.radius
+            for i in result.profiles[ci].chain.indices {
+                let absolute = Int(p.first_segment) + i
+                guard absolute < segments.count else { continue }
+                let s = segments[absolute]
+                result.profiles[ci].chain[i].end = SketchUV(u:s.end.u,v:s.end.v)
+                result.profiles[ci].chain[i].through =
+                    (s.flags & UInt32(RAD_SEGMENT_ARC)) != 0
+                    ? SketchUV(u:s.through.u,v:s.through.v) : nil
+                result.profiles[ci].chain[i].restart =
+                    (s.flags & UInt32(RAD_SEGMENT_RESTART)) != 0
+                    ? SketchUV(u:s.restart.u,v:s.restart.v) : nil
+            }
+        }
+        return result
+    }
+
     static func pick(_ d: Draft, pivot: CGPoint, scale: CGFloat,
                      viewPoint: CGPoint, vertices: Bool) -> PickResult? {
         let (profiles,segments) = geometry(d)

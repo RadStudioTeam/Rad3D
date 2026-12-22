@@ -4,7 +4,7 @@
 
 ## 1. 架构边界
 
-主线采用 C++20、CMake、OCCT 精确实体和原生客户端。按 [iPad 专项计划](05-ipad-plan.md) 先验证 iPad，再接 Android。命令、文档、几何及草图求解已有共享实现；交互状态机已开始迁移，当前共享层覆盖单个选中直线的端点拖动与整体平移（[M0/M1 报告](reports/m0-m1-interaction.md)），以及 M3 第一阶段的直线/弧/圆命中、选择切换和测量锚点（[M3 第一阶段报告](reports/m3-shared-hit-selection.md)；多选拖动、弧变径、笔迹识别与数值命令仍待迁）。Android M2 的同一 CMake/JNI 最小验证见 [Android M2 报告](reports/m2-android.md)（模拟器已验证，实体触笔待验）。输入、图元与约束的职责和迁移顺序见 [跨平台交互与草图开发规则](06-interaction-rules.md)。下文为目标架构，实际 C ABI 以 [c_api.h](../core/include/rad3d/c_api.h) 和实现为准。
+主线采用 C++20、CMake、OCCT 精确实体和原生客户端。按 [iPad 专项计划](05-ipad-plan.md) 先验证 iPad，再接 Android。命令、文档、几何及草图求解已有共享实现；交互状态机已开始迁移，M3 共享层覆盖选择/多选、命中、端点传播与成组拖动、弧变径、笔迹识别、数值意图、标注锚点与腰形槽生成，iPad 默认使用、Android 以原生 C ABI 探针复用，见 [M3 完成报告](reports/m3-shared-interaction.md) 与 [M0/M1 报告](reports/m0-m1-interaction.md)。Android M2 的同一 CMake/JNI 最小验证见 [Android M2 报告](reports/m2-android.md)（模拟器已验证，实体触笔待验；Android 交互 UI 仍是最小直线演示，未接全部 M3 工具）。输入、图元与约束的职责和迁移顺序见 [跨平台交互与草图开发规则](06-interaction-rules.md)。下文为目标架构，实际 C ABI 以 [c_api.h](../core/include/rad3d/c_api.h) 和实现为准。
 
 ```mermaid
 flowchart TB

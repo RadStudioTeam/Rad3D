@@ -2,6 +2,8 @@
 
 2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [M0/M1 报告](m0-m1-interaction.md) · [Android M2 报告](m2-android.md) · [当前状态](../../STATUS.md)
 
+> 后续：M3 共享层已完成，见 [M3 完成报告](m3-shared-interaction.md)。本报告保留第一阶段（命中/选择/测量锚点）当时范围；文中“M3 尚未完成”的后续项已由最终报告承接。
+
 ## 结论
 
 本轮把 M3 的**选择输入**和**测量/标注锚点**迁到共享 C++ 层，并在 iPad 默认路径接入；Android arm64 编入同一 `rad3d_interaction` 并运行了同一组 C ABI 的原生冒烟用例。没有新增 UIKit/SwiftUI 事件分支，命中优先级、弧采样、选择切换和测量值/锚点由 `core/interaction` 计算。

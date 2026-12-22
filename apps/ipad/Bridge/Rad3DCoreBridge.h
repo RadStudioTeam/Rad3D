@@ -1,6 +1,10 @@
 #import <Foundation/Foundation.h>
 #include "../../../core/include/rad3d/interaction.h"
 #include "../../../core/include/rad3d/selection.h"
+#include "../../../core/include/rad3d/motion.h"
+#include "../../../core/include/rad3d/sketch_edit.h"
+#include "../../../core/include/rad3d/recognition.h"
+#include "../../../core/include/rad3d/slot.h"
 #include "../../../core/include/rad3d/c_api.h"
 
 NS_ASSUME_NONNULL_BEGIN

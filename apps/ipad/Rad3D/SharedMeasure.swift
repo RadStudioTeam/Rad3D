@@ -12,7 +12,7 @@ enum SharedMeasure {
         return status == 1 ? result : nil
     }
 
-    private static func fieldCode(_ f: MeasureField) -> UInt32? {
+    static func fieldCode(_ f: MeasureField) -> UInt32? {
         switch f {
         case .length: return UInt32(RAD_MEASURE_LENGTH)
         case .radius: return UInt32(RAD_MEASURE_RADIUS)

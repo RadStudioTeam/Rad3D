@@ -1,140 +1,21 @@
 #include <rad3d/selection.h>
+#include "sketch_geometry.hpp"
 
-#include <algorithm>
 #include <cmath>
-#include <limits>
+
+using namespace rad3d::interaction_detail;
 
 namespace {
 
-constexpr double kPi = 3.141592653589793238462643383279502884;
-constexpr double kClosedTolerance = 1e-7;
-
-bool finite(rad_uv p) { return std::isfinite(p.u) && std::isfinite(p.v); }
-
-struct ArcGeometry {
-    rad_uv center{};
-    double radius = 0;
-    double startAngle = 0;
-    double sweep = 0;
-};
-
-bool samePick(const rad_pick& a, const rad_pick& b) {
-    return a.kind == b.kind && a.contour == b.contour && a.index == b.index;
-}
-
-double pointSegmentDistance(rad_uv p, rad_uv a, rad_uv b) {
-    const double dx = b.u - a.u, dy = b.v - a.v;
-    const double length2 = dx * dx + dy * dy;
-    const double t = length2 > 0 ? std::clamp(
-        ((p.u - a.u) * dx + (p.v - a.v) * dy) / length2, 0.0, 1.0) : 0;
-    const rad_uv near{a.u + dx * t, a.v + dy * t};
-    return std::hypot(p.u - near.u, p.v - near.v);
-}
-
-rad_uv segmentFrom(const rad_profile_view& profile, const rad_segment_view* segments,
-                   uint32_t edge) {
-    if (edge == 0) return profile.start;
-    const auto& previous = segments[profile.first_segment + edge - 1];
-    const auto& current = segments[profile.first_segment + edge];
-    return (current.flags & RAD_SEGMENT_RESTART) ? current.restart : previous.end;
-}
-
-bool profileClosed(const rad_profile_view& profile, const rad_segment_view* segments) {
-    if (profile.radius > 0) return true;
-    if (profile.segment_count < 2) return false;
-    for (uint32_t i = 0; i < profile.segment_count; ++i)
-        if (segments[profile.first_segment + i].flags & RAD_SEGMENT_RESTART) return false;
-    const auto& last = segments[profile.first_segment + profile.segment_count - 1].end;
-    return std::hypot(profile.start.u - last.u, profile.start.v - last.v) <= kClosedTolerance;
-}
-
-uint32_t vertexCount(const rad_profile_view& profile, const rad_segment_view* segments) {
-    if (profile.radius > 0) return 1;
-    return profileClosed(profile, segments) ? profile.segment_count : profile.segment_count + 1;
-}
-
-rad_uv vertexAt(const rad_profile_view& profile, const rad_segment_view* segments,
-                uint32_t vertex) {
-    if (profile.radius > 0 || vertex == 0) return profile.start;
-    return segments[profile.first_segment + vertex - 1].end;
-}
-
-double positiveAngle(double value) {
-    double wrapped = std::fmod(value, 2 * kPi);
-    return wrapped < 0 ? wrapped + 2 * kPi : wrapped;
-}
-
-// Same circumcenter / directed-sweep convention as SketchProfile.arcGeometry.
-bool arcGeometry(const rad_profile_view& profile, const rad_segment_view* segments,
-                 uint32_t edge, ArcGeometry& result) {
-    const auto& segment = segments[profile.first_segment + edge];
-    if (!(segment.flags & RAD_SEGMENT_ARC)) return false;
-    const rad_uv a = segmentFrom(profile, segments, edge);
-    const rad_uv b = segment.end;
-    const rad_uv m = segment.through;
-    const double x = m.u - a.u, y = m.v - a.v;
-    const double u = b.u - a.u, v = b.v - a.v;
-    const double det = 2 * (x * v - y * u);
-    const double mm = x * x + y * y, bb = u * u + v * v;
-    if (!(std::abs(det) > 1e-14 * std::max(mm, bb))) return false;
-    const double cx = a.u + (mm * v - bb * y) / det;
-    const double cy = a.v + (bb * x - mm * u) / det;
-    const double radius = std::hypot(a.u - cx, a.v - cy);
-    if (!(radius > 1e-9)) return false;
-    const double a0 = std::atan2(a.v - cy, a.u - cx);
-    const double a1 = std::atan2(b.v - cy, b.u - cx);
-    const double am = std::atan2(m.v - cy, m.u - cx);
-    const double ccw = positiveAngle(a1 - a0);
-    const double sweep = positiveAngle(am - a0) <= ccw + 1e-9 ? ccw : ccw - 2 * kPi;
-    result = {{cx, cy}, radius, a0, sweep};
-    return true;
-}
-
-void consider(rad_hit& best, bool& found, const rad_pick& pick, double distance,
-              double tolerance) {
-    if (distance > tolerance) return;
-    // Treat sub-picometre differences as a tie so the earlier candidate wins,
-    // matching the legacy baseline at shared arc/line endpoints.
-    if (!found || distance < best.distance - 1e-12) {
-        best.pick = pick;
-        best.distance = distance;
-        found = true;
-    }
-}
-
-rad_uv viewToUV(const rad_hit_config& config, double x, double y) {
-    const double vx = (x - config.origin_x) / config.scale;
-    const double vy = (y - config.origin_y) / config.scale;
-    const double c = std::cos(config.rotation), s = std::sin(config.rotation);
-    return {c * vx + s * vy, s * vx - c * vy};
-}
-
 bool valid(const rad_hit_config& config, const rad_profile_view* profiles, uint32_t profileCount,
            const rad_segment_view* segments, uint32_t segmentCount) {
-    if (profileCount > 0 && !profiles) return false;
-    if (segmentCount > 0 && !segments) return false;
     if (!std::isfinite(config.origin_x) || !std::isfinite(config.origin_y) ||
         !std::isfinite(config.scale) || !(config.scale > 0) ||
         !std::isfinite(config.rotation) || !std::isfinite(config.tolerance) ||
         !(config.tolerance >= 0) || !std::isfinite(config.vertex_priority) ||
         !(config.vertex_priority >= 0))
         return false;
-    for (uint32_t i = 0; i < profileCount; ++i) {
-        const auto& p = profiles[i];
-        if (!finite(p.start) || !std::isfinite(p.radius) || p.radius < 0 ||
-            p.first_segment > segmentCount ||
-            p.segment_count > segmentCount - p.first_segment)
-            return false;
-        for (uint32_t j = 0; j < p.segment_count; ++j) {
-            const auto& s = segments[p.first_segment + j];
-            if ((s.flags & ~uint32_t(RAD_SEGMENT_ARC | RAD_SEGMENT_RESTART)) != 0 ||
-                !finite(s.end))
-                return false;
-            if ((s.flags & RAD_SEGMENT_ARC) && !finite(s.through)) return false;
-            if ((s.flags & RAD_SEGMENT_RESTART) && !finite(s.restart)) return false;
-        }
-    }
-    return true;
+    return validGeometry(profiles, profileCount, segments, segmentCount);
 }
 
 } // namespace

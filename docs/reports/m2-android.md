@@ -2,7 +2,7 @@
 
 2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [M0/M1 报告](m0-m1-interaction.md) · [iPad 计划](../05-ipad-plan.md) · [状态](../../STATUS.md)
 
-> 后续（M3 第一阶段）：Android 自检追加了 `PASS m3 selection=1 measure=1` 并重新打包；这是共享 C ABI 的原生冒烟，不改 M2 的文档/画布范围，见 [M3 第一阶段报告](m3-shared-hit-selection.md)。本报告保留 M2 当时的输出；当前脚本还会校验新增的 `m3` 行。
+> 后续（M3）：Android 自检追加了 `PASS m3 selection=1 measure=1`、`PASS m3 motion=1 edit=1 recognition=1 slot=1` 并重新打包；这是共享 C ABI 的原生探针，不改 M2 的文档/画布范围，见 [M3 完成报告](m3-shared-interaction.md) 与 [第一阶段报告](m3-shared-hit-selection.md)。本报告保留 M2 当时的输出；当前脚本还会校验新增的 `m3` 行。
 
 ## 结论
 

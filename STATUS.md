@@ -1,14 +1,14 @@
 # Rad3D 当前状态（2026-12-22）
 
-M0/M1 首轮已落地：新增共享 C++20 直线拖动与吸附层、主机交互回放、iPad 回放对照和适配器专项测试；默认只接管单个已选直线的拖动，其余操作保留 Swift 路径。当时验证：主机 `interaction.replay` 通过，macOS 核心 CTest **28/28**（M3 后为 29/29），iPad 模拟器完整自检通过，iPad Air 11 英寸（M4，iPadOS 27.2.1）重新安装签名 Debug 版后通过 kernel（含 `replay=ok`）、Metal 拾取、工程重开与 UI-flow 自检。M0/M1 本身不含 Android；真实 Apple Pencil 事件、手感和性能测量未覆盖。范围、限制与回退见 [M0/M1 报告](docs/reports/m0-m1-interaction.md)。
+M0/M1 首轮已落地：新增共享 C++20 直线拖动与吸附层、主机交互回放、iPad 回放对照和适配器专项测试；默认只接管单个已选直线的拖动，其余操作保留 Swift 路径。当时验证：主机 `interaction.replay` 通过，macOS 核心 CTest **28/28**（M3 后为 33/33），iPad 模拟器完整自检通过，iPad Air 11 英寸（M4，iPadOS 27.2.1）重新安装签名 Debug 版后通过 kernel（含 `replay=ok`）、Metal 拾取、工程重开与 UI-flow 自检。M0/M1 本身不含 Android；真实 Apple Pencil 事件、手感和性能测量未覆盖。范围、限制与回退见 [M0/M1 报告](docs/reports/m0-m1-interaction.md)。
 
 M2 首轮 Android 最小验证已完成于 Android 15（API 35）arm64 模拟器：用同一顶层 CMake 构建 `rad3d_interaction` / `rad3d_core` 并链接 Android OCCT，Gradle Debug APK 经 JNI 完成共享直线端点拖动、吸附、提交、核心 v7 工程保存并重开、一次撤销、取消和旧 revision 中止；带历史样本的合成 `TOOL_TYPE_STYLUS` View 探针通过。未验证 Android 实体触笔设备、掌触、压力/倾角/悬停、真机延迟、旋转分屏或跨端互读；本机没有 Android 实机。Android 端暂不编译依赖 NDK 27 不完整 `std::stop_token` 的异步 PreviewJob。详情、命令和失败记录见 [M2 报告](docs/reports/m2-android.md)，构建入口见 [apps/android/README.md](apps/android/README.md)。
 
-M3 第一阶段已落地（**M3 未完成**）：新增无 OCCT 的共享 C ABI `rad_pick_v1`、`rad_selection_toggle_v1`、`rad_measure_v1`/`rad_measure_point_v1`/`rad_measure_value_v1`，覆盖直线、32 段弧采样、圆、重启段与闭合段；iPad 默认用共享层做轻点/拖动目标命中、选择切换和 `EdgeMeasurements` 的几何/值/标注锚点，并与旧 Swift 路径逐点对拍；Android arm64 编入同一 `rad3d_interaction` 并通过 `PASS m3 selection=1 measure=1` 原生冒烟（不是 Android UI 选择）。当前验证：主机 `interaction.replay` + `interaction.selection` **2/2**，macOS CTest **29/29**，iPad 模拟器完整套件通过（含 `verifySharedSelection`/`verifySharedMeasure`），Android 模拟器 M2 自检 + M3 探针通过。**未完成**：多选成组拖动、完整端点传播/弧变径、笔迹识别、数值 command 生成、通用标注布局、Android UI 选择，以及 M2 遗留的 Android 实体触笔验收；"腰形槽无需新事件分支"尚未验收。见 [M3 第一阶段报告](docs/reports/m3-shared-hit-selection.md)。
+M3 共享交互迁移已完成：共享 `rad_motion_update_v1` 覆盖端点传播、多选成组平移、H/V/coincident、弧/圆拖动与吸附滞回；`rad_measure_edit_v1` 覆盖弧半径/扫角/弧长/坐标/方向及长度/圆半径 dimension；`recognition.cpp` 是笔迹识别与实时弧 tracker 的完整 C++ 端口（Swift 旧算法已删除）；`rad_pick_v1`/`rad_selection_toggle_v1`/`rad_measure_*_v1` 提供命中、选择与标注锚点；`rad_slot_profile_v1` 生成腰形槽并复用既有共享路径（`--show-slot` 截图见 [m3-slot.png](docs/references/m3-slot.png)）。iPad 默认交互路径已使用这些共享实现，旧 Swift `SketchMotion`/`EdgeMeasurements.legacyCommand` 仅作回退保留。Android arm64 编入同一 `rad3d_interaction`，原生探针通过 `PASS m3 selection=1 measure=1` 与 `PASS m3 motion=1 edit=1 recognition=1 slot=1`。当前验证：主机 interaction CTest **6/6**，macOS CTest **33/33**，iPad 模拟器完整套件通过（含 `verifySharedSelection`/`verifySharedMeasure`/`verifySharedSlot`、拖动/组移动/弧变径/数值 inspector/识别），Android 模拟器 M2 自检 + M3 探针 + UI 探针通过，iPhoneOS Release 编译通过。**边界：Android 交互画布仍是 M2 最小直线草图，未接多选/弧/笔迹/数值 UI；Android 实体触笔、iPad 真机复测和跨端互读仍未验收；腰形槽没有常驻工具栏入口。** 详见 [M3 完成报告](docs/reports/m3-shared-interaction.md) 与 [第一阶段报告](docs/reports/m3-shared-hit-selection.md)。
 
 Apple Pencil「直线 / 弧」现在会在落笔过程中识别弯曲并显示圆心、半径与圆心角。识别后保留起点和初始切线，移动笔尖改变终点，圆心沿起点法线移动。接近整圆时保持半径以减小抖动。模拟器与 iPad Air M4 已用合成轨迹验证顺逆时针、90°、180°、270°、340°、变径、回拖和闭合成圆。手写触发阈值及延迟待实测。
 
-Windows x64 为开发验证基线。iPad 已接入 OCCT，模拟器与 iPad Air 11 英寸（M4）真机自检通过；Android 已通过 M2 模拟器自检、实体触笔待验证，iPad 尚未发布。
+Windows x64 为开发验证基线。iPad 已接入 OCCT，模拟器与 iPad Air 11 英寸（M4）真机自检通过；Android 已通过 M2/M3 模拟器共享交互自检、实体触笔待验证，iPad 尚未发布。
 
 产品需求（[docs/01-product.md](docs/01-product.md)）明确：
 

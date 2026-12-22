@@ -59,184 +59,58 @@ enum PencilStroke {
     case arc(ArcFit)
     case circle(CGPoint,CGFloat)
 
-    // Resample by travelled distance so a pause or a slow corner has no extra weight.
+    // Recognition thresholds and fitting live in core/interaction/recognition.cpp.
+    // Coordinates stay in the caller's raw view space (Swift y-down convention).
     static func recognize(_ raw: [CGPoint]) -> PencilStroke? {
-        guard let a = raw.first, let b = raw.last else { return nil }
-        let lengths = zip(raw,raw.dropFirst()).map { hypot($1.x-$0.x,$1.y-$0.y) }
-        let total = lengths.reduce(0,+)
-        guard total >= 9 else { return nil }
-        var points = [CGPoint]()
-        var j = 0, distance: CGFloat = 0
-        for i in 0...48 {
-            let target = total * CGFloat(i)/48
-            while j+1 < lengths.count && distance+lengths[j] < target {
-                distance += lengths[j]; j += 1
-            }
-            let t = min(1,(target-distance)/max(0.00001,lengths[j]))
-            let p = raw[j], q = raw[j+1]
-            points.append(CGPoint(x:p.x+(q.x-p.x)*t,y:p.y+(q.y-p.y)*t))
-        }
-        let dx = b.x-a.x, dy = b.y-a.y, chord = hypot(dx,dy)
+        guard !raw.isEmpty else { return nil }
+        let points = raw.map { rad_uv(u:Double($0.x),v:Double($0.y)) }
+        var stroke = rad_stroke()
+        guard rad_recognize_stroke_v1(points,UInt32(points.count),&stroke) == 1 else { return nil }
+        return convert(stroke)
+    }
 
-        // Smooth the resampled path with two gentle [1,2,1]/4 passes. This
-        // removes Pencil jitter without changing the pen-down / current-point
-        // endpoints of the resulting two-point line.
-        var smoothed = points
-        for _ in 0..<2 {
-            var next = smoothed
-            for i in 1..<(smoothed.count-1) {
-                next[i] = CGPoint(x: (smoothed[i-1].x + 2*smoothed[i].x + smoothed[i+1].x) / 4,
-                                  y: (smoothed[i-1].y + 2*smoothed[i].y + smoothed[i+1].y) / 4)
-            }
-            smoothed = next
-        }
-
-        // Measure visible bend from the chord and compare with the residual
-        // of a least-squares circle. A real arc fits the circle much better
-        // than the chord; a shaky but straight line does not.
-        let chordDenominator = max(1, chord)
-        let deviations = smoothed.map { point in
-            abs((point.x-a.x)*dy - (point.y-a.y)*dx) / chordDenominator
-        }
-        let maxDeviation = deviations.max() ?? 0
-        let lineRMS = (deviations.reduce(0) { $0 + $1*$1 } / CGFloat(deviations.count)).squareRoot()
-        let lineComparable = chord >= max(6, total*0.20)
-        if lineComparable, maxDeviation <= max(3.0, chord*0.035) {
+    static func convert(_ stroke: rad_stroke) -> PencilStroke? {
+        switch stroke.kind {
+        case UInt32(RAD_STROKE_LINE):
             return .line
+        case UInt32(RAD_STROKE_ARC):
+            return .arc(ArcFit(start:CGPoint(x:stroke.start.u,y:stroke.start.v),
+                                center:CGPoint(x:stroke.center.u,y:stroke.center.v),
+                                end:CGPoint(x:stroke.end.u,y:stroke.end.v),
+                                sweep:CGFloat(stroke.sweep)))
+        case UInt32(RAD_STROKE_CIRCLE):
+            return .circle(CGPoint(x:stroke.center.u,y:stroke.center.v),CGFloat(stroke.radius))
+        default:
+            return nil
         }
-
-        // Least squares circle in centered coordinates, on the de-jittered
-        // path. Only a coherent, low-residual fit is allowed to beat the line
-        // fallback; everything else returns a line from start to end.
-        let mx = smoothed.reduce(CGFloat.zero) { $0+$1.x }/49
-        let my = smoothed.reduce(CGFloat.zero) { $0+$1.y }/49
-        var xx: CGFloat = 0, yy: CGFloat = 0, xy: CGFloat = 0, xr: CGFloat = 0, yr: CGFloat = 0
-        for p in smoothed {
-            let x = p.x-mx, y = p.y-my, r = x*x+y*y
-            xx += x*x; yy += y*y; xy += x*y; xr += x*r; yr += y*r
-        }
-        let det = 2*(xx*yy-xy*xy)
-        if det > 0.001 {
-            let c = CGPoint(x:mx+(xr*yy-yr*xy)/det,y:my+(yr*xx-xr*xy)/det)
-            let radii = smoothed.map { hypot($0.x-c.x,$0.y-c.y) }
-            let r = radii.reduce(0,+)/49
-            let circleRMS = (radii.reduce(CGFloat.zero) { $0 + ($1-r)*($1-r) } / 49).squareRoot()
-            if r >= 4 {
-                let angles = smoothed.map { atan2($0.y-c.y,$0.x-c.x) }
-                var sweep: CGFloat = 0, travel: CGFloat = 0
-                for (u,v) in zip(angles,angles.dropFirst()) {
-                    let step = atan2(sin(v-u),cos(v-u))
-                    sweep += step; travel += abs(step)
-                }
-                let coherent = abs(sweep) > travel*0.78
-                let betterThanLine = !lineComparable || circleRMS <= lineRMS*0.60
-                if coherent, betterThanLine,
-                   abs(sweep) >= 5.55, abs(sweep) <= 6.9,
-                   chord < max(12, r*0.80), circleRMS <= max(3.5, r*0.16) {
-                    return .circle(c,r)
-                }
-                // Use visible bend rather than a large absolute sweep: a
-                // shallow but clearly curved 30-degree arc should work, while
-                // a nearly straight wobble above fails the bend test.
-                if coherent, betterThanLine,
-                   abs(sweep) >= 0.25, abs(sweep) < 5.85,
-                   circleRMS <= max(2.5, r*0.10) {
-                    // Return all three points on the fitted circle, not raw
-                    // endpoints plus a fitted midpoint. Raw endpoints can be
-                    // off the circle by the fitting residual; three points
-                    // that do not share one circle would make the reconstructed
-                    // arc bulge in a visibly different place.
-                    func point(_ angle: CGFloat) -> CGPoint {
-                        CGPoint(x:c.x+r*cos(angle), y:c.y+r*sin(angle))
-                    }
-                    let startAngle = angles[0]
-                    return .arc(ArcFit(start: point(startAngle),
-                                       center: c, end: point(startAngle + sweep), sweep: sweep))
-                }
-            }
-        }
-        // Line is the default for the "直线 / 弧" tool.  The segment is
-        // defined by the pen-down point and the current/end point, not by a
-        // fitted circle or the average of the raw samples.
-        return chord >= 3 ? .line : nil
     }
 }
 
 // Once curvature is established the pen controls geometry, not the classifier.
-// Keeping the initial tangent leaves two degrees of freedom: radius and sweep.
-struct PencilArcTracker {
-    private var normal: CGPoint?
-    private var sign: CGFloat = 1
-    private var previous: PencilStroke.ArcFit?
-    private var candidate: PencilStroke.ArcFit?
-    private var closingReference: PencilStroke.ArcFit?
+// The hysteresis and closing-circle transitions are owned by the shared
+// rad_arc_tracker handle; this class only adapts CGPoint arrays to rad_uv.
+final class PencilArcTracker {
+    private var handle: OpaquePointer?
     private(set) var result: PencilStroke?
 
-    mutating func update(_ ink: [CGPoint], start: CGPoint, tip: CGPoint) {
-        guard ink.count >= 2 else { return }
-        let dx = tip.x-start.x, dy = tip.y-start.y
-        let chord = hypot(dx,dy)
-        if normal == nil {
-            let shape = PencilStroke.recognize(ink)
-            guard case let .arc(fit)? = shape else {
-                candidate = nil
-                result = shape
-                return
-            }
-            let bend = fit.radius*(1-cos(fit.sweep/2))
-            result = .line
-            // A single kink can fit a circle. Require visible bow across the
-            // stroke and continued travel in the same turn before locking.
-            guard bend >= max(8,chord*0.065), abs(fit.sweep) >= 0.52 else {
-                candidate = nil
-                return
-            }
-            guard let old = candidate, old.sweep.sign == fit.sweep.sign else {
-                candidate = fit
-                return
-            }
-            let advance = hypot(fit.end.x-old.end.x,fit.end.y-old.end.y)
-            guard advance >= min(12,max(6,old.radius*0.09)) else { return }
-            guard abs(fit.sweep) >= abs(old.sweep)-0.05,
-                  abs(fit.radius-old.radius) <= old.radius*0.4 else {
-                candidate = fit
-                return
-            }
-            sign = fit.sweep < 0 ? -1 : 1
-            normal = CGPoint(x:-cos(fit.angle),y:-sin(fit.angle))
-        }
-        guard let n = normal else { return }
-        let inward = dx*n.x+dy*n.y
-        let forward = sign*(dx*n.y-dy*n.x)
-        // The tangent solution becomes ill-conditioned near a full turn.
-        // Keep the last stable radius and solve the chord bisector instead.
-        if let old = previous, abs(old.sweep) > 4.7, closingReference == nil { closingReference = old }
-        if let ref = closingReference {
-            let r = ref.radius
-            if chord < min(14,max(5,r*0.18)) {
-                result = .circle(ref.center,r)
-                return
-            }
-            if chord < r*0.85 && forward < 0 {
-                let h = sqrt(r*r-chord*chord/4) * sign/chord
-                let center = CGPoint(x:start.x+dx/2+dy*h,y:start.y+dy/2-dx*h)
-                let sweep = sign*(2*CGFloat.pi-2*asin(chord/(2*r)))
-                result = .arc(.init(start:start,center:center,end:tip,sweep:sweep))
-                return
-            }
-            closingReference = nil
-        }
-        guard chord > 3, inward > 0.001 else {
-            result = chord > 3 ? .line : nil
-            return
-        }
-        let sweep = sign*2*atan2(inward,forward)
-        let radius = chord*chord/(2*inward)
-        guard abs(sweep) > 0.06, radius >= 2, radius.isFinite else { result = .line; return }
-        let center = CGPoint(x:start.x+radius*n.x,y:start.y+radius*n.y)
-        let arc = PencilStroke.ArcFit(start:start,center:center,end:tip,sweep:sweep)
-        previous = arc
-        result = .arc(arc)
+    init() {
+        handle = rad_arc_tracker_create_v1()
+    }
+
+    deinit {
+        if let handle { rad_arc_tracker_destroy_v1(handle) }
+    }
+
+    func update(_ ink: [CGPoint], start: CGPoint, tip: CGPoint) {
+        guard let handle else { return }
+        let points = ink.map { rad_uv(u:Double($0.x),v:Double($0.y)) }
+        var out = rad_stroke()
+        let status = rad_arc_tracker_update_v1(
+            handle,points,UInt32(points.count),
+            rad_uv(u:Double(start.x),v:Double(start.y)),
+            rad_uv(u:Double(tip.x),v:Double(tip.y)),&out)
+        guard status == 1 else { return }
+        result = PencilStroke.convert(out)
     }
 }
 

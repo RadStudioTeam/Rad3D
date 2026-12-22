@@ -39,6 +39,9 @@ final class SelfTest {
             report.append("PASS m2 load=1 create_us=").append(createUs).append('\n');
             check(NativeEngine.selectionProbe(), "shared selection probe failed");
             report.append("PASS m3 selection=1 measure=1\n");
+            int m3Bits = NativeEngine.m3Probe();
+            check(m3Bits == 15, "shared M3 probe bits=" + m3Bits);
+            report.append("PASS m3 motion=1 edit=1 recognition=1 slot=1\n");
             check(engine.bodyCount() == 1, "expected one independent body");
             check(engine.revision() > 0, "new document has no revision");
             checkPoints(engine.points(), INITIAL, "initial sketch");

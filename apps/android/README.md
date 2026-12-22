@@ -1,6 +1,6 @@
 # Rad3D Android M2
 
-最小 Android 15 arm64 交互验证客户端：原生 `SketchView` 画布 + JNI 批次 + 共享 C++20 `rad3d_interaction` + 现有 `rad3d_core`/OCCT 的 C ABI。完整范围、实测和未验证项见 [M2 报告](../../docs/reports/m2-android.md)。M3 第一阶段在 APK 的原生库中加入共享命中/选择/测量锚点 C ABI 探针；**Android 画布仍固定选中第一条直线，没有 UI 选择或弧编辑**，见 [M3 第一阶段报告](../../docs/reports/m3-shared-hit-selection.md)。
+最小 Android 15 arm64 交互验证客户端：原生 `SketchView` 画布 + JNI 批次 + 共享 C++20 `rad3d_interaction` + 现有 `rad3d_core`/OCCT 的 C ABI。完整范围、实测和未验证项见 [M2 报告](../../docs/reports/m2-android.md)。M3 在 APK 的原生库中加入共享选择/测量/motion/edit/recognition/slot C ABI 探针并全部通过；**Android 画布仍固定选中第一条直线，没有 UI 选择、多选、弧/笔迹/数值编辑**，M3 的 Android 验证是原生探针而非 UI 操作，见 [M3 完成报告](../../docs/reports/m3-shared-interaction.md)。
 
 ## 前置
 
@@ -48,7 +48,7 @@ Gradle 8.9（SHA-256 `d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef1
 ## 应用内入口
 
 - 正常启动：显示两条线，选中第一条边；触笔或鼠标拖动端点，抬起提交；`撤销`、`重置`、`保存并重开` 三个按钮使用应用内部文件。
-- 调试自检：`adb shell am start -W -n org.rad3d.android/.MainActivity --es mode verify` 写 `files/m2-report.txt` 后结束；现在包含 `PASS m3 selection=1 measure=1`（共享 C ABI 原生冒烟，不是 Android UI 选择）。
+- 调试自检：`adb shell am start -W -n org.rad3d.android/.MainActivity --es mode verify` 写 `files/m2-report.txt` 后结束；现在包含 `PASS m3 selection=1 measure=1` 与 `PASS m3 motion=1 edit=1 recognition=1 slot=1`（共享 C ABI 原生探针，不是 Android UI 选择/编辑）。
 - 合成 UI 探针：`adb shell am start -W -n org.rad3d.android/.MainActivity --es mode ui` 通过 `SketchView.dispatchTouchEvent` 注入带一个历史样本的 `TOOL_TYPE_STYLUS` MotionEvent，写 `files/ui-report.txt`。这是适配器的模拟验证，不是 Android 实体笔设备验证。
 
 当前范围是 M2 模拟器验证；实体 Android 触笔设备、真实硬件延迟和跨端互读仍是后续工作。

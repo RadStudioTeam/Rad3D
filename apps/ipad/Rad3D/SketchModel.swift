@@ -609,6 +609,35 @@ struct EdgeMeasurements {
         }
     }
     func command(_ draft: Draft, field: MeasureField, y: Bool, value: Double) -> SketchCommand? {
+        if shared != nil { return sharedCommand(draft,field:field,y:y,value:value) }
+        return legacyCommand(draft,field:field,y:y,value:value)
+    }
+
+    private func sharedCommand(_ draft: Draft, field: MeasureField, y: Bool,
+                               value: Double) -> SketchCommand? {
+        guard let code = SharedMeasure.fieldCode(field) else { return nil }
+        let (sourceProfiles,sourceSegments) = SharedSelection.geometry(draft)
+        var outProfiles = [rad_profile_view](repeating:rad_profile_view(),count:sourceProfiles.count)
+        var outSegments = [rad_segment_view](repeating:rad_segment_view(),count:sourceSegments.count)
+        var result = rad_edit_result()
+        let status = rad_measure_edit_v1(
+            sourceProfiles, UInt32(sourceProfiles.count), sourceSegments, UInt32(sourceSegments.count),
+            SharedSelection.rawPick(pick), code, y ? 1 : 0, value,
+            &outProfiles, &outSegments, &result)
+        guard status == 1 else { return nil }
+        if result.kind == UInt32(RAD_EDIT_DIMENSION) {
+            return .dimension(draft.id,contour:Int(result.contour),edge:Int(result.index),
+                              value:result.value)
+        }
+        guard result.kind == UInt32(RAD_EDIT_RESHAPE) else { return nil }
+        let updated = SharedSelection.apply(draft,profiles:outProfiles,segments:outSegments)
+        var command = SketchCommand.put(updated)
+        command.action = "reshape"
+        return command
+    }
+
+    private func legacyCommand(_ draft: Draft, field: MeasureField, y: Bool,
+                               value: Double) -> SketchCommand? {
         guard value.isFinite, abs(value)<=100000, value>0 || field.coordinate || field == .direction else { return nil }
         let ci = pick.contour, i = pick.index
         if field == .length || (circle && field == .radius) {
@@ -646,6 +675,9 @@ struct EdgeMeasurements {
             guard arc, let center else { return nil }
             let r = radius + tip.distance(to:center) - origin.distance(to:center)
             return command(draft,field:.radius,y:false,value:max(0.05,r))
+        }
+        if let shared = SharedSketchMotion(draft).update(from:origin,to:tip,tolerance:0) {
+            return shared.command
         }
         return SketchMotion(draft).update(from:origin,to:tip,tolerance:0)?.command
     }
@@ -888,7 +920,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let edge: EdgeMeasurements
         let origin: SketchUV
         let resize: Bool
-        let motion: SketchMotion?
+        let motion: SketchMotionDriver?
         var shared: SharedDrag? = nil
     }
     private var drag: Drag?
@@ -1199,6 +1231,29 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         else { return "restart measure should be unavailable" }
         return nil
     }
+
+    func verifySharedSlot() -> String? {
+        guard var slot = SharedSlot.makeDraft(a:SketchUV(u:0,v:0), b:SketchUV(u:40,v:0), width:10),
+              slot.profiles.count == 1, slot.profiles[0].closed,
+              slot.profiles[0].chain.count == 4,
+              slot.profiles[0].isStraight(0), slot.profiles[0].isStraight(2),
+              !slot.profiles[0].isStraight(1), !slot.profiles[0].isStraight(3)
+        else { return "slot profile" }
+        slot.picks = [SketchPick(kind:.edge,contour:0,index:1)]
+        guard let arc = EdgeMeasurements(slot), arc.sharedBacked, arc.arc,
+              abs(arc.radius-5) < 1e-9 else { return "slot arc measurement" }
+        slot.picks = (0..<4).map { SketchPick(kind:.edge,contour:0,index:$0) }
+        guard let update = SharedSketchMotion(slot).update(
+            from:SketchUV(u:0,v:5), to:SketchUV(u:6,v:2), tolerance:0),
+              let profiles = update.command.profiles, profiles.count == 1,
+              profiles[0].closed, profiles[0].start == SketchUV(u:6,v:2),
+              profiles[0].chain[0].end == SketchUV(u:46,v:2),
+              profiles[0].chain[1].through == SketchUV(u:51,v:-3),
+              profiles[0].chain[2].end == SketchUV(u:6,v:-8),
+              profiles[0].chain[3].end == SketchUV(u:6,v:2)
+        else { return "slot group motion" }
+        return nil
+    }
 #endif
     private func unsnappedWorld(_ p: CGPoint) -> CGPoint {
         let local = localPoint(p)
@@ -1273,7 +1328,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             let span = edge.arc ? edge.radius*abs(edge.sweep) : edge.a.distance(to:edge.b)
             if min(da,db) <= min(Double(13/scale),span*0.34) {
                 return Drag(source:source,edge:edge,origin:origin,resize:false,
-                            motion:SketchMotion(source,handle:edge.pick,end:db<da))
+                            motion:sharedEnabled
+                                ? .shared(SharedSketchMotion(source,handle:edge.pick,end:db<da))
+                                : .legacy(SketchMotion(source,handle:edge.pick,end:db<da)))
             }
         }
         var limit = Double(13/scale)
@@ -1297,7 +1354,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         source.picks = [hit]
         guard let edge = EdgeMeasurements(source) else { return nil }
         let resize = d.picks.count == 1 && edge.arc && !centerHit
-        return Drag(source:d,edge:edge,origin:origin,resize:resize,motion:resize ? nil : SketchMotion(d))
+        let motion: SketchMotionDriver? = resize ? nil :
+            (sharedEnabled ? .shared(SharedSketchMotion(d)) : .legacy(SketchMotion(d)))
+        return Drag(source:d,edge:edge,origin:origin,resize:resize,motion:motion)
     }
 
     private func moveGeometry(to point: CGPoint, finish: Bool, time: UInt64 = 0) {

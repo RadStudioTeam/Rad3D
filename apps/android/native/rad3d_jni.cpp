@@ -2,7 +2,11 @@
 
 #include <rad3d/c_api.h>
 #include <rad3d/interaction.h>
+#include <rad3d/motion.h>
+#include <rad3d/recognition.h>
 #include <rad3d/selection.h>
+#include <rad3d/sketch_edit.h>
+#include <rad3d/slot.h>
 
 #include <rapidjson/document.h>
 
@@ -385,6 +389,189 @@ bool selectionProbe() {
     return true;
 }
 
+bool motionProbe() {
+    const rad_segment_view segments[] = {
+        {{20, 0}, {0, 0}, {0, 0}, 0, 0},
+        {{40, 0}, {30, 20}, {0, 0}, RAD_SEGMENT_ARC, 0},
+        {{28, 15}, {0, 0}, {0, 0}, 0, 0},
+        {{20, -15}, {0, 0}, {0, 0}, 0, 0},
+    };
+    const rad_profile_view profiles[] = {
+        {{0, 0}, 0, 0, 2},
+        {{25, 12}, 0, 2, 1},
+        {{20, 0}, 0, 3, 1},
+    };
+    const rad_motion_constraint coincident{RAD_MOTION_COINCIDENT, 0, 1, 2, 0, 0, 0};
+    auto run = [&](const rad_motion_config& cfg, const std::vector<rad_pick>& selection,
+                   rad_profile_view outProfiles[3], rad_segment_view outSegments[4],
+                   rad_motion_frame& frame) {
+        return rad_motion_update_v1(&cfg, profiles, 3, segments, 4, selection.data(),
+                                    static_cast<uint32_t>(selection.size()), &coincident, 1,
+                                    outProfiles, outSegments, &frame) == 1;
+    };
+    rad_motion_config config{};
+    config.size = sizeof(config);
+    config.has_handle = 1;
+    config.handle = {RAD_HIT_EDGE, 0, 0};
+    config.handle_end = 1;
+    config.snap = 1;
+    config.origin = {20, 0};
+    config.tip = {25.6, 11.8};
+    config.tolerance = 1;
+    rad_profile_view endpointProfiles[3]{};
+    rad_segment_view endpointSegments[4]{};
+    rad_motion_frame frame{};
+    if (!run(config, {}, endpointProfiles, endpointSegments, frame)) return false;
+    if (frame.snapped != 1 || frame.target.u != 25 || frame.target.v != 12) return false;
+    if (endpointProfiles[0].start.u != 0 || endpointProfiles[0].start.v != 0) return false;
+    if (endpointSegments[0].end.u != 25 || endpointSegments[0].end.v != 12) return false;
+    if (endpointSegments[1].end.u != 40 || endpointSegments[1].end.v != 0) return false;
+    if (endpointProfiles[2].start.u != 25 || endpointProfiles[2].start.v != 12) return false;
+    rad_measure original{};
+    rad_measure moved{};
+    if (rad_measure_v1(profiles, 3, segments, 4, {RAD_HIT_EDGE, 0, 1}, &original) != 1 ||
+        rad_measure_v1(endpointProfiles, 3, endpointSegments, 4, {RAD_HIT_EDGE, 0, 1},
+                       &moved) != 1 ||
+        std::abs(original.sweep - moved.sweep) > 1e-9)
+        return false;
+    config.has_handle = 0;
+    config.tip = {25.6, 11.8};
+    rad_profile_view groupProfiles[3]{};
+    rad_segment_view groupSegments[4]{};
+    if (!run(config, {{RAD_HIT_EDGE, 0, 0}, {RAD_HIT_EDGE, 0, 1}}, groupProfiles,
+             groupSegments, frame))
+        return false;
+    if (frame.snapped != 1 || groupProfiles[0].start.u != 5 ||
+        groupProfiles[0].start.v != 12 || groupSegments[0].end.u != 25 ||
+        groupSegments[1].end.u != 45 || groupSegments[1].end.v != 12 ||
+        groupSegments[1].through.u != 35 || groupSegments[1].through.v != 32 ||
+        groupProfiles[2].start.u != 25 || groupProfiles[2].start.v != 12)
+        return false;
+    return true;
+}
+
+bool editProbe() {
+    const rad_segment_view segments[] = {
+        {{10, 0}, {5, 5}, {0, 0}, RAD_SEGMENT_ARC, 0},
+    };
+    const rad_profile_view profiles[] = {
+        {{0, 0}, 0, 0, 1},
+    };
+    rad_profile_view outProfiles[1]{};
+    rad_segment_view outSegments[1]{};
+    rad_edit_result result{};
+    if (rad_measure_edit_v1(profiles, 1, segments, 1, {RAD_HIT_EDGE, 0, 0},
+                            RAD_MEASURE_RADIUS, 0, 8, outProfiles, outSegments,
+                            &result) != 1 ||
+        result.kind != RAD_EDIT_RESHAPE)
+        return false;
+    rad_measure measure{};
+    if (rad_measure_v1(outProfiles, 1, outSegments, 1, {RAD_HIT_EDGE, 0, 0}, &measure) != 1 ||
+        std::abs(measure.radius - 8) > 1e-9)
+        return false;
+    rad_uv middle{};
+    if (rad_measure_point_v1(&measure, RAD_MEASURE_MIDDLE, &middle) != 1 ||
+        std::abs(middle.u - 5) > 1e-9 || std::abs(middle.v - 8) > 1e-9)
+        return false;
+    if (rad_measure_edit_v1(profiles, 1, segments, 1, {RAD_HIT_EDGE, 0, 0},
+                            RAD_MEASURE_RADIUS, 0, 0, outProfiles, outSegments,
+                            &result) != 0)
+        return false;
+    const rad_segment_view lineSegments[] = {{{15, 6}, {0, 0}, {0, 0}, 0, 0}};
+    const rad_profile_view lineProfiles[] = {{{1, 2}, 0, 0, 1}};
+    if (rad_measure_edit_v1(lineProfiles, 1, lineSegments, 1, {RAD_HIT_EDGE, 0, 0},
+                            RAD_MEASURE_LENGTH, 0, 25, outProfiles, outSegments,
+                            &result) != 1 ||
+        result.kind != RAD_EDIT_DIMENSION || result.value != 25)
+        return false;
+    return true;
+}
+
+bool recognitionProbe() {
+    const double pi = std::acos(-1.0);
+    std::array<rad_uv, 81> arc{};
+    for (int i = 0; i <= 80; ++i) {
+        const double angle = 1.2 * i / 80;
+        arc[i] = {40 * std::cos(angle), 40 * std::sin(angle)};
+    }
+    rad_stroke stroke{};
+    if (rad_recognize_stroke_v1(arc.data(), 81, &stroke) != 1 ||
+        stroke.kind != RAD_STROKE_ARC || std::abs(stroke.radius - 40) > 0.2 ||
+        std::abs(stroke.sweep - 1.2) > 0.02)
+        return false;
+    rad_arc_tracker* tracker = rad_arc_tracker_create_v1();
+    if (!tracker) return false;
+    bool arcSeen = false;
+    std::array<rad_uv, 41> path{};
+    for (int i = 0; i <= 40; ++i) {
+        const double angle = pi * i / 40;
+        path[i] = {90 * std::cos(angle), 90 * std::sin(angle)};
+        rad_stroke live{};
+        if (rad_arc_tracker_update_v1(tracker, path.data(), static_cast<uint32_t>(i + 1),
+                                      path[0], path[i], &live) != 1) {
+            rad_arc_tracker_destroy_v1(tracker);
+            return false;
+        }
+        if (live.kind == RAD_STROKE_ARC && std::abs(live.radius - 90) < 1.5 &&
+            std::abs(live.sweep - angle) < 0.03)
+            arcSeen = true;
+    }
+    rad_arc_tracker_destroy_v1(tracker);
+    return arcSeen;
+}
+
+bool slotProbe() {
+    rad_profile_view profile{};
+    rad_segment_view segments[4]{};
+    rad_slot_config config{{0, 0}, {40, 0}, 10};
+    if (rad_slot_profile_v1(&config, &profile, segments) != 1 ||
+        profile.segment_count != 4)
+        return false;
+    rad_profile_view profiles[1]{profile};
+    rad_measure measure{};
+    if (rad_measure_v1(profiles, 1, segments, 4, {RAD_HIT_EDGE, 0, 1}, &measure) != 1 ||
+        std::abs(measure.radius - 5) > 1e-9)
+        return false;
+    rad_hit_config hitConfig{sizeof(rad_hit_config), 1, 100, 300, 5, 0, 14, 7};
+    rad_hit hit{};
+    if (rad_pick_v1(&hitConfig, profiles, 1, segments, 4, 200, 275, &hit) != 1 ||
+        hit.pick.kind != RAD_HIT_EDGE || hit.pick.index != 0)
+        return false;
+    std::vector<rad_pick> selection{
+        {RAD_HIT_EDGE, 0, 0}, {RAD_HIT_EDGE, 0, 1},
+        {RAD_HIT_EDGE, 0, 2}, {RAD_HIT_EDGE, 0, 3}};
+    rad_motion_config motion{};
+    motion.size = sizeof(motion);
+    motion.snap = 1;
+    motion.origin = {0, 5};
+    motion.tip = {6, 2};
+    motion.tolerance = 0;
+    rad_profile_view outProfiles[1]{};
+    rad_segment_view outSegments[4]{};
+    rad_motion_frame frame{};
+    if (rad_motion_update_v1(&motion, profiles, 1, segments, 4, selection.data(), 4,
+                             nullptr, 0, outProfiles, outSegments, &frame) != 1)
+        return false;
+    if (outProfiles[0].start.u != 6 || outProfiles[0].start.v != 2 ||
+        outSegments[1].through.u != 51 || outSegments[1].through.v != -3 ||
+        outSegments[3].end.u != 6 || outSegments[3].end.v != 2)
+        return false;
+    return true;
+}
+
+int m3ToolsProbe() {
+    int bits = 0;
+    try {
+        if (motionProbe()) bits |= 1;
+        if (editProbe()) bits |= 2;
+        if (recognitionProbe()) bits |= 4;
+        if (slotProbe()) bits |= 8;
+    } catch (...) {
+        return 0;
+    }
+    return bits;
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -404,6 +591,11 @@ Java_org_rad3d_android_NativeEngine_nativeSelectionProbe(JNIEnv*, jclass) {
     } catch (...) {
         return JNI_FALSE;
     }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_rad3d_android_NativeEngine_nativeM3Probe(JNIEnv*, jclass) {
+    return m3ToolsProbe();
 }
 
 extern "C" JNIEXPORT jlong JNICALL
