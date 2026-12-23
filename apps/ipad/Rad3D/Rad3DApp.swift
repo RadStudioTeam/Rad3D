@@ -541,6 +541,19 @@ private actor PlateSession {
 
     private func verifyProfileTools() async throws -> Bool {
         var d = Draft()
+        let size = CGSize(width:800,height:600)
+        var rotated = Draft()
+        rotated.center = CGPoint(x:10,y:0)
+        rotated.scale = 1
+        rotated.rotation = .pi/2
+        rotated.offset = .zero
+        let origin = rotated.canvasAnchor(size)
+        guard abs(origin.x-400)<0.001, abs(origin.y-250)<0.001 else { return false }
+        for point in [origin,.zero,CGPoint(x:800,y:600),CGPoint(x:780,y:300)] {
+            let pad = DimensionPad.position(point,in:size)
+            guard (148...652).contains(pad.x), (148...452).contains(pad.y),
+                  abs(point.x-pad.x)>148 || abs(point.y-pad.y)>148 else { return false }
+        }
         d.name = "轮廓工具"
         d.addSegment(from:SketchUV(u:-10,v:0), to:SketchUV(u:10,v:0), through:nil)
         d.addCircle(center:SketchUV(u:0,v:0), radius:5)
@@ -1104,7 +1117,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok calculatorAnchor=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -1348,10 +1361,17 @@ struct ContentView: View {
     @State private var profilePreview: SketchSnapshot?
     @State private var validatedEdit: ProfileEdit?
     @State private var profileError: String?
+    @State private var enteringHeight = false
     @State private var numericShapePrompt = false
     @State private var numericShapeIsCircle = false
     @State private var numericShapeX = "80"
     @State private var numericShapeY = "50"
+    private struct ModelNumber {
+        let title, unit: String
+        let key: WritableKeyPath<ModelEdit,Double>?
+    }
+    @State private var modelNumber: ModelNumber?
+    @State private var modelBuffer = ""
     @State private var edit: ModelEdit?
     @State private var pulling = false
     @State private var dragCommand: ModelEdit?
@@ -2109,7 +2129,7 @@ struct ContentView: View {
             if dimensionPrompt, let t = pendingDimension, let original = EdgeMeasurements(active) {
                 let size = geo.size
                 let inspector = SketchInspector(draft:active,edge:original,open:openMeasure)
-                let anchor = t.anchor == .zero ? inspector.location(t.field,size) : t.anchor
+                let anchor = inspector.location(t.field,size)
                 let keypad = inspector.keypad(anchor,size)
                 let preview: Draft = {
                     var copy = active
@@ -2601,6 +2621,53 @@ struct ContentView: View {
         }
     }
 
+    private func sketchAction(_ tool:ProfileTool, _ symbol:String, _ active:Draft) -> some View {
+        SketchToolRow(title:tool.title,systemImage:symbol) {
+            closeDimension()
+            failure = nil
+            profileEdit = ProfileEdit(tool)
+        }.disabled(busy || dimensionPrompt || active.id == 0 || active.isEmpty ||
+                   (tool != .trim && active.picks.isEmpty))
+    }
+
+    private func startShape(circle:Bool) {
+        enteringHeight = false
+        numericShapeIsCircle = circle
+        numericShapeX = circle ? "10" : "80"
+        numericShapeY = "50"
+        numericShapePrompt = true
+    }
+
+    @ViewBuilder private func sketchActions(_ active:Draft) -> some View {
+        Text("绘制").font(.caption2).foregroundStyle(.secondary)
+        SketchToolRow(title:"直线/弧",systemImage:"scribble.variable",active:true) { draft?.picks.removeAll() }
+        SketchToolRow(title:"矩形",systemImage:"rectangle") { startShape(circle:false) }.disabled(dimensionPrompt || busy)
+        SketchToolRow(title:"圆",systemImage:"circle") { startShape(circle:true) }.disabled(dimensionPrompt || busy)
+        Text("编辑").font(.caption2).foregroundStyle(.secondary)
+        sketchAction(.trim,"scissors",active)
+        sketchAction(.offset,"square.on.square",active)
+        Text("变换").font(.caption2).foregroundStyle(.secondary)
+        sketchAction(.translate,"arrow.up.and.down.and.arrow.left.and.right",active)
+        sketchAction(.rotate,"rotate.right",active)
+        sketchAction(.mirror,"arrow.left.and.right",active)
+        Text("阵列").font(.caption2).foregroundStyle(.secondary)
+        sketchAction(.linearPattern,"square.grid.3x2",active)
+        sketchAction(.circularPattern,"circle.hexagongrid",active)
+        ForEach(active.selectedPatterns) { pattern in
+            SketchToolRow(title:"阵列 #\(pattern.id)",systemImage:"slider.horizontal.3") {
+                closeDimension()
+                failure = nil
+                profileEdit = ProfileEdit(pattern:pattern)
+            }.disabled(busy || dimensionPrompt)
+        }
+    }
+
+    @ViewBuilder private func scrollableRail<Content:View>(width:CGFloat,@ViewBuilder content:()->Content) -> some View {
+        if showingSketch {
+            ScrollView(.vertical,showsIndicators:false) { content() }.frame(width:width)
+        } else { content() }
+    }
+
     private var leftRail: some View {
         RailPanel {
             if showingSketch, let active = draft {
@@ -2615,47 +2682,9 @@ struct ContentView: View {
                         RailLabel(title: "平面", systemImage: "square.on.square")
                     }
                 }
-                if !active.paused && !active.isEmpty {
-                    ForEach(active.selectedPatterns) { pattern in
-                        RailButton(title:"阵列 #\(pattern.id)",systemImage:"slider.horizontal.3") {
-                            closeDimension()
-                            failure = nil
-                            profileEdit = ProfileEdit(pattern:pattern)
-                        }.disabled(busy || dimensionPrompt)
-                    }
-                    Menu {
-                        ForEach(ProfileTool.allCases.filter { $0 != .translate }, id: \.rawValue) { tool in
-                            Button(tool.title) {
-                                closeDimension()
-                                failure = nil
-                                profileEdit = ProfileEdit(tool)
-                            }.disabled(tool != .trim && active.picks.isEmpty)
-                        }
-                    } label: { RailLabel(title:"编辑", systemImage:"scissors") }
-                    .disabled(busy || dimensionPrompt || active.id == 0)
+                if !active.paused {
+                    sketchActions(active)
                 }
-                if !active.picks.isEmpty && !active.paused {
-                    RailButton(title:"平移", systemImage:"arrow.up.and.down.and.arrow.left.and.right") {
-                        profileEdit = ProfileEdit(.translate)
-                    }
-                    .disabled(busy || dimensionPrompt)
-                }
-                RailLabel(title: "直线/弧", systemImage: "scribble.variable", active: !active.paused)
-                Menu {
-                    Button("矩形…") {
-                        numericShapeIsCircle = false
-                        numericShapeX = "80"
-                        numericShapeY = "50"
-                        numericShapePrompt = true
-                    }
-                    Button("圆…") {
-                        numericShapeIsCircle = true
-                        numericShapeX = "10"
-                        numericShapeY = ""
-                        numericShapePrompt = true
-                    }
-                } label: { RailLabel(title: "数值图形", systemImage: "plus.square.dashed") }
-                .disabled(active.paused || dimensionPrompt)
                 RailButton(title: "尺寸", systemImage: "ruler") { askDimension() }
                     .disabled(active.paused || active.dimensionTarget == nil)
                 if active.paused {
@@ -2809,6 +2838,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(active.paused)
+                Text("约束").font(.caption2).foregroundStyle(.secondary)
                 ForEach(SketchConstraintKind.panelKinds, id: \.self) { kind in
                     ConstraintRailButton(kind: kind,
                                          enabled: !active.paused && active.canAdd(kind)) {
@@ -2849,9 +2879,27 @@ struct ContentView: View {
         switch command.op {
         case .circular: return 425
         case .rotate, .mirror, .mirrorCopy: return 380
-        case .array: return 215
+        case .array, .move, .copy: return 260
         default: return 185
         }
+    }
+
+    private func modelCalculator(_ target:ModelNumber,_ command:ModelEdit) -> some View {
+        GeometryReader { geo in
+            let mesh = viewportState.mesh ?? worldMesh
+            let anchor = moveAxes(mesh)?.center ?? distanceAnchor(command,mesh:mesh)
+            let n = Double(modelBuffer) ?? .nan
+            let valid = n.isFinite && (target.key != nil || ((2...50).contains(n) && n.rounded() == n))
+            DimensionPad(title:target.title,unit:target.unit,text:$modelBuffer,
+                         error:valid ? nil : target.key == nil ? "数量须为 2 至 50 的整数" : "请输入有效数值",
+                         cancel:{ modelNumber = nil }) {
+                guard valid, var updated = edit else { return }
+                if let key = target.key { updated[keyPath:key] = n }
+                else { updated.copies = Int32(n) }
+                modelNumber = nil
+                edit = updated
+            }.position(DimensionPad.position(anchor,in:geo.size))
+        }.disabled(busy)
     }
 
     @ViewBuilder private var modelTooltip: some View {
@@ -2859,40 +2907,47 @@ struct ContentView: View {
             let binding = Binding<ModelEdit>(
                 get: { edit ?? activeEdit },
                 set: { if edit != nil { edit = $0 } })
-            VStack(spacing: 10) {
-                ScrollView {
-                    VStack(spacing: 10) {
-                        if activeEdit.op == .move && pointMove {
-                            Text(moveStart == nil ? "点选源实体顶点" : "点选目标顶点")
-                            Button("重选") { moveStart = nil; failure = nil }
-                        } else {
-                            EditFields(cmd: binding, bodies: committed.bodies)
-                        }
-                        if activeEdit.sketchId != 0 {
-                            Menu {
-                                Button("拉伸") { setRegionOp(.extrude) }
-                                Button("旋转成型") { setRegionOp(.revolve) }
-                                Divider()
-                                Button("合并拉伸") { setRegionOp(.join) }.disabled(currentBody <= 0)
-                                Button("定深切除") { setRegionOp(.cut) }.disabled(currentBody <= 0)
-                                Button("贯穿切除") { setRegionOp(.through) }.disabled(currentBody <= 0)
-                            } label: {
-                                Text("类型：" + activeEdit.op.label)
+            if let modelNumber {
+                modelCalculator(modelNumber,activeEdit)
+            } else {
+                VStack(spacing: 10) {
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            if activeEdit.op == .move && pointMove {
+                                Text(moveStart == nil ? "点选源实体顶点" : "点选目标顶点")
+                                Button("重选") { moveStart = nil; failure = nil }
+                            } else {
+                                EditFields(cmd:binding,bodies:committed.bodies) { title,unit,value,key in
+                                    modelBuffer = String(value)
+                                    modelNumber = ModelNumber(title:title,unit:unit,key:key)
+                                }
                             }
-                        }
-                    }.frame(maxWidth:.infinity)
-                }
-                .frame(height:min(max(96,canvasSize.height - 185), modelTooltipHeight(activeEdit)))
-                HStack {
-                    Button("取消") { cancelEditCommand() }
-                    Button("确认") { if let edit { runModel(edit) } }
-                        .disabled(activeEdit.op == .move && (pointMove || activeEdit.vector == .zero))
-                        .buttonStyle(.borderedProminent)
-                    if busy { ProgressView() }
-                }
-            }.padding(14).frame(width:245)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-                .disabled(busy)
+                            if activeEdit.sketchId != 0 {
+                                Menu {
+                                    Button("拉伸") { setRegionOp(.extrude) }
+                                    Button("旋转成型") { setRegionOp(.revolve) }
+                                    Divider()
+                                    Button("合并拉伸") { setRegionOp(.join) }.disabled(currentBody <= 0)
+                                    Button("定深切除") { setRegionOp(.cut) }.disabled(currentBody <= 0)
+                                    Button("贯穿切除") { setRegionOp(.through) }.disabled(currentBody <= 0)
+                                } label: {
+                                    Text("类型：" + activeEdit.op.label)
+                                }
+                            }
+                        }.frame(maxWidth:.infinity)
+                    }
+                    .frame(height:min(max(96,canvasSize.height - 185), modelTooltipHeight(activeEdit)))
+                    HStack {
+                        Button("取消") { cancelEditCommand() }
+                        Button("确认") { if let edit { runModel(edit) } }
+                            .disabled(activeEdit.op == .move && (pointMove || activeEdit.vector == .zero))
+                            .buttonStyle(.borderedProminent)
+                        if busy { ProgressView() }
+                    }
+                }.padding(14).frame(width:245)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                    .disabled(busy)
+            }
         }
     }
 
@@ -3110,23 +3165,26 @@ struct ContentView: View {
         closeDimension()
     }
 
+    private func shapePad(_ active:Draft) -> some View {
+        GeometryReader { geo in
+            let origin = active.canvasAnchor(geo.size)
+            let number = Double(enteringHeight ? numericShapeY : numericShapeX) ?? 0
+            let valid = number.isFinite && number > 0.001
+            Circle().stroke(.blue,lineWidth:2).frame(width:12,height:12).position(origin).allowsHitTesting(false)
+            DimensionPad(title:numericShapeIsCircle ? "直径" : enteringHeight ? "矩形高" : "矩形宽",
+                         unit:"mm",text:enteringHeight ? $numericShapeY : $numericShapeX,
+                         error:valid ? nil : "尺寸须大于 0.001 mm",
+                         cancel:{ numericShapePrompt = false }) {
+                guard valid else { return }
+                if numericShapeIsCircle || enteringHeight { insertNumericShape() }
+                else { enteringHeight = true }
+            }.id(enteringHeight).position(DimensionPad.position(origin,in:geo.size))
+        }
+    }
+
     @ViewBuilder private var canvasTooltip: some View {
         if showConstraintList {
             constraintTooltip
-        } else if numericShapePrompt {
-            VStack(alignment:.leading, spacing:12) {
-                Text(numericShapeIsCircle ? "圆 · 直径 (mm)" : "矩形 · 宽 × 高 (mm)").bold()
-                Text("以草图原点为基准").font(.caption)
-                HStack {
-                    TextField(numericShapeIsCircle ? "直径" : "宽", text:$numericShapeX)
-                    if !numericShapeIsCircle { TextField("高", text:$numericShapeY) }
-                }.textFieldStyle(.roundedBorder)
-                HStack {
-                    Button("取消") { numericShapePrompt = false }
-                    Spacer()
-                    Button("插入") { insertNumericShape() }.buttonStyle(.borderedProminent)
-                }
-            }.padding().frame(width:270)
         } else if palette {
             HStack {
                 if let active = draft {
@@ -3245,7 +3303,7 @@ struct ContentView: View {
                               profileEdit?.trimPath = []
                               profileEdit?.trimPick = pick
                               profileEdit?.hit = point
-                          }, toolActive:profileEdit != nil || canvasToolsOpen, toolInput:profileEdit,
+                          }, toolActive:profileEdit != nil || canvasToolsOpen || dimensionPrompt, toolInput:profileEdit,
                           onHandle: { next in
                               if profileEdit?.tool == next.tool { profileEdit = next }
                           })
@@ -3324,7 +3382,9 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             }
 
-            if canvasToolsOpen {
+            if numericShapePrompt, let active = draft {
+                shapePad(active).disabled(busy)
+            } else if canvasToolsOpen {
                 canvasTooltip
                     .background(.regularMaterial, in:RoundedRectangle(cornerRadius:16))
                     .disabled(busy)
@@ -3332,13 +3392,11 @@ struct ContentView: View {
                     .padding(12)
             } else if let input = profileEdit, let active = draft {
                 profilePanel(input, active)
-                    .frame(maxWidth:.infinity, maxHeight:.infinity, alignment:leftHand ? .topLeading : .topTrailing)
-                    .padding(12)
             } else if edit == nil {
-                leftRail
+                scrollableRail(width:122) { leftRail }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topTrailing : .topLeading)
                     .padding(8)
-                rightRail
+                scrollableRail(width:100) { rightRail }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topLeading : .topTrailing)
                     .padding(8)
                 selectionToolsCard
@@ -3408,7 +3466,7 @@ struct ContentView: View {
             canvas
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
                 .overlay(alignment: leftHand ? .topTrailing : .topLeading) {
-                    modelTooltip.padding(12)
+                    modelTooltip.padding(modelNumber == nil ? 12 : 0)
                 }
         }
         .preferredColorScheme(preferredScheme)
@@ -3422,7 +3480,7 @@ struct ContentView: View {
         .sheet(isPresented: $showProjects) { projectBrowser }
         .onChange(of: draft?.id) { _ in dismissCanvasTools() }
         .onChange(of: draft?.paused) { _ in dismissCanvasTools() }
-        .onChange(of: edit) { updateModelPreview($0) }
+        .onChange(of: edit) { modelNumber = nil; updateModelPreview($0) }
         .onChange(of: selection.kind) { kind in
             if kind != .edge { pendingEdgeTool = nil }
         }

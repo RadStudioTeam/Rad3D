@@ -100,12 +100,7 @@ struct SketchInspector: View {
     }
 
     func keypad(_ anchor: CGPoint,_ size: CGSize) -> CGPoint {
-        let center = project(edge.center ?? edge.point(.middle),size)
-        let dx = anchor.x-center.x, dy = anchor.y-center.y
-        let d = max(1,hypot(dx,dy))
-        let inset = min(size.width/2,196)
-        return CGPoint(x:min(size.width-inset,max(inset,anchor.x+155*dx/d)),
-                       y:min(size.height-165,max(165,anchor.y+145*dy/d)))
+        DimensionPad.position(anchor,in:size)
     }
 
     private func label(_ f: MeasureField) -> String {
@@ -149,6 +144,16 @@ struct SketchInspector: View {
 }
 
 struct DimensionPad: View {
+    nonisolated static func position(_ anchor:CGPoint, in size:CGSize) -> CGPoint {
+        let x = min(size.width,max(0,anchor.x)), y = min(size.height,max(0,anchor.y))
+        let candidates = [CGPoint(x:x,y:y+174),CGPoint(x:x,y:y-174),
+                          CGPoint(x:x+213,y:y),CGPoint(x:x-213,y:y)]
+        let w = min(156,size.width/2), h = min(154,size.height/2)
+        let origin = candidates.first { $0.y >= h && $0.y <= size.height-h && $0.x >= w && $0.x <= size.width-w }
+            ?? (y < size.height/2 ? candidates[0] : candidates[1])
+        return CGPoint(x:min(size.width-w,max(w,origin.x)),y:min(size.height-h,max(h,origin.y)))
+    }
+
     let title: String
     let unit: String
     @Binding var text: String
@@ -161,7 +166,8 @@ struct DimensionPad: View {
     @State private var accumulator = ""
     private func enter(_ key: String) {
         if ["+","−","×","÷"].contains(key) {
-            guard let value = Double(text) else { return }
+            if operand != nil && !fresh { finish() }
+            guard let value = Double(text), value.isFinite else { return }
             operand = value; op = key; accumulator = text+key
             fresh = true
             return
@@ -179,8 +185,9 @@ struct DimensionPad: View {
     }
     private func finish() {
         if let a = operand, let b = Double(text), !fresh {
-            if op == "÷" && b == 0 { text = ""; return }
+            if op == "÷" && b == 0 { text = ""; fresh = true; return }
             let v = op == "+" ? a+b : op == "−" ? a-b : op == "×" ? a*b : a/b
+            guard v.isFinite else { text = ""; fresh = true; return }
             text = String(v); op = ""; accumulator = ""; operand = nil; fresh = true
         } else if operand == nil { accept() }
     }
@@ -690,52 +697,91 @@ struct ProfileEditPanel: View {
         }
     }
 
-    var body: some View {
-        VStack(alignment:.leading, spacing:12) {
-            Text(input.tool.title).font(.headline)
-            if input.tool == .trim {
-                Text("用笔点选区间或一笔划过多个区间。抬笔预览，应用后可整体撤销。")
-            } else {
-                options
-                Text(guide).font(.caption)
-                if input.tool != .offset {
-                    Text(input.tool == .mirror ? "轴上一点 (mm)" :
-                         input.tool == .translate ? "位移 (mm)" :
-                         input.tool == .linearPattern ? (input.total ? "总位移 (mm)" : "每步位移 (mm)") :
-                         input.tool == .rotate ? "旋转中心 (mm)" : "阵列中心 (mm)")
-                    HStack {
-                        Text("U")
-                        TextField("U", text:$input.u)
-                        Text("V")
-                        TextField("V", text:$input.v)
-                    }
-                }
-                if input.tool != .linearPattern && input.tool != .translate {
-                    HStack {
-                        Text(input.tool == .offset ? "距离 (mm)" :
-                             input.tool == .mirror ? "轴与 U 夹角 (°)" :
-                             input.tool == .rotate ? "旋转角度 (°)" : (input.total ? "总角度 (°)" : "每步角度 (°)"))
-                        TextField("数值", text:$input.value)
-                    }
-                }
-                if input.tool == .linearPattern || input.tool == .circularPattern {
-                    Stepper("本方向数量 \(input.count)",value:$input.count,in:2...100)
-                }
-                if input.tool == .circularPattern {
-                    Button("均布一周") {
-                        input.total = true
-                        input.value = (Double(input.value) ?? 0) < 0 ? "-360" : "360"
-                    }
-                }
-            }
-            if let message { Text(message).foregroundStyle(.orange).font(.caption) }
+    private enum Field: String { case u = "U", v = "V", distance = "偏移", angle = "角度", count = "数量" }
+    @State private var field: Field?
+    @State private var buffer = ""
+    private func chip(_ item:Field, _ value:String) -> some View {
+        Button {
+            buffer = value
+            field = item
+        } label: {
+            let number = Double(value)?.formatted(.number.grouping(.never).precision(.fractionLength(0...4))) ?? "—"
+            Text(item.rawValue+" "+number+(item == .angle ? "°" : item == .count ? "" : " mm"))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                .padding(.horizontal,8).frame(minHeight:38)
+                .background(.blue.opacity(0.22),in:RoundedRectangle(cornerRadius:9))
+        }.buttonStyle(.plain)
+    }
+
+    private func confirm(_ item:Field) {
+        guard let n = Double(buffer), n.isFinite else { return }
+        switch item {
+        case .u: input.u = buffer
+        case .v: input.v = buffer
+        case .distance,.angle: input.value = buffer
+        case .count:
+            guard let count = Int(exactly:n), (2...100).contains(count) else { return }
+            input.count = count
+        }
+        field = nil
+    }
+
+    private var invalid: String? {
+        guard let n = Double(buffer), n.isFinite else { return "请输入有效数值" }
+        if field == .count && (!(2...100).contains(n) || n.rounded() != n) { return "数量须为 2 至 100 的整数" }
+        return nil
+    }
+
+    private var controls: some View {
+        VStack(alignment:.leading,spacing:7) {
             HStack {
-                Button("取消", action:cancel)
+                Text(input.tool.title).bold()
                 Spacer()
-                Button("应用", action:apply).buttonStyle(.borderedProminent).disabled(!ready)
+                Button("取消",action:cancel)
+                Button("应用",action:apply).buttonStyle(.borderedProminent).disabled(!ready)
             }
-        }.textFieldStyle(.roundedBorder).padding().frame(width:290)
-            .background(.regularMaterial, in:RoundedRectangle(cornerRadius:16))
+            options
+            if input.tool == .circularPattern {
+                Button("均布一周") {
+                    input.total = true
+                    input.value = (Double(input.value) ?? 0) < 0 ? "-360" : "360"
+                }
+            }
+            Text(message ?? guide).font(.caption).foregroundStyle(message == nil ? Color.secondary : Color.orange)
+        }.padding(10).frame(width:274).background(.regularMaterial,in:RoundedRectangle(cornerRadius:14))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            let knob = draft.canvasAnchor(size,tool:input)
+            let x = min(size.width-148,max(148,knob.x))
+            let gap: CGFloat = input.tool == .offset ? 52 : 110
+            let y = knob.y+gap < size.height-54 ? knob.y+gap : knob.y-gap
+            let anchor = CGPoint(x:x,y:min(size.height-54,max(54,y)))
+            if let field {
+                DimensionPad(title:field.rawValue,unit:field == .count ? "" : field == .angle ? "°" : "mm",
+                             text:$buffer,error:invalid,cancel:{ self.field = nil },accept:{ confirm(field) })
+                    .position(DimensionPad.position(knob,in:size))
+            } else {
+                let side = knob.x < size.width/2 ? size.width-149 : 149
+                let near = abs(side-x) < 294 && anchor.y < 350
+                controls.position(x:side,y:near ? max(size.height/2,size.height-158) : min(size.height/2,150))
+                if input.tool != .trim {
+                    VStack(spacing:4) {
+                        if input.tool != .offset {
+                            HStack { chip(.u,input.u); chip(.v,input.v) }
+                        }
+                        HStack {
+                            if input.tool == .offset { chip(.distance,input.value) }
+                            if [.rotate,.mirror,.circularPattern].contains(input.tool) { chip(.angle,input.value) }
+                            if [.linearPattern,.circularPattern].contains(input.tool) { chip(.count,String(input.count)) }
+                        }
+                    }.font(.callout).padding(5).frame(maxWidth:282)
+                        .background(.ultraThickMaterial,in:RoundedRectangle(cornerRadius:13)).position(anchor)
+                }
+            }
+        }.onChange(of:input) { _ in field = nil }
     }
 }
 
@@ -748,7 +794,29 @@ private extension ProfileTool {
         case .mirror: return "用笔点选草图直线，沿橙色虚线镜像所选轮廓"
         case .linearPattern: return "拖动首个副本的箭头或蓝点调整每步位移"
         case .circularPattern: return "拖圆环调整间隔角，点按画布指定阵列中心"
-        case .trim: return "用笔点选待修剪区间"
+        case .trim: return "用笔点选或连续划过区间，抬笔预览"
         }
+    }
+}
+
+struct SketchToolRow: View {
+    let title: String
+    let systemImage: String
+    var active = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action:action) {
+            HStack(spacing:7) {
+                Image(systemName:systemImage)
+                    .font(.system(size:18,weight:.medium))
+                    .frame(width:36,height:36)
+                    .foregroundStyle(active ? Color.black : Color.primary)
+                    .background(active ? Color.white : Color.secondary.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
+                Text(title).font(.system(size:13,weight:.medium))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength:0)
+            }.frame(width:104,height:41).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(title)
     }
 }

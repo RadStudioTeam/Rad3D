@@ -117,20 +117,28 @@ final class PencilArcTracker {
 struct EditFields: View {
     @Binding var cmd: ModelEdit
     let bodies: [ModelItem]
-    private func number(_ label: String,_ value: Binding<Double>) -> some View {
-        HStack {
-            Text(label)
-            TextField(label,value:value,format:.number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width:90)
-        }
+    let open: (String, String, Double, (WritableKeyPath<ModelEdit,Double>)?) -> Void
+    private func number(_ label:String,_ key:WritableKeyPath<ModelEdit,Double>) -> some View {
+        let value = cmd[keyPath:key]
+        let angle = label.contains("°")
+        return Button {
+            open(label == "°" || label == "mm" ? cmd.op.label : label,angle ? "°" : "mm",value,key)
+        } label: {
+            Text(label+"  "+value.formatted(.number.grouping(.never).precision(.fractionLength(0...4))))
+                .monospacedDigit().frame(minWidth:120,minHeight:32)
+        }.buttonStyle(.bordered)
+    }
+    private var quantity: some View {
+        Button("数量 \(cmd.copies)") { open("数量","",Double(cmd.copies),nil) }.buttonStyle(.bordered)
     }
     var body: some View {
         Text(cmd.op == .pushPull ? (cmd.amount < 0 ? "切除" : "拉伸") : cmd.op.label).bold()
         if [.move,.copy,.array].contains(cmd.op) {
-            number("X",$cmd.vector.x); number("Y",$cmd.vector.y); number("Z",$cmd.vector.z)
-            if cmd.op == .array { Stepper("数量 \(cmd.copies)",value:$cmd.copies,in:2...50).fixedSize() }
+            number("X",\.vector.x); number("Y",\.vector.y); number("Z",\.vector.z)
+            if cmd.op == .array { quantity }
         } else if cmd.op == .circular {
-            Stepper("总数 \(cmd.copies)",value:$cmd.copies,in:2...50).fixedSize()
-            number("间隔 °", $cmd.amount)
+            quantity
+            number("间隔 °",\.amount)
             Button("整圆均布") { cmd.amount = (cmd.amount < 0 ? -360.0 : 360.0) / Double(cmd.copies) }
             Button("反向") { cmd.amount.negate() }
         } else if cmd.op.boolean {
@@ -144,7 +152,7 @@ struct EditFields: View {
             Button(cmd.amount > 0 ? "向内" : "反向") { cmd.amount.negate() }
         } else if cmd.op != .mirror && cmd.op != .mirrorCopy {
             let angle = [.rotate,.revolve,.rotateEdge].contains(cmd.op)
-            number(angle ? "°" : "mm",$cmd.amount)
+            number(angle ? "°" : "mm",\.amount)
             Slider(value:Binding(get:{ min(angle ? 360 : 100,max(0.1,abs(cmd.amount))) },
                                  set:{ cmd.amount = cmd.amount < 0 ? -$0 : $0 }),
                    in:0.1...(angle ? 360 : 100),step:0.1).frame(width:145)
@@ -160,7 +168,7 @@ struct EditFields: View {
                 ForEach(0..<3,id:\.self) { i in Text(["X","Y","Z"][i]).tag(Int32(i)) }
             }.pickerStyle(.segmented).frame(width:135)
             Text("经过点 (mm)")
-            number("X",$cmd.vector.x); number("Y",$cmd.vector.y); number("Z",$cmd.vector.z)
+            number("X",\.vector.x); number("Y",\.vector.y); number("Z",\.vector.z)
         }
     }
 }
