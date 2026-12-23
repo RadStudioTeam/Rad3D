@@ -6,6 +6,17 @@
 extern "C" {
 #endif
 
+// Local sketch frame for a picked edge. Anchor is its midpoint. The normal
+// points toward positive offset. Only a straight edge can define a mirror axis.
+// Returns 1 on success, 0 on a stale, degenerate or malformed target.
+typedef struct {
+    rad_uv anchor, normal;
+    double angle_degrees;
+    uint32_t straight;
+} rad_tool_frame;
+int rad_tool_frame_v1(const rad_profile_view* profile, const rad_segment_view* segments,
+                      uint32_t segment_count, uint32_t edge, rad_tool_frame* out);
+
 // Sketch-level drag semantics shared by iPad and Android: selected endpoint
 // propagation, multi-selection group translation, arc body radius changes,
 // circle translation, H/V/coincident propagation and temporary vertex snap.

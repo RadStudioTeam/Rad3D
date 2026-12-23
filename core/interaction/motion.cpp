@@ -402,3 +402,51 @@ extern "C" int rad_motion_update_v2(const rad_motion_config* config, double grid
     *frame = result;
     return 1;
 }
+
+extern "C" int rad_tool_frame_v1(const rad_profile_view* p, const rad_segment_view* segments,
+                                   uint32_t count, uint32_t edge, rad_tool_frame* out) {
+    if (!out || !validGeometry(p,1,segments,count)) return 0;
+    if (p->radius>0) {
+        if (edge || p->segment_count) return 0;
+        *out={{p->start.u+p->radius,p->start.v},{1,0},90,0};
+        return 1;
+    }
+    if (edge>=p->segment_count) return 0;
+    const auto a=segmentFrom(*p,segments,edge);
+    const auto& s=segments[p->first_segment+edge];
+    const auto b=s.end;
+    const double length=std::hypot(b.u-a.u,b.v-a.v);
+    if (!(length>1e-9)) return 0;
+    double angle=std::atan2(b.v-a.v,b.u-a.u);
+    rad_uv mid{(a.u+b.u)/2,(a.v+b.v)/2};
+    const bool curved=s.flags & RAD_SEGMENT_ARC;
+    if (curved) {
+        ArcGeometry arc;
+        if (!arcGeometry(*p,segments,edge,arc)) return 0;
+        const double phi=arc.startAngle+arc.sweep/2;
+        mid={arc.center.u+arc.radius*std::cos(phi),arc.center.v+arc.radius*std::sin(phi)};
+        angle=phi+std::copysign(kPi/2,arc.sweep);
+    }
+    // Single segments use left normals. OCCT open wires use the right side,
+    // closed wires offset outward regardless of winding. Include circular caps.
+    double side=p->segment_count==1 ? 1 : -1;
+    if (profileClosed(*p,segments)) {
+        double area2=0;
+        for (uint32_t i=0;i<p->segment_count;++i) {
+            const auto from=segmentFrom(*p,segments,i);
+            const auto& part=segments[p->first_segment+i];
+            area2+=(from.u-p->start.u)*(part.end.v-p->start.v)
+                  -(from.v-p->start.v)*(part.end.u-p->start.u);
+            if (part.flags & RAD_SEGMENT_ARC) {
+                ArcGeometry arc;
+                if (!arcGeometry(*p,segments,i,arc)) return 0;
+                area2+=arc.radius*arc.radius*(arc.sweep-std::sin(arc.sweep));
+            }
+        }
+        if (area2==0) return 0;
+        side=area2>0 ? -1 : 1;
+    }
+    if (!finite(mid) || !std::isfinite(angle)) return 0;
+    *out={mid,{-side*std::sin(angle),side*std::cos(angle)},angle*180/kPi,curved?0u:1u};
+    return 1;
+}

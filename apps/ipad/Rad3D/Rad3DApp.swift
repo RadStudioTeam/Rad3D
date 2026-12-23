@@ -554,8 +554,13 @@ private actor PlateSession {
             input.trimPick = edge
             input.hit = SketchUV(u:0,v:0)
             if tool == .mirror || tool == .circularPattern { input.u = "30" }
+            if tool == .translate { input.u = "3" }
             guard let cmd = input.command(d) else { return false }
             let preview = try await trial.applySketch(cmd, previewOnly:true, baseRevision:base.revision)
+            if tool == .translate {
+                guard preview.sketches.first?.profiles.first?.start.u == -7 else { return false }
+                continue
+            }
             if tool == .rotate {
                 guard let profiles = preview.sketches.first?.profiles, profiles.count == 2,
                       profiles[0].start.distance(to:SketchUV(u:0,v:-10)) < 1e-7 else { return false }
@@ -1028,7 +1033,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok sketchHandles=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -1272,10 +1277,6 @@ struct ContentView: View {
     @State private var profilePreview: SketchSnapshot?
     @State private var validatedEdit: ProfileEdit?
     @State private var profileError: String?
-    @State private var translating = false
-    @State private var deltaU = "0"
-    @State private var deltaV = "0"
-    @State private var translationPreview: SketchSnapshot?
     @State private var numericShapePrompt = false
     @State private var numericShapeIsCircle = false
     @State private var numericShapeX = "80"
@@ -2488,40 +2489,6 @@ struct ContentView: View {
         }
     }
 
-    private func translationCommand(_ d: Draft) -> SketchCommand? {
-        guard let u = Double(deltaU), let v = Double(deltaV), u.isFinite, v.isFinite else { return nil }
-        return SharedSketchMotion.translation(d, u:u, v:v)
-    }
-
-    private func translationPanel(_ d: Draft) -> some View {
-        VStack(spacing: 12) {
-            Text("相对平移 (mm)").bold()
-            HStack {
-                Text("ΔU"); TextField("水平", text: $deltaU)
-                Text("ΔV"); TextField("竖直", text: $deltaV)
-            }.textFieldStyle(.roundedBorder)
-            if let failure { Text(failure).font(.caption).foregroundStyle(.orange) }
-            HStack {
-                Button("取消") { translating = false }
-                Button("应用") {
-                    guard let command = translationCommand(d) else { return }
-                    translating = false
-                    editActiveSketch(command, hint:"已平移", clearPicks:false)
-                }.buttonStyle(.borderedProminent).disabled(translationPreview == nil || busy)
-            }
-        }.padding().frame(width: 300)
-        .task(id: [deltaU, deltaV]) {
-            translationPreview = nil
-            failure = nil
-            guard let command = translationCommand(d) else { return }
-            do {
-                let result = try await session.applySketch(command, previewOnly:true, baseRevision:committed.revision)
-                try Task.checkCancellation()
-                translationPreview = result.sketches.first { $0.id == d.id }
-            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
-        }
-    }
-
     private func closeProfileEdit() {
         profileEdit = nil
         validatedEdit = nil
@@ -2535,16 +2502,17 @@ struct ContentView: View {
                          cancel:closeProfileEdit) {
             guard validatedEdit == input, let command = input.command(active) else { return }
             closeProfileEdit()
-            editActiveSketch(command, hint:input.tool.title + "完成")
+            editActiveSketch(command, hint:input.tool.title + "完成", clearPicks:input.tool != .translate)
         }
         .onChange(of:committed.revision) { _ in closeProfileEdit() }
         .task(id:input) {
             guard !Task.isCancelled else { return }
-            profilePreview = nil
             validatedEdit = nil
             profileError = nil
             guard let command = input.command(active) else {
-                if input.tool != .trim { profileError = "请输入有效数值" }
+                profilePreview = nil
+                if input.tool == .mirror && input.value.isEmpty { profileError = "请点选草图直线作为镜像轴或输入角度" }
+                else if input.tool != .trim && input.tool != .translate { profileError = "请输入有效数值" }
                 return
             }
             do {
@@ -2553,7 +2521,7 @@ struct ContentView: View {
                       let preview = result.sketches.first(where:{ $0.id == active.id }) else { return }
                 profilePreview = preview
                 validatedEdit = input
-            } catch { if !Task.isCancelled { profileError = error.localizedDescription } }
+            } catch { if !Task.isCancelled && profileEdit == input { profilePreview = nil; profileError = error.localizedDescription } }
         }
     }
 
@@ -2573,7 +2541,7 @@ struct ContentView: View {
                 }
                 if !active.paused && !active.isEmpty {
                     Menu {
-                        ForEach(ProfileTool.allCases, id: \.rawValue) { tool in
+                        ForEach(ProfileTool.allCases.filter { $0 != .translate }, id: \.rawValue) { tool in
                             Button(tool.title) {
                                 closeDimension()
                                 failure = nil
@@ -2585,7 +2553,7 @@ struct ContentView: View {
                 }
                 if !active.picks.isEmpty && !active.paused {
                     RailButton(title:"平移", systemImage:"arrow.up.and.down.and.arrow.left.and.right") {
-                        deltaU = "0"; deltaV = "0"; translating = true
+                        profileEdit = ProfileEdit(.translate)
                     }
                     .disabled(busy || dimensionPrompt)
                 }
@@ -3048,12 +3016,10 @@ struct ContentView: View {
     }
 
     private var canvasToolsOpen: Bool {
-        translating || showConstraintList || numericShapePrompt || palette
+        showConstraintList || numericShapePrompt || palette
     }
 
     private func dismissCanvasTools() {
-        translating = false
-        translationPreview = nil
         showConstraintList = false
         numericShapePrompt = false
         palette = false
@@ -3062,9 +3028,7 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var canvasTooltip: some View {
-        if translating, let active = draft {
-            translationPanel(active)
-        } else if showConstraintList {
+        if showConstraintList {
             constraintTooltip
         } else if numericShapePrompt {
             VStack(alignment:.leading, spacing:12) {
@@ -3165,11 +3129,11 @@ struct ContentView: View {
             if let active = draft, edit == nil {
                 let binding = Binding<Draft>(get: { draft ?? active }, set: { if draft != nil { draft = $0 } })
                 SketchPad(draft: binding, selectedRegion: $selectedRegion, shortcut: shortcut, onStroke: persistStroke,
-                          onDimensionTap: dimensionTapped, preview:profileEdit != nil ? profilePreview : (translating ? translationPreview : dimensionPreview), moving:$movingSketch,
+                          onDimensionTap: dimensionTapped, preview:profileEdit != nil ? profilePreview : dimensionPreview, moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
                           editing:dimensionPrompt,revision:committed.revision,
                           onBlank: dismissCanvasTools, onToolTap: { pick, point in
-                              if profileEdit?.tool == .rotate {
+                              if profileEdit?.tool == .rotate || profileEdit?.tool == .circularPattern {
                                   profileEdit?.u = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.u)
                                   profileEdit?.v = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.v)
                                   return
@@ -3181,10 +3145,26 @@ struct ContentView: View {
                                   dismissCanvasTools()
                                   return
                               }
+                              if var input = profileEdit, input.tool == .mirror {
+                                  guard input.chooseAxis(active,pick) else {
+                                      input.value = ""
+                                      profileEdit = input
+                                      validatedEdit = nil
+                                      profilePreview = nil
+                                      profileError = "请点选草图直线作为镜像轴"
+                                      return
+                                  }
+                                  profileError = nil
+                                  profileEdit = input
+                                  return
+                              }
                               guard profileEdit?.tool == .trim else { return }
                               profileEdit?.trimPick = pick
                               profileEdit?.hit = point
-                          }, toolActive:profileEdit != nil || canvasToolsOpen, rotationCenter:profileEdit?.rotationCenter)
+                          }, toolActive:profileEdit != nil || canvasToolsOpen, toolInput:profileEdit,
+                          onHandle: { next in
+                              if profileEdit?.tool == next.tool { profileEdit = next }
+                          })
                     .disabled(busy)
             } else {
                 let mesh = viewportState.mesh ?? worldMesh
@@ -3266,7 +3246,6 @@ struct ContentView: View {
                     .disabled(busy)
                     .frame(maxWidth:.infinity, maxHeight:.infinity, alignment:leftHand ? .topLeading : .topTrailing)
                     .padding(12)
-                    .onDisappear { translationPreview = nil }
             } else if let input = profileEdit, let active = draft {
                 profilePanel(input, active)
                     .frame(maxWidth:.infinity, maxHeight:.infinity, alignment:leftHand ? .topLeading : .topTrailing)

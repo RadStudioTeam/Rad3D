@@ -292,6 +292,22 @@ void testInvalid() {
 } // namespace
 
 int main() try {
+    Geometry g;
+    g.add({0,0},0,{line({6,6})});
+    g.add({0,0},0,{line({0,4}),line({4,4}),line({4,0}),line({0,0})});
+    g.add({0,0},0,{line({4,0}),line({4,4}),line({0,4}),line({0,0})});
+    g.add({-4,0},0,{arc({4,0},{0,4})});
+    g.add({3,4},2,{});
+    g.add({0,0},0,{line({4,0}),line({4,4})});
+    rad_tool_frame f{};
+    auto frame=[&](int i,int edge=0) {
+        return rad_tool_frame_v1(&g.profiles[i],g.segments.data(),g.segments.size(),edge,&f);
+    };
+    check(frame(0) && f.straight && f.anchor.u==3 && std::abs(f.angle_degrees-45)<1e-8,"axis frame");
+    check(frame(1) && f.normal.u < -0.99 && frame(2) && f.normal.v < -0.99,"closed normals");
+    check(frame(3) && !f.straight && f.normal.v>0.99 && f.anchor.v>3.99,"arc frame");
+    check(frame(4) && !f.straight && f.anchor.u==5 && f.normal.u==1,"circle frame");
+    check(frame(5) && f.normal.v < -0.99 && !frame(5,2),"open normal and invalid edge");
     testEndpointSnap();
     testClosedCornerConstraints();
     testCenterSnap();

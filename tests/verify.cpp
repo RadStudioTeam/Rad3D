@@ -391,6 +391,13 @@ static void verifySketchTools() {
     check(open.profiles[0].chain.size()==3 && !open.profiles[0].closed(),"open closed contour");
     apply(open,{"offset",{0},0,2,{},1});
     check(!open.profiles.at(1).closed() && open.profiles[1].chain.size()==3,"offset open chain");
+    check(std::abs(open.profiles[1].chain.front().end.u-21)<1e-6,"open chain positive offset to right");
+    auto clockwise=box;
+    clockwise.profiles[0]={{0,0},{{{0,10}},{{20,10}},{{20,0}},{{0,0}}}};
+    apply(clockwise,{"offset",{0},0,2,{},1});
+    double extent=0;
+    for (const auto& seg:clockwise.profiles[1].chain) extent=std::max(extent,seg.end.u);
+    check(std::abs(extent-21)<1e-6,"clockwise closed offset outward");
     auto curved=circle;
     apply(curved,{"offset",{1},0,2,{},1});
     check(curved.profiles.back().chain[0].through &&

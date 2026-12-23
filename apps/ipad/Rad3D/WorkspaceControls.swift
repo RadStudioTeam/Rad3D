@@ -637,9 +637,10 @@ struct ProfileEditPanel: View {
             if input.tool == .trim {
                 Text("用笔点选两交点之间或延伸到端点的区间。可重新点选。")
             } else {
-                Text(input.tool == .rotate ? "旋转所选轮廓，用笔点按画布指定中心" : "复制选中元素所在的完整轮廓").font(.caption)
+                Text(input.tool.guide).font(.caption)
                 if input.tool != .offset {
                     Text(input.tool == .mirror ? "轴上一点 (mm)" :
+                         input.tool == .translate ? "位移 (mm)" :
                          input.tool == .linearPattern ? "每步位移 (mm)" :
                          input.tool == .rotate ? "旋转中心 (mm)" : "阵列中心 (mm)")
                     HStack {
@@ -649,7 +650,7 @@ struct ProfileEditPanel: View {
                         TextField("V", text:$input.v)
                     }
                 }
-                if input.tool != .linearPattern {
+                if input.tool != .linearPattern && input.tool != .translate {
                     HStack {
                         Text(input.tool == .offset ? "距离 (mm)" :
                              input.tool == .mirror ? "轴与 U 夹角 (°)" :
@@ -672,5 +673,19 @@ struct ProfileEditPanel: View {
             }
         }.textFieldStyle(.roundedBorder).padding().frame(width:290)
             .background(.regularMaterial, in:RoundedRectangle(cornerRadius:16))
+    }
+}
+
+private extension ProfileTool {
+    var guide: String {
+        switch self {
+        case .translate: return "用笔拖红、绿箭头沿 U、V 移动，拖蓝点自由平移"
+        case .offset: return "沿法向拖动双箭头或所选边，偏移整个轮廓"
+        case .rotate: return "拖圆环旋转轮廓，拖中心或点按画布指定中心"
+        case .mirror: return "用笔点选草图直线，沿橙色虚线镜像所选轮廓"
+        case .linearPattern: return "拖动首个副本的箭头或蓝点调整每步位移"
+        case .circularPattern: return "拖圆环调整间隔角，点按画布指定阵列中心"
+        case .trim: return "用笔点选待修剪区间"
+        }
     }
 }
