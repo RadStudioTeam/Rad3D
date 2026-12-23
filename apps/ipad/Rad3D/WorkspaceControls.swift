@@ -441,6 +441,7 @@ struct SketchOverlay: View {
     var showAxes = true
     var showHorizontalAxes = true
     var showConstructionPlanes = false
+    var hoveredPlane: Int?
     var extrudeArrowOrigin: SIMD3<Double>?
     var extrudeArrowNormal: SIMD3<Double>?
     var extrudeArrowAmount = 0.0
@@ -460,20 +461,22 @@ struct SketchOverlay: View {
                         ("XZ", [SIMD3(-e,0,-e), SIMD3(e,0,-e), SIMD3(e,0,e), SIMD3(-e,0,e)]),
                         ("YZ", [SIMD3(0,-e,-e), SIMD3(0,e,-e), SIMD3(0,e,e), SIMD3(0,-e,e)])
                     ]
-                    for (label, corners) in planes {
+                    for (index, plane) in planes.enumerated() {
+                        let (label, corners) = plane
+                        let active = hoveredPlane == index
                         var path = Path()
                         let pts = corners.map { project($0, viewport: size) }
                         path.move(to: pts[0])
                         for point in pts.dropFirst() { path.addLine(to: point) }
                         path.closeSubpath()
-                        context.fill(path, with: .color(Color.white.opacity(0.075)))
-                        context.stroke(path, with: .color(Color.white.opacity(0.50)),
-                                       style: StrokeStyle(lineWidth: 1.3))
+                        context.fill(path, with: .color(active ? Color.blue.opacity(0.38) : Color.white.opacity(0.075)))
+                        context.stroke(path, with: .color(active ? Color.cyan : Color.white.opacity(0.50)),
+                                       style: StrokeStyle(lineWidth: active ? 2.8 : 1.3))
                         // Put the label near a free corner so the three
                         // origin-anchored plane labels do not overlap.
                         let corner = corners[2] * 0.92
-                        context.draw(Text(label).font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(Color.white.opacity(0.85)),
+                        context.draw(Text(label).font(.system(size: active ? 15 : 12, weight: .semibold))
+                            .foregroundColor(active ? Color.cyan : Color.white.opacity(0.85)),
                                      at: project(corner, viewport: size))
                     }
                 }

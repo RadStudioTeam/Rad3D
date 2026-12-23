@@ -342,6 +342,7 @@ struct Viewport: UIViewRepresentable {
     var onRegionMiss: (() -> Void)?
     var onBlankPen: (() -> Void)?
     var pickSketchPlanes = false
+    var onPlaneHover: ((Int?) -> Void)?
     var onSketchPlane: ((Int) -> Void)?
     var onSketchFace: ((PickID) -> Void)?
     var moveHandles: MoveHandles?
@@ -377,6 +378,7 @@ struct Viewport: UIViewRepresentable {
         view.onRegionMiss = onRegionMiss
         view.onBlankPen = onBlankPen
         view.pickSketchPlanes = pickSketchPlanes
+        view.onPlaneHover = onPlaneHover
         view.onSketchPlane = onSketchPlane
         view.onSketchFace = onSketchFace
         view.moveHandles = moveHandles
@@ -402,7 +404,17 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var onRegionTap: ((SketchSnapshot, Int) -> Void)?
     var onRegionMiss: (() -> Void)?
     var onBlankPen: (() -> Void)?
-    var pickSketchPlanes = false
+    var pickSketchPlanes = false {
+        didSet {
+            if oldValue != pickSketchPlanes {
+                hoverID = .zero
+                hoveredPlane = nil
+                setNeedsDisplay()
+            }
+        }
+    }
+    private var hoveredPlane: Int?
+    var onPlaneHover: ((Int?) -> Void)?
     var onSketchPlane: ((Int) -> Void)?
     var onSketchFace: ((PickID) -> Void)?
     var moveHandles: MoveHandles?
@@ -763,7 +775,41 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let face = pick(tap.location(in: self),edge: false)
         if face.y != 0 { onPlane?(face) }
     }
+    private enum PlaneTarget: Equatable {
+        case base(Int), face(PickID)
+    }
+
+    private func planeTarget(at point: CGPoint) -> PlaneTarget? {
+        if let index = hitConstructionPlane(at:point) { return .base(index) }
+        guard !metrics.isEmpty else { return nil }
+        let id = pick(point, edge:false)
+        guard id != .zero,
+              let m = metrics.first(where:{ $0.kind == 0 && $0.body == id.x && $0.element == id.y }),
+              m.nx*m.nx + m.ny*m.ny + m.nz*m.nz > 0.99 else { return nil }
+        return .face(id)
+    }
+
+    private func showPlaneHover(_ target: PlaneTarget?) {
+        let index: Int?
+        let face: PickID
+        switch target {
+        case .base(let i): index = i; face = .zero
+        case .face(let id): index = nil; face = id
+        case nil: index = nil; face = .zero
+        }
+        if hoveredPlane != index {
+            hoveredPlane = index
+            onPlaneHover?(index)
+        }
+        if hoverID != face { hoverID = face; setNeedsDisplay() }
+    }
+
     @objc private func preselect(_ hover: UIHoverGestureRecognizer) {
+        if pickSketchPlanes {
+            let active = hover.state == .changed || hover.state == .began
+            showPlaneHover(active ? planeTarget(at:hover.location(in:self)) : nil)
+            return
+        }
         guard dragging == nil, previewBuffers == nil else { hoverID = .zero; return }
         if hover.state == .changed || hover.state == .began {
             let now = CACurrentMediaTime()
@@ -961,20 +1007,18 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             return
         }
         guard moveHandles == nil else { return }
-        hoverID = .zero
+        if !pickSketchPlanes { hoverID = .zero }
         guard selection != nil else { return }
         if pickSketchPlanes {
-            if let plane = hitConstructionPlane(at: tap.location(in: self)) {
-                selection?.wrappedValue.ids.removeAll()
-                onSketchPlane?(plane)
-                return
+            let target = planeTarget(at:tap.location(in:self))
+            showPlaneHover(nil)
+            guard let target else { return }
+            selection?.wrappedValue.ids.removeAll()
+            switch target {
+            case .base(let index): onSketchPlane?(index)
+            case .face(let id): onSketchFace?(id)
             }
-            let rawFace = pick(tap.location(in: self), edge: false)
-            if rawFace != .zero {
-                selection?.wrappedValue.ids.removeAll()
-                onSketchFace?(PickID(rawFace.x, rawFace.y))
-                return
-            }
+            return
         }
         if let (sketch, profile) = hitSketchRegion(at: tap.location(in: self)) {
             selection?.wrappedValue.ids.removeAll()
@@ -992,6 +1036,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
 
     private func selectWholeBody(at point: CGPoint) {
+        guard !pickSketchPlanes else { return }
         let raw = pick(point, edge: false)
         guard raw != .zero else { return }
         hoverID = .zero
@@ -1006,6 +1051,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     @objc private func selectBodyAtDoubleTap(_ gesture: UITapGestureRecognizer) {
         guard moveHandles == nil, onMovePoint == nil, dragging == nil, previewBuffers == nil, gesture.state == .ended else { return }
+        if pickSketchPlanes { selectAtTap(gesture); return }
         selectWholeBody(at: gesture.location(in: self))
     }
 
@@ -1171,7 +1217,14 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let hp0 = hitConstructionPlane(at: projectWorld(SIMD3(pe * 0.8, pe * 0.8, 0)))
         let hp1 = hitConstructionPlane(at: projectWorld(SIMD3(pe * 0.8, 0, pe * 0.8)))
         let hp2 = hitConstructionPlane(at: projectWorld(SIMD3(0, pe * 0.8, pe * 0.8)))
-        let planeOK = hp0 == 0 && hp1 == 1 && hp2 == 2
+        let hoverPoints = [SIMD3(pe*0.8,pe*0.8,0), SIMD3(pe*0.8,0,pe*0.8), SIMD3(0,pe*0.8,pe*0.8)]
+        let hoverOK = hoverPoints.enumerated().allSatisfy { index, point in
+            let target = planeTarget(at:projectWorld(point))
+            showPlaneHover(target)
+            return target == .base(index) && hoveredPlane == index && hoverID == .zero
+        }
+        showPlaneHover(nil)
+        let planeOK = hp0 == 0 && hp1 == 1 && hp2 == 2 && hoverOK && hoveredPlane == nil
         let planeDebug = "\(hp0 ?? -1),\(hp1 ?? -1),\(hp2 ?? -1) e=\(pe)"
         let handles = MoveHandles(center:CGPoint(x:bounds.midX,y:bounds.midY), camera:top, size:bounds.size, radius:Double(radius))
         let axisOK = handles.knobs.count == 2 && handles.knobs.allSatisfy { handles.hit($0.point)?.index == $0.index }
@@ -1182,7 +1235,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
             edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK && planeOK
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) smartPick=\(smartOK) smartKinds=\(smartDebug) region3d=\(regionOK) planeHit=\(planeOK) planeKinds=\(planeDebug) bodyMeasure=\(bodyMeasure)"
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) smartPick=\(smartOK) smartKinds=\(smartDebug) region3d=\(regionOK) planeHover=\(hoverOK) planeHit=\(planeOK) planeKinds=\(planeDebug) bodyMeasure=\(bodyMeasure)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {
@@ -1204,7 +1257,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
               let cmd = queue?.makeCommandBuffer(),
               let encoder = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
         encode(encoder, size: bounds.size, origin: CGPoint(x: bounds.midX, y: bounds.midY),
-               picking: false, edge: edgeMode, vertex: selection?.wrappedValue.kind == .vertex)
+               picking: false, edge: !pickSketchPlanes && edgeMode, vertex: !pickSketchPlanes && selection?.wrappedValue.kind == .vertex)
         encoder.endEncoding()
         cmd.present(drawable)
         cmd.commit()
@@ -1238,6 +1291,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             ids = metrics.filter { $0.kind == PickKind.face.rawValue && wanted.contains($0.body) }
                 .map { PickID($0.body, $0.element) }
         }
+        if pickSketchPlanes { ids = [] }
         if !picking && hoverID.y != 0 { ids.append(hoverID) }
         if let dragging { ids = [dragging.id] }
         if live != nil { ids = [] }

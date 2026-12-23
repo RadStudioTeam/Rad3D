@@ -1257,6 +1257,7 @@ struct ContentView: View {
     @State private var regionProfile: Int = 0
     @State private var pendingEdgeTool: Operation?
     @State private var sketchPlaneMode = false
+    @State private var hoveredSketchPlane: Int?
     @State private var pointMove = false
     @State private var moveStart: SIMD3<Double>?
     @State private var axisBase = SIMD3<Double>.zero
@@ -2670,6 +2671,7 @@ struct ContentView: View {
                     Divider().frame(width: 38)
                 }
                 RailButton(title: "草图", systemImage: "square.and.pencil", active: sketchPlaneMode) {
+                    if !sketchPlaneMode { hoveredSketchPlane = nil }
                     sketchPlaneMode = true
                     pendingEdgeTool = nil
                     failure = nil
@@ -2838,6 +2840,12 @@ struct ContentView: View {
 
     private var statusText: String? {
         if profileEdit != nil { return nil }
+        if sketchPlaneMode {
+            if let index = hoveredSketchPlane {
+                return "点按在 " + ["XY", "XZ", "YZ"][index] + " 平面绘制草图"
+            }
+            return "选择草图平面 · 用笔悬停预览，点按基准面或实体平面"
+        }
         if let failure { return failure }
         if inlineDistance { return nil }
         if edit?.op == .move {
@@ -2861,9 +2869,6 @@ struct ContentView: View {
                 return "沿蓝色箭头拖动 Apple Pencil 调整距离"
             }
             return "已选草图区域「" + sketch.name + "」· 选择拉伸/成型，或「取消区域」"
-        }
-        if sketchPlaneMode {
-            return "选择草图平面：点选灰白 XY/XZ/YZ 矩形，或点选一个平面/面"
         }
         if regionSketchID != nil, draft == nil, edit == nil {
             return "已退出草图 · 点选 3D 中的闭合草图区域，再选择拉伸/成型"
@@ -3107,7 +3112,7 @@ struct ContentView: View {
                 Viewport(mesh: mesh, identity: viewportState.id, grid: grid, selection: $selection,
                          camera: $camera, pencilOnly: penOnly,
                          onPlane: startFace, onShortcut: shortcut,
-                         allowPull: free && !busy && edit == nil, onPull: pullFace,
+                         allowPull: !sketchPlaneMode && free && !busy && edit == nil, onPull: pullFace,
                          pullPreview: pullResult?.mesh, pullPreviewID: pullResult?.id,
                          onFailure: { failure = $0 },
                          sketchRegions: committed.sketches.filter { $0.id == regionSketchID },
@@ -3128,9 +3133,10 @@ struct ContentView: View {
                                  regionProfile = 0
                              }
                          },
-                         onBlankPen: (viewportState.mesh == nil && regionSketchID == nil
+                         onBlankPen: (!sketchPlaneMode && viewportState.mesh == nil && regionSketchID == nil
                                       && draft == nil && edit == nil && free && !busy) ? { newSketch(plane: 0) } : nil,
                          pickSketchPlanes: sketchPlaneMode,
+                         onPlaneHover: { hoveredSketchPlane = $0 },
                          onSketchPlane: { index in
                              sketchPlaneMode = false
                              newSketch(plane: Int32(index))
@@ -3159,6 +3165,7 @@ struct ContentView: View {
                               showAxes: empty || viewportState.mesh == nil || sketchPlaneMode,
                               showHorizontalAxes: empty || viewportState.mesh == nil || sketchPlaneMode,
                               showConstructionPlanes: sketchPlaneMode,
+                              hoveredPlane: hoveredSketchPlane,
                               extrudeArrowOrigin: showExtrudeArrow ? regionArrowOrigin : nil,
                               extrudeArrowNormal: showExtrudeArrow ? regionSketch?.plane.normalSIMD : nil,
                               extrudeArrowAmount: edit?.amount ?? 0)
