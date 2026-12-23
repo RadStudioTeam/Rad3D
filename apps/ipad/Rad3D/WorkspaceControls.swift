@@ -144,11 +144,11 @@ struct SketchInspector: View {
 }
 
 struct DimensionPad: View {
-    nonisolated static func position(_ anchor:CGPoint, in size:CGSize) -> CGPoint {
+    nonisolated static func position(_ anchor:CGPoint, in size:CGSize, railInset:CGFloat = 108) -> CGPoint {
         let x = min(size.width,max(0,anchor.x)), y = min(size.height,max(0,anchor.y))
         let candidates = [CGPoint(x:x,y:y+174),CGPoint(x:x,y:y-174),
                           CGPoint(x:x+213,y:y),CGPoint(x:x-213,y:y)]
-        let w = min(156,size.width/2), h = min(154,size.height/2)
+        let w = min(156+railInset,size.width/2), h = min(154,size.height/2)
         let origin = candidates.first { $0.y >= h && $0.y <= size.height-h && $0.x >= w && $0.x <= size.width-w }
             ?? (y < size.height/2 ? candidates[0] : candidates[1])
         return CGPoint(x:min(size.width-w,max(w,origin.x)),y:min(size.height-h,max(h,origin.y)))
@@ -643,7 +643,7 @@ struct ProfileHandleControls: View {
     @State private var extent = CGSize(width:240,height:130)
 
     nonisolated static func position(_ knob:CGPoint,in size:CGSize,extent:CGSize,gap:CGFloat) -> CGPoint {
-        let w = min(size.width/2,extent.width/2+8)
+        let w = min(size.width/2,extent.width/2+116)
         let h = min(size.height/2,extent.height/2+8)
         let x = min(size.width-w,max(w,knob.x))
         let offset = gap+extent.height/2

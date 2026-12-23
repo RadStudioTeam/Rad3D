@@ -358,6 +358,10 @@ struct Draft: Equatable {
     }
 
     var isEmpty: Bool { profiles.isEmpty }
+    var canStartPattern: Bool {
+        !paused && id != 0 && !isEmpty && !picks.isEmpty &&
+            picks.allSatisfy { profiles.indices.contains($0.contour) }
+    }
     var ready: Bool { !profiles.isEmpty && profiles.allSatisfy(\.closed) }
     var openProfiles: Int { profiles.filter { !$0.closed }.count }
     var planeLabel: String { ["XY", "XZ", "YZ", "面"][Int(min(max(planeIndex, 0), 3))] }
