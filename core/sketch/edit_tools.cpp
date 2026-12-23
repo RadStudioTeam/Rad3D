@@ -4,6 +4,8 @@
 #include <rad3d/regions.hpp>
 #include <GC_MakeSegment2d.hxx>
 #include <GC_MakeArcOfCircle2d.hxx>
+#include <Bnd_Box2d.hxx>
+#include <BndLib_Add2dCurve.hxx>
 #include <Geom2d_Circle.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
 #include <Geom2dAPI_InterCurveCurve.hxx>
@@ -18,6 +20,7 @@
 #include <cmath>
 #include <numbers>
 #include <set>
+#include <map>
 #include <stdexcept>
 
 namespace rad3d::sketch_tools {
@@ -40,17 +43,19 @@ Curve curve(const Profile& p,int i) {
     return GC_MakeSegment2d(xy(p.from(i)),xy(s.end)).Value();
 }
 
-void trim(Sketch& sketch,int ci,int edge,UV hit) {
-    auto& p=sketch.profiles.at(ci);
+using Hits=std::map<int,std::vector<UV>>;
+
+// Find every crossed interval against the same original geometry. A repeated
+// pass through an interval still removes it just once.
+std::vector<std::pair<double,double>> keepIntervals(const Sketch& source,int ci,int edge,
+                                                     const std::vector<UV>& hits,bool stroke) {
+    const auto& p=source.profiles.at(ci);
     const auto c=curve(p,edge);
-    const bool circle=p.radius>0, arc=circle || p.chain[edge].through.has_value();
-    const double lo=c->FirstParameter(), hi=c->LastParameter();
-    Geom2dAPI_ProjectPointOnCurve projection(xy(hit),c);
-    require(projection.NbPoints()>0,"请点选要修剪的区间");
-    const double t=projection.LowerDistanceParameter();
+    const bool circle=p.radius>0;
+    const double lo=c->FirstParameter(),hi=c->LastParameter();
     std::vector<double> cuts;
     if (!circle) cuts={lo,hi};
-    for (const auto& other:sketch.profiles) {
+    for (const auto& other:source.profiles) {
         const int n=other.radius>0 ? 1 : int(other.chain.size());
         for (int j=0;j<n;++j) {
             if (&other==&p && j==edge) continue;
@@ -68,38 +73,69 @@ void trim(Sketch& sketch,int ci,int edge,UV hit) {
     }
     std::sort(cuts.begin(),cuts.end());
     cuts.erase(std::unique(cuts.begin(),cuts.end(),[](double a,double b){return b-a<eps;}),cuts.end());
-    require(cuts.size()>=((circle || p.closed())?2u:3u),"缺少有效交点，整段移除请使用删除");
-    for (double cut:cuts) require(c->Value(t).Distance(c->Value(cut))>eps,"请点在两个交点之间");
-    auto next=std::upper_bound(cuts.begin(),cuts.end(),t);
-    double a=next==cuts.begin()?cuts.back()-tau:*std::prev(next);
-    double b=next==cuts.end()?cuts.front()+tau:*next;
-    auto piece=[&](double from,double to) {
-        Segment s{uv(c->Value(to))};
-        if (arc) s.through=uv(c->Value((from+to)/2));
-        return s;
-    };
-    // Rebuild connected runs. Only untouched edges have a unique index mapping.
+    if (stroke && circle && cuts.size()<2) return {};
+    require(cuts.size()>=((circle || p.closed() || stroke)?2u:3u),"缺少有效交点，整段移除请使用删除");
+    std::set<int> removed;
+    for (auto hit:hits) {
+        Geom2dAPI_ProjectPointOnCurve projection(xy(hit),c);
+        require(projection.NbPoints()>0,"请点选要修剪的区间");
+        const double t=projection.LowerDistanceParameter();
+        for (double cut:cuts) require(c->Value(t).Distance(c->Value(cut))>eps,"请避开交点修剪");
+        int index=int(std::upper_bound(cuts.begin(),cuts.end(),t)-cuts.begin())-1;
+        if (index<0 && circle) index=int(cuts.size())-1;
+        removed.insert(index);
+    }
+    if (circle) cuts.push_back(cuts.front()+tau);
+    std::vector<std::pair<double,double>> keep;
+    for (int i=0;i+1<int(cuts.size());++i) {
+        if (removed.contains(i)) continue;
+        if (!keep.empty() && keep.back().second==cuts[i]) keep.back().second=cuts[i+1];
+        else keep.emplace_back(cuts[i],cuts[i+1]);
+    }
+    if (circle && keep.size()>1 && keep.front().first==cuts.front() && keep.back().second==cuts.back()) {
+        keep.front().first=keep.back().first-tau;
+        keep.pop_back();
+    }
+    return keep;
+}
+
+bool trim(Sketch& sketch,const Sketch& source,int ci,const Hits& hits,bool stroke) {
+    const auto& p=source.profiles.at(ci);
+    const bool circle=p.radius>0;
+    struct Piece { UV start; Segment segment; int old; };
+    std::vector<Piece> pieces;
+    const int n=circle ? 1 : int(p.chain.size());
+    require(!hits.empty() && hits.begin()->first>=0 && hits.rbegin()->first<n,"无效的修剪目标");
+    for (int edge=0;edge<n;++edge) {
+        if (!hits.contains(edge)) { pieces.push_back({p.from(edge),p.chain[edge],edge}); continue; }
+        auto c=curve(p,edge);
+        for (auto [from,to]:keepIntervals(source,ci,edge,hits.at(edge),stroke)) {
+            Segment part{uv(c->Value(to))};
+            if (circle || p.chain[edge].through) part.through=uv(c->Value((from+to)/2));
+            pieces.push_back({uv(c->Value(from)),part,-1});
+        }
+    }
+    if (p.closed() && !pieces.empty()) {
+        for (size_t i=0;i<pieces.size();++i) {
+            if (xy(pieces[i].start).Distance(xy(pieces[(i+pieces.size()-1)%pieces.size()].segment.end))>eps) {
+                std::rotate(pieces.begin(),pieces.begin()+i,pieces.end());
+                break;
+            }
+        }
+    }
     std::vector<Profile> runs;
     std::vector<std::pair<int,int>> mapping(p.chain.size(),{-1,-1});
-    auto append=[&](UV start,Segment s,int old=-1) {
-        if (runs.empty() || xy(runs.back().chain.back().end).Distance(xy(start))>eps)
-            runs.push_back(Profile{start});
-        if (old>=0) mapping[old]={runs.size()==1?ci:int(sketch.profiles.size()+runs.size()-2),
-                                  int(runs.back().chain.size())};
-        s.restart.reset();
-        runs.back().chain.push_back(s);
-    };
-    auto untouched=[&](int i){append(p.from(i),p.chain[i],i);};
-    if (circle) append(uv(c->Value(b)),piece(b,a+tau));
-    else if (p.closed()) {
-        if (b<hi-eps) append(uv(c->Value(b)),piece(b,hi));
-        for (int j=1;j<int(p.chain.size());++j) untouched((edge+j)%p.chain.size());
-        if (a>lo+eps) append(p.from(edge),piece(lo,a));
-    } else {
-        for (int j=0;j<edge;++j) untouched(j);
-        if (a>lo+eps) append(p.from(edge),piece(lo,a));
-        if (b<hi-eps) append(uv(c->Value(b)),piece(b,hi));
-        for (int j=edge+1;j<int(p.chain.size());++j) untouched(j);
+    for (auto& piece:pieces) {
+        if (runs.empty() || xy(runs.back().chain.back().end).Distance(xy(piece.start))>eps)
+            runs.push_back(Profile{piece.start});
+        if (piece.old>=0) mapping[piece.old]={runs.size()==1?ci:int(sketch.profiles.size()+runs.size()-2),
+                                              int(runs.back().chain.size())};
+        piece.segment.restart.reset();
+        runs.back().chain.push_back(piece.segment);
+    }
+    for (const auto& pattern:sketch.patterns) {
+        if (std::find(pattern.sources.begin(),pattern.sources.end(),ci)!=pattern.sources.end())
+            require(runs.size()==1,"分割阵列原件前请先解除关联");
     }
     using K=ConstraintKind;
     std::vector<Constraint> kept;
@@ -107,10 +143,10 @@ void trim(Sketch& sketch,int ci,int edge,UV hit) {
         if (k.kind==K::Coincident)
             require(k.a.contour!=ci && k.b.contour!=ci,"请先解除该轮廓的重合约束");
         if (k.a.contour==ci && (k.kind==K::Radius ||
-            ((k.kind==K::Horizontal || k.kind==K::Vertical) && k.edge==edge))) continue;
+            ((k.kind==K::Horizontal || k.kind==K::Vertical) && hits.contains(k.edge)))) continue;
         auto remap=[&](PointRef& ref,int& index) {
             if (ref.contour!=ci) return;
-            require(!circle && index!=edge,"请先解除被修剪元素的尺寸或关联约束");
+            require(!circle && !hits.contains(index),"请先解除被修剪元素的尺寸或关联约束");
             auto [contour,newEdge]=mapping.at(index);
             ref={contour,0};
             index=newEdge;
@@ -121,9 +157,57 @@ void trim(Sketch& sketch,int ci,int edge,UV hit) {
         kept.push_back(k);
     }
     sketch.constraints=std::move(kept);
-    p=std::move(runs.at(0));
+    if (runs.empty()) return false;
+    sketch.profiles[ci]=std::move(runs.front());
     for (size_t i=1;i<runs.size();++i) sketch.profiles.push_back(std::move(runs[i]));
+    return true;
 }
+
+void trimStroke(Sketch& s,const std::vector<UV>& path) {
+    require(path.size()>=2 && path.size()<=2048,"修剪笔迹长度无效");
+    std::map<int,Hits> hits;
+    std::vector<std::pair<Curve,Bnd_Box2d>> strokes;
+    for (size_t i=1;i<path.size();++i) {
+        if (xy(path[i-1]).Distance(xy(path[i]))<=eps) continue;
+        Bnd_Box2d box;
+        box.Add(xy(path[i-1])); box.Add(xy(path[i]));
+        box.Enlarge(eps);
+        strokes.emplace_back(GC_MakeSegment2d(xy(path[i-1]),xy(path[i])).Value(),box);
+    }
+    int crossings=0;
+    for (int ci=0;ci<int(s.profiles.size());++ci) {
+        const auto& p=s.profiles[ci];
+        for (int e=0;e<(p.radius>0 ? 1 : int(p.chain.size()));++e) {
+            const auto c=curve(p,e);
+            Bnd_Box2d bounds;
+            BndLib_Add2dCurve::Add(c,eps,bounds);
+            for (auto& [stroke,box]:strokes) {
+                if (bounds.IsOut(box)) continue;
+                Geom2dAPI_InterCurveCurve inter(c,stroke,eps);
+                require(!inter.NbSegments(),"请横跨待修剪区间，避免沿线重叠");
+                for (int k=1;k<=inter.NbPoints();++k) {
+                    require(++crossings<=4096,"一次划过的区间过多");
+                    hits[ci][e].push_back(uv(inter.Point(k)));
+                }
+            }
+        }
+    }
+    require(!hits.empty(),"请划过要修剪的区间");
+    const Sketch source=s;
+    std::vector<int> erased;
+    for (auto& [ci,edges]:hits) if (!trim(s,source,ci,edges,true)) erased.push_back(ci);
+    for (auto it=erased.rbegin();it!=erased.rend();++it) {
+        const int ci=*it;
+        for (auto& p:s.patterns) require(ci>=p.first+int(p.sources.size())*(p.count*p.count2-1),
+                                         "移除轮廓会改变阵列引用，请先解除关联");
+        s.profiles.erase(s.profiles.begin()+ci);
+        for (auto& k:s.constraints) {
+            if (k.a.contour>ci) --k.a.contour;
+            if (k.b.contour>ci) --k.b.contour;
+        }
+    }
+}
+
 
 Profile offset(const Profile& p,double distance) {
     require(std::abs(distance)>eps,"偏移距离不能为零");
@@ -173,6 +257,140 @@ Profile offset(const Profile& p,double distance) {
     if (p.closed()) require(regions::analyze({p,result}).ok(),"偏移轮廓交叉或退化");
     return result;
 }
+int instanceSize(const SketchPattern& p) {
+    require(p.count>=2 && p.count<=100 && p.count2>=1 && p.count2<=100 &&
+            (!p.circular || p.count2==1) && !p.sources.empty() && p.sources.size()<=1000,"阵列数量无效");
+    const int n=int(p.sources.size())*(p.count*p.count2-1);
+    require(n<=1000,"阵列数量超限");
+    return n;
+}
+
+template<class Transform> Profile transformed(Profile copy,Transform transform) {
+    copy.start=transform(copy.start);
+    for (auto& s:copy.chain) {
+        s.end=transform(s.end);
+        if (s.through) s.through=transform(*s.through);
+        if (s.restart) s.restart=transform(*s.restart);
+    }
+    return copy;
+}
+
+std::vector<Profile> instances(const Sketch& sketch,const SketchPattern& p) {
+    const int size=instanceSize(p);
+    require(p.first>=0 && p.first<=int(sketch.profiles.size()) && p.first+size<=1000,"阵列范围无效");
+    std::set<int> unique;
+    for (int source:p.sources)
+        require(source>=0 && source<p.first && unique.insert(source).second,"阵列原件无效");
+    require(std::isfinite(p.angle) && std::isfinite(p.point.u) && std::isfinite(p.point.v) &&
+            std::isfinite(p.second.u) && std::isfinite(p.second.v),"阵列参数无效");
+    auto step=[](UV delta,int count,bool total) {
+        const int divisor=total && count>1 ? count-1 : 1;
+        return UV{delta.u/divisor,delta.v/divisor};
+    };
+    UV a=step(p.point,p.count,p.total), b=step(p.second,p.count2,p.total2);
+    if (!p.circular) {
+        require(std::hypot(a.u,a.v)>eps,"阵列间距不能为零");
+        if (p.count2>1) require(std::hypot(b.u,b.v)>eps &&
+            std::abs(a.u*b.v-a.v*b.u)>eps*std::hypot(a.u,a.v)*std::hypot(b.u,b.v),"两方向不可平行或为零");
+    }
+    if (p.circular && p.total) require(std::abs(p.angle)<=360,"总角度不能超过 360°");
+    const bool full=std::abs(std::abs(p.angle)-360)<1e-9;
+    const double angle=std::remainder(p.angle/(p.total ? (full?p.count:p.count-1) : 1),360.0)*std::numbers::pi/180;
+    std::vector<Profile> result;
+    result.reserve(size);
+    for (int row=0;row<p.count2;++row) for (int col=0;col<p.count;++col) {
+        if (row==0 && col==0) continue;
+        const double t=angle*col;
+        if (p.circular) require(std::abs(std::remainder(t,tau))>1e-9,"阵列位置重复");
+        auto transform=[&](UV q)->UV {
+            if (!p.circular) return {q.u+col*a.u+row*b.u,q.v+col*a.v+row*b.v};
+            const double x=q.u-p.point.u,y=q.v-p.point.v;
+            return {p.point.u+x*std::cos(t)-y*std::sin(t),p.point.v+x*std::sin(t)+y*std::cos(t)};
+        };
+        for (int source:p.sources) {
+            const auto& item=sketch.profiles[source];
+            auto copy=transformed(item,transform);
+            if (copy.radius>0) require(xy(copy.start).Distance(xy(item.start))>eps,"副本与原圆重合");
+            result.push_back(std::move(copy));
+        }
+    }
+    return result;
+}
+
+bool sameProfile(const Profile& a,const Profile& b) {
+    auto same=[](UV x,UV y){return xy(x).Distance(xy(y))<=1e-8;};
+    auto optional=[&](const auto& x,const auto& y){return (!x && !y) || (x && y && same(*x,*y));};
+    if (std::abs(a.radius-b.radius)>1e-8 || !same(a.start,b.start) || a.chain.size()!=b.chain.size()) return false;
+    for (size_t i=0;i<a.chain.size();++i) {
+        auto& x=a.chain[i]; auto& y=b.chain[i];
+        if (!same(x.end,y.end) || !optional(x.through,y.through) || !optional(x.restart,y.restart)) return false;
+    }
+    return true;
+}
+
+void pattern(Sketch& s,const Request& r,const std::set<int>& indices) {
+    SketchPattern p;
+    p.circular=r.action=="circularPattern"; p.count=r.count; p.count2=r.count2;
+    p.total=r.total; p.total2=r.total2; p.angle=r.value; p.point=r.point; p.second=r.second;
+    p.sources.assign(indices.begin(),indices.end());
+    p.first=int(s.profiles.size()); p.id=1;
+    int old=0;
+    for (const auto& item:s.patterns) {
+        require(item.id<1000000000,"阵列编号超限");
+        p.id=std::max(p.id,item.id+1);
+        for (int src:indices) require(src<item.first || src>=item.first+instanceSize(item),"请选阵列原件，或先解除关联");
+    }
+    if (r.patternId) {
+        auto it=std::find_if(s.patterns.begin(),s.patterns.end(),[&](auto& v){return v.id==r.patternId;});
+        require(it!=s.patterns.end() && it->sources==p.sources && it->circular==p.circular,"阵列选择已失效");
+        p.id=it->id; p.first=it->first; old=instanceSize(*it);
+    }
+    const int delta=instanceSize(p)-old;
+    require(int(s.profiles.size())+delta<=1000,"阵列数量超限");
+    auto items=instances(s,p);
+    const int end=p.first+old;
+    if (old) {
+        auto shift=[&](int& i){ if (i>=end) i+=delta; };
+        for (auto& c:s.constraints) {shift(c.a.contour); shift(c.b.contour);}
+        for (auto& other:s.patterns) {
+            if (other.id==p.id) { other=p; continue; }
+            shift(other.first);
+            for (int& src:other.sources) shift(src);
+        }
+        s.profiles.erase(s.profiles.begin()+p.first,s.profiles.begin()+end);
+    } else if (r.linked) s.patterns.push_back(p);
+    s.profiles.insert(s.profiles.begin()+p.first,std::make_move_iterator(items.begin()),std::make_move_iterator(items.end()));
+}
+}
+
+void unlink(Sketch& s,int id) {
+    require(std::erase_if(s.patterns,[&](auto& p){return p.id==id;})==1,"阵列不存在");
+}
+
+// On file load compare against the stored materialization. On ordinary edits
+// reject writes to instances and regenerate them from the edited source.
+void syncPatterns(Sketch& s,const Sketch* previous) {
+    if (previous) s.patterns=previous->patterns;
+    if (s.patterns.empty()) return;
+    std::set<int> ids,generated;
+    for (auto& p:s.patterns) {
+        require(p.id>0 && ids.insert(p.id).second,"重复的阵列编号");
+        const int n=instanceSize(p);
+        require(p.first>=0 && p.first<=int(s.profiles.size())-n,"请先解除阵列关联再删除轮廓");
+        for (int i=0;i<n;++i) require(generated.insert(p.first+i).second,"阵列实例范围重叠");
+    }
+    for (auto& c:s.constraints)
+        require(!generated.contains(c.a.contour) && !generated.contains(c.b.contour),"请对阵列原件添加约束");
+    for (auto& p:s.patterns) {
+        for (int i:p.sources) require(!generated.contains(i),"阵列不能嵌套");
+        auto items=instances(s,p);
+        for (int i=0;i<int(items.size());++i) {
+            auto& current=s.profiles[p.first+i];
+            require(sameProfile(current,previous ? previous->profiles.at(p.first+i) : items[i]),
+                    previous ? "请编辑阵列原件或先解除关联" : "阵列实例与参数不一致");
+            if (previous) current=std::move(items[i]);
+        }
+    }
 }
 
 void apply(Sketch& sketch,const Request& req) {
@@ -181,26 +399,24 @@ void apply(Sketch& sketch,const Request& req) {
     require(rotate || single || req.action=="trim" || req.action=="mirror" || req.action=="offset" ||
             req.action=="linearPattern" || req.action=="circularPattern","未知草图工具");
     require(std::isfinite(req.point.u) && std::isfinite(req.point.v) && std::isfinite(req.value),"参数无效");
+    if (req.action=="trim" && !req.path.empty()) {
+        trimStroke(sketch,req.path);
+        sketch.validate();
+        require(constraints::check(sketch).ok(),"修剪与约束冲突");
+        return;
+    }
     require(!req.contours.empty(),"请选择轮廓");
     std::set<int> indices(req.contours.begin(),req.contours.end());
     require(*indices.begin()>=0 && *indices.rbegin()<int(sketch.profiles.size()),"轮廓选择已失效");
-    if (req.action=="trim") {
+    if (req.action=="linearPattern" || req.action=="circularPattern") {
+        pattern(sketch,req,indices);
+    } else if (req.action=="trim") {
         require(indices.size()==1,"请选择单个待修剪元素");
-        trim(sketch,*indices.begin(),req.edge,req.point);
+        require(trim(sketch,sketch,*indices.begin(),{{req.edge,{req.point}}},false),"不能删除所有区间");
     } else {
-        bool linear=req.action=="linearPattern", circular=req.action=="circularPattern";
-        int count=linear || circular ? req.count : 2;
-        require(rotate || (count>=2 && count<=100 && sketch.profiles.size()+indices.size()*(count-1)<=1000),"阵列数量超限");
+        require(rotate || sketch.profiles.size()+indices.size()<=1000,"轮廓数量超限");
         require(!single || indices.size()==1,"单边偏移只接受一个草图元素");
-        require(!req.total || linear || circular,"仅阵列支持总量");
-        // An open span includes both endpoints. A full turn must not
-        // duplicate the source at the final station.
-        const bool full=circular && req.total && std::abs(std::abs(req.value)-360.0)<1e-9;
-        const int intervals=req.total ? (full ? count : count-1) : 1;
-        const UV step{req.point.u/intervals,req.point.v/intervals};
-        if (linear) require(std::hypot(step.u,step.v)>eps,"阵列间距不能为零");
-        if (circular && req.total) require(std::abs(req.value)<=360,"总角度不能超过 360°");
-        const double degrees=std::remainder(req.value/intervals,360.0);
+        const double degrees=std::remainder(req.value,360.0);
         const double a=degrees*std::numbers::pi/180;
         if (rotate) {
             require(std::abs(a)>1e-9,"请输入非整圈的旋转角度");
@@ -213,42 +429,33 @@ void apply(Sketch& sketch,const Request& req) {
             }
         }
         bool moved=false;
-        for (int i=1;i<count;++i) {
-            if (circular) require(std::abs(std::remainder(i*a,tau))>1e-9,"阵列位置重复");
-            auto transform=[&](UV q)->UV {
-                if (linear) return {q.u+i*step.u,q.v+i*step.v};
-                const double angle=(rotate || circular) ? i*a : 2*a;
-                const double x=q.u-req.point.u, y=(q.v-req.point.v)*((rotate || circular)?1:-1);
-                return {req.point.u+x*std::cos(angle)-y*std::sin(angle),
-                        req.point.v+x*std::sin(angle)+y*std::cos(angle)};
-            };
-            for (int index:indices) {
-                auto copy=sketch.profiles[index];
-                if (single) {
-                    if (copy.radius>0) require(req.edge==0,"圆的边编号无效");
-                    else {
-                        require(req.edge>=0 && req.edge<int(copy.chain.size()),"偏移边选择已失效");
-                        auto segment=copy.chain[req.edge];
-                        segment.restart.reset();
-                        copy=Profile{copy.from(req.edge),{segment}};
-                    }
-                }
-                if (single || req.action=="offset") copy=offset(copy,req.value);
+        auto transform=[&](UV q)->UV {
+            const double angle=rotate ? a : 2*a;
+            const double x=q.u-req.point.u, y=(q.v-req.point.v)*(rotate?1:-1);
+            return {req.point.u+x*std::cos(angle)-y*std::sin(angle),
+                    req.point.v+x*std::sin(angle)+y*std::cos(angle)};
+        };
+        for (int index:indices) {
+            auto copy=sketch.profiles[index];
+            if (single) {
+                if (copy.radius>0) require(req.edge==0,"圆的边编号无效");
                 else {
-                    auto start=transform(copy.start);
-                    const bool shifted=xy(start).Distance(xy(copy.start))>eps;
-                    if (!rotate && copy.radius>0) require(shifted,"副本与原圆重合");
-                    moved=moved || shifted || !copy.chain.empty();
-                    copy.start=start;
-                    for (auto& s:copy.chain) {
-                        s.end=transform(s.end);
-                        if (s.through) s.through=transform(*s.through);
-                        if (s.restart) s.restart=transform(*s.restart);
-                    }
+                    require(req.edge>=0 && req.edge<int(copy.chain.size()),"偏移边选择已失效");
+                    auto segment=copy.chain[req.edge];
+                    segment.restart.reset();
+                    copy=Profile{copy.from(req.edge),{segment}};
                 }
-                if (rotate) sketch.profiles[index]=std::move(copy);
-                else sketch.profiles.push_back(std::move(copy));
             }
+            if (single || req.action=="offset") copy=offset(copy,req.value);
+            else {
+                auto start=transform(copy.start);
+                const bool shifted=xy(start).Distance(xy(copy.start))>eps;
+                if (!rotate && copy.radius>0) require(shifted,"副本与原圆重合");
+                moved=moved || shifted || !copy.chain.empty();
+                copy=transformed(std::move(copy),transform);
+            }
+            if (rotate) sketch.profiles[index]=std::move(copy);
+            else sketch.profiles.push_back(std::move(copy));
         }
         require(!rotate || moved,"旋转后轮廓未变化");
     }

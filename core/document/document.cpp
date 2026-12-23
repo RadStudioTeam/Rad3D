@@ -215,6 +215,8 @@ std::size_t Document::estimate(const Bodies& bodies,const Sketches& sketches) {
         for (const auto& profile:sketch.profiles)
             total+=64+sizeof(Profile)+profile.chain.size()*sizeof(Segment);
         total+=sketch.constraints.size()*(sizeof(Constraint)+32);
+        for (const auto& pattern:sketch.patterns)
+            total+=sizeof(SketchPattern)+pattern.sources.size()*sizeof(int);
     }
     return total;
 }

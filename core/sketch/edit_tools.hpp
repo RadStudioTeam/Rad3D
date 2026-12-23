@@ -10,6 +10,13 @@ struct Request {
     UV point{};
     double value=0; // offset distance or angle in degrees
     bool total=false; // pattern extent instead of spacing
+    int count2=1;
+    UV second{};
+    bool total2=false, linked=false;
+    int patternId=0;
+    std::vector<UV> path;
 };
+void syncPatterns(Sketch&,const Sketch* previous);
+void unlink(Sketch&,int id);
 void apply(Sketch&,const Request&);
 }

@@ -1,6 +1,8 @@
 #include <rad3d/files.hpp>
 #include <rad3d/constraints.hpp>
 #include "archive.hpp"
+#include "../sketch/pattern_json.hpp"
+#include "../sketch/edit_tools.hpp"
 #include <rapidjson/document.h>
 #include <rapidjson/writer.h>
 #include <rapidjson/stringbuffer.h>
@@ -26,7 +28,7 @@
 
 namespace rad3d::files {
 namespace {
-constexpr int kSchema=7;
+constexpr int kSchema=8;
 void check(bool ok) {
     if (!ok) throw std::runtime_error("Invalid or unsupported file");
 }
@@ -447,7 +449,9 @@ std::string encodeSketch(const Sketch& s) {
         }
         w.EndObject();
     }
-    w.EndArray(); w.EndObject();
+    w.EndArray();
+    sketch_tools::writePatterns(w,s);
+    w.EndObject();
     return buf.GetString();
 }
 
@@ -464,10 +468,14 @@ struct Header {
 };
 Header header(const rapidjson::Document& json) {
     check(!json.HasParseError() && json.IsObject() && member(json,"units")=="mm");
-    checkFeatures(json);
     Header h;
     h.schema=integer(json,"schemaVersion");
     check(h.schema>=1 && h.schema<=kSchema);
+    if (h.schema==8) {
+        const auto& flags=member(json,"requiredFeatures");
+        check(flags.IsArray() && flags.Size()==1 && flags[0]=="sketch-patterns-v1",
+              "missing or unknown pattern feature");
+    } else checkFeatures(json);
     // Feature history only exists in schema 6+; a v5 (or older) manifest that
     // carries the key is malformed rather than something to silently ignore.
     if (h.schema<6) check(!json.HasMember("featureHistory"),"featureHistory before schema 6");
@@ -696,6 +704,11 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
             s.constraints.push_back(c);
         }
     }
+    if (json.HasMember("patterns")) {
+        check(schema>=8);
+        sketch_tools::readPatterns(json["patterns"],s);
+        sketch_tools::syncPatterns(s,nullptr);
+    }
     auto status=constraints::check(s);
     check(status.ok());
     return s;
@@ -911,8 +924,13 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     rapidjson::StringBuffer buffer;
     rapidjson::Writer<rapidjson::StringBuffer> json(buffer);
     json.StartObject();
-    json.Key("schemaVersion"); json.Int(kSchema);
-    json.Key("requiredFeatures"); json.StartArray(); json.EndArray();
+    auto hasPatterns=[](const auto& s){return !s.patterns.empty();};
+    const bool linked=std::ranges::any_of(doc.sketches(),hasPatterns) ||
+                      std::ranges::any_of(doc.featureHistory().baseSketches,hasPatterns);
+    json.Key("schemaVersion"); json.Int(linked ? kSchema : 7);
+    json.Key("requiredFeatures"); json.StartArray();
+    if (linked) json.String("sketch-patterns-v1");
+    json.EndArray();
     json.Key("documentId"); json.String(doc.documentId().c_str(),rapidjson::SizeType(doc.documentId().size()));
     json.Key("revision"); json.Uint64(doc.revision());
     if (!plate.empty()) {

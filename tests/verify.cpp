@@ -347,6 +347,52 @@ static void verifySketchTools() {
     Sketch s;
     s.name=L"T3";
     s.profiles={Profile{{-10,0},{{{10,0}}}},Profile::circle({0,0},5)};
+    auto sweep=s;
+    sweep.profiles={Profile{{-10,0},{{{10,0}}}},Profile{{-10,3},{{{10,3}}}},
+                    Profile{{-3,-4},{{{-3,8}}}},Profile{{3,-4},{{{3,8}}}}};
+    Request stroke{"trim"};
+    stroke.path={{0,-1},{0,5},{0,-1}};
+    apply(sweep,stroke);
+    check(sweep.profiles.size()==6 && sweep.profiles[0].chain[0].end.u==-3 &&
+          sweep.profiles[5].start.u==3,"continuous trim two edges once");
+    auto sweptCircle=s;
+    stroke.path={{0,2},{0,7}};
+    apply(sweptCircle,stroke);
+    check(sweptCircle.profiles[1].chain[0].through->v < -4.99,"sweep circle arc");
+    auto grid=s;
+    Request array{"linearPattern",{1},0,3,{10,0}};
+    array.linked=true; array.second={4,30}; array.count2=3; array.total2=true;
+    apply(grid,array);
+    check(grid.patterns.size()==1 && grid.profiles.size()==10 && grid.profiles[5].start.v==15 &&
+          grid.profiles.back().start.u==24,"oblique two-axis grid");
+    auto changed=grid;
+    changed.profiles[1].radius=6;
+    syncPatterns(changed,&grid);
+    check(changed.profiles.back().radius==6,"linked circle update");
+    array.second={20,0};
+    check(rejects(s,array),"parallel grid axes");
+    array.second={0,20}; array.patternId=1; array.count=2; array.count2=1;
+    grid.profiles.push_back(Profile::circle({12,14},1));
+    grid.constraints.push_back({1,ConstraintKind::Radius,{10},{},0,0,1});
+    apply(grid,array);
+    check(grid.profiles.size()==4 && grid.constraints.back().a.contour==3,"resize references");
+    Request polar{"circularPattern",{1},0,4,{10,0},360,true};
+    polar.linked=true;
+    auto linked=s;
+    apply(linked,polar);
+    auto edited=linked;
+    edited.profiles[1].start.u=2;
+    syncPatterns(edited,&linked);
+    check(std::abs(edited.profiles[2].start.v+8)<1e-6,"circular source propagation");
+    polar.patternId=linked.patterns[0].id;
+    polar.count=3;
+    polar.value=-180;
+    apply(edited,polar);
+    check(edited.profiles.size()==4 && std::abs(edited.profiles[3].start.u-18)<1e-6,"circular parameter edit");
+    linked.patterns[0].first=500;
+    bool badRange=false;
+    try { syncPatterns(linked,nullptr); } catch (const std::invalid_argument&) { badRange=true; }
+    check(badRange,"malformed pattern references");
     auto spun=s;
     spun.constraints={{1,ConstraintKind::Horizontal,{0}}};
     check(rejects(spun,{"rotate",{0},0,2,{},45}),"rotation conflicts with horizontal");
@@ -490,6 +536,31 @@ void verifySketchAPI() {
         auto array=send(s,R"({"action":"linearPattern","id":1,"contours":[1],"count":3,"u":15,"v":0})");
         if (rad3d_revision(array.get())!=rad3d_revision(s.get())+1 || rad3d_undo(array.get()) ||
             sketches(array)!=sketches(s)) throw std::runtime_error("T3 single undo");
+    }
+    {
+        auto grid=send(s,R"({"action":"linearPattern","id":1,"contours":[1],"count":3,"u":20,"count2":2,"v2":25,"linked":true})");
+        auto changed=send(grid,R"({"action":"dimension","id":1,"contour":1,"edge":0,"value":7})");
+        const auto file=std::filesystem::temp_directory_path()/"rad3d-pattern-test.rad3d";
+        std::filesystem::remove(file);
+        if (rad3d_save_project(changed.get(),file.string().c_str(),1,0)) throw std::runtime_error(rad3d_last_error());
+        Session loaded(rad3d_open_project(file.string().c_str()),rad3d_session_destroy);
+        std::filesystem::remove(file);
+        if (!loaded || sketches(loaded)!=sketches(changed) || sketches(loaded).find("\"patterns\"")==std::string::npos)
+            throw std::runtime_error("pattern roundtrip");
+        auto editedSource=send(loaded,R"({"action":"dimension","id":1,"contour":1,"edge":0,"value":8})");
+        const auto instances=sketches(editedSource);
+        size_t matches=0;
+        for (size_t pos=0;(pos=instances.find("\"radius\":8",pos))!=std::string::npos;++pos) ++matches;
+        if (matches!=6) throw std::runtime_error("source edit after pattern reload");
+        auto resized=send(loaded,R"({"action":"linearPattern","id":1,"contours":[1],"count":2,"u":10,"patternId":1})");
+        if (rad3d_undo(resized.get()) || sketches(resized)!=sketches(loaded)) throw std::runtime_error("resize undo");
+        auto detached=send(loaded,R"({"action":"unlinkPattern","id":1,"patternId":1})");
+        if (sketches(detached).find("\"patterns\"")!=std::string::npos) throw std::runtime_error("unlink");
+        Session blocked(rad3d_sketch_next(loaded.get(),rad3d_revision(loaded.get()),
+            R"({"action":"dimension","id":1,"contour":2,"edge":0,"value":9})"),rad3d_session_destroy);
+        if (blocked) throw std::runtime_error("instance write accepted");
+        auto sweep=send(s,R"({"action":"trim","id":1,"path":[[5,-1],[5,51]]})");
+        if (rad3d_undo(sweep.get()) || sketches(sweep)!=sketches(s)) throw std::runtime_error("sweep undo");
     }
     auto json=sketches(s);
     if (json.find(R"("id":1)")==std::string::npos || json.find("草图 01")==std::string::npos ||

@@ -115,7 +115,7 @@ RAD3D_C_API const char* rad3d_sketches_json(const rad3d_session* session);
 //   dimension  id, contour, edge, value (adds or updates a driving dimension)
 //   move       id, contour, vertex, u, v
 //   erase      id, contour, edge
-//   trim       id, contours (one index), edge, u, v (hit)
+//   trim       id, contours (one index), edge, u, v (hit) or id, path:[[u,v],...]
 //   offsetEdge id, contours (one index), edge, value (signed mm, left of edge)
 //   offset     id, contours, value (signed mm)
 //   rotate     id, contours, u, v (pivot), value (signed degrees, in place)
@@ -123,6 +123,10 @@ RAD3D_C_API const char* rad3d_sketches_json(const rad3d_session* session);
 //   linearPattern   id, contours, u, v (step), count (2..100 including source)
 //   circularPattern id, contours, u, v (center), value (step degrees), count
 //   Both patterns accept total:true for full span. +/-360 closes without duplicate.
+//   Linear adds optional count2 (1 disables), u2, v2, total2 for direction 2.
+//   linked:true records a pattern. Supply patternId and original contours to
+//   edit its parameters. Instances are derived and cannot be changed directly.
+//   unlinkPattern id, patternId keeps all contours as independent geometry.
 //   removeConstraint id, constraintId
 // All actions honour the supplied base revision.  Null returns on failure;
 // rad3d_last_error explains why and the source session is unchanged.

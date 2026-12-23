@@ -218,11 +218,27 @@ struct SketchPlane: Codable, Equatable {
     }
 }
 
+struct SketchPattern: Codable, Equatable, Identifiable {
+    let id, first, count, count2: Int
+    let sources: [Int]
+    let circular, total, total2: Bool
+    let u, v, u2, v2, angle: Double
+
+    func contains(_ index: Int) -> Bool {
+        sources.contains(index) || isInstance(index)
+    }
+
+    func isInstance(_ index: Int) -> Bool {
+        (first..<(first + sources.count*(count*count2-1))).contains(index)
+    }
+}
+
 struct SketchSnapshot: Codable, Equatable, Identifiable {
     var id: Int32
     var name: String
     var visible: Bool
     var feature: Int32 = 0
+    var patterns: [SketchPattern]?
     var plane: SketchPlane
     var profiles: [SketchProfile] = []
     var constraints: [SketchConstraint] = []
@@ -248,6 +264,11 @@ struct Draft: Equatable {
     var plane = SketchPlane(origin: [0, 0, 0], normal: [0, 0, 1], right: [1, 0, 0])
     var profiles: [SketchProfile] = []
     var constraints: [SketchConstraint] = []
+    var patterns: [SketchPattern] = []
+    func isInstance(_ index: Int) -> Bool { patterns.contains { $0.isInstance(index) } }
+    var selectedPatterns: [SketchPattern] {
+        patterns.filter { pattern in picks.contains { pattern.contains($0.contour) } }
+    }
     var picks: [SketchPick] = []
     var activeContour: Int?
     var snap = true
@@ -295,8 +316,9 @@ struct Draft: Equatable {
         plane = snapshot.plane
         profiles = snapshot.profiles
         constraints = snapshot.constraints
+        patterns = snapshot.patterns ?? []
         self.planeIndex = planeIndex ?? Self.inferPlaneIndex(snapshot.plane)
-        activeContour = profiles.lastIndex(where: { !$0.closed })
+        activeContour = profiles.indices.last(where: { !profiles[$0].closed && !isInstance($0) })
         if let scene, let lines = scene.buffers["segments"] {
             let n = snapshot.plane.normalSIMD, u = snapshot.plane.rightSIMD, up = snapshot.plane.upSIMD
             let origin = snapshot.plane.originSIMD
@@ -347,6 +369,7 @@ struct Draft: Equatable {
         plane = snapshot.plane
         profiles = snapshot.profiles
         constraints = snapshot.constraints
+        patterns = snapshot.patterns ?? []
         picks = picks.filter { pick in
             guard pick.contour < profiles.count else { return false }
             let p = profiles[pick.contour]
@@ -356,10 +379,10 @@ struct Draft: Equatable {
             case .circle: return p.isCircle
             }
         }
-        if let activeContour, activeContour < profiles.count, !profiles[activeContour].closed {
+        if let activeContour, activeContour < profiles.count, !isInstance(activeContour), !profiles[activeContour].closed {
             self.activeContour = activeContour
         } else {
-            activeContour = profiles.lastIndex(where: { !$0.closed })
+            activeContour = profiles.indices.last(where: { !profiles[$0].closed && !isInstance($0) })
         }
     }
 
@@ -379,10 +402,10 @@ struct Draft: Equatable {
                              automatic: SketchConstraintKind? = nil) -> Int? {
         guard a.distance(to: b) > 1e-7 else { return nil }
         var index: Int
-        if let current = activeContour, current < profiles.count, !profiles[current].closed,
+        if let current = activeContour, current < profiles.count, !isInstance(current), !profiles[current].closed,
            profiles[current].end.distance(to: a) <= 1e-7 {
             index = current
-        } else if let current = profiles.lastIndex(where: { !$0.closed && $0.end.distance(to: a) <= 1e-7 }) {
+        } else if let current = profiles.indices.last(where: { !profiles[$0].closed && !isInstance($0) && profiles[$0].end.distance(to: a) <= 1e-7 }) {
             index = current
         } else {
             profiles.append(SketchProfile(start: a))
@@ -532,6 +555,13 @@ struct SketchCommand: Codable {
     var contours: [Int]?
     var count: Int?
     var total: Bool?
+    var count2: Int?
+    var u2: Double?
+    var v2: Double?
+    var total2: Bool?
+    var linked: Bool?
+    var patternId: Int?
+    var path: [SketchUV]?
 
     static func put(_ draft: Draft) -> SketchCommand {
         SketchCommand(action: "put", id: draft.id, name: draft.name, visible: true,
@@ -976,6 +1006,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     private var drag: Drag?
     private var handleDrag: (layout:SketchHandles, part:SketchHandles.Part, start:CGPoint, original:ProfileEdit)?
     private var handleValue: ProfileEdit?
+    private var trimStart: ProfileEdit?
+    private var trimLastUpdate: TimeInterval = 0
     private var handleMoved = false
     private var clearingSelection = false
     private var dragSnap: SketchMotion.Snap? {
@@ -1463,6 +1495,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     private func cancel() {
         handleDrag = nil
+        trimStart = nil
         handleValue = nil
         handleMoved = false
         clearingSelection = false
@@ -1879,12 +1912,36 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         setNeedsDisplay()
     }
 
+    private func traceTrim(_ pen:UITouch, event:UIEvent?, finish:Bool) -> Bool {
+        guard var input = trimStart, let first = ink.first else { return false }
+        for sample in event?.coalescedTouches(for:pen) ?? [pen] {
+            let p = sample.preciseLocation(in:self)
+            let last = ink.last ?? first
+            if hypot(p.x-last.x,p.y-last.y) >= (ink.count==1 ? 5 : 2) { ink.append(p) }
+        }
+        guard ink.count > 1 else { return false }
+        setNeedsDisplay()
+        if finish || pen.timestamp-trimLastUpdate >= 0.07 {
+            trimLastUpdate = pen.timestamp
+            input.trimPath = ink.map { SketchUV(unsnappedWorld($0)) }
+            input.hit = nil
+            input.trimPick = nil
+            onHandle?(input)
+        }
+        return true
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !d.paused, let pen = touches.first(where: { $0.type == .pencil }), stroke == nil else { return }
         cancel()
         stroke = pen
         let point = pen.preciseLocation(in:self)
-        if toolActive { ink = [point]; startHandle(point); return }
+        if toolActive {
+            ink = [point]
+            if toolInput?.tool == .trim { trimStart = toolInput; trimLastUpdate = 0 }
+            else { startHandle(point) }
+            return
+        }
         drag = dragTarget(point,time:UInt64(pen.timestamp*1_000_000))
         clearingSelection = drag == nil && clearsSelection(at: point)
         if clearingSelection { ink = [point]; return }
@@ -1892,7 +1949,11 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
-        if toolActive { moveHandle(stroke.preciseLocation(in:self)); return }
+        if toolActive {
+            if trimStart != nil { _ = traceTrim(stroke,event:event,finish:false) }
+            else { moveHandle(stroke.preciseLocation(in:self)) }
+            return
+        }
         guard !clearingSelection else { return }
         if drag != nil {
             moveGeometry(to:stroke.preciseLocation(in:self),finish:false,time:UInt64(stroke.timestamp*1_000_000))
@@ -1901,6 +1962,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
         if toolActive {
+            if traceTrim(stroke,event:event,finish:true) { cancel(); return }
             if handleDrag != nil {
                 moveHandle(stroke.preciseLocation(in:self))
             } else if let first = ink.first { onToolTap?(pick(at:first, vertices:false), SketchUV(unsnappedWorld(first))) }
@@ -1979,6 +2041,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let stroke, touches.contains(stroke) {
+            if let trimStart { onHandle?(trimStart) }
             if let drag = handleDrag, handleMoved { onHandle?(drag.original) }
             cancel()
         }
@@ -2188,7 +2251,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
 #endif
         displayedCurve = nil
-        if ink.count > 1, let first = ink.first, let last = ink.last {
+        if trimStart == nil, ink.count > 1, let first = ink.first, let last = ink.last {
             if case let .arc(arc)? = tracker.result {
                 displayedCurve = .arc(arc)
                 ctx.restoreGState()
@@ -2231,6 +2294,12 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                     ctx.addLines(between: ink.map(localPoint)); ctx.strokePath()
                 }
             }
+        }
+        if trimStart != nil && ink.count > 1 {
+            ctx.setLineWidth(3)
+            ctx.setStrokeColor(UIColor.systemOrange.cgColor)
+            ctx.addLines(between:ink.map(localPoint))
+            ctx.strokePath()
         }
         if let drag = handleDrag, let value = handleValue {
             var layout = drag.layout
@@ -2394,6 +2463,14 @@ struct ProfileEdit: Equatable {
     var value = "90"
     var count = 4
     var total = false
+    var count2 = 1
+    var u2 = "0"
+    var v2 = "20"
+    var total2 = false
+    var editingSecond = false
+    var linked = true
+    var pattern: SketchPattern?
+    var trimPath: [SketchUV] = []
     var singleEdge = false
     var copyOriginal = false
     var trimPick: SketchPick?
@@ -2403,6 +2480,34 @@ struct ProfileEdit: Equatable {
         self.tool = tool
         if tool == .offset { value = "2" }
         if tool == .linearPattern { u = "20" }
+    }
+
+    init(pattern p:SketchPattern) {
+        self.init(p.circular ? .circularPattern : .linearPattern)
+        pattern = p
+        u = String(p.u); v = String(p.v)
+        u2 = String(p.u2); v2 = String(p.v2)
+        value = String(p.angle)
+        count = p.count; count2 = p.count2
+        total = p.total; total2 = p.total2
+    }
+
+    // The active direction owns the visible fields and the draggable gizmo.
+    mutating func selectDirection(_ second:Bool) {
+        guard second != editingSecond, tool == .linearPattern else { return }
+        if second && count2 == 1 {
+            count2 = 2
+            if let x = Double(u), let y = Double(v), x != 0 || y != 0 {
+                let divisor = total ? Double(count-1) : 1
+                u2 = String(-y/divisor)
+                v2 = String(x/divisor)
+            }
+        }
+        (u,u2) = (u2,u)
+        (v,v2) = (v2,v)
+        (count,count2) = (count2,count)
+        (total,total2) = (total2,total)
+        editingSecond = second
     }
 
     var rotationCenter: SketchUV? {
@@ -2446,7 +2551,13 @@ struct ProfileEdit: Equatable {
     func command(_ draft: Draft) -> SketchCommand? {
         if tool == .rotate && rotationCenter == nil { return nil }
         var cmd = SketchCommand(action:tool.rawValue, id:draft.id)
+        if editingSecond {
+            var canonical = self
+            canonical.selectDirection(false)
+            return canonical.command(draft)
+        }
         if tool == .trim {
+            if trimPath.count >= 2 { cmd.path = trimPath; return cmd }
             guard let pick = trimPick, let hit, pick.kind != .vertex else { return nil }
             cmd.contours = [pick.contour]
             cmd.edge = pick.kind == .circle ? 0 : pick.index
@@ -2462,12 +2573,23 @@ struct ProfileEdit: Equatable {
             cmd.action = "offsetEdge"
             cmd.edge = pick.kind == .circle ? 0 : pick.index
         }
-        if tool == .linearPattern || tool == .circularPattern { cmd.total = total }
+        if tool == .linearPattern || tool == .circularPattern {
+            cmd.total = total
+            cmd.linked = linked
+            cmd.patternId = pattern?.id
+            if tool == .linearPattern && count2 > 1 {
+                guard let a = Double(u2), let b = Double(v2), a.isFinite, b.isFinite else { return nil }
+                cmd.count2 = count2
+                cmd.u2 = a
+                cmd.v2 = b
+                cmd.total2 = total2
+            }
+        }
         if copyOriginal && (tool == .translate || tool == .rotate) {
             cmd.action = tool == .translate ? "linearPattern" : "circularPattern"
             cmd.count = 2
         }
-        cmd.contours = Set(draft.picks.map { $0.contour }).sorted()
+        cmd.contours = pattern?.sources ?? Set(draft.picks.map { $0.contour }).sorted()
         cmd.u = x
         cmd.v = y
         cmd.value = amount
@@ -2617,7 +2739,8 @@ extension ProfileEdit {
     }
 
     fileprivate func handles(_ draft:Draft, scale:CGFloat, project:(SketchUV)->CGPoint) -> SketchHandles? {
-        guard tool != .trim, let selected = draft.picks.last,
+        let source = pattern?.sources.first.map { SketchPick(kind:.edge,contour:$0,index:0) }
+        guard tool != .trim, let selected = source ?? draft.picks.last,
               let frame = Self.frame(draft,selected,single:singleEdge),
               let x = Double(u), let y = Double(v), let amount = Double(value),
               x.isFinite, y.isFinite, amount.isFinite else { return nil }

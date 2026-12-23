@@ -53,6 +53,15 @@ struct Constraint {
     // are both circles (external tangency).
     double value=0;
 };
+// Materialized instances occupy a contiguous range after their source contours.
+struct SketchPattern {
+    int id=0, first=0;
+    std::vector<int> sources;
+    bool circular=false, total=false, total2=false;
+    int count=2, count2=1;
+    UV point{}, second{};
+    double angle=0;
+};
 struct Sketch {
     int id=0;
     std::wstring name;
@@ -60,6 +69,7 @@ struct Sketch {
     std::vector<Profile> profiles;
     std::vector<Constraint> constraints;
     bool visible=true;
+    std::vector<SketchPattern> patterns;
     void validate() const;
 };
 enum class Form { Extrude, RevolveU, RevolveV };

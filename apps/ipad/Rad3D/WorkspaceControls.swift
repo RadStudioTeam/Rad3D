@@ -629,6 +629,7 @@ struct ProfileEditPanel: View {
     let draft: Draft
     let message: String?
     let ready: Bool
+    let detach: () -> Void
     let cancel: () -> Void
     let apply: () -> Void
 
@@ -655,6 +656,32 @@ struct ProfileEditPanel: View {
         case .translate, .rotate:
             Toggle("复制",isOn:$input.copyOriginal)
         case .linearPattern, .circularPattern:
+            if let p = input.pattern {
+                HStack {
+                    Text("关联阵列 #\(p.id)")
+                    Spacer()
+                    Button("解除关联",action:detach)
+                }.font(.caption)
+            } else {
+                Toggle("关联原件",isOn:$input.linked)
+            }
+            if input.tool == .linearPattern {
+                Picker("编辑方向",selection:Binding(get:{ input.editingSecond },set:{ input.selectDirection($0) })) {
+                    Text("方向 1").tag(false)
+                    Text(input.count2 == 1 ? "＋方向 2" : "方向 2").tag(true)
+                }.pickerStyle(.segmented)
+                if input.count2 > 1 {
+                    HStack {
+                        Text("共 \(input.count * input.count2) 组（含原件）")
+                        Spacer()
+                        Button("移除方向 2") {
+                            input.selectDirection(false)
+                            input.count2 = 1
+                            input.total2 = false
+                        }
+                    }.font(.caption)
+                }
+            }
             Picker("阵列定义",selection:Binding(get:{ input.total },set:{ input.setTotal($0) })) {
                 Text(input.tool == .linearPattern ? "间距" : "间隔角").tag(false)
                 Text(input.tool == .linearPattern ? "总位移" : "总角度").tag(true)
@@ -667,7 +694,7 @@ struct ProfileEditPanel: View {
         VStack(alignment:.leading, spacing:12) {
             Text(input.tool.title).font(.headline)
             if input.tool == .trim {
-                Text("用笔点选两交点之间或延伸到端点的区间。可重新点选。")
+                Text("用笔点选区间或一笔划过多个区间。抬笔预览，应用后可整体撤销。")
             } else {
                 options
                 Text(guide).font(.caption)
@@ -692,7 +719,7 @@ struct ProfileEditPanel: View {
                     }
                 }
                 if input.tool == .linearPattern || input.tool == .circularPattern {
-                    Stepper("总数（含原件） \(input.count)",value:$input.count,in:2...100)
+                    Stepper("本方向数量 \(input.count)",value:$input.count,in:2...100)
                 }
                 if input.tool == .circularPattern {
                     Button("均布一周") {

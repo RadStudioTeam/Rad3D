@@ -1,5 +1,6 @@
 #include <rad3d/c_api.h>
 #include "../sketch/edit_tools.hpp"
+#include "../sketch/pattern_json.hpp"
 #include <rad3d/document.hpp>
 #include <rad3d/constraints.hpp>
 #include <rad3d/files.hpp>
@@ -419,7 +420,7 @@ extern "C" int rad3d_save_project(const rad3d_session* s,const char* path,int cr
     return guard([&] {
         double values[7];
         int n=rad3d_plate_values(s,values);
-        if (!s || s->document.bodies().empty()) throw std::invalid_argument("请先创建实体");
+        if (!s || (s->document.bodies().empty() && s->document.sketches().empty())) throw std::invalid_argument("请先创建实体或草图");
         rad3d::files::SaveOptions options;
         options.plate.assign(values,values+n);
         options.mustNotExist=create!=0;
@@ -437,7 +438,7 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
         std::vector<double> p;
         int schema=0;
         auto doc=rad3d::files::open(projectPath(path),&schema,&p);
-        if (schema==7 && p.empty() && !doc.bodies().empty() &&
+        if ((schema==7 || schema==8) && p.empty() && (!doc.bodies().empty() || !doc.sketches().empty()) &&
             std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
             result=std::make_unique<rad3d_session>();
             result->document=std::move(doc);
@@ -752,6 +753,7 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
             w.Key("constraints"); w.StartArray();
             for (const auto& constraint:sketch.constraints) writeConstraint(w,constraint);
             w.EndArray();
+            rad3d::sketch_tools::writePatterns(w,sketch);
             w.EndObject();
         }
         w.EndArray();
@@ -783,13 +785,14 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
         auto& doc=next->document;
         if (action=="put" || action=="reshape") {
             auto sketch=readSketchJSON(command);
+            if (sketch.id) sketch_tools::syncPatterns(sketch,&doc.sketch(sketch.id));
             if (action=="reshape") {
                 sketch.visible=doc.sketch(sketch.id).visible;
                 if (!constraints::check(sketch).ok())
                     throw std::invalid_argument("与已有约束冲突，请修改数值或解除约束");
             }
             std::string reason;
-            if (!doc.replaceSketch(sketch,action=="reshape",reason)) throw std::runtime_error(reason);
+            if (!doc.replaceSketch(sketch,action=="reshape" || !sketch.patterns.empty(),reason)) throw std::runtime_error(reason);
         } else {
             const int id=jsonInt(command,"id");
             if (action=="delete") {
@@ -860,20 +863,31 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
                     if (!result.ok()) throw std::runtime_error(result.message);
                 } else if (action=="trim" || action=="rotate" || action=="offset" || action=="mirror" ||
                            action=="linearPattern" || action=="circularPattern" || action=="offsetEdge") {
-                    if (action=="trim" && (!command.HasMember("u") || !command["u"].IsNumber() ||
+                    if (action=="trim" && !command.HasMember("path") && (!command.HasMember("u") || !command["u"].IsNumber() ||
                                             !command.HasMember("v") || !command["v"].IsNumber()))
                         throw std::invalid_argument("缺少修剪位置");
                     sketch_tools::Request req{action};
-                    for (const auto& item:jsonArray(command,"contours").GetArray()) {
+                    if (action=="trim" && command.HasMember("path")) {
+                        auto& path=jsonArray(command,"path");
+                        if (path.Size()<2 || path.Size()>2048) throw std::invalid_argument("修剪笔迹长度无效");
+                        for (auto& point:path.GetArray()) req.path.push_back(jsonUV(point));
+                    } else for (const auto& item:jsonArray(command,"contours").GetArray()) {
                         if (!item.IsInt()) throw std::invalid_argument("无效轮廓编号");
                         req.contours.push_back(item.GetInt());
                     }
                     req.edge=jsonInt(command,"edge",-1);
                     req.count=jsonInt(command,"count");
                     req.total=jsonBool(command,"total");
+                    req.total2=jsonBool(command,"total2");
+                    req.count2=jsonInt(command,"count2",1);
+                    req.second={jsonDouble(command,"u2"),jsonDouble(command,"v2")};
+                    req.linked=jsonBool(command,"linked");
+                    req.patternId=jsonInt(command,"patternId");
                     req.point={jsonDouble(command,"u"),jsonDouble(command,"v")};
                     req.value=jsonDouble(command,"value");
                     sketch_tools::apply(sketch,req);
+                } else if (action=="unlinkPattern") {
+                    sketch_tools::unlink(sketch,jsonInt(command,"patternId"));
                 } else if (action=="erase") {
                     constraints::eraseElement(sketch,jsonInt(command,"contour"),jsonInt(command,"edge"));
                 } else if (action=="rebuild") {
@@ -882,6 +896,11 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
                     return;
                 } else throw std::invalid_argument("未知草图操作: "+action);
                 std::string reason;
+                if (action!="linearPattern" && action!="circularPattern" && action!="unlinkPattern") {
+                    sketch_tools::syncPatterns(sketch,&doc.sketch(id));
+                    if (!sketch.patterns.empty() && !constraints::check(sketch).ok())
+                        throw std::invalid_argument("阵列与约束冲突");
+                }
                 if (!doc.replaceSketch(sketch,true,reason)) throw std::runtime_error(reason);
             }
         }

@@ -186,7 +186,8 @@ private actor PlateSession {
         }
     }
     func checkpoint(_ title: String) throws -> [URL] {
-        if core.bodyCount() > 0 {
+        let containsSketch = try !sketchSnapshots(core).isEmpty
+        if core.bodyCount() > 0 || containsSketch {
             let stem = String(title.prefix(28)) + " · " + Date().formatted(.dateTime.month().day().hour().minute().second())
                 .replacingOccurrences(of:"/",with:"-").replacingOccurrences(of:":",with:"-")
                 + " " + String(UUID().uuidString.prefix(6))
@@ -599,6 +600,46 @@ private actor PlateSession {
             default: return false
             }
         }
+        var sweep = ProfileEdit(.trim)
+        sweep.trimPath = [SketchUV(u:0,v:-2),SketchUV(u:0,v:2)]
+        guard let cut = sweep.command(d) else { return false }
+        let swept = try await trial.applySketch(cut,previewOnly:true,baseRevision:base.revision)
+        guard swept.sketches.first?.profiles.count == 3 else { return false }
+        let other = PlateSession()
+        var array = ProfileEdit(.linearPattern)
+        array.selectDirection(true)
+        array.count = 3
+        array.u = "3"
+        array.v = "12"
+        var fresh = Draft(snapshot:snapshot)
+        fresh.id = 0
+        let original = try await other.applySketch(.put(fresh))
+        guard let newSnapshot = original.sketches.first else { return false }
+        var work = Draft(snapshot:newSnapshot)
+        work.picks = [edge]
+        guard let create = array.command(work) else { return false }
+        let made = try await other.applySketch(create)
+        guard made.sketches.first?.profiles.count == 13 else { return false }
+        let path = try await other.exportProjectCopy(named:"阵列回读")
+        defer { try? FileManager.default.removeItem(at:path.deletingLastPathComponent()) }
+        let reopened = PlateSession()
+        let (loaded,_) = try await reopened.load(path)
+        guard let persisted = loaded.sketches.first, let record = persisted.patterns?.first,
+              record.count2 == 3, record.u2 == 3 else { return false }
+        work.apply(persisted)
+        var continuation = work
+        let end = continuation.profiles[record.first].end
+        continuation.activeContour = record.first
+        continuation.addSegment(from:end,to:SketchUV(u:end.u,v:end.v+5),through:nil)
+        guard continuation.profiles.count == 14, continuation.profiles[record.first].chain.count == 1 else { return false }
+        work.picks = [SketchPick(kind:.edge,contour:2,index:0)]
+        var revised = ProfileEdit(pattern:record)
+        revised.count = 2
+        guard work.selectedPatterns.count == 1, let edit = revised.command(work) else { return false }
+        let resized = try await reopened.applySketch(edit)
+        guard resized.sketches.first?.profiles.count == 7 else { return false }
+        let back = try await reopened.apply(ModelEdit(op:.undo),revision:resized.revision)
+        guard back.sketches.first == persisted else { return false }
         var trim = ProfileEdit(.trim)
         trim.trimPick = edge
         trim.hit = SketchUV(u:0,v:0)
@@ -1063,7 +1104,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok sketchHandles=ok sketchOptions=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -2529,7 +2570,12 @@ struct ContentView: View {
     private func profilePanel(_ input: ProfileEdit, _ active: Draft) -> some View {
         ProfileEditPanel(input: Binding(get:{ profileEdit ?? input }, set:{ profileEdit = $0 }),
                          draft:active, message:profileError, ready:validatedEdit == input && !busy,
-                         cancel:closeProfileEdit) {
+                         detach: {
+                             guard let p = input.pattern, !busy else { return }
+                             closeProfileEdit()
+                             editActiveSketch(SketchCommand(action:"unlinkPattern",id:active.id,patternId:p.id),
+                                              hint:"已解除关联并保留所有实例")
+                         }, cancel:closeProfileEdit) {
             guard validatedEdit == input, let command = input.command(active) else { return }
             closeProfileEdit()
             editActiveSketch(command, hint:input.tool.title + "完成", clearPicks:input.tool != .translate || input.copyOriginal)
@@ -2570,6 +2616,13 @@ struct ContentView: View {
                     }
                 }
                 if !active.paused && !active.isEmpty {
+                    ForEach(active.selectedPatterns) { pattern in
+                        RailButton(title:"阵列 #\(pattern.id)",systemImage:"slider.horizontal.3") {
+                            closeDimension()
+                            failure = nil
+                            profileEdit = ProfileEdit(pattern:pattern)
+                        }.disabled(busy || dimensionPrompt)
+                    }
                     Menu {
                         ForEach(ProfileTool.allCases.filter { $0 != .translate }, id: \.rawValue) { tool in
                             Button(tool.title) {
@@ -3189,6 +3242,7 @@ struct ContentView: View {
                                   return
                               }
                               guard profileEdit?.tool == .trim else { return }
+                              profileEdit?.trimPath = []
                               profileEdit?.trimPick = pick
                               profileEdit?.hit = point
                           }, toolActive:profileEdit != nil || canvasToolsOpen, toolInput:profileEdit,
