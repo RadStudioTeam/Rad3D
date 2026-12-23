@@ -531,6 +531,7 @@ struct SketchCommand: Codable {
     var v: Double?
     var contours: [Int]?
     var count: Int?
+    var total: Bool?
 
     static func put(_ draft: Draft) -> SketchCommand {
         SketchCommand(action: "put", id: draft.id, name: draft.name, visible: true,
@@ -1129,6 +1130,16 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             let p = screen(CGPoint(x:x,y:y))
             return CGPoint(x:pivot.x-(p.y-pivot.y),y:pivot.y+(p.x-pivot.x))
         }
+        var rectangle = Draft()
+        let corners = [SketchUV(u:0,v:0),SketchUV(u:20,v:0),SketchUV(u:20,v:10),SketchUV(u:0,v:10)]
+        for i in 0..<4 { rectangle.addSegment(from:corners[i],to:corners[(i+1)%4],through:nil) }
+        rectangle.picks = [SketchPick(kind:.edge,contour:0,index:1)]
+        var offset = ProfileEdit(.offset)
+        let chainKnob = offset.handles(rectangle,scale:scale,project:screen)?.knobs.first?.1
+        offset.setSingle(true,draft:rectangle)
+        guard offset.singleEdge, Double(offset.value) == -2, let prior = chainKnob,
+              let singleKnob = offset.handles(rectangle,scale:scale,project:screen)?.knobs.first?.1,
+              hypot(prior.x-singleKnob.x,prior.y-singleKnob.y)<1e-6 else { return false }
         let linePick = SketchPick(kind:.edge,contour:1,index:0)
         sample.picks = [linePick]
         var result: ProfileEdit?
@@ -1824,7 +1835,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         var part = layout.hit(local)
         if part == nil, input.tool == .offset, let edge = pick(at:point,vertices:false),
            d.picks.contains(where: { $0.contour == edge.contour }),
-           let frame = ProfileEdit.frame(d,edge) {
+           !input.singleEdge || ProfileEdit.singleTarget(d) == edge,
+           let frame = ProfileEdit.frame(d,edge,single:input.singleEdge) {
             var normal = CGPoint(x:frame.normal.u,y:-frame.normal.v)
             let p = d.profiles[edge.contour]
             // Starting on the source edge measures from zero. A knob drag
@@ -2381,6 +2393,9 @@ struct ProfileEdit: Equatable {
     var v = "0"
     var value = "90"
     var count = 4
+    var total = false
+    var singleEdge = false
+    var copyOriginal = false
     var trimPick: SketchPick?
     var hit: SketchUV?
 
@@ -2396,6 +2411,38 @@ struct ProfileEdit: Equatable {
         return SketchUV(u:x,v:y)
     }
 
+    static func singleTarget(_ draft: Draft) -> SketchPick? {
+        guard draft.picks.count == 1, let pick = draft.picks.first, pick.kind != .vertex else { return nil }
+        return pick
+    }
+
+    mutating func setSingle(_ single: Bool, draft: Draft) {
+        guard single != singleEdge, let pick = Self.singleTarget(draft),
+              let chain = Self.frame(draft,pick), let edge = Self.frame(draft,pick,single:true) else { return }
+        // Preserve the visible side even when the chain has opposite winding.
+        if chain.normal.u*edge.normal.u + chain.normal.v*edge.normal.v < 0, let distance = Double(value) {
+            value = String(-distance)
+        }
+        singleEdge = single
+    }
+
+    mutating func setTotal(_ enabled: Bool) {
+        guard enabled != total, count > 1 else { return }
+        let gaps = Double(count-1)
+        if tool == .linearPattern {
+            if let x = Double(u) { u = String(enabled ? x*gaps : x/gaps) }
+            if let y = Double(v) { v = String(enabled ? y*gaps : y/gaps) }
+        } else if tool == .circularPattern, let a = Double(value) {
+            if enabled {
+                let full = abs(abs(a)*Double(count)-360) < 1e-9
+                value = String(full ? (a < 0 ? -360.0 : 360.0) : a*gaps)
+            } else {
+                value = String(a / (abs(abs(a)-360) < 1e-9 ? Double(count) : gaps))
+            }
+        }
+        total = enabled
+    }
+
     func command(_ draft: Draft) -> SketchCommand? {
         if tool == .rotate && rotationCenter == nil { return nil }
         var cmd = SketchCommand(action:tool.rawValue, id:draft.id)
@@ -2409,12 +2456,22 @@ struct ProfileEdit: Equatable {
         }
         guard !draft.picks.isEmpty, let x = Double(u), let y = Double(v),
               let amount = Double(value), x.isFinite, y.isFinite, amount.isFinite else { return nil }
-        if tool == .translate { return SharedSketchMotion.translation(draft,u:x,v:y) }
+        if tool == .translate && !copyOriginal { return SharedSketchMotion.translation(draft,u:x,v:y) }
+        if tool == .offset && singleEdge {
+            guard let pick = Self.singleTarget(draft) else { return nil }
+            cmd.action = "offsetEdge"
+            cmd.edge = pick.kind == .circle ? 0 : pick.index
+        }
+        if tool == .linearPattern || tool == .circularPattern { cmd.total = total }
+        if copyOriginal && (tool == .translate || tool == .rotate) {
+            cmd.action = tool == .translate ? "linearPattern" : "circularPattern"
+            cmd.count = 2
+        }
         cmd.contours = Set(draft.picks.map { $0.contour }).sorted()
         cmd.u = x
         cmd.v = y
         cmd.value = amount
-        cmd.count = count
+        if cmd.count == nil { cmd.count = count }
         return cmd
     }
 }
@@ -2529,13 +2586,22 @@ private struct SketchHandles {
 }
 
 extension ProfileEdit {
-    static func frame(_ draft:Draft, _ pick:SketchPick) -> rad_tool_frame? {
+    static func frame(_ draft:Draft, _ pick:SketchPick, single:Bool = false) -> rad_tool_frame? {
         guard draft.profiles.indices.contains(pick.contour), pick.index >= 0 else { return nil }
         var source = Draft()
-        source.profiles = [draft.profiles[pick.contour]]
+        let profile = draft.profiles[pick.contour]
+        var edge = pick.kind == .edge ? pick.index : 0
+        if single && !profile.isCircle {
+            guard pick.kind == .edge, profile.chain.indices.contains(edge) else { return nil }
+            var segment = profile.chain[edge]
+            segment.restart = nil
+            source.profiles = [SketchProfile(start:profile.from(edge),chain:[segment])]
+            edge = 0
+        } else {
+            source.profiles = [profile]
+        }
         let (profiles,segments) = SharedSelection.geometry(source)
         var p = profiles[0]
-        let edge = pick.kind == .edge ? pick.index : 0
         var result = rad_tool_frame()
         guard rad_tool_frame_v1(&p,segments,UInt32(segments.count),UInt32(edge),&result) == 1 else { return nil }
         return result
@@ -2552,7 +2618,7 @@ extension ProfileEdit {
 
     fileprivate func handles(_ draft:Draft, scale:CGFloat, project:(SketchUV)->CGPoint) -> SketchHandles? {
         guard tool != .trim, let selected = draft.picks.last,
-              let frame = Self.frame(draft,selected),
+              let frame = Self.frame(draft,selected,single:singleEdge),
               let x = Double(u), let y = Double(v), let amount = Double(value),
               x.isFinite, y.isFinite, amount.isFinite else { return nil }
         var anchor = SketchUV(u:x,v:y)

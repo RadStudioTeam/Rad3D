@@ -177,7 +177,8 @@ Profile offset(const Profile& p,double distance) {
 
 void apply(Sketch& sketch,const Request& req) {
     const bool rotate=req.action=="rotate";
-    require(rotate || req.action=="trim" || req.action=="mirror" || req.action=="offset" ||
+    const bool single=req.action=="offsetEdge";
+    require(rotate || single || req.action=="trim" || req.action=="mirror" || req.action=="offset" ||
             req.action=="linearPattern" || req.action=="circularPattern","未知草图工具");
     require(std::isfinite(req.point.u) && std::isfinite(req.point.v) && std::isfinite(req.value),"参数无效");
     require(!req.contours.empty(),"请选择轮廓");
@@ -190,8 +191,16 @@ void apply(Sketch& sketch,const Request& req) {
         bool linear=req.action=="linearPattern", circular=req.action=="circularPattern";
         int count=linear || circular ? req.count : 2;
         require(rotate || (count>=2 && count<=100 && sketch.profiles.size()+indices.size()*(count-1)<=1000),"阵列数量超限");
-        if (linear) require(std::hypot(req.point.u,req.point.v)>eps,"阵列间距不能为零");
-        const double degrees=std::remainder(req.value,360.0);
+        require(!single || indices.size()==1,"单边偏移只接受一个草图元素");
+        require(!req.total || linear || circular,"仅阵列支持总量");
+        // An open span includes both endpoints. A full turn must not
+        // duplicate the source at the final station.
+        const bool full=circular && req.total && std::abs(std::abs(req.value)-360.0)<1e-9;
+        const int intervals=req.total ? (full ? count : count-1) : 1;
+        const UV step{req.point.u/intervals,req.point.v/intervals};
+        if (linear) require(std::hypot(step.u,step.v)>eps,"阵列间距不能为零");
+        if (circular && req.total) require(std::abs(req.value)<=360,"总角度不能超过 360°");
+        const double degrees=std::remainder(req.value/intervals,360.0);
         const double a=degrees*std::numbers::pi/180;
         if (rotate) {
             require(std::abs(a)>1e-9,"请输入非整圈的旋转角度");
@@ -207,7 +216,7 @@ void apply(Sketch& sketch,const Request& req) {
         for (int i=1;i<count;++i) {
             if (circular) require(std::abs(std::remainder(i*a,tau))>1e-9,"阵列位置重复");
             auto transform=[&](UV q)->UV {
-                if (linear) return {q.u+i*req.point.u,q.v+i*req.point.v};
+                if (linear) return {q.u+i*step.u,q.v+i*step.v};
                 const double angle=(rotate || circular) ? i*a : 2*a;
                 const double x=q.u-req.point.u, y=(q.v-req.point.v)*((rotate || circular)?1:-1);
                 return {req.point.u+x*std::cos(angle)-y*std::sin(angle),
@@ -215,7 +224,16 @@ void apply(Sketch& sketch,const Request& req) {
             };
             for (int index:indices) {
                 auto copy=sketch.profiles[index];
-                if (req.action=="offset") copy=offset(copy,req.value);
+                if (single) {
+                    if (copy.radius>0) require(req.edge==0,"圆的边编号无效");
+                    else {
+                        require(req.edge>=0 && req.edge<int(copy.chain.size()),"偏移边选择已失效");
+                        auto segment=copy.chain[req.edge];
+                        segment.restart.reset();
+                        copy=Profile{copy.from(req.edge),{segment}};
+                    }
+                }
+                if (single || req.action=="offset") copy=offset(copy,req.value);
                 else {
                     auto start=transform(copy.start);
                     const bool shifted=xy(start).Distance(xy(copy.start))>eps;

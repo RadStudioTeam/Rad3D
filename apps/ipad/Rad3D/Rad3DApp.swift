@@ -569,6 +569,36 @@ private actor PlateSession {
             let expected = tool == .linearPattern || tool == .circularPattern ? 5 : 3
             guard preview.sketches.first?.profiles.count == expected else { return false }
         }
+        for tool in [ProfileTool.translate, .rotate, .linearPattern, .circularPattern, .offset] {
+            var input = ProfileEdit(tool)
+            switch tool {
+            case .translate: input.copyOriginal = true; input.u = "24"
+            case .rotate: input.copyOriginal = true
+            case .linearPattern:
+                input.setTotal(true)
+                guard Double(input.u) == 60 else { return false }
+                input.count = 5
+            case .circularPattern:
+                input.u = "30"
+                input.setTotal(true)
+                guard Double(input.value) == 360 else { return false }
+                input.count = 6
+            case .offset: input.setSingle(true,draft:d)
+            default: return false
+            }
+            guard let cmd = input.command(d) else { return false }
+            let state = try await trial.applySketch(cmd,previewOnly:true,baseRevision:base.revision)
+            guard let profiles = state.sketches.first?.profiles, profiles.first == d.profiles.first,
+                  let last = profiles.last else { return false }
+            switch tool {
+            case .translate: guard profiles.count == 3, last.start.u == 14 else { return false }
+            case .rotate: guard profiles.count == 3, abs(last.start.v+10)<1e-7 else { return false }
+            case .linearPattern: guard profiles.count == 6, last.start.u == 50 else { return false }
+            case .circularPattern: guard profiles.count == 7, abs(last.start.u-10)<1e-7 else { return false }
+            case .offset: guard cmd.action == "offsetEdge", last.start.v == 2 else { return false }
+            default: return false
+            }
+        }
         var trim = ProfileEdit(.trim)
         trim.trimPick = edge
         trim.hit = SketchUV(u:0,v:0)
@@ -1033,7 +1063,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok sketchHandles=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok sketchHandles=ok sketchOptions=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -2498,11 +2528,11 @@ struct ContentView: View {
 
     private func profilePanel(_ input: ProfileEdit, _ active: Draft) -> some View {
         ProfileEditPanel(input: Binding(get:{ profileEdit ?? input }, set:{ profileEdit = $0 }),
-                         message:profileError, ready:validatedEdit == input && !busy,
+                         draft:active, message:profileError, ready:validatedEdit == input && !busy,
                          cancel:closeProfileEdit) {
             guard validatedEdit == input, let command = input.command(active) else { return }
             closeProfileEdit()
-            editActiveSketch(command, hint:input.tool.title + "完成", clearPicks:input.tool != .translate)
+            editActiveSketch(command, hint:input.tool.title + "完成", clearPicks:input.tool != .translate || input.copyOriginal)
         }
         .onChange(of:committed.revision) { _ in closeProfileEdit() }
         .task(id:input) {

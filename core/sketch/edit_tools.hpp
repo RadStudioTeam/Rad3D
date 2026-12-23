@@ -8,7 +8,8 @@ struct Request {
     std::vector<int> contours;
     int edge=0, count=2;
     UV point{};
-    double value=0; // offset distance or step angle in degrees
+    double value=0; // offset distance or angle in degrees
+    bool total=false; // pattern extent instead of spacing
 };
 void apply(Sketch&,const Request&);
 }

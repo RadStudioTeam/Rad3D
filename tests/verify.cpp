@@ -376,6 +376,26 @@ static void verifySketchTools() {
     check(rejects(s,{"trim",{1},0,2,{5,0}}),"reject ambiguous trim");
     auto box=s;
     box.profiles={Profile::rectangle({0,0},{20,10})};
+    auto single=box;
+    apply(single,{"offsetEdge",{0},1,2,{},3});
+    check(single.profiles[0].closed() && single.profiles[1].chain.size()==1 &&
+          single.profiles[1].start.u==17 && single.profiles[1].chain[0].end.v==10,"offset only right edge");
+    check(rejects(single,{"offsetEdge",{0,1},0,2,{},3}) &&
+          rejects(single,{"offsetEdge",{0},4,2,{},3}),"invalid single edge selection");
+    auto partial=circle;
+    partial.profiles[1].chain.push_back({{10,0}});
+    apply(partial,{"offsetEdge",{1},0,2,{},1});
+    check(partial.profiles.back().chain.size()==1 &&
+          std::abs(partial.profiles.back().chain[0].through->v+4)<1e-6,"single arc offset");
+    auto span=s;
+    apply(span,{"linearPattern",{1},0,4,{30,-9},0,true});
+    check(span.profiles[2].start.u==10 && span.profiles.back().start.v==-9,"linear total span");
+    apply(span,{"circularPattern",{2},0,4,{0,0},-180,true});
+    check(std::abs(span.profiles.back().start.u+10)<1e-6,"signed total angle");
+    auto ring=s;
+    apply(ring,{"circularPattern",{1},0,4,{5,0},360,true});
+    check(ring.profiles.size()==5 && std::abs(ring.profiles.back().start.v-5)<1e-6,"full turn unique stations");
+    check(rejects(s,{"circularPattern",{1},0,4,{5,0},361,true}),"excessive angular span");
     auto locked=box;
     locked.constraints={{1,ConstraintKind::Length,{0},{},0,0,20}};
     check(rejects(locked,{"trim",{0},0,2,{10,0}}),"protect trimmed dimension");
@@ -454,6 +474,11 @@ void verifySketchAPI() {
     s=send(s,rectangle);
     {
         const auto before=sketches(s);
+        auto oneEdge=send(s,R"({"action":"offsetEdge","id":1,"contours":[0],"edge":0,"value":2})");
+        if (sketches(oneEdge)==before || rad3d_undo(oneEdge.get()) || sketches(oneEdge)!=before)
+            throw std::runtime_error("single offset undo");
+        auto totalRing=send(s,R"({"action":"circularPattern","id":1,"contours":[1],"count":4,"value":360,"total":true})");
+        if (rad3d_undo(totalRing.get()) || sketches(totalRing)!=before) throw std::runtime_error("total angle undo");
         auto rotated=send(s,R"({"action":"rotate","id":1,"contours":[0,1],"u":0,"v":0,"value":45})");
         if (sketches(rotated)==before || sketches(s)!=before || rad3d_undo(rotated.get()) ||
             sketches(rotated)!=before) throw std::runtime_error("rotation snapshot and undo");

@@ -859,7 +859,7 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
                         jsonInt(command,"vertex"),UV{jsonDouble(command,"u"),jsonDouble(command,"v")});
                     if (!result.ok()) throw std::runtime_error(result.message);
                 } else if (action=="trim" || action=="rotate" || action=="offset" || action=="mirror" ||
-                           action=="linearPattern" || action=="circularPattern") {
+                           action=="linearPattern" || action=="circularPattern" || action=="offsetEdge") {
                     if (action=="trim" && (!command.HasMember("u") || !command["u"].IsNumber() ||
                                             !command.HasMember("v") || !command["v"].IsNumber()))
                         throw std::invalid_argument("缺少修剪位置");
@@ -870,6 +870,7 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
                     }
                     req.edge=jsonInt(command,"edge",-1);
                     req.count=jsonInt(command,"count");
+                    req.total=jsonBool(command,"total");
                     req.point={jsonDouble(command,"u"),jsonDouble(command,"v")};
                     req.value=jsonDouble(command,"value");
                     sketch_tools::apply(sketch,req);

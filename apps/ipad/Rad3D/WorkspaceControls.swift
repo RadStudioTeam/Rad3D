@@ -626,10 +626,42 @@ struct ExtrusionDimension: View {
 
 struct ProfileEditPanel: View {
     @Binding var input: ProfileEdit
+    let draft: Draft
     let message: String?
     let ready: Bool
     let cancel: () -> Void
     let apply: () -> Void
+
+    private var guide: String {
+        if input.copyOriginal { return "保留原件，变换所选元素所在完整轮廓的独立副本" }
+        if input.singleEdge { return "拖动所选边或双箭头，仅生成这一条边的偏移副本" }
+        if input.total {
+            return input.tool == .linearPattern ? "拖动末个副本调整总位移" : "拖圆环调整总角度，整周均布不重复起点"
+        }
+        return input.tool.guide
+    }
+
+    @ViewBuilder private var options: some View {
+        switch input.tool {
+        case .offset:
+            Picker("偏移范围",selection:Binding(get:{ input.singleEdge },
+                set:{ input.setSingle($0,draft:draft) })) {
+                Text("整链").tag(false)
+                Text("单边").tag(true)
+            }.pickerStyle(.segmented).disabled(ProfileEdit.singleTarget(draft) == nil)
+            if ProfileEdit.singleTarget(draft) == nil {
+                Text("单边模式需仅选一条边或一个圆").font(.caption)
+            }
+        case .translate, .rotate:
+            Toggle("复制",isOn:$input.copyOriginal)
+        case .linearPattern, .circularPattern:
+            Picker("阵列定义",selection:Binding(get:{ input.total },set:{ input.setTotal($0) })) {
+                Text(input.tool == .linearPattern ? "间距" : "间隔角").tag(false)
+                Text(input.tool == .linearPattern ? "总位移" : "总角度").tag(true)
+            }.pickerStyle(.segmented)
+        default: EmptyView()
+        }
+    }
 
     var body: some View {
         VStack(alignment:.leading, spacing:12) {
@@ -637,11 +669,12 @@ struct ProfileEditPanel: View {
             if input.tool == .trim {
                 Text("用笔点选两交点之间或延伸到端点的区间。可重新点选。")
             } else {
-                Text(input.tool.guide).font(.caption)
+                options
+                Text(guide).font(.caption)
                 if input.tool != .offset {
                     Text(input.tool == .mirror ? "轴上一点 (mm)" :
                          input.tool == .translate ? "位移 (mm)" :
-                         input.tool == .linearPattern ? "每步位移 (mm)" :
+                         input.tool == .linearPattern ? (input.total ? "总位移 (mm)" : "每步位移 (mm)") :
                          input.tool == .rotate ? "旋转中心 (mm)" : "阵列中心 (mm)")
                     HStack {
                         Text("U")
@@ -654,7 +687,7 @@ struct ProfileEditPanel: View {
                     HStack {
                         Text(input.tool == .offset ? "距离 (mm)" :
                              input.tool == .mirror ? "轴与 U 夹角 (°)" :
-                             input.tool == .rotate ? "旋转角度 (°)" : "每步角度 (°)")
+                             input.tool == .rotate ? "旋转角度 (°)" : (input.total ? "总角度 (°)" : "每步角度 (°)"))
                         TextField("数值", text:$input.value)
                     }
                 }
@@ -662,7 +695,10 @@ struct ProfileEditPanel: View {
                     Stepper("总数（含原件） \(input.count)",value:$input.count,in:2...100)
                 }
                 if input.tool == .circularPattern {
-                    Button("均布一周") { input.value = String(360.0 / Double(input.count)) }
+                    Button("均布一周") {
+                        input.total = true
+                        input.value = (Double(input.value) ?? 0) < 0 ? "-360" : "360"
+                    }
                 }
             }
             if let message { Text(message).foregroundStyle(.orange).font(.caption) }
