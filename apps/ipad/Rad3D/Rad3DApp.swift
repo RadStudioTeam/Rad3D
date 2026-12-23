@@ -1299,7 +1299,6 @@ struct ContentView: View {
     @State private var renamePrompt = false
     @State private var renameTarget: Int32?
     @State private var renameText = ""
-    @AppStorage("pencilOnly") private var penOnly = false
     @AppStorage("leftHand") private var leftHand = false
     @AppStorage("appTheme") private var appTheme = "dark"
 
@@ -1759,14 +1758,6 @@ struct ContentView: View {
         } message: {
             Text("只重命名应用内的工程文件；同名工程不会被覆盖。")
         }
-        .alert("数值图形", isPresented: $numericShapePrompt) {
-            TextField("宽 / 直径 (mm)", text: $numericShapeX)
-            TextField("高 (mm，圆忽略)", text: $numericShapeY)
-            Button("取消", role: .cancel) {}
-            Button("插入") { insertNumericShape() }
-        } message: {
-            Text("以草图原点为基准插入矩形（宽×高）或圆（直径）；不依赖 Apple Pencil，适合无笔或精确输入。")
-        }
         .alert("移入回收站？", isPresented: $projectTrashPrompt) {
             Button("取消", role: .cancel) { projectTrashTarget = nil }
             Button("移入回收站", role: .destructive) { commitTrashProject() }
@@ -2204,7 +2195,7 @@ struct ContentView: View {
     }
 
     private func shortcut(_ squeeze: Bool) {
-        guard profileEdit == nil else { return }
+        guard profileEdit == nil, !canvasToolsOpen, !dimensionPrompt else { return }
         guard !busy, !pulling, edit == nil else { return }
         if squeeze && free { palette = true }
         else if draft != nil { undoSketch() }
@@ -2260,16 +2251,15 @@ struct ContentView: View {
     }
 
     private func insertNumericShape() {
-        guard var d = draft, d.id != 0 else { failure = "请先新建草图"; return }
-        guard let x = Double(numericShapeX), x > 0.001 else { failure = "请输入有效的宽/直径（mm）"; return }
+        guard var d = draft else { return }
+        guard let x = Double(numericShapeX), x.isFinite, x > 0.001 else { failure = "请输入有效的宽/直径（mm）"; return }
         let y = numericShapeIsCircle ? 0 : (Double(numericShapeY) ?? 0)
-        guard numericShapeIsCircle || y > 0.001 else { failure = "请输入有效的高度（mm）"; return }
+        guard numericShapeIsCircle || (y.isFinite && y > 0.001) else { failure = "请输入有效的高度（mm）"; return }
         guard let shaped = Self.numericShape(d, isCircle: numericShapeIsCircle, x: x, y: y) else {
             failure = "无法生成数值图形"; return
         }
         d = shaped
         draft = d
-        lastStableDraft = d
         selectedRegion = nil
         failure = nil
         numericShapePrompt = false
@@ -2499,7 +2489,7 @@ struct ContentView: View {
     }
 
     private func translationCommand(_ d: Draft) -> SketchCommand? {
-        guard let u = Double(deltaU), let v = Double(deltaV) else { return nil }
+        guard let u = Double(deltaU), let v = Double(deltaV), u.isFinite, v.isFinite else { return nil }
         return SharedSketchMotion.translation(d, u:u, v:v)
     }
 
@@ -2598,10 +2588,6 @@ struct ContentView: View {
                         deltaU = "0"; deltaV = "0"; translating = true
                     }
                     .disabled(busy || dimensionPrompt)
-                    .popover(isPresented: $translating) { translationPanel(active) }
-                    .onChange(of: translating) { open in
-                        if !open { translationPreview = nil; failure = nil }
-                    }
                 }
                 RailLabel(title: "直线/弧", systemImage: "scribble.variable", active: !active.paused)
                 Menu {
@@ -2618,7 +2604,7 @@ struct ContentView: View {
                         numericShapePrompt = true
                     }
                 } label: { RailLabel(title: "数值图形", systemImage: "plus.square.dashed") }
-                .disabled(active.paused)
+                .disabled(active.paused || dimensionPrompt)
                 RailButton(title: "尺寸", systemImage: "ruler") { askDimension() }
                     .disabled(active.paused || active.dimensionTarget == nil)
                 if active.paused {
@@ -2760,6 +2746,7 @@ struct ContentView: View {
                     draft?.snap.toggle()
                 }
                 Button {
+                    closeDimension()
                     showConstraintList = true
                 } label: {
                     HStack(spacing: 4) {
@@ -2806,38 +2793,53 @@ struct ContentView: View {
 
     // MARK: Edit bar and canvas overlays
 
-    @ViewBuilder private var editBar: some View {
+    private func modelTooltipHeight(_ command: ModelEdit) -> CGFloat {
+        if pointMove && command.op == .move { return 82 }
+        switch command.op {
+        case .circular: return 425
+        case .rotate, .mirror, .mirrorCopy: return 380
+        case .array: return 215
+        default: return 185
+        }
+    }
+
+    @ViewBuilder private var modelTooltip: some View {
         if let activeEdit = edit, !inlineDistance {
             let binding = Binding<ModelEdit>(
                 get: { edit ?? activeEdit },
                 set: { if edit != nil { edit = $0 } })
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    if activeEdit.op == .move && pointMove {
-                        Text(moveStart == nil ? "点选源实体顶点" : "点选目标顶点")
-                        Button("重选") { moveStart = nil; failure = nil }
-                    } else {
-                        EditFields(cmd: binding, bodies: committed.bodies)
-                    }
-                    if activeEdit.sketchId != 0 {
-                        Menu {
-                            Button("拉伸") { setRegionOp(.extrude) }
-                            Button("旋转成型") { setRegionOp(.revolve) }
-                            Divider()
-                            Button("合并拉伸") { setRegionOp(.join) }.disabled(currentBody <= 0)
-                            Button("定深切除") { setRegionOp(.cut) }.disabled(currentBody <= 0)
-                            Button("贯穿切除") { setRegionOp(.through) }.disabled(currentBody <= 0)
-                        } label: {
-                            Text("类型：" + activeEdit.op.label)
+            VStack(spacing: 10) {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        if activeEdit.op == .move && pointMove {
+                            Text(moveStart == nil ? "点选源实体顶点" : "点选目标顶点")
+                            Button("重选") { moveStart = nil; failure = nil }
+                        } else {
+                            EditFields(cmd: binding, bodies: committed.bodies)
                         }
-                    }
+                        if activeEdit.sketchId != 0 {
+                            Menu {
+                                Button("拉伸") { setRegionOp(.extrude) }
+                                Button("旋转成型") { setRegionOp(.revolve) }
+                                Divider()
+                                Button("合并拉伸") { setRegionOp(.join) }.disabled(currentBody <= 0)
+                                Button("定深切除") { setRegionOp(.cut) }.disabled(currentBody <= 0)
+                                Button("贯穿切除") { setRegionOp(.through) }.disabled(currentBody <= 0)
+                            } label: {
+                                Text("类型：" + activeEdit.op.label)
+                            }
+                        }
+                    }.frame(maxWidth:.infinity)
+                }
+                .frame(height:min(max(96,canvasSize.height - 185), modelTooltipHeight(activeEdit)))
+                HStack {
                     Button("取消") { cancelEditCommand() }
                     Button("确认") { if let edit { runModel(edit) } }
                         .disabled(activeEdit.op == .move && (pointMove || activeEdit.vector == .zero))
                         .buttonStyle(.borderedProminent)
                     if busy { ProgressView() }
-                }.buttonStyle(.bordered).padding(.horizontal).frame(height: 62)
-            }.frame(maxWidth: 760).frame(height: 62)
+                }
+            }.padding(14).frame(width:245)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
                 .disabled(busy)
         }
@@ -2864,7 +2866,7 @@ struct ContentView: View {
                 return "已退出草图 · 点选一个封闭区域，再选择拉伸/切除；「继续编辑」可返回"
             }
             return active.hint.isEmpty
-                ? "Apple Pencil 绘制 · 点空白或「完成草图」进入 3D · 单指平移 · 双指旋转/缩放"
+                ? "Apple Pencil 绘制 · 点空白取消选择 · 「完成草图」进入 3D · 单指平移 · 双指旋转/缩放"
                 : active.hint
         }
         if pulling { return "拖动平面推拉 · 抬笔后输入精确距离" }
@@ -2908,7 +2910,7 @@ struct ContentView: View {
                     Text(pending == .fillet ? "圆角工具 · 点选边（可多选）" : "倒角工具 · 点选边（可多选）")
                         .font(.caption).foregroundStyle(.orange)
                 } else {
-                    Text("点选面/边/点 · 双击/长按选实体").font(.caption).foregroundStyle(.secondary)
+                    Text("用笔点选面/边/点 · 双击选实体 · 点空白取消").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Toggle("多选", isOn: $selection.multiple).toggleStyle(.button)
@@ -3045,36 +3047,97 @@ struct ContentView: View {
         ["XY", "XZ", "YZ", "面"][Int(Draft.inferPlaneIndex(snapshot.plane))]
     }
 
-    private var constraintListSheet: some View {
-        NavigationView {
-            List {
+    private var canvasToolsOpen: Bool {
+        translating || showConstraintList || numericShapePrompt || palette
+    }
+
+    private func dismissCanvasTools() {
+        translating = false
+        translationPreview = nil
+        showConstraintList = false
+        numericShapePrompt = false
+        palette = false
+        closeProfileEdit()
+        closeDimension()
+    }
+
+    @ViewBuilder private var canvasTooltip: some View {
+        if translating, let active = draft {
+            translationPanel(active)
+        } else if showConstraintList {
+            constraintTooltip
+        } else if numericShapePrompt {
+            VStack(alignment:.leading, spacing:12) {
+                Text(numericShapeIsCircle ? "圆 · 直径 (mm)" : "矩形 · 宽 × 高 (mm)").bold()
+                Text("以草图原点为基准").font(.caption)
+                HStack {
+                    TextField(numericShapeIsCircle ? "直径" : "宽", text:$numericShapeX)
+                    if !numericShapeIsCircle { TextField("高", text:$numericShapeY) }
+                }.textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("取消") { numericShapePrompt = false }
+                    Spacer()
+                    Button("插入") { insertNumericShape() }.buttonStyle(.borderedProminent)
+                }
+            }.padding().frame(width:270)
+        } else if palette {
+            HStack {
                 if let active = draft {
-                    if active.constraints.isEmpty { Text("尚无约束").foregroundStyle(.secondary) }
-                    ForEach(active.constraints) { constraint in
-                        HStack {
-                            Text(constraint.kind.symbol).font(.title3).frame(width: 30)
-                            VStack(alignment: .leading) {
-                                Text(constraint.kind.label + " #\(constraint.id)").font(.headline)
-                                Text(constraintDetail(constraint, draft: active))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button(role: .destructive) { removeConstraint(constraint) } label: {
-                                Image(systemName: "trash")
-                            }.buttonStyle(.borderless)
-                        }
-                    }
+                    if active.ready { Button("拉伸") { palette = false; begin(.extrude) } }
+                    if active.dimensionTarget != nil { Button("尺寸") { palette = false; askDimension() } }
                 } else {
-                    Text("当前没有活动草图").foregroundStyle(.secondary)
+                    Button("复位视图") { palette = false; camera = Camera() }
+                }
+                Button("清空选择") {
+                    palette = false
+                    draft?.picks.removeAll()
+                    selectedRegion = nil
+                    selection.ids.removeAll()
+                }
+                Button("关闭") { palette = false }
+            }.padding()
+        }
+    }
+
+    private var constraintTooltip: some View {
+        VStack {
+            HStack {
+                Text("草图约束").bold()
+                Spacer()
+                Button("完成") { showConstraintList = false }
+            }
+            ScrollView {
+                LazyVStack(spacing:12) {
+                    if let active = draft {
+                        if active.constraints.isEmpty { Text("尚无约束").foregroundStyle(.secondary) }
+                        ForEach(active.constraints) { constraint in
+                            HStack {
+                                Text(constraint.kind.symbol).font(.title3).frame(width: 30)
+                                VStack(alignment: .leading) {
+                                    Text(constraint.kind.label + " #\(constraint.id)").font(.headline)
+                                    Text(constraintDetail(constraint, draft: active))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if constraint.kind == .length || constraint.kind == .radius {
+                                    Button {
+                                        showConstraintList = false
+                                        presentDimension(contour:constraint.contour, edge:constraint.edge)
+                                    } label: { Image(systemName:"pencil") }
+                                    .accessibilityLabel("编辑尺寸")
+                                }
+                                Button(role: .destructive) { removeConstraint(constraint) } label: {
+                                    Image(systemName: "trash")
+                                }.buttonStyle(.borderless)
+                            }
+                        }
+                    } else {
+                        Text("当前没有活动草图").foregroundStyle(.secondary)
+                    }
                 }
             }
-            .navigationTitle("草图约束")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { showConstraintList = false }
-                }
-            }
-        }.preferredColorScheme(preferredScheme)
+            .frame(maxHeight:min(320,canvasSize.height * 0.45))
+        }.padding().frame(width:310)
     }
 
     private func constraintDetail(_ c: SketchConstraint, draft: Draft) -> String {
@@ -3105,24 +3168,31 @@ struct ContentView: View {
                           onDimensionTap: dimensionTapped, preview:profileEdit != nil ? profilePreview : (translating ? translationPreview : dimensionPreview), moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
                           editing:dimensionPrompt,revision:committed.revision,
-                          onFinish: { exitSketch() }, onToolTap: { pick, point in
+                          onBlank: dismissCanvasTools, onToolTap: { pick, point in
                               if profileEdit?.tool == .rotate {
                                   profileEdit?.u = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.u)
                                   profileEdit?.v = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.v)
                                   return
                               }
+                              guard let pick else {
+                                  draft?.picks.removeAll()
+                                  draft?.hint = ""
+                                  selectedRegion = nil
+                                  dismissCanvasTools()
+                                  return
+                              }
                               guard profileEdit?.tool == .trim else { return }
                               profileEdit?.trimPick = pick
                               profileEdit?.hit = point
-                          }, toolActive:profileEdit != nil, rotationCenter:profileEdit?.rotationCenter)
+                          }, toolActive:profileEdit != nil || canvasToolsOpen, rotationCenter:profileEdit?.rotationCenter)
                     .disabled(busy)
             } else {
                 let mesh = viewportState.mesh ?? worldMesh
                 let handles = moveAxes(mesh)
                 Viewport(mesh: mesh, identity: viewportState.id, grid: grid, selection: $selection,
-                         camera: $camera, pencilOnly: penOnly,
-                         onPlane: startFace, onShortcut: shortcut,
-                         allowPull: !sketchPlaneMode && free && !busy && edit == nil, onPull: pullFace,
+                         camera: $camera,
+                         onShortcut: shortcut,
+                         allowPull: !palette && !sketchPlaneMode && free && !busy && edit == nil, onPull: pullFace,
                          pullPreview: pullResult?.mesh, pullPreviewID: pullResult?.id,
                          onFailure: { failure = $0 },
                          sketchRegions: committed.sketches.filter { $0.id == regionSketchID },
@@ -3142,6 +3212,14 @@ struct ContentView: View {
                                  regionSketch = nil
                                  regionProfile = 0
                              }
+                         },
+                         onClearSelection: {
+                             if !busy && edit != nil { cancelEditCommand() }
+                             regionSketch = nil
+                             regionProfile = 0
+                             selectedRegion = nil
+                             pendingEdgeTool = nil
+                             palette = false
                          },
                          onBlankPen: (!sketchPlaneMode && viewportState.mesh == nil && regionSketchID == nil
                                       && draft == nil && edit == nil && free && !busy) ? { newSketch(plane: 0) } : nil,
@@ -3182,7 +3260,14 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             }
 
-            if let input = profileEdit, let active = draft {
+            if canvasToolsOpen {
+                canvasTooltip
+                    .background(.regularMaterial, in:RoundedRectangle(cornerRadius:16))
+                    .disabled(busy)
+                    .frame(maxWidth:.infinity, maxHeight:.infinity, alignment:leftHand ? .topLeading : .topTrailing)
+                    .padding(12)
+                    .onDisappear { translationPreview = nil }
+            } else if let input = profileEdit, let active = draft {
                 profilePanel(input, active)
                     .frame(maxWidth:.infinity, maxHeight:.infinity, alignment:leftHand ? .topLeading : .topTrailing)
                     .padding(12)
@@ -3207,7 +3292,7 @@ struct ContentView: View {
                     .padding(.horizontal, 130)
             }
 
-            if let active = draft, edit == nil, profileEdit == nil { measureOverlay(movingSketch ?? active) }
+            if let active = draft, edit == nil, profileEdit == nil, !canvasToolsOpen { measureOverlay(movingSketch ?? active) }
             if inlineDistance, let cmd = edit {
                 ExtrusionDimension(anchor: distanceAnchor(cmd, mesh: committed.mesh ?? worldMesh),
                     size: canvasSize, amount: cmd.amount,
@@ -3259,7 +3344,9 @@ struct ContentView: View {
             Divider()
             canvas
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
-                .overlay(alignment: .bottom) { editBar.padding(.horizontal, 12).padding(.bottom, 10) }
+                .overlay(alignment: leftHand ? .topTrailing : .topLeading) {
+                    modelTooltip.padding(12)
+                }
         }
         .preferredColorScheme(preferredScheme)
         .toolbar {
@@ -3270,33 +3357,22 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showLibrary) { objectLibrary }
         .sheet(isPresented: $showProjects) { projectBrowser }
-        .sheet(isPresented: $showConstraintList) { constraintListSheet }
+        .onChange(of: draft?.id) { _ in dismissCanvasTools() }
+        .onChange(of: draft?.paused) { _ in dismissCanvasTools() }
         .onChange(of: edit) { updateModelPreview($0) }
         .onChange(of: selection.kind) { kind in
             if kind != .edge { pendingEdgeTool = nil }
-        }
-        .confirmationDialog("Apple Pencil 快捷操作", isPresented: $palette) {
-            if let active = draft {
-                if active.ready { Button("拉伸") { begin(.extrude) } }
-                if active.dimensionTarget != nil { Button("尺寸") { askDimension() } }
-                Button("清空选择") { draft?.picks.removeAll() }
-            } else {
-                Button("选面模式") { selection.kind = .face }
-                Button("选边模式") { selection.kind = .edge }
-                Button("复位视图") { camera = Camera() }
-            }
         }
         .task { await startupTasks() }
     }
 
     private var settings: some View {
         Menu {
-            Toggle("三维视图仅用 Apple Pencil 点选", isOn: $penOnly)
             Toggle("左手工具布局", isOn: $leftHand)
             Toggle("浅色外观", isOn: Binding(
                 get: { appTheme == "light" },
                 set: { appTheme = $0 ? "light" : "dark" }))
-        } label: { Label("输入", systemImage: penOnly ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle") }
+        } label: { Label("输入", systemImage: "pencil.tip.crop.circle") }
         .disabled(pulling || busy || edit != nil || preview != nil)
     }
 

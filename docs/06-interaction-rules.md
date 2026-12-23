@@ -2,6 +2,15 @@
 
 适用于开发者、评审者和 Agent。规则最初以 `f125c0d` 为基线。**M0/M1 的首轮实现与验收见 [交互回放与共享拖动](reports/m0-m1-interaction.md)；M2 的 Android 模拟器最小验证见 [Android M2 报告](reports/m2-android.md)，但 Android 实体触笔设备尚未验证；M3 共享交互迁移已完成，见 [M3 完成报告](reports/m3-shared-interaction.md)（含第一阶段 [共享命中/选择/锚点](reports/m3-shared-hit-selection.md)）；M4 共享三维选择/面推拉与双端 C ABI 互读收尾见 [M4 报告](reports/m4-shared-picking-interop.md)，iPad Air 11-inch (M4) / iPadOS 27.2.1 真机自动验收见 [真机报告](reports/ipad-m4-device-acceptance.md)，但产品级移动验收（人工触笔、性能、Android 全工具 UI）未完成。** 当前共享交互覆盖选择/多选、直线/弧/圆/腰形槽的命中与测量、端点传播与成组拖动、弧变径、吸附、数值 intent、笔迹识别/实时弧跟踪、腰形槽轮廓生成，以及三维选择 tap/最近 ID 与面推拉投影取整；iPad 默认使用共享实现，Android 以原生 C ABI 探针复用同一组几何/命令。**Android 交互画布仍是 M2 最小直线演示，未接多选/弧/笔迹/数值/三维编辑 UI；Android 实体触笔、人工 Apple Pencil 触控、真机性能分位数和完整产品互读仍未验收。** 本文中的完整状态机、跨平台桥接与回放格式用于约定目标；当前 ABI 包括 [interaction.h](../core/include/rad3d/interaction.h) 的 `rad_drag_*_v1`、[selection.h](../core/include/rad3d/selection.h) 的 `rad_pick_v1`/`rad_selection_toggle_v1`/`rad_measure_*_v1`、[motion.h](../core/include/rad3d/motion.h) 的 `rad_motion_update_v1`、[sketch_edit.h](../core/include/rad3d/sketch_edit.h) 的 `rad_measure_edit_v1`、[recognition.h](../core/include/rad3d/recognition.h) 的识别/tracker、[slot.h](../core/include/rad3d/slot.h) 的腰形槽轮廓互操作，以及 [solid_interaction.h](../core/include/rad3d/solid_interaction.h) 的三维选择/面推拉 intent；回放/对拍样例由 [rad3d_replay](../tests/interaction_replay.cpp)、[interaction_selection.cpp](../tests/interaction_selection.cpp) 及 CTest 其余 `interaction.*` 用例和 iPad/Android 自检读取，跨端文件往返由 [test-interop.sh](../scripts/test-interop.sh) 执行。
 
+## 基础手势与非模态编辑
+
+此规则适用于现有及新增的草图、实体与变换工具。旧报告描述的手指选取、长按选体、点空白结束草图和可选的仅笔模式已废止。
+
+- 画布几何选取、辅助拾取、绘制和拖动使用 Pencil。普通单点按顶点、边、面顺序择近命中。双击选整个实体，包括边缘命中，不串发单击或推拉。悬停只反馈。工具手柄和明确的选平面、选点等步骤先处理专用目标，未命中不得退回普通绘制。
+- 手指负责导航。手指或笔单点空白均清除选择，包括多选和区域。已选草图从空白起笔时整次轻微抖动只清选择。空白不退出草图、不生成几何、不写历史。只有明确完成操作才离开草图。
+- 尺寸、约束和变换参数在画布内用 tooltip 就地编辑或用 Pencil 拖动，保留手指导航。禁用 alert、sheet、popover 和模态确认框承载这些编辑。切换目标、取消和失败应丢弃临时预览，成功只提交一次。
+- 回归至少覆盖两种输入点空白、手指触碰几何、单击点边面、双击实体、专用工具抢占和轻抖。记录实际验证层级，真人触笔单列。
+
 ## 1. 工程判断与决策
 
 一次直线操作实际包含三件事。设备报告笔尖位置，工具判断用户想画线、选边还是改端点，文档决定哪些改动满足约束。三者的变化频率与测试方式不同。

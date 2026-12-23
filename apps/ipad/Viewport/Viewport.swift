@@ -79,6 +79,15 @@ struct Selection {
         ids = (0..<Int(count)).map { PickID(items[$0].body, items[$0].element) }
     }
 
+    mutating func canvasTap(_ hit: (PickID, PickKind), pencil: Bool, twice: Bool = false) {
+        let (id, target) = hit
+        guard id != .zero else { ids.removeAll(); return }
+        guard pencil else { return }
+        if twice { selectBody(id.x); return }
+        if kind != target { kind = target }
+        tap(id)
+    }
+
     mutating func selectBody(_ body: UInt32) {
         if kind != .body { kind = .body }
         multiple = false
@@ -329,8 +338,6 @@ struct Viewport: UIViewRepresentable {
     let grid: Bool
     @Binding var selection: Selection
     @Binding var camera: Camera
-    var pencilOnly = false
-    var onPlane: ((PickID) -> Void)?
     var onShortcut: ((Bool) -> Void)?
     var allowPull = false
     var onPull: ((ModelEdit?,Bool) -> Void)?
@@ -340,6 +347,7 @@ struct Viewport: UIViewRepresentable {
     var sketchRegions: [SketchSnapshot] = []
     var onRegionTap: ((SketchSnapshot, Int) -> Void)?
     var onRegionMiss: (() -> Void)?
+    var onClearSelection: (() -> Void)?
     var onBlankPen: (() -> Void)?
     var pickSketchPlanes = false
     var onPlaneHover: ((Int?) -> Void)?
@@ -366,16 +374,15 @@ struct Viewport: UIViewRepresentable {
         view.camera = $camera
         view.selection = $selection
         view.grid = grid
-        view.pencilOnly = pencilOnly
         view.allowPull = allowPull
         view.onPull = onPull
         view.onInvalidFace = { onFailure("推拉只支持平面，请避开圆柱面或圆角") }
         view.setPreview(pullPreview,id:pullPreviewID)
-        view.onPlane = onPlane
         view.onShortcut = onShortcut
         view.sketchRegions = sketchRegions
         view.onRegionTap = onRegionTap
         view.onRegionMiss = onRegionMiss
+        view.onClearSelection = onClearSelection
         view.onBlankPen = onBlankPen
         view.pickSketchPlanes = pickSketchPlanes
         view.onPlaneHover = onPlaneHover
@@ -396,13 +403,12 @@ struct Viewport: UIViewRepresentable {
 }
 
 final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteractionDelegate {
-    var pencilOnly = false
-    var onPlane: ((PickID) -> Void)?
     var onShortcut: ((Bool) -> Void)?
     var onInvalidFace: (() -> Void)?
     var sketchRegions: [SketchSnapshot] = []
     var onRegionTap: ((SketchSnapshot, Int) -> Void)?
     var onRegionMiss: (() -> Void)?
+    var onClearSelection: (() -> Void)?
     var onBlankPen: (() -> Void)?
     var pickSketchPlanes = false {
         didSet {
@@ -431,7 +437,6 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     private weak var extrudePan: UIPanGestureRecognizer?
     private var extrudeDragStart: CGPoint = .zero
     private var extrudeDragActive = false
-    private weak var bodyPress: UILongPressGestureRecognizer?
     private var penDown = CGPoint.zero
     private var dragging: FaceDrag?
     private var metrics: [Rad3DMetric] = []
@@ -576,7 +581,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             isMultipleTouchEnabled = true
             isAccessibilityElement = true
             accessibilityLabel = "三维建模视口"
-            accessibilityHint = "单指旋转，双指平移缩放；点按自动选择面、边或顶点，双击或长按选择整个实体；Apple Pencil 按住平面拖动推拉；从草图菜单可在所选面上绘制。"
+            accessibilityHint = "单指旋转，双指平移缩放；用笔点选面、边或顶点，双击选择整个实体，手指或笔点空白取消；Apple Pencil 按住平面拖动推拉；从草图菜单可在所选面上绘制。"
             accessibilityTraits = .allowsDirectInteraction
             depthStencilPixelFormat = .depth32Float
             sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
@@ -646,17 +651,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             drag.maximumNumberOfTouches = 2
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(magnify))
             pinch.delegate = self
-            let tap = UITapGestureRecognizer(target: self, action: #selector(selectAtTap))
+            let tap = UITapGestureRecognizer(target: self, action: #selector(clearIfBlank))
             tap.require(toFail: drag)
-            let hold = UILongPressGestureRecognizer(target: self, action: #selector(selectBodyAtLongPress))
-            hold.minimumPressDuration = 0.45
-            hold.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
-                                      NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-            hold.cancelsTouchesInView = false
-            hold.delegate = self
-            addGestureRecognizer(hold)
-            tap.require(toFail: hold)
-            bodyPress = hold
             for recognizer in [drag, pinch, tap] {
                 recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
                 addGestureRecognizer(recognizer)
@@ -666,14 +662,12 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             // a selected face is done from the Sketch menu instead.
             let twice = UITapGestureRecognizer(target: self, action: #selector(selectBodyAtDoubleTap))
             twice.numberOfTapsRequired = 2
-            twice.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
-                                       NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+            twice.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
             twice.cancelsTouchesInView = false
             twice.require(toFail: pull)
             twice.require(toFail: drag)
             pen.require(toFail: pull)
             pen.require(toFail: twice)
-            tap.require(toFail: twice)
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(preselect))
             for recognizer in [pen,hover] {
                 recognizer.allowedTouchTypes = [NSNumber(value:UITouch.TouchType.pencil.rawValue)]
@@ -771,10 +765,6 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         onBlankPen()
     }
 
-    @objc private func openPlane(_ tap: UITapGestureRecognizer) {
-        let face = pick(tap.location(in: self),edge: false)
-        if face.y != 0 { onPlane?(face) }
-    }
     private enum PlaneTarget: Equatable {
         case base(Int), face(PickID)
     }
@@ -987,7 +977,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     /// Automatic local picking: a tap near a vertex picks the vertex, otherwise
     /// near an edge picks the edge, otherwise the face under the tap. There is
-    /// no face/edge/vertex mode switch; long-press picks the whole body.
+    /// no face/edge/vertex mode switch. A Pencil double tap selects the body.
     private func smartPick(_ point: CGPoint, from viewpoint: Camera? = nil) -> (PickID, PickKind) {
         // Vertices get a tighter tolerance than edges so a tap near the middle
         // of an edge selects the edge, not the nearest endpoint.
@@ -999,20 +989,35 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         return (PickID(face.x, face.y), .face)
     }
 
+    private func clearCanvasSelection() {
+        selection?.wrappedValue.ids.removeAll()
+        onClearSelection?()
+    }
+
+    @objc private func clearIfBlank(_ tap: UITapGestureRecognizer) {
+        let point = tap.location(in:self)
+        guard dragging == nil, moveHandles?.hit(point) == nil, onMovePoint == nil,
+              !pickSketchPlanes || hitConstructionPlane(at:point) == nil,
+              hitSketchRegion(at:point) == nil, smartPick(point).0 == .zero else { return }
+        clearCanvasSelection()
+    }
+
     @objc private func selectAtTap(_ tap: UITapGestureRecognizer) {
-        guard dragging == nil, previewBuffers == nil else { return }
-        if pencilOnly && !tap.allowedTouchTypes.contains(NSNumber(value: UITouch.TouchType.pencil.rawValue)) { return }
+        guard dragging == nil else { return }
+        if previewBuffers != nil || moveHandles != nil {
+            clearIfBlank(tap)
+            return
+        }
         if let onMovePoint {
             onMovePoint(pick(tap.location(in:self),edge:false,vertex:true,radiusPixels:12))
             return
         }
-        guard moveHandles == nil else { return }
         if !pickSketchPlanes { hoverID = .zero }
         guard selection != nil else { return }
         if pickSketchPlanes {
             let target = planeTarget(at:tap.location(in:self))
             showPlaneHover(nil)
-            guard let target else { return }
+            guard let target else { clearCanvasSelection(); return }
             selection?.wrappedValue.ids.removeAll()
             switch target {
             case .base(let index): onSketchPlane?(index)
@@ -1025,34 +1030,24 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             onRegionTap?(sketch, profile)
             return
         }
+        let hit = smartPick(tap.location(in:self))
+        guard hit.0 != .zero else { clearCanvasSelection(); return }
         if !sketchRegions.isEmpty { onRegionMiss?() }
-        let (id, kind) = smartPick(tap.location(in: self))
-        guard id != .zero else { selection?.wrappedValue.ids.removeAll(); return }
-        if selection?.wrappedValue.kind != kind {
-            selection?.wrappedValue.kind = kind
-        }
-        selection?.wrappedValue.tap(id)
+        selection?.wrappedValue.canvasTap(hit, pencil:true)
         announceSelection()
-    }
-
-    private func selectWholeBody(at point: CGPoint) {
-        guard !pickSketchPlanes else { return }
-        let raw = pick(point, edge: false)
-        guard raw != .zero else { return }
-        hoverID = .zero
-        selection?.wrappedValue.selectBody(raw.x)
-        announceSelection()
-    }
-
-    @objc private func selectBodyAtLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard moveHandles == nil, onMovePoint == nil, dragging == nil, previewBuffers == nil, gesture.state == .began else { return }
-        selectWholeBody(at: gesture.location(in: self))
     }
 
     @objc private func selectBodyAtDoubleTap(_ gesture: UITapGestureRecognizer) {
-        guard moveHandles == nil, onMovePoint == nil, dragging == nil, previewBuffers == nil, gesture.state == .ended else { return }
-        if pickSketchPlanes { selectAtTap(gesture); return }
-        selectWholeBody(at: gesture.location(in: self))
+        guard moveHandles == nil, dragging == nil, previewBuffers == nil, gesture.state == .ended else { return }
+        if pickSketchPlanes || onMovePoint != nil { selectAtTap(gesture); return }
+        let point = gesture.location(in:self)
+        let face = pick(point, edge:false)
+        let hit = face == .zero ? smartPick(point) : (face, PickKind.face)
+        hoverID = .zero
+        guard hit.0 != .zero else { clearCanvasSelection(); return }
+        if !sketchRegions.isEmpty { onRegionMiss?() }
+        selection?.wrappedValue.canvasTap(hit, pencil:true, twice:true)
+        announceSelection()
     }
 
     // A small orthographic crop centred on the touch. One sample per UIKit point.
@@ -1182,7 +1177,22 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
                                 y: bounds.midY + top.offset.height)
         let vertexPoint = CGPoint(x: bounds.midX - 37 * unit, y: bounds.midY + 25 * unit)
         let sf = smartPick(facePoint, from: top).1, se = smartPick(edgePoint, from: top).1, sv = smartPick(vertexPoint, from: top).1
-        let smartOK = sf == .face && se == .edge && sv == .vertex
+        var taps = Selection()
+        let tapRules = [vertexPoint,edgePoint,facePoint].allSatisfy { point in
+            let hit = smartPick(point,from:top)
+            taps.canvasTap(hit,pencil:true)
+            guard taps.kind == hit.1, taps.ids == [hit.0] else { return false }
+            taps.canvasTap(hit,pencil:false)
+            guard taps.ids == [hit.0] else { return false }
+            taps.canvasTap(hit,pencil:true,twice:true)
+            guard taps.kind == .body, taps.ids == [PickID(hit.0.x,0)] else { return false }
+            taps.canvasTap((.zero,.face),pencil:false)
+            guard taps.ids.isEmpty else { return false }
+            taps.canvasTap(hit,pencil:true)
+            taps.canvasTap((.zero,.face),pencil:true)
+            return taps.ids.isEmpty
+        }
+        let smartOK = tapRules && sf == .face && se == .edge && sv == .vertex
         let smartDebug = "\(sf.label),\(se.label),\(sv.label)"
         let square = SketchProfile(start: SketchUV(u: -10, v: 10), chain: [
             SketchSegment(end: SketchUV(u: 10, v: 10)),
@@ -1235,7 +1245,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
             edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK && planeOK
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) smartPick=\(smartOK) smartKinds=\(smartDebug) region3d=\(regionOK) planeHover=\(hoverOK) planeHit=\(planeOK) planeKinds=\(planeDebug) bodyMeasure=\(bodyMeasure)"
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) tapRules=\(tapRules) smartPick=\(smartOK) smartKinds=\(smartDebug) region3d=\(regionOK) planeHover=\(hoverOK) planeHit=\(planeOK) planeKinds=\(planeDebug) bodyMeasure=\(bodyMeasure)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {

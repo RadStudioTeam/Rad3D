@@ -916,7 +916,7 @@ struct SketchPad: UIViewRepresentable {
     var onMove: (SketchCommand) -> Void
     var editing: Bool
     var revision: UInt64
-    var onFinish: (() -> Void)?
+    var onBlank: (() -> Void)?
     var onToolTap: ((SketchPick?, SketchUV) -> Void)?
     var toolActive = false
     var rotationCenter: SketchUV?
@@ -933,7 +933,7 @@ struct SketchPad: UIViewRepresentable {
         view.onDimensionTap = onDimensionTap
         view.selectedRegion = selectedRegion
         view.onRegionTap = { selectedRegion = $0 }
-        view.onFinish = onFinish
+        view.onBlank = onBlank
         view.onToolTap = onToolTap
         view.toolActive = toolActive
         view.rotationCenter = rotationCenter
@@ -954,8 +954,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var editing = false
     var revision: UInt64 = 0
     var selectedRegion: Int?
-    var onRegionTap: ((Int) -> Void)?
-    var onFinish: (() -> Void)?
+    var onRegionTap: ((Int?) -> Void)?
+    var onBlank: (() -> Void)?
     var onToolTap: ((SketchPick?, SketchUV) -> Void)?
     var toolActive = false
     var rotationCenter: SketchUV?
@@ -1149,8 +1149,12 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         selectSketch(screenPoint:rotated(37,0))
         guard sample.picks.count == 2, dragTarget(rotated(37,0)) == nil else { return false }
         guard clearsSelection(at: rotated(50,50)), !clearsSelection(at: rotated(37,0)) else { return false }
-        selectSketch(screenPoint:rotated(50,50))
-        guard sample.picks.isEmpty else { return false }
+        let beforeBlank = sample.profiles
+        clearAtBlank(rotated(37,0))
+        guard sample.picks.count == 2 else { return false }
+        clearAtBlank(rotated(50,50))
+        clearAtBlank(rotated(50,50))
+        guard sample.picks.isEmpty, sample.profiles == beforeBlank, !sample.paused else { return false }
         model = nil
         let a = CGPoint(x:7.21,y:13.72), b = CGPoint(x:48.61,y:21.38)
         let (start,end,kind) = lineGeometry(screen(a),screen(b))
@@ -1386,22 +1390,16 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             addGestureRecognizer(g)
         }
         let regionTap = UITapGestureRecognizer(target: self, action: #selector(tapRegion(_:)))
-        regionTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
-                                       NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        regionTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         regionTap.cancelsTouchesInView = false
         regionTap.delegate = self
         addGestureRecognizer(regionTap)
-        let finishTap = UITapGestureRecognizer(target: self, action: #selector(tapFinish(_:)))
-        finishTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        finishTap.cancelsTouchesInView = false
-        finishTap.require(toFail: pan)
-        finishTap.delegate = self
-        addGestureRecognizer(finishTap)
-        let fingerDimension = UITapGestureRecognizer(target: self, action: #selector(tapDimension(_:)))
-        fingerDimension.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        fingerDimension.cancelsTouchesInView = false
-        fingerDimension.require(toFail: pan)
-        addGestureRecognizer(fingerDimension)
+        let blankTap = UITapGestureRecognizer(target: self, action: #selector(tapBlank(_:)))
+        blankTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        blankTap.cancelsTouchesInView = false
+        blankTap.require(toFail: pan)
+        blankTap.delegate = self
+        addGestureRecognizer(blankTap)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -1576,14 +1574,6 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         model?.wrappedValue = m
     }
 
-    @objc private func tapDimension(_ tap: UITapGestureRecognizer) {
-        guard !toolActive, !d.paused, let target = dimensionPick(at: localPoint(tap.location(in: self))) else { return }
-        var m = d
-        m.hint = "点按尺寸修改"
-        model?.wrappedValue = m
-        onDimensionTap?(target.0, target.1)
-    }
-
     private func lengthDimensionGeometry(_ profile: SketchProfile, edge: Int)
         -> (p0: CGPoint, p1: CGPoint, label: CGPoint, dx: CGFloat, dy: CGFloat)? {
         guard profile.isStraight(edge) else { return nil }
@@ -1756,33 +1746,30 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         return hit
     }
 
-    private func nearGeometry(_ uv: SketchUV) -> Bool {
-        if regionIndex(at: uv) != nil { return true }
-        if nearestVertex(to: uv, within: Double(14 / scale)) != nil { return true }
-        let tolerance = Double(12 / scale)
-        for profile in d.profiles {
-            for p in profile.samplePoints where p.distance(to: uv) <= tolerance { return true }
-        }
-        return false
+    private func clearAtBlank(_ point: CGPoint) {
+        guard pick(at:point) == nil, dimensionPick(at:localPoint(point)) == nil else { return }
+        if d.paused && regionIndex(at:SketchUV(unsnappedWorld(point))) != nil { return }
+        var next = d
+        next.picks.removeAll()
+        next.hint = ""
+        model?.wrappedValue = next
+        selectedRegion = nil
+        onRegionTap?(nil)
+        onBlank?()
     }
 
-    /// Shapr3D-style finish: a finger tap on empty grid leaves sketching for the
-    /// 3D viewport. Taps on geometry/dimensions do not finish.
-    @objc private func tapFinish(_ gesture: UITapGestureRecognizer) {
-        guard !toolActive, !d.paused, gesture.state == .ended, moving?.wrappedValue == nil else { return }
-        let uv = SketchUV(unsnappedWorld(gesture.location(in: self)))
-        guard !nearGeometry(uv) else { return }
-        if !d.picks.isEmpty {
-            selectSketch(screenPoint: gesture.location(in: self))
-            return
-        }
-        onFinish?()
+    @objc private func tapBlank(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, moving?.wrappedValue == nil, stroke == nil else { return }
+        clearAtBlank(gesture.location(in:self))
     }
 
     @objc private func tapRegion(_ gesture: UITapGestureRecognizer) {
         guard d.paused, gesture.state == .ended else { return }
-        let p = SketchUV(unsnappedWorld(gesture.location(in: self)))
-        guard let index = regionIndex(at: p) else { return }
+        let point = gesture.location(in:self)
+        guard let index = regionIndex(at:SketchUV(unsnappedWorld(point))) else {
+            clearAtBlank(point)
+            return
+        }
         selectedRegion = index
         onRegionTap?(index)
         setNeedsDisplay()
@@ -1818,7 +1805,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             return
         }
         if clearingSelection {
-            if let first = ink.first { selectSketch(screenPoint: first) }
+            if let first = ink.first { clearAtBlank(first) }
             cancel()
             return
         }
@@ -1830,13 +1817,12 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         if let first = ink.first, hypot(tipPoint.x-first.x,tipPoint.y-first.y) < 4,
            ink.allSatisfy({ hypot($0.x-first.x,$0.y-first.y) < 4 }) {
-            // Shapr3D pen gesture: a tap on an empty grid area finishes the
-            // sketch. Taps on geometry/dimensions still perform selection.
-            let local = localPoint(first)
-            let tappedGeometry = pick(at: first) != nil || dimensionPick(at: local) != nil
-            selectSketch(screenPoint: first)
+            if pick(at:first) == nil && dimensionPick(at:localPoint(first)) == nil {
+                clearAtBlank(first)
+            } else {
+                selectSketch(screenPoint:first)
+            }
             cancel()
-            if !tappedGeometry { onFinish?() }
             return
         }
         // A lift sample may jump across the tangent or onto a nearby vertex.
