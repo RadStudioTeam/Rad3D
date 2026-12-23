@@ -236,11 +236,12 @@
 - 平移、旋转、镜像、线性和圆周阵列的共享 `transformed` 同步变换样条内部点；`sameProfile` 比较内部点。`trim` 与 `offset` 对样条给出明确拒绝并保持文档不变；水平/竖直/长度/角度/平行/垂直/相切等直线类约束及数值尺寸不适用于样条边，重合等端点约束仍可引用样条端点。样条作为放样/扫掠输入仅按图纸几何传入，未新增曲面法向/相切控制；放样对齐仍按首顶点，建议在复杂样条截面上先点选预览再提交。
 - 工程只在存在样条时写 schema 15 与必需标记 `sketch-spline-v1`（可与 advanced-solid-edits/sweep/loft/support/cell/patterns 标记叠加），没有样条时保持原 schema 7–14；`rad3d_open_project` 接受 7–15。`rad3d_sketches_json`、`put`/`reshape` 与 `rad3d_sketch_next` 的 JSON 都读写 `spline`。共享交互 C ABI 的 `rad_segment_view` 不增加字段：包含样条的草图文案自动回退到 Swift 拖动/测量/命中路径，避免预览或拖动丢失插值点；其余草图继续使用共享路径。
 - `erase` 命令新增 `picks:[{kind:"edge"|"circle",contour,index}]` 批量形式（旧的 `contour`+`edge` 单元素形式保留），由一个 `rad3d_sketch_next` 原子提交；`circle` 删整圆，`vertex` 拒绝并报「删除仅支持边和圆」。共享函数 `constraints::eraseSelection` 按轮廓号从高到低重建剩余链，支持同一轮廓多条边、跨轮廓删除和整轮廓移除。
-- 本批未接入 Android 样条/删除 UI；仅共享内核参与现有 Android 探针。未验证真人 Apple Pencil 手感、真机性能、跨端 schema 15 回读、样条端点与直线重合约束下的求解重排、样条截面放样/扫掠的完整产品路径，以及修剪/偏移样条（明确拒绝）。圆弧/直线原有的修剪、偏移、约束与特征重建规则不变。
+- 本批未接入 Android 样条/删除 UI；仅共享内核参与现有 Android 探针。未验证真人 Apple Pencil 样条落点/拖点手感、样条编辑的逐帧性能、跨端 schema 15 回读、样条端点与直线重合约束下的求解重排、样条截面放样/扫掠的完整产品路径，以及修剪/偏移样条（明确拒绝）。圆弧/直线原有的修剪、偏移、约束与特征重建规则不变。
 
 ### 验收与执行记录
 
 - 主机回归：`cmake --build build/interaction -j4` + `ctest --test-dir build/interaction --output-on-failure` 通过 7/7；`cmake --build build/mac -j4` + `ctest --test-dir build/mac --output-on-failure` 通过 35/35。`build/mac/rad3d_verify features_io` 通过 499 项（新增约 30 项样条/删除断言），覆盖：闭环样条区域面积约 313.8 mm²、拉伸体积约 3139.4 mm³、Schema 15 保存重开重建、C ABI 采样数量与圆度、旋转/线性阵列内部点、修剪/偏移拒绝、直线约束/尺寸拒绝、批量删除同轮廓多边与断链起点、跨轮廓删除的约束裁剪与轮廓号下移、C ABI 批量删除单次撤销/重做及 `vertex` 拒绝、旧单元素 `erase` 兼容。
 - iPad 模拟器：`./scripts/test-ipad.sh` 全套通过。`--verify-kernel` 内核摘要含 `spline=ok delete=ok`（样条预览/提交/撤销/重做/保存重开；批量删除边与圆后剩余样条链、撤销重做、保存重开、拒绝仅顶点删除）；`--verify-ui-flow` 报告含 `spline=ok delete=ok`，覆盖逐点落点、两点时点起点拒绝、第三点后点起点闭合、内联删除与撤销、开放样条勾确认、内部插值点 reshape 及其撤销；pick、generalModeling、fileDelivery、reopen、STEP 独立回读等既有检查均通过。
+- iPad 开发真机（iPad Air 11-inch M4）：`./scripts/test-ipad-device.sh 00008132-001E60580ED1401C 448735YNJT` 的 Debug 构建、安装、全套 `RAD3D_DEVICE_TEST` 自检与 Gmsh STEP 独立回读通过；真机 kernel 与 ui-flow 报告均含 `spline=ok delete=ok`（ui-flow 另含并发会话的 `firstStrokeUndo=ok`），pick、reopen、fileDelivery、generalModeling、crashResume、undoDepth、frameRate（约 60 fps）、startupProbe、memoryProbe、stepImport 均通过。最终应用已重新安装并启动。自动自检使用合成落点调用，不等同于真人 Pencil 逐点落点和拖点的操作手感。
 - Android 与跨端：`./scripts/build-android.sh app` 与 `./scripts/test-android.sh` 通过既有 M2/M3/M4 原生探针；`./scripts/test-interop.sh` 通过既有安装板、自由建模与 schema 12 扫掠的 iPad/Android 互读和重存。本批没有 Android 样条/删除 UI，互读脚本未覆盖 schema 15 样条工程。
-- 未验证：真人 Apple Pencil 连续曲线的平滑手感、iPad 真机、Android 新功能 UI、样条跨端 schema 15 往返与性能测试。
+- 未验证：真人 Apple Pencil 逐点样条的落点/闭合/拖点手感与误触率、Android 新功能 UI、样条跨端 schema 15 往返与样条专用性能测试。
