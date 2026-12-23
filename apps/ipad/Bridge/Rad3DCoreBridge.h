@@ -41,7 +41,7 @@ typedef struct {
 - (nullable NSString *)sketchesJSONWithError:(NSError **)error;
 - (nullable Rad3DCoreBridge *)sketchCommand:(NSString *)json revision:(uint64_t)revision
                                         error:(NSError **)error;
-- (nullable Rad3DCoreBridge *)formSketch:(NSInteger)sketch operation:(NSInteger)operation
+- (nullable Rad3DCoreBridge *)formSketch:(NSInteger)sketch contour:(NSInteger)contour operation:(NSInteger)operation
                                     form:(NSInteger)form amount:(double)amount
                                  reverse:(BOOL)reverse body:(NSInteger)body
                                 revision:(uint64_t)revision error:(NSError **)error;

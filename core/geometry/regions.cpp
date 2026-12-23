@@ -557,16 +557,17 @@ Result analyze(const std::vector<Profile>& profiles) {
         }
     }
 
-    // 5. Immediate parent of each odd-depth contour (the innermost container).
-    std::vector<int> parent(count, -1);
+    // 5. Every contour can be picked, including the interior of a hole.
+    auto& parent = result.parents;
+    parent.assign(count,-1);
     for (int i = 0; i < count; ++i) {
-        if (depth[i] % 2 == 0) continue;
+        if (depth[i] == 0) continue;
         int best = -1;
         for (int j = 0; j < count; ++j) {
             if (!inside[static_cast<size_t>(j) * count + i]) continue;
             if (best < 0 || depth[j] > depth[best]) best = j;
         }
-        if (best < 0 || depth[best] != depth[i] - 1 || depth[best] % 2 != 0) {
+        if (best < 0 || depth[best] != depth[i] - 1) {
             result.issues.push_back(invalid(i, -1));
             return result;
         }
@@ -591,6 +592,14 @@ Result analyze(const std::vector<Profile>& profiles) {
         region.area -= contours[i].area;
     }
     return result;
+}
+
+std::vector<int> Result::cell(int outer) const {
+    if (!ok() || outer<0 || outer>=int(parents.size())) return {};
+    std::vector<int> ids{outer};
+    for (int i=0;i<int(parents.size());++i)
+        if (parents[i]==outer) ids.push_back(i);
+    return ids;
 }
 
 } // namespace rad3d::regions

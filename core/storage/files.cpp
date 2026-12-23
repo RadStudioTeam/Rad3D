@@ -28,7 +28,7 @@
 
 namespace rad3d::files {
 namespace {
-constexpr int kSchema=8;
+constexpr int kSchema=9;
 void check(bool ok) {
     if (!ok) throw std::runtime_error("Invalid or unsupported file");
 }
@@ -471,7 +471,12 @@ Header header(const rapidjson::Document& json) {
     Header h;
     h.schema=integer(json,"schemaVersion");
     check(h.schema>=1 && h.schema<=kSchema);
-    if (h.schema==8) {
+    if (h.schema==9) {
+        const auto& flags=member(json,"requiredFeatures");
+        check(flags.IsArray() && (flags.Size()==1 || flags.Size()==2) &&
+              flags[0]=="sketch-cell-v1" && (flags.Size()==1 || flags[1]=="sketch-patterns-v1"),
+              "missing or unknown cell feature");
+    } else if (h.schema==8) {
         const auto& flags=member(json,"requiredFeatures");
         check(flags.IsArray() && flags.Size()==1 && flags[0]=="sketch-patterns-v1",
               "missing or unknown pattern feature");
@@ -783,6 +788,16 @@ FeatureHistory readFeatureHistory(const rapidjson::Value& record,const archive::
     std::vector<int> featureIds;
     for (const auto& rec:features.GetArray()) {
         auto feature=readFeature(rec);
+        if (rec.HasMember("cell")) {
+            const auto& cell=rec["cell"];
+            check(schema>=9 && feature.kind==FeatureKind::SketchForm && feature.regions.empty() &&
+                  cell.IsArray() && cell.Size()>0 && cell.Size()<=1000,"feature cell");
+            for (const auto& id:cell.GetArray()) {
+                check(id.IsInt() && id.GetInt()>=0 && id.GetInt()<1000 &&
+                      std::ranges::find(feature.cell,id.GetInt())==feature.cell.end(),"cell contour");
+                feature.cell.push_back(id.GetInt());
+            }
+        }
         check(std::ranges::find(featureIds,feature.id)==featureIds.end(),"duplicate feature id");
         featureIds.push_back(feature.id);
         history.list.push_back(std::move(feature));
@@ -890,6 +905,11 @@ template<class Writer> void writeFeature(Writer& w,const Feature& f) {
     w.Key("regions"); w.StartArray();
     for (int region:f.regions) w.Int(region);
     w.EndArray();
+    if (!f.cell.empty()) {
+        w.Key("cell"); w.StartArray();
+        for (int i:f.cell) w.Int(i);
+        w.EndArray();
+    }
     w.Key("tool"); writeTool(w,f.tool);
     w.Key("edgeRefs"); w.StartArray();
     for (const auto& r:f.edgeRefs) {
@@ -927,8 +947,10 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     auto hasPatterns=[](const auto& s){return !s.patterns.empty();};
     const bool linked=std::ranges::any_of(doc.sketches(),hasPatterns) ||
                       std::ranges::any_of(doc.featureHistory().baseSketches,hasPatterns);
-    json.Key("schemaVersion"); json.Int(linked ? kSchema : 7);
+    const bool cells=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return !f.cell.empty();});
+    json.Key("schemaVersion"); json.Int(cells ? kSchema : linked ? 8 : 7);
     json.Key("requiredFeatures"); json.StartArray();
+    if (cells) json.String("sketch-cell-v1");
     if (linked) json.String("sketch-patterns-v1");
     json.EndArray();
     json.Key("documentId"); json.String(doc.documentId().c_str(),rapidjson::SizeType(doc.documentId().size()));

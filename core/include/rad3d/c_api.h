@@ -135,6 +135,10 @@ RAD3D_C_API rad3d_session* rad3d_sketch_next(const rad3d_session* source,
 // Forms a solid from an existing sketch without creating a duplicate sketch.
 // operation: 0 new body, 1 merge, 2 depth cut, 3 through cut.
 // form: 0 extrude, 1 revolve.  target_body is ignored for a new body.
+// Zero-based outer contour, excluding its direct children. -1 preserves whole-sketch behavior.
+RAD3D_C_API rad3d_session* rad3d_sketch_form_region(const rad3d_session* source,
+    uint64_t revision, int sketch, int operation, int form, double amount,
+    int reverse, int target_body, int contour);
 RAD3D_C_API rad3d_session* rad3d_sketch_form(const rad3d_session* source,
     uint64_t revision, int sketch, int operation, int form, double amount,
     int reverse, int target_body);

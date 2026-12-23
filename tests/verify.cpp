@@ -517,6 +517,67 @@ void verifySketchAPI() {
             {"end":[80,0]},{"end":[80,50]},{"end":[0,50]},{"end":[0,0]}]},
           {"start":[40,25],"radius":5,"chain":[]}],"constraints":[]})";
     Session s(rad3d_session_create(),rad3d_session_destroy);
+    {
+        auto pair=[&](std::string a,std::string b) {
+            auto json=rectangle.substr(0,rectangle.find("[{\"start\""));
+            return send(s,json+"["+a+","+b+"],\"constraints\":[]}");
+        };
+        auto form=[&](const Session& base,int contour,double height,double expected) {
+            Session out(rad3d_sketch_form_region(base.get(),rad3d_revision(base.get()),1,0,0,height,0,0,contour),
+                        rad3d_session_destroy);
+            if (!out) throw std::runtime_error(rad3d_last_error());
+            if (std::abs(volume(out)-expected)>1e-5) throw std::runtime_error("selected cell volume");
+            return out;
+        };
+        const std::string small=R"({"start":[0,0],"radius":0,"chain":[{"end":[10,0]},{"end":[10,10]},{"end":[0,10]},{"end":[0,0]}]})";
+        const std::string big=R"({"start":[20,0],"radius":0,"chain":[{"end":[40,0]},{"end":[40,10]},{"end":[20,10]},{"end":[20,0]}]})";
+        auto rects=pair(small,big);
+        form(rects,-1,5,1500);
+        auto block=form(rects,1,5,1000);
+        const double tau=2*std::numbers::pi;
+        Session revolved(rad3d_sketch_form_region(rects.get(),rad3d_revision(rects.get()),1,0,1,360,0,0,1),
+                         rad3d_session_destroy);
+        if (!revolved || std::abs(volume(revolved)-1000*tau)>1e-5) throw std::runtime_error("region revolve");
+        auto top=send(block,R"({"action":"put","id":0,"name":"top","visible":true,
+            "plane":{"origin":[0,0,5],"normal":[0,0,1],"right":[1,0,0]},
+            "profiles":[{"start":[24,5],"radius":1,"chain":[]},{"start":[34,5],"radius":2,"chain":[]}],
+            "constraints":[]})");
+        for (int op:{1,2,3}) {
+            Session edited(rad3d_sketch_form_region(top.get(),rad3d_revision(top.get()),2,op,0,2,0,1,1),
+                           rad3d_session_destroy);
+            const auto delta=(op==1 ? 2 : op==2 ? -2 : -5)*4*std::numbers::pi;
+            if (!edited) throw std::runtime_error(rad3d_last_error());
+            if (std::abs(volume(edited)-1000-delta)>1e-5) throw std::runtime_error("selected join/cut/through");
+        }
+        form(rects,0,5,500);
+        form(pair(big,small),0,5,1000);
+        const std::string inner=R"({"start":[0,0],"radius":5,"chain":[]})";
+        const std::string outer=R"({"start":[0,0],"radius":10,"chain":[]})";
+        auto nested=pair(inner,outer);
+        const double pi=std::numbers::pi;
+        form(nested,1,10,750*pi);
+        form(pair(outer,inner),1,10,250*pi);
+        auto disk=form(nested,0,10,250*pi);
+        const auto step=std::filesystem::temp_directory_path()/"rad3d-cell-test.step";
+        std::filesystem::remove(step);
+        if (rad3d_export(disk.get(),step.string().c_str(),1))
+            throw std::runtime_error(std::string("region STEP export: ")+rad3d_last_error());
+        std::filesystem::remove(step);
+        if (rad3d_sketch_form_region(nested.get(),rad3d_revision(nested.get()),1,0,0,10,0,0,2))
+            throw std::runtime_error("accepted stale region");
+        const auto file=std::filesystem::temp_directory_path()/"rad3d-cell-test.rad3d";
+        std::filesystem::remove(file);
+        if (rad3d_save_project(disk.get(),file.string().c_str(),1,0)) throw std::runtime_error(rad3d_last_error());
+        Session loaded(rad3d_open_project(file.string().c_str()),rad3d_session_destroy);
+        std::filesystem::remove(file);
+        if (!loaded) throw std::runtime_error(rad3d_last_error());
+        auto changed=send(loaded,R"({"action":"dimension","id":1,"contour":0,"edge":0,"value":6})");
+        if (std::abs(volume(changed)-360*pi)>1e-5 || rad3d_undo(changed.get()) ||
+            std::abs(volume(changed)-250*pi)>1e-5) throw std::runtime_error("cell rebuild undo");
+        if (rad3d_sketch_next(loaded.get(),rad3d_revision(loaded.get()),
+            R"({"action":"dimension","id":1,"contour":0,"edge":0,"value":11})"))
+            throw std::runtime_error("changed containment accepted");
+    }
     s=send(s,rectangle);
     {
         const auto before=sketches(s);

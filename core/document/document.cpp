@@ -1,4 +1,5 @@
 #include <rad3d/document.hpp>
+#include <rad3d/regions.hpp>
 #include <algorithm>
 #include <cctype>
 #include <atomic>
@@ -91,14 +92,22 @@ std::wstring toolBaseName(ToolKind kind) {
 
 // Builds the sweep solid for a sketch feature exactly as it is replayed later.
 Solid buildSketchTool(const Document& scratch,const Sketch& s,FeatureOp op,int form,
-                      double extent,bool reverse,const std::vector<int>& regions,int target) {
+                      double extent,bool reverse,const std::vector<int>& regions,int target,
+                      const std::vector<int>& cell) {
+    std::vector<Profile> picked;
+    if (!cell.empty()) {
+        if (!regions.empty() || regions::analyze(s.profiles).cell(cell.front())!=cell)
+            throw std::invalid_argument("草图选区边界已改变，请重新选择区域");
+        for (int i:cell) picked.push_back(s.profiles.at(i));
+    }
+    const auto& profiles=cell.empty()?s.profiles:picked;
     if (op==FeatureOp::ThroughCut) {
         const Body& body=scratch.get(target);
         if (!body.visible) throw std::invalid_argument("Hidden target");
         if (body.solid.isMesh()) throw std::invalid_argument("Through cut requires an exact target");
-        return Solid::formThrough(s.plane,s.profiles,reverse?1:-1,body.solid,regions);
+        return Solid::formThrough(s.plane,profiles,reverse?1:-1,body.solid,regions);
     }
-    return Solid::form(s.plane,s.profiles,formFromIndex(form),extent,regions);
+    return Solid::form(s.plane,profiles,formFromIndex(form),extent,regions);
 }
 
 // Matches one captured edge reference against a candidate fingerprint on the
@@ -579,7 +588,7 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
     Sketch s=request.sketch;
     const int sketchId=staged.putSketch(s);
     s.id=sketchId;
-    Solid tool=buildSketchTool(staged,s,request.operation,request.form,request.extent,request.reverse,request.regions,target);
+    Solid tool=buildSketchTool(staged,s,request.operation,request.form,request.extent,request.reverse,request.regions,target,request.cell);
     int result=0;
     switch (request.operation) {
     case FeatureOp::NewBody:
@@ -616,6 +625,7 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
     recorded.extent=request.extent;
     recorded.reverse=request.reverse;
     recorded.regions=request.regions;
+    recorded.cell=request.cell;
     recorded.targetBodyId=target;
     recorded.resultBodyId=result;
     next.list.push_back(std::move(recorded));
@@ -732,6 +742,27 @@ bool Document::replaceSketch(const Sketch& replacement,bool rebuildIfReferenced,
     const bool referenced=std::ranges::any_of(features.list,[&](const Feature& f) {
         return f.kind==FeatureKind::SketchForm && f.sketchId==replacement.id;
     });
+    if (referenced && !features.detached) {
+        for (const auto& f:features.list) {
+            if (f.sketchId!=replacement.id || f.cell.empty()) continue;
+            rebuildIfReferenced=true;
+            const auto& old=sketch(replacement.id).profiles;
+            const auto& now=replacement.profiles;
+            // Index references must not silently follow a shifted or swapped contour.
+            if (old.size()!=now.size()) throw std::invalid_argument("成型草图轮廓数量已改变，请重新选择区域");
+            for (int i:f.cell) {
+                const auto& a=old.at(i);
+                const auto& b=now.at(i);
+                if ((a.radius>0)!=(b.radius>0) || a.chain.size()!=b.chain.size())
+                    throw std::invalid_argument("成型轮廓类型已改变，请重新选择区域");
+                for (int j=0;j<int(now.size());++j) {
+                    if (i==j || now[j].radius!=a.radius || now[j].chain.size()!=a.chain.size()) continue;
+                    if (now[j].start.u==a.start.u && now[j].start.v==a.start.v)
+                        throw std::invalid_argument("成型轮廓顺序不明确，请重新选择区域");
+                }
+            }
+        }
+    }
     if (!rebuildIfReferenced || !referenced || replacement.id==0 || features.detached) {
         putSketch(replacement,true);
         return true;
@@ -823,7 +854,7 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                 const int target=f.operation==FeatureOp::NewBody?0:f.targetBodyId;
                 if (f.operation!=FeatureOp::NewBody && target<=0)
                     throw std::runtime_error("Missing target body #"+std::to_string(target));
-                Solid tool=buildSketchTool(scratch,s,f.operation,f.form,f.extent,f.reverse,f.regions,target);
+                Solid tool=buildSketchTool(scratch,s,f.operation,f.form,f.extent,f.reverse,f.regions,target,f.cell);
                 int result=0;
                 if (f.operation==FeatureOp::NewBody)
                     result=scratch.formSketch(std::move(s),std::move(tool),f.name,0);

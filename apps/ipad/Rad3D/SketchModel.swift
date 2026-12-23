@@ -233,12 +233,53 @@ struct SketchPattern: Codable, Equatable, Identifiable {
     }
 }
 
+// A hit belongs to the deepest enclosing contour, independent of drawing order.
+func pickedContour(_ hits:[Int],parents:[Int]?) -> Int? {
+    guard hits.count>1 else { return hits.first }
+    guard let parents else { return nil }
+    let containers = Set(hits.compactMap { parents.indices.contains($0) ? parents[$0] : nil })
+    let leaves = hits.filter { !containers.contains($0) }
+    return leaves.count == 1 ? leaves.first : nil
+}
+
+func regionContaining(_ p:SketchUV,profiles:[SketchProfile],parents:[Int]?) -> Int? {
+    var hits = [Int]()
+    for (ci, profile) in profiles.enumerated() where profile.closed {
+        if profile.isCircle {
+            if hypot(p.u - profile.start.u, p.v - profile.start.v) <= profile.radius { hits.append(ci) }
+            continue
+        }
+        var vertices = [profile.start]
+        for edge in profile.chain.indices {
+            if profile.isStraight(edge) {
+                vertices.append(profile.to(edge))
+            } else {
+                vertices.append(contentsOf: profile.arcSamples(edge: edge, steps: 20).dropFirst())
+            }
+        }
+        guard vertices.count >= 3 else { continue }
+        var inside = false
+        var j = vertices.count - 1
+        for i in 0..<vertices.count {
+            let a = vertices[i], b = vertices[j]
+            if ((a.v > p.v) != (b.v > p.v)) &&
+                p.u < (b.u - a.u) * (p.v - a.v) / (b.v - a.v) + a.u {
+                inside.toggle()
+            }
+            j = i
+        }
+        if inside { hits.append(ci) }
+    }
+    return pickedContour(hits,parents:parents)
+}
+
 struct SketchSnapshot: Codable, Equatable, Identifiable {
     var id: Int32
     var name: String
     var visible: Bool
     var feature: Int32 = 0
     var patterns: [SketchPattern]?
+    var parents: [Int]?
     var plane: SketchPlane
     var profiles: [SketchProfile] = []
     var constraints: [SketchConstraint] = []
@@ -265,6 +306,7 @@ struct Draft: Equatable {
     var profiles: [SketchProfile] = []
     var constraints: [SketchConstraint] = []
     var patterns: [SketchPattern] = []
+    var parents: [Int]?
     func isInstance(_ index: Int) -> Bool { patterns.contains { $0.isInstance(index) } }
     var selectedPatterns: [SketchPattern] {
         patterns.filter { pattern in picks.contains { pattern.contains($0.contour) } }
@@ -317,6 +359,7 @@ struct Draft: Equatable {
         profiles = snapshot.profiles
         constraints = snapshot.constraints
         patterns = snapshot.patterns ?? []
+        parents = snapshot.parents
         self.planeIndex = planeIndex ?? Self.inferPlaneIndex(snapshot.plane)
         activeContour = profiles.indices.last(where: { !profiles[$0].closed && !isInstance($0) })
         if let scene, let lines = scene.buffers["segments"] {
@@ -374,6 +417,7 @@ struct Draft: Equatable {
         profiles = snapshot.profiles
         constraints = snapshot.constraints
         patterns = snapshot.patterns ?? []
+        parents = snapshot.parents
         picks = picks.filter { pick in
             guard pick.contour < profiles.count else { return false }
             let p = profiles[pick.contour]
@@ -1803,34 +1847,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         setNeedsDisplay()
     }
     private func regionIndex(at p: SketchUV) -> Int? {
-        var hit: Int?
-        for (ci, profile) in d.profiles.enumerated() where profile.closed {
-            if profile.isCircle {
-                if hypot(p.u - profile.start.u, p.v - profile.start.v) <= profile.radius { hit = ci }
-                continue
-            }
-            var vertices = [profile.start]
-            for edge in profile.chain.indices {
-                if profile.isStraight(edge) {
-                    vertices.append(profile.to(edge))
-                } else {
-                    vertices.append(contentsOf: profile.arcSamples(edge: edge, steps: 20).dropFirst())
-                }
-            }
-            guard vertices.count >= 3 else { continue }
-            var inside = false
-            var j = vertices.count - 1
-            for i in 0..<vertices.count {
-                let a = vertices[i], b = vertices[j]
-                if ((a.v > p.v) != (b.v > p.v)) &&
-                    p.u < (b.u - a.u) * (p.v - a.v) / (b.v - a.v) + a.u {
-                    inside.toggle()
-                }
-                j = i
-            }
-            if inside { hit = ci }
-        }
-        return hit
+        regionContaining(p,profiles:d.profiles,parents:d.parents)
     }
 
     private func clearAtBlank(_ point: CGPoint) {
@@ -2151,7 +2168,14 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             let picked = selectedRegion == ci && profile.closed
             if profile.closed && (!draft.paused || picked) {
                 UIColor.systemTeal.withAlphaComponent(picked ? 0.28 : 0.10).setFill()
-                path.fill()
+                if picked, let parents = draft.parents {
+                    let area = UIBezierPath(cgPath:path.cgPath)
+                    for i in parents.indices where parents[i] == ci && draft.profiles.indices.contains(i) {
+                        area.append(profilePath(draft.profiles[i]))
+                    }
+                    area.usesEvenOddFillRule = true
+                    area.fill()
+                } else { path.fill() }
             }
             path.lineJoinStyle = .round
             path.lineCapStyle = .round

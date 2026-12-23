@@ -114,7 +114,7 @@ private actor PlateSession {
                 default: throw NSError(domain: "Rad3D", code: 4,
                     userInfo: [NSLocalizedDescriptionKey: "此操作不能使用草图对象"])
                 }
-                next = try core.formSketch(NSInteger(edit.sketchId), operation: NSInteger(operation),
+                next = try core.formSketch(NSInteger(edit.sketchId), contour:edit.contour, operation: NSInteger(operation),
                                            form: edit.op == .revolve ? 1 : 0, amount: edit.amount,
                                            reverse: edit.amount < 0, body: NSInteger(edit.body),
                                            revision: revision)
@@ -561,6 +561,19 @@ private actor PlateSession {
             guard (256...544).contains(pad.x), (148...452).contains(pad.y),
                   abs(point.x-pad.x)>148 || abs(point.y-pad.y)>148 else { return false }
         }
+        let cells = PlateSession()
+        var circles = Draft()
+        circles.name = "同心圆选区"
+        circles.addCircle(center:SketchUV(u:0,v:0),radius:5)
+        circles.addCircle(center:SketchUV(u:0,v:0),radius:10)
+        let baseCells = try await cells.applySketch(.put(circles))
+        guard let sk = baseCells.sketches.first, sk.parents == [1,-1],
+              pickedContour([0,1],parents:sk.parents) == 0 else { return false }
+        var cmd = ModelEdit(op:.extrude,sketchId:sk.id,contour:1,amount:10)
+        let annulus = try await cells.apply(cmd,revision:baseCells.revision,preview:true)
+        cmd.contour = 0
+        let disk = try await cells.apply(cmd,revision:baseCells.revision)
+        guard abs(annulus.volume-750*Double.pi)<1e-5, abs(disk.volume-250*Double.pi)<1e-5 else { return false }
         d.name = "轮廓工具"
         d.addSegment(from:SketchUV(u:-10,v:0), to:SketchUV(u:10,v:0), through:nil)
         d.addCircle(center:SketchUV(u:0,v:0), radius:5)
@@ -1134,7 +1147,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok calculatorAnchor=ok handleControls=ok patternAvailability=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok selectedCell=ok calculatorAnchor=ok handleControls=ok patternAvailability=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -1366,6 +1379,7 @@ struct ContentView: View {
     @State private var regionSupport: PickID = .zero
     @State private var regionSketchID: Int32?
     @State private var regionProfile: Int = 0
+    @State private var regionPoint: SketchUV?
     @State private var pendingEdgeTool: Operation?
     @State private var sketchPlaneMode = false
     @State private var hoveredSketchPlane: Int?
@@ -1416,6 +1430,7 @@ struct ContentView: View {
 
     private var regionArrowOrigin: SIMD3<Double>? {
         guard let sketch = regionSketch, sketch.profiles.indices.contains(regionProfile) else { return nil }
+        if sketch.profiles.count > 1, let regionPoint { return sketch.plane.world(regionPoint) }
         var points = sketch.profiles[regionProfile].samplePoints.map { sketch.plane.world($0) }
         if points.count > 1, points.first == points.last { points.removeLast() }
         guard !points.isEmpty else { return nil }
@@ -1925,7 +1940,7 @@ struct ContentView: View {
                     let result = try await session.apply(next, revision: revision, preview: true)
                     guard !Task.isCancelled, !busy, committed.revision == revision,
                           let current = edit else { return }
-                    if current.op == next.op && current.sketchId == next.sketchId {
+                    if current.op == next.op && current.sketchId == next.sketchId && current.contour == next.contour {
                         preview = result
                         failure = nil
                     }
@@ -2375,7 +2390,7 @@ struct ContentView: View {
     }
 
     private func beginRegion(_ op: Operation, sketch explicitSketch: SketchSnapshot? = nil,
-                             profile explicitProfile: Int? = nil) {
+                             profile explicitProfile: Int? = nil, point: SketchUV? = nil) {
         guard let sketch = explicitSketch ?? regionSketch else {
             failure = "请先点选一个封闭草图区域"
             return
@@ -2394,8 +2409,10 @@ struct ContentView: View {
         sketchPlaneMode = false
         regionSketch = sketch
         regionProfile = profile
+        if explicitSketch != nil { regionPoint = point }
         var cmd = ModelEdit(op: op, body: currentBody)
         cmd.sketchId = sketch.id
+        cmd.contour = profile
         if op == .revolve { cmd.amount = 360 }
         if op == .extrude, regionSketchID == sketch.id, regionSupport.x != 0 {
             cmd.body = Int32(regionSupport.x)
@@ -2501,11 +2518,11 @@ struct ContentView: View {
                     failure = "请先点选一个封闭区域，再选择拉伸/切除"
                     return
                 }
-                guard d.profiles.count == 1 else {
-                    failure = "当前区域选择仅支持单轮廓草图；请继续编辑或拆成单个闭合轮廓"
-                    return
-                }
-            }
+                cmd.contour = region
+            } else if d.profiles.count > 1 {
+                failure = "请退出草图后点选要成型的区域"
+                return
+            } else { cmd.contour = 0 }
             cmd.sketchId = d.id
             if d.planeIndex == 3, d.support.x != 0 {
                 cmd.body = Int32(d.support.x)
@@ -3365,7 +3382,7 @@ struct ContentView: View {
                          pullPreview: pullResult?.mesh, pullPreviewID: pullResult?.id,
                          onFailure: { failure = $0 },
                          sketchRegions: committed.sketches.filter { $0.id == regionSketchID },
-                         onRegionTap: { sketch, index in
+                         onRegionTap: { sketch, index, point in
                              regionProfile = index
                              regionSketch = sketch
                              selection.ids.removeAll()
@@ -3373,7 +3390,7 @@ struct ContentView: View {
                              failure = nil
                              // Shapr3D: tapping a closed profile immediately
                              // activates Extrude; Pencil can then drag the arrow.
-                             beginRegion(.extrude, sketch: sketch, profile: index)
+                             beginRegion(.extrude, sketch: sketch, profile: index, point:point)
                              edit?.amount = 0
                          },
                          onRegionMiss: {

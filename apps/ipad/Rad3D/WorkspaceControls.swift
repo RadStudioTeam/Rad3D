@@ -505,8 +505,11 @@ struct SketchOverlay: View {
                     }
                 }
                 for sketch in sketches where sketch.visible {
+                    var area = Path()
                     for (pi, profile) in sketch.profiles.enumerated() {
-                        let selected = sketch.id == selectedSketchID && pi == selectedProfile
+                        let parent = sketch.parents.flatMap { $0.indices.contains(pi) ? $0[pi] : nil }
+                        let selected = sketch.id == selectedSketchID && selectedProfile != nil &&
+                            (pi == selectedProfile || parent == selectedProfile)
                         let fit = 0.415 * Double(min(size.width, size.height)) * Double(camera.scale)
                         let samples = profile.displayPoints(pointsPerMM: fit / mesh.radius)
                         guard samples.count > 1 else { continue }
@@ -517,14 +520,14 @@ struct SketchOverlay: View {
                         for point in points.dropFirst() { path.addLine(to: point) }
                         if profile.closed { path.closeSubpath() }
                         if profile.closed {
-                            context.fill(path, with: .color(selected
-                                ? Color.orange.opacity(0.28)
-                                : Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.11)))
+                            if selected { area.addPath(path) }
+                            else { context.fill(path,with:.color(Color(red:0.38,green:0.79,blue:1).opacity(0.11))) }
                         }
                         context.stroke(path,
                                        with: .color(selected ? Color.blue : Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.78)),
                                        style: StrokeStyle(lineWidth: selected ? 3.0 : 1.7, lineCap: .round, lineJoin: .round))
                     }
+                    context.fill(area,with:.color(.orange.opacity(0.28)),style:FillStyle(eoFill:true))
                 }
                 if let origin = extrudeArrowOrigin, let normal = extrudeArrowNormal {
                     let center = project(origin + normal * extrudeArrowAmount, viewport: size)

@@ -1,3 +1,4 @@
+#include <rad3d/regions.hpp>
 #include <rad3d/c_api.h>
 #include "../sketch/edit_tools.hpp"
 #include "../sketch/pattern_json.hpp"
@@ -438,7 +439,7 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
         std::vector<double> p;
         int schema=0;
         auto doc=rad3d::files::open(projectPath(path),&schema,&p);
-        if ((schema==7 || schema==8) && p.empty() && (!doc.bodies().empty() || !doc.sketches().empty()) &&
+        if ((schema==7 || schema==8 || schema==9) && p.empty() && (!doc.bodies().empty() || !doc.sketches().empty()) &&
             std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
             result=std::make_unique<rad3d_session>();
             result->document=std::move(doc);
@@ -753,6 +754,14 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
             w.Key("constraints"); w.StartArray();
             for (const auto& constraint:sketch.constraints) writeConstraint(w,constraint);
             w.EndArray();
+            if (sketch.profiles.size()>1) {
+                auto hierarchy=rad3d::regions::analyze(sketch.profiles);
+                if (hierarchy.ok()) {
+                    w.Key("parents"); w.StartArray();
+                    for (int parent:hierarchy.parents) w.Int(parent);
+                    w.EndArray();
+                }
+            }
             rad3d::sketch_tools::writePatterns(w,sketch);
             w.EndObject();
         }
@@ -911,6 +920,12 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
 extern "C" rad3d_session* rad3d_sketch_form(const rad3d_session* source,uint64_t revision,
                                               int sketchId,int operation,int form,double amount,
                                               int reverse,int targetBody) {
+    return rad3d_sketch_form_region(source,revision,sketchId,operation,form,amount,reverse,targetBody,-1);
+}
+
+extern "C" rad3d_session* rad3d_sketch_form_region(const rad3d_session* source,uint64_t revision,
+                                              int sketchId,int operation,int form,double amount,
+                                              int reverse,int targetBody,int contour) {
     using namespace rad3d;
     std::unique_ptr<rad3d_session> next;
     const int failed=guard([&] {
@@ -924,6 +939,11 @@ extern "C" rad3d_session* rad3d_sketch_form(const rad3d_session* source,uint64_t
         auto& doc=next->document;
         SketchFeatureRequest request;
         request.sketch=doc.sketch(sketchId);
+        if (contour != -1) {
+            const auto analysis=regions::analyze(request.sketch.profiles);
+            request.cell=analysis.cell(contour);
+            if (request.cell.empty()) throw std::invalid_argument("无法识别封闭选区，请检查轮廓并重新选择");
+        }
         request.sketch.visible=true;
         request.keepSketchVisible=true;
         request.operation=FeatureOp(operation);

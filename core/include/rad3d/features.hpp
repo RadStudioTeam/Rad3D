@@ -48,6 +48,7 @@ struct Feature {
     // Rebuild diagnostics. broken/error are updated by updateFeature/rebuild.
     bool broken=false;
     std::string error;
+    std::vector<int> cell; // explicit outer profile followed by its direct holes
 };
 
 struct SketchFeatureRequest {
@@ -63,6 +64,7 @@ struct SketchFeatureRequest {
     // hide the source sketch after forming; the iPad workspace keeps it
     // editable and visible on the canvas after the feature is committed.
     bool keepSketchVisible=false;
+    std::vector<int> cell;
 };
 
 } // namespace rad3d

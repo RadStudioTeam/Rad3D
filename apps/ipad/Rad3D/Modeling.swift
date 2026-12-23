@@ -34,6 +34,7 @@ struct ModelEdit: Equatable {
     var axis: Int32 = 2
     var copies: Int32 = 2
     var sketchId: Int32 = 0
+    var contour = -1
     var amount = 6.0
     var vector = SIMD3<Double>.zero
     var data: [Double] = []

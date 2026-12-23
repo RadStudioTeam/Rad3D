@@ -345,7 +345,7 @@ struct Viewport: UIViewRepresentable {
     var pullPreviewID: UUID?
     let onFailure: (String) -> Void
     var sketchRegions: [SketchSnapshot] = []
-    var onRegionTap: ((SketchSnapshot, Int) -> Void)?
+    var onRegionTap: ((SketchSnapshot, Int, SketchUV) -> Void)?
     var onRegionMiss: (() -> Void)?
     var onClearSelection: (() -> Void)?
     var onBlankPen: (() -> Void)?
@@ -406,7 +406,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var onShortcut: ((Bool) -> Void)?
     var onInvalidFace: (() -> Void)?
     var sketchRegions: [SketchSnapshot] = []
-    var onRegionTap: ((SketchSnapshot, Int) -> Void)?
+    var onRegionTap: ((SketchSnapshot, Int, SketchUV) -> Void)?
     var onRegionMiss: (() -> Void)?
     var onClearSelection: (() -> Void)?
     var onBlankPen: (() -> Void)?
@@ -928,7 +928,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     /// Hit-test closed sketch regions projected into the current 3D view.
     /// This is used after exiting a sketch on a solid: tapping the projected
     /// region selects that sketch/profile for extrusion/cut.
-    private func hitSketchRegion(at point: CGPoint) -> (SketchSnapshot, Int)? {
+    private func hitSketchRegion(at point: CGPoint) -> (SketchSnapshot, Int, SketchUV)? {
         guard !sketchRegions.isEmpty, let camera = camera?.wrappedValue,
               centerRadius.w > 0, bounds.width > 0, bounds.height > 0 else { return nil }
         let center = SIMD3<Double>(Double(centerRadius.x), Double(centerRadius.y), Double(centerRadius.z))
@@ -942,27 +942,20 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             return CGPoint(x: bounds.width / 2 + camera.offset.width + CGFloat(xy.x * fit),
                            y: bounds.height / 2 + camera.offset.height - CGFloat(viewY * fit))
         }
-        func inside(_ polygon: [CGPoint]) -> Bool {
-            guard polygon.count >= 3 else { return false }
-            var result = false
-            var j = polygon.count - 1
-            for i in 0..<polygon.count {
-                let a = polygon[i], b = polygon[j]
-                if ((a.y > point.y) != (b.y > point.y)) &&
-                    point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x {
-                    result.toggle()
-                }
-                j = i
-            }
-            return result
-        }
-        var hit: (SketchSnapshot, Int)?
+        var hit: (SketchSnapshot,Int,SketchUV)?
         for sketch in sketchRegions where sketch.visible {
-            for (pi, profile) in sketch.profiles.enumerated() where profile.closed {
-                let fit = 0.415 * Double(min(bounds.width, bounds.height)) * Double(camera.scale)
-                let samples = profile.displayPoints(pointsPerMM: fit / radius)
-                let polygon = samples.map { project(sketch.plane.world($0)) }
-                if inside(polygon) { hit = (sketch, pi) }
+            let plane = sketch.plane
+            let origin = project(plane.originSIMD)
+            let u = project(plane.originSIMD+plane.rightSIMD)
+            let v = project(plane.originSIMD+plane.upSIMD)
+            let ux = u.x-origin.x, uy = u.y-origin.y
+            let vx = v.x-origin.x, vy = v.y-origin.y
+            let det = ux*vy-uy*vx
+            guard abs(det) > 1e-10 else { continue }
+            let x = point.x-origin.x, y = point.y-origin.y
+            let uv = SketchUV(u:(x*vy-y*vx)/det,v:(y*ux-x*uy)/det)
+            if let index = regionContaining(uv,profiles:sketch.profiles,parents:sketch.parents) {
+                hit = (sketch,index,uv)
             }
         }
         return hit
@@ -1025,9 +1018,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             }
             return
         }
-        if let (sketch, profile) = hitSketchRegion(at: tap.location(in: self)) {
+        if let (sketch, profile, uv) = hitSketchRegion(at: tap.location(in: self)) {
             selection?.wrappedValue.ids.removeAll()
-            onRegionTap?(sketch, profile)
+            onRegionTap?(sketch, profile, uv)
             return
         }
         let hit = smartPick(tap.location(in:self))
@@ -1203,7 +1196,10 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let testRegion = SketchSnapshot(id: 77, name: "region-test", visible: true,
                                         plane: SketchPlane(origin: [0, 0, 0], normal: [0, 0, 1], right: [1, 0, 0]),
                                         profiles: [square])
-        sketchRegions = [testRegion]
+        var ring = testRegion
+        ring.profiles = [SketchProfile(start:SketchUV(u:0,v:0),radius:3),square]
+        ring.parents = [1,-1]
+        sketchRegions = [ring]
         let rc = camera?.wrappedValue ?? Camera()
         let cc = SIMD3<Double>(Double(centerRadius.x), Double(centerRadius.y), Double(centerRadius.z))
         let relative = (SIMD3<Double>(0, 0, 0) - cc) / Double(centerRadius.w)
@@ -1213,7 +1209,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let regionFit = 0.415 * Double(min(bounds.width, bounds.height)) * Double(rc.scale)
         let regionPoint = CGPoint(x: bounds.width / 2 + rc.offset.width + CGFloat(px * regionFit),
                                   y: bounds.height / 2 + rc.offset.height - CGFloat(viewY * regionFit))
-        let regionOK = hitSketchRegion(at: regionPoint)?.0.id == 77 && hitSketchRegion(at: CGPoint(x: 3, y: 3)) == nil
+        let regionOK = hitSketchRegion(at: regionPoint)?.1 == 0 && hitSketchRegion(at: CGPoint(x: 3, y: 3)) == nil
         sketchRegions = []
         let pe = max(24.0, min(60.0, Double(centerRadius.w) * 0.75))
         func projectWorld(_ world: SIMD3<Double>) -> CGPoint {
