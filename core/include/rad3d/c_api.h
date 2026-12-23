@@ -89,7 +89,7 @@ enum rad3d_edit_operation {
     R3_MIRROR_COPY, // same plane as R3_MIRROR, retain source
     R3_ROTATE_EDGE, // body + one edge index in data, signed degrees
     R3_LOFT, // feature-history item only: two-section loft
-    R3_SWEEP
+    R3_SWEEP, R3_SPLIT, R3_OFFSET_FACES, R3_SCALE, R3_ALIGN
 };
 RAD3D_C_API rad3d_session* rad3d_edit_next(const rad3d_session*, uint64_t revision,
     rad3d_edit edit, const double* data, size_t count);

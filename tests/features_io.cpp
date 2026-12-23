@@ -1804,6 +1804,62 @@ void verifySketchSupports() {
     }
 }
 
+void verifyDirectEdits() {
+    Document doc;
+    int a=doc.add(L"Block",Solid::box(10,10,10));
+    ToolParams cut;
+    cut.kind=ToolKind::Split;
+    cut.value=1;
+    auto tangent=cut;
+    tangent.value=5;
+    bool missed=false;
+    try { doc.applyToolFeature(a,tangent); } catch (const std::exception&) { missed=true; }
+    check(missed && doc.bodies().size()==1 && doc.featureHistory().list.empty(),"reject tangent split");
+    int b=doc.applyToolFeature(a,cut);
+    auto volume=[](const Document& d,int id,double v) {
+        return std::abs(d.get(id).solid.metrics().volume_mm3-v)<1e-5;
+    };
+    check(a!=b && volume(doc,a,600) && volume(doc,b,400),"split volume");
+    doc.undo();
+    check(doc.bodies().size()==1 && volume(doc,a,1000),"undo split");
+    doc.redo();
+    ToolParams offset;
+    offset.kind=ToolKind::OffsetFaces;
+    offset.value=1;
+    for (auto f:doc.get(a).solid.planarFaceFingerprints())
+        if (f.normal.x>0.9 || f.normal.y>0.9) offset.elements.push_back(f.index);
+    auto invalid=offset;
+    invalid.elements.push_back(999);
+    bool failed=false;
+    try { doc.applyToolFeature(a,invalid); } catch (const std::exception&) { failed=true; }
+    check(failed && volume(doc,a,600) && doc.featureHistory().list.size()==1,"offset rollback");
+    auto inward=offset;
+    inward.value=-1;
+    doc.applyToolFeature(a,inward);
+    check(volume(doc,a,486),"inward offset");
+    doc.undo();
+    check(volume(doc,a,600) && volume(doc,b,400),"one undo restores both faces");
+    doc.applyToolFeature(a,offset);
+    check(volume(doc,a,726),"adjacent face offset");
+    ToolParams scale;
+    scale.kind=ToolKind::Scale;
+    scale.value=2;
+    doc.applyToolFeature(b,scale);
+    ToolParams align;
+    align.kind=ToolKind::Align;
+    align.elements={a};
+    align.axis=0;
+    doc.applyToolFeature(b,align);
+    TempDir temp;
+    auto path=temp.path/"direct.rad3d";
+    files::save(doc,path);
+    int schema=0;
+    auto opened=files::open(path,&schema);
+    std::string error;
+    check(schema==13 && opened.rebuildFeatureHistory(error) && volume(opened,a,726) &&
+          volume(opened,b,3200) && std::abs(opened.get(b).solid.center().x-5.5)<1e-6,"split replay");
+}
+
 void verifySweepFeature() {
     constexpr double pi=std::numbers::pi;
     Document doc;
@@ -2005,6 +2061,7 @@ void verifyFeaturesIO() {
         verifySyntheticHistories(temp,scenario);
         verifyRejections(temp,scenario);
         verifySketchSupports();
+        verifyDirectEdits();
         verifySweepFeature();
         verifyLoftFeature();
     }

@@ -283,6 +283,10 @@ extern "C" int rad3d_items(const rad3d_session* s, rad3d_item_sink sink, void* c
                 for (int i=R3_FILLET;i<=R3_ARRAY;++i)
                     if (editorTools[i-R3_FILLET]==f.tool.kind) op=i;
                 if (f.tool.kind==rad3d::ToolKind::Circular) op=R3_CIRCULAR;
+                if (f.tool.kind==rad3d::ToolKind::Split) op=R3_SPLIT;
+                if (f.tool.kind==rad3d::ToolKind::OffsetFaces) op=R3_OFFSET_FACES;
+                if (f.tool.kind==rad3d::ToolKind::Scale) op=R3_SCALE;
+                if (f.tool.kind==rad3d::ToolKind::Align) op=R3_ALIGN;
                 if (op==R3_MIRROR && f.tool.keep) op=R3_MIRROR_COPY;
                 if (f.tool.kind==rad3d::ToolKind::RotateEdge) op=R3_ROTATE_EDGE;
                 amount=(op==R3_CIRCULAR || op==R3_ROTATE_EDGE) ? f.tool.value*180/std::numbers::pi : f.tool.value;
@@ -366,9 +370,13 @@ extern "C" rad3d_session* rad3d_edit_next(const rad3d_session* source,uint64_t r
             t.vector=doc.get(e.body).solid.facePlane(e.face).normal;
             t.value=e.amount;
             doc.applyToolFeature(e.body,t);
-        } else if ((op>=R3_FILLET && op<=R3_ARRAY) || op==R3_CIRCULAR || op==R3_MIRROR_COPY || op==R3_ROTATE_EDGE) {
+        } else if ((op>=R3_FILLET && op<=R3_ARRAY) || op==R3_CIRCULAR || op==R3_MIRROR_COPY || op==R3_ROTATE_EDGE || (op>=R3_SPLIT && op<=R3_ALIGN)) {
             ToolParams t;
-            if (op==R3_CIRCULAR) t.kind=ToolKind::Circular;
+            if (op==R3_SPLIT) t.kind=ToolKind::Split;
+            else if (op==R3_OFFSET_FACES) t.kind=ToolKind::OffsetFaces;
+            else if (op==R3_SCALE) t.kind=ToolKind::Scale;
+            else if (op==R3_ALIGN) t.kind=ToolKind::Align;
+            else if (op==R3_CIRCULAR) t.kind=ToolKind::Circular;
             else if (op==R3_ROTATE_EDGE) t.kind=ToolKind::RotateEdge;
             else if (op==R3_MIRROR_COPY) { t.kind=ToolKind::Mirror; t.keep=true; }
             else t.kind=editorTools[op-R3_FILLET];
@@ -441,7 +449,7 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
         std::vector<double> p;
         int schema=0;
         auto doc=rad3d::files::open(projectPath(path),&schema,&p);
-        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11 || schema==12) && p.empty() &&
+        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11 || schema==12 || schema==13) && p.empty() &&
             (!doc.bodies().empty() || !doc.sketches().empty()) &&
             std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
             result=std::make_unique<rad3d_session>();

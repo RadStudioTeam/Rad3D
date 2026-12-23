@@ -9,6 +9,7 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
+#include <algorithm>
 #include <numbers>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
@@ -193,6 +194,66 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
         for (int i=1;i<(array ? p.count : 2);++i) {
             gp_Trsf tr;
             switch (p.kind) {
+            case ToolKind::Scale:
+                if (p.value<1e-5 || p.value>1e5 || p.value==1)
+                    throw std::invalid_argument("请设置有效的正缩放比例");
+                tr.SetScale(origin(center(),{}),p.value);
+                return std::vector<Solid>{checked(BRepBuilderAPI_Transform(s,tr,true).Shape())};
+            case ToolKind::Split: {
+                Bnd_Box bounds;
+                BRepBndLib::AddOptimal(s,bounds,false,false);
+                const auto low=bounds.CornerMin(), high=bounds.CornerMax();
+                int axis=p.axis+1;
+                double cut=(low.Coord(axis)+high.Coord(axis))/2+p.value;
+                if (cut<=low.Coord(axis)+1e-6 || cut>=high.Coord(axis)-1e-6)
+                    throw std::invalid_argument("分割平面必须穿过实体");
+                double volume=0;
+                for (bool upper:{false,true}) {
+                    gp_Pnt a(low.XYZ()-gp_XYZ(1,1,1)), b(high.XYZ()+gp_XYZ(1,1,1));
+                    (upper?a:b).SetCoord(axis,cut);
+                    NCollection_List<TopoDS_Shape> args,tools;
+                    args.Append(s);
+                    tools.Append(BRepPrimAPI_MakeBox(a,b).Shape());
+                    BRepAlgoAPI_BooleanOperation op;
+                    op.SetNonDestructive(true);
+                    op.SetArguments(args);
+                    op.SetTools(tools);
+                    op.SetOperation(BOPAlgo_COMMON);
+                    op.Build();
+                    if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("分割失败");
+                    results.push_back(checked(op.Shape()));
+                    auto m=results.back().metrics();
+                    if (m.solid_count!=1 || m.volume_mm3<=1e-9)
+                        throw std::runtime_error("平面必须分出两个有效实体");
+                    volume+=m.volume_mm3;
+                }
+                auto before=metrics();
+                if (before.solid_count!=1 || std::abs(volume-before.volume_mm3)>volume*1e-6)
+                    throw std::runtime_error("分割体积校验失败");
+                return results;
+            }
+            case ToolKind::OffsetFaces: {
+                if (p.elements.empty()) throw std::invalid_argument("请选择平面");
+                const auto original=planarFaceFingerprints();
+                Solid work=*this;
+                for (int id:p.elements) {
+                    auto it=std::ranges::find(original,id,&FaceFingerprint::index);
+                    if (it==original.end()) throw std::invalid_argument("仅支持平面偏移");
+                    auto same=[](Point a,Point b) {
+                        return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z)<1e-7;
+                    };
+                    ToolParams push;
+                    push.kind=ToolKind::PushPull;
+                    push.value=p.value;
+                    push.vector=it->normal;
+                    for (auto& f:work.planarFaceFingerprints())
+                        if (same(f.normal,it->normal) && same(f.planeOrigin,it->planeOrigin))
+                            push.elements.push_back(f.index);
+                    if (push.elements.size()!=1) throw std::invalid_argument("偏移平面缺失或不唯一");
+                    work=work.evaluate(push).front();
+                }
+                return std::vector<Solid>{work};
+            }
             case ToolKind::Move: case ToolKind::Copy: case ToolKind::Linear:
                 tr.SetTranslation(gp_Vec(pivot.XYZ()*i));
                 break;

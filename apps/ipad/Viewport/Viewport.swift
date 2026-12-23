@@ -205,6 +205,28 @@ struct SceneMesh {
         }
     }
 
+    func bodyBounds(_ id: Int32) -> (center: SIMD3<Double>, half: SIMD3<Double>)? {
+        guard let vertices = buffers["vertices"], let faces = buffers["faces"],
+              vertices.count % 36 == 0, faces.count == vertices.count / 36 * 8 else { return nil }
+        var low = SIMD3<Double>(repeating:.infinity)
+        var high = SIMD3<Double>(repeating:-.infinity)
+        vertices.withUnsafeBytes { raw in
+            faces.withUnsafeBytes { ids in
+                let values = raw.bindMemory(to:Float.self)
+                let refs = ids.bindMemory(to:rad_ref3d.self)
+                for i in refs.indices where refs[i].body == UInt32(id) {
+                    for j in stride(from:i*9,to:i*9+9,by:3) {
+                        let point = SIMD3(Double(values[j]),Double(values[j+1]),Double(values[j+2]))
+                        low = simd_min(low,point)
+                        high = simd_max(high,point)
+                    }
+                }
+            }
+        }
+        guard low.x.isFinite else { return nil }
+        return ((low+high)/2,(high-low)/2)
+    }
+
     func measurement(_ selection: Selection, digits: Int) -> String {
         let ids = Set(selection.ids)
         func number(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(digits))) }

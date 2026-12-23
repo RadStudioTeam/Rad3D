@@ -139,8 +139,16 @@ Point axisVector(int axis) {
 // Rigid tool transforms move the body; attached sketches must ride along.
 // Face fingerprints are transformed with the same rigid map so the normal
 // rebuild-time remap (which also handles sliding faces) resolves them exactly.
-void transformBoundSupports(Document::Bodies&,Document::Sketches& sketches,int bodyId,
+void transformBoundSupports(Document::Bodies& bodies,Document::Sketches& sketches,int bodyId,
                             const ToolParams& tool,const Solid& before) {
+    if (tool.kind==ToolKind::Align) {
+        auto after=std::ranges::find(bodies,bodyId,&Body::id);
+        if (after==bodies.end()) throw std::invalid_argument("Aligned body missing");
+        ToolParams move;
+        move.vector=subtract(after->solid.center(),before.center());
+        transformBoundSupports(bodies,sketches,bodyId,move,before);
+        return;
+    }
     const bool move=tool.kind==ToolKind::Move;
     const bool rotate=tool.kind==ToolKind::Rotate || tool.kind==ToolKind::RotateEdge;
     const bool mirror=tool.kind==ToolKind::Mirror && !tool.keep;
@@ -226,6 +234,10 @@ std::wstring toolBaseName(ToolKind kind) {
     case ToolKind::Fillet: return L"圆角";
     case ToolKind::Chamfer: return L"倒角";
     case ToolKind::Shell: return L"抽壳";
+    case ToolKind::Split: return L"分割";
+    case ToolKind::OffsetFaces: return L"偏移";
+    case ToolKind::Scale: return L"缩放";
+    case ToolKind::Align: return L"对齐";
     case ToolKind::PushPull: return L"推拉面";
     }
     return L"工具";
@@ -611,12 +623,33 @@ void Document::cutProfile(int id,const Solid& cutter) {
 int Document::apply(int id,const ToolParams& p) {
     const auto& body=get(id);
     if (!body.visible || body.solid.isMesh()) throw std::invalid_argument("Select a visible solid");
+    if (p.kind==ToolKind::Align) {
+        if (p.elements.size()!=1 || p.elements.front()==id || p.axis<0 || p.axis>2)
+            throw std::invalid_argument("请选择另一实体");
+        const auto& other=get(p.elements.front());
+        if (!other.visible || other.solid.isMesh()) throw std::invalid_argument("对齐目标不可用");
+        auto a=body.solid.center(), b=other.solid.center();
+        ToolParams move;
+        move.vector={p.axis==0?b.x-a.x:0,p.axis==1?b.y-a.y:0,p.axis==2?b.z-a.z:0};
+        return apply(id,move);
+    }
     auto results=body.solid.evaluate(p);
     if (p.kind==ToolKind::Copy || p.kind==ToolKind::Linear || p.kind==ToolKind::Circular ||
         (p.kind==ToolKind::Mirror && p.keep))
         return append(body.name+L" (copy)",std::move(results));
     auto next=current;
     findBody(next,id)->solid=std::move(results.at(0));
+    if (p.kind==ToolKind::Split) {
+        if (nextId==std::numeric_limits<int>::max()) throw std::overflow_error("Body id overflow");
+        auto second=body;
+        second.id=nextId;
+        second.name+=L" (分割)";
+        second.solid=std::move(results.at(1));
+        next.push_back(std::move(second));
+        commit(std::move(next));
+        markDetachedIfActive("Split");
+        return nextId++;
+    }
     commit(std::move(next));
     markDetachedIfActive("Apply tool");
     return id;

@@ -20,14 +20,14 @@ struct MeshTopology {
     std::vector<float> normals; // shaded views only, xyz per triangle corner
 };
 enum class BooleanOp { Fuse, Cut, Common };
-enum class ToolKind { Move, Rotate, Copy, Mirror, Linear, Circular, Fillet, Chamfer, Shell, PushPull, RotateEdge };
+enum class ToolKind { Move, Rotate, Copy, Mirror, Linear, Circular, Fillet, Chamfer, Shell, PushPull, RotateEdge, Split, OffsetFaces, Scale, Align };
 struct ToolParams {
     ToolKind kind=ToolKind::Move;
     Point vector{}; // displacement, array step, point on axis/plane in mm, or PushPull outward normal
     int axis=2; // X=0, Y=1, Z=2
     double value=0; // radians for rotation/array step, mm for modifiers
     int count=2; // includes source
-    std::vector<int> elements; // one-based topology indices on this shape only
+    std::vector<int> elements; // one-based topology indices, or one target body ID for Align
     bool keep=false;
 };
 struct Metrics {
