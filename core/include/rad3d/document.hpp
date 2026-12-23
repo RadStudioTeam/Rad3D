@@ -84,6 +84,8 @@ public:
     // Apply and record a sketch-based feature. Throws without changing the
     // document on geometry/reference failure. Returns the result body id.
     int applySketchFeature(const SketchFeatureRequest& request);
+    // Sweeps one closed contour along one chain in a separate sketch.
+    int applySweepFeature(int section,int contour,int path,int chain);
     // Adds a parametric two-section loft between one closed region of each
     // sketch and returns the new body id. Each region must be a single closed
     // contour without holes; the two sections must be compatible (two circles
@@ -119,6 +121,7 @@ public:
     // history. Does not change revision or create an undo step.
     void setFeatureHistory(FeatureHistory history);
 private:
+    int applyProfilePair(FeatureKind kind,int sketchA,int profileA,int sketchB,int profileB);
     struct Snapshot { Bodies bodies; Sketches sketches; FeatureHistory features; std::size_t bytes=0; };
     void commit(Bodies next);
     void commit(Bodies next,Sketches sketches);

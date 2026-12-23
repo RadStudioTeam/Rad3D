@@ -104,7 +104,11 @@ private actor PlateSession {
         guard revision == core.revision() else { throw CocoaError(.fileWriteFileExists) }
         if candidate?.0 != edit {
             let next: Rad3DCoreBridge
-            if edit.op == .loft {
+            if edit.op == .sweep {
+                next = try core.sweep(fromSketch: NSInteger(edit.sketchId), profile: NSInteger(edit.profileA),
+                                      sketch: NSInteger(edit.sketchIdB), profile: NSInteger(edit.profileB),
+                                      revision: revision)
+            } else if edit.op == .loft {
                 next = try core.loft(fromSketch: NSInteger(edit.sketchId), profile: NSInteger(edit.profileA),
                                      sketch: NSInteger(edit.sketchIdB), profile: NSInteger(edit.profileB),
                                      revision: revision)
@@ -767,6 +771,33 @@ private actor PlateSession {
         return true
     }
 
+    private func verifySweep() async throws -> Bool {
+        let session = PlateSession()
+        var section = Draft()
+        section.name = "截面"
+        section.addCircle(center:SketchUV(u:0,v:0),radius:2)
+        let a = try await session.applySketch(.put(section))
+        var path = Draft(plane:1)
+        path.name = "路径"
+        path.addSegment(from:SketchUV(u:0,v:0),to:SketchUV(u:10,v:0),through:nil)
+        let b = try await session.applySketch(.put(path))
+        guard let first = a.sketches.first, let last = b.sketches.first(where:{$0.id != first.id}) else { return false }
+        let command = ModelEdit(op:.sweep,sketchId:first.id,sketchIdB:last.id,profileA:0,profileB:0)
+        let preview = try await session.apply(command,revision:b.revision,preview:true)
+        let made = try await session.apply(command,revision:b.revision)
+        guard abs(preview.volume-40*Double.pi)<1e-4, made.items.contains(where:{$0.operation == .sweep}) else { return false }
+        let url = try await session.exportProjectCopy(named:"扫掠回读")
+        defer { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
+        let reopened = PlateSession()
+        let (loaded,_) = try await reopened.load(url)
+        guard loaded.items.contains(where:{$0.operation == .sweep}) else { return false }
+        var extended = Draft(snapshot:last)
+        extended.profiles[0].chain[0].end = SketchUV(u:20,v:0)
+        let changed = try await reopened.applySketch(.put(extended))
+        let undone = try await reopened.apply(ModelEdit(op:.undo),revision:changed.revision)
+        return abs(changed.volume-80*Double.pi)<1e-4 && abs(undone.volume-40*Double.pi)<1e-4
+    }
+
     private func verifyLoft() async throws -> String? {
         func squareDraft(_ name: String, width: Double, z: Double = 0) -> Draft {
             var d = Draft()
@@ -1016,6 +1047,7 @@ private actor PlateSession {
         guard try await verifyEndpointDrags() else { return "FAIL endpoint snap" }
         guard try await verifyProfileTools() else { return "FAIL profile tools" }
         guard try await verifySketchSupportPlane() else { return "FAIL sketch support plane" }
+        guard try await verifySweep() else { return "FAIL sweep" }
         if let reason = try await verifyLoft() { return "FAIL loft " + reason }
         guard try await verifySketchDrags() else { return "FAIL sketch drag" }
         let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
@@ -1284,7 +1316,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok selectedCell=ok supportPlane=ok loft=ok calculatorAnchor=ok handleControls=ok patternAvailability=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok selectedCell=ok supportPlane=ok loft=ok sweep=ok calculatorAnchor=ok handleControls=ok patternAvailability=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -1517,11 +1549,12 @@ struct ContentView: View {
     @State private var regionSketchID: Int32?
     @State private var regionProfile: Int = 0
     @State private var regionPoint: SketchUV?
-    @State private var loftMode = false
-    @State private var loftPicks: [LoftPick] = []
-    @State private var loftPreview: PlateState?
-    @State private var loftTask: Task<Void,Never>?
-    @State private var loftBusy = false
+    @State private var pairTool: Operation?
+    private var pairMode: Bool { pairTool != nil }
+    @State private var pairPicks: [ProfilePairPick] = []
+    @State private var pairPreview: PlateState?
+    @State private var pairTask: Task<Void,Never>?
+    @State private var pairBusy = false
     @State private var pendingEdgeTool: Operation?
     @State private var sketchPlaneMode = false
     @State private var hoveredSketchPlane: Int?
@@ -1632,7 +1665,7 @@ struct ContentView: View {
     }
 
     private func performFile(_ work: @escaping @MainActor () async throws -> Void) {
-        guard !busy, preview == nil, loftPreview == nil else { return }
+        guard !busy, preview == nil, pairPreview == nil else { return }
         field = nil
         busy = true
         failure = nil
@@ -2061,7 +2094,7 @@ struct ContentView: View {
         }
     }
 
-    private var shown: PlateState { preview ?? loftPreview ?? committed }
+    private var shown: PlateState { preview ?? pairPreview ?? committed }
 
     private func updateModelPreview(_ command: ModelEdit?) {
         guard let command, !busy, !(command.op == .move && command.vector == .zero), !(inlineDistance && command.amount == 0) else {
@@ -2130,7 +2163,7 @@ struct ContentView: View {
 
     private func newSketch(plane: Int32, support: PickID = .zero) {
         guard free, !busy, !pulling, edit == nil else { return }
-        if loftMode { stopLoft(clearFailure: false) }
+        if pairMode { stopProfilePair(clearFailure: false) }
         let fresh = makeDraft(plane: plane, support: support)
         draft = fresh
         lastStableDraft = fresh
@@ -2472,7 +2505,7 @@ struct ContentView: View {
 
     private func runModel(_ command: ModelEdit) {
         guard !busy else { return }
-        if loftMode { stopLoft(clearFailure: false) }
+        if pairMode { stopProfilePair(clearFailure: false) }
         busy = true; failure = nil; message = ""
         Task { @MainActor in
             defer { busy = false }
@@ -2535,7 +2568,7 @@ struct ContentView: View {
 
     private func beginRegion(_ op: Operation, sketch explicitSketch: SketchSnapshot? = nil,
                              profile explicitProfile: Int? = nil, point: SketchUV? = nil) {
-        if loftMode { stopLoft(clearFailure: false) }
+        if pairMode { stopProfilePair(clearFailure: false) }
         guard let sketch = explicitSketch ?? regionSketch else {
             failure = "请先点选一个封闭草图区域"
             return
@@ -2567,7 +2600,16 @@ struct ContentView: View {
         edit = cmd
     }
 
-    // MARK: Two-section loft
+    // MARK: Ordered sketch picks for loft and sweep
+
+    private var sweepAvailable: Bool {
+        let visible = committed.sketches.filter { $0.visible }
+        return visible.contains { section in
+            section.profiles.contains { $0.closed } && visible.contains { path in
+                path.id != section.id && path.profiles.contains { !$0.isEmpty }
+            }
+        }
+    }
 
     private var loftCandidateCount: Int {
         committed.sketches.filter { $0.visible }.reduce(0) { total, sketch in
@@ -2575,17 +2617,17 @@ struct ContentView: View {
         }
     }
 
-    private var loftCommand: ModelEdit? {
-        guard loftPicks.count == 2 else { return nil }
-        return ModelEdit(op: .loft, sketchId: loftPicks[0].sketchID,
-                         sketchIdB: loftPicks[1].sketchID,
-                         profileA: Int32(loftPicks[0].profile), profileB: Int32(loftPicks[1].profile))
+    private var pairCommand: ModelEdit? {
+        guard pairPicks.count == 2 else { return nil }
+        return ModelEdit(op: pairTool ?? .loft, sketchId: pairPicks[0].sketchID,
+                         sketchIdB: pairPicks[1].sketchID,
+                         profileA: Int32(pairPicks[0].profile), profileB: Int32(pairPicks[1].profile))
     }
 
-    private var loftControlAnchor: CGPoint? {
-        guard loftPicks.count == 2 else { return nil }
+    private var pairControlAnchor: CGPoint? {
+        guard pairPicks.count == 2 else { return nil }
         let mesh = viewportState.mesh ?? worldMesh
-        let center = (loftPicks[0].anchor + loftPicks[1].anchor) / 2
+        let center = (pairPicks[0].anchor + pairPicks[1].anchor) / 2
         let projected = camera.project(center, mesh: mesh, viewport: canvasSize)
         guard projected.x.isFinite, projected.y.isFinite else { return nil }
         let x = min(max(projected.x, 96), max(96, canvasSize.width - 96))
@@ -2593,7 +2635,7 @@ struct ContentView: View {
         return CGPoint(x: x, y: y)
     }
 
-    private func loftIcon(_ name: String, active: Bool = false) -> some View {
+    private func pairIcon(_ name: String, active: Bool = false) -> some View {
         Image(systemName: name).font(.system(size: 15, weight: .semibold))
             .foregroundStyle(active ? Color.white : Color.primary)
             .frame(width: 38, height: 38)
@@ -2601,38 +2643,38 @@ struct ContentView: View {
             .overlay(Circle().stroke(active ? Color.blue : Color.secondary.opacity(0.35), lineWidth: 1))
     }
 
-    private func stopLoft(clearFailure: Bool = true) {
-        loftTask?.cancel()
-        loftTask = nil
-        loftMode = false
-        loftPicks.removeAll()
-        loftPreview = nil
-        loftBusy = false
+    private func stopProfilePair(clearFailure: Bool = true) {
+        pairTask?.cancel()
+        pairTask = nil
+        pairTool = nil
+        pairPicks.removeAll()
+        pairPreview = nil
+        pairBusy = false
         if clearFailure { failure = nil }
     }
 
-    private func clearLoftPicks() {
-        loftTask?.cancel()
-        loftTask = nil
-        loftPicks.removeAll()
-        loftPreview = nil
-        loftBusy = false
+    private func clearProfilePairPicks() {
+        pairTask?.cancel()
+        pairTask = nil
+        pairPicks.removeAll()
+        pairPreview = nil
+        pairBusy = false
         failure = nil
     }
 
-    private func startLoft() {
+    private func startProfilePair(_ tool: Operation = .loft) {
         guard free, draft == nil, edit == nil, !busy, preview == nil, !pulling else { return }
-        guard loftCandidateCount >= 2 else {
-            failure = "至少需要两个可见的闭合草图区域才能放样"
+        guard tool == .sweep ? sweepAvailable : loftCandidateCount >= 2 else {
+            failure = tool == .sweep ? "请选择独立的截面和路径草图" : "至少需要两个可见的闭合草图区域才能放样"
             return
         }
-        stopLoft(clearFailure: false)
-        loftMode = true
-        regionsClearedForLoft()
+        stopProfilePair(clearFailure: false)
+        pairTool = tool
+        clearRegionForPair()
         failure = nil
     }
 
-    private func regionsClearedForLoft() {
+    private func clearRegionForPair() {
         regionSketch = nil
         regionSketchID = nil
         regionProfile = 0
@@ -2644,53 +2686,58 @@ struct ContentView: View {
         palette = false
     }
 
-    private func loftTap(_ sketch: SketchSnapshot, _ index: Int, _ point: SketchUV) {
-        guard loftMode else { return }
-        let pick = LoftPick(sketchID: sketch.id, profile: index, anchor: sketch.plane.world(point))
-        if let hit = loftPicks.firstIndex(where: { $0.sketchID == pick.sketchID && $0.profile == pick.profile }) {
-            loftPicks.remove(at: hit)
-        } else if loftPicks.count < 2 {
-            loftPicks.append(pick)
-        } else {
-            loftPicks[1] = pick
+    private func pairTap(_ sketch: SketchSnapshot, _ index: Int, _ point: SketchUV) {
+        guard pairMode, !busy, sketch.profiles.indices.contains(index) else { return }
+        if pairTool == .sweep {
+            if let section = pairPicks.first {
+                if section.sketchID == sketch.id { clearProfilePairPicks(); return }
+            } else if !sketch.profiles[index].closed { return }
         }
-        updateLoftPreview()
+        let pick = ProfilePairPick(sketchID: sketch.id, profile: index, anchor: sketch.plane.world(point))
+        if let hit = pairPicks.firstIndex(where: { $0.sketchID == pick.sketchID && $0.profile == pick.profile }) {
+            pairPicks.remove(at: hit)
+        } else if pairPicks.count < 2 {
+            pairPicks.append(pick)
+        } else {
+            pairPicks[1] = pick
+        }
+        updatePairPreview()
     }
 
-    private func updateLoftPreview() {
-        loftTask?.cancel()
-        loftTask = nil
-        loftPreview = nil
-        loftBusy = false
+    private func updatePairPreview() {
+        pairTask?.cancel()
+        pairTask = nil
+        pairPreview = nil
+        pairBusy = false
         failure = nil
-        guard loftMode, loftPicks.count == 2, let command = loftCommand else { return }
-        let picks = loftPicks
+        guard pairMode, pairPicks.count == 2, let command = pairCommand else { return }
+        let picks = pairPicks
         let revision = committed.revision
-        loftBusy = true
-        loftTask = Task { @MainActor in
+        pairBusy = true
+        pairTask = Task { @MainActor in
             defer {
                 if !Task.isCancelled {
-                    loftBusy = false
-                    loftTask = nil
+                    pairBusy = false
+                    pairTask = nil
                 }
             }
             do {
                 let state = try await session.apply(command, revision: revision, preview: true)
-                guard !Task.isCancelled, loftMode, loftPicks == picks,
+                guard !Task.isCancelled, pairMode, pairPicks == picks,
                       committed.revision == revision else { return }
-                loftPreview = state
+                pairPreview = state
                 failure = nil
             } catch {
-                guard !Task.isCancelled, loftMode, loftPicks == picks,
+                guard !Task.isCancelled, pairMode, pairPicks == picks,
                       committed.revision == revision else { return }
-                loftPreview = nil
+                pairPreview = nil
                 failure = error.localizedDescription
             }
         }
     }
 
-    private func commitLoft() {
-        guard loftMode, let command = loftCommand, loftPreview != nil, !busy else { return }
+    private func commitProfilePair() {
+        guard pairMode, let command = pairCommand, pairPreview != nil, !busy else { return }
         busy = true
         failure = nil
         Task { @MainActor in
@@ -2698,23 +2745,23 @@ struct ContentView: View {
             do {
                 let state = try await session.apply(command, revision: committed.revision)
                 committed = state
-                stopLoft()
+                stopProfilePair()
                 selection.ids.removeAll()
                 await checkpoint()
             } catch { failure = error.localizedDescription }
         }
     }
 
-    private func loftHandle(_ anchor: CGPoint) -> some View {
+    private func pairHandle(_ anchor: CGPoint) -> some View {
         HStack(spacing: 5) {
-            Button { stopLoft() } label: { loftIcon("xmark") }
-                .accessibilityLabel("取消放样")
-            Button { clearLoftPicks() } label: { loftIcon("arrow.counterclockwise") }
+            Button { stopProfilePair() } label: { pairIcon("xmark") }
+                .accessibilityLabel(pairTool == .sweep ? "取消扫掠" : "取消放样")
+            Button { clearProfilePairPicks() } label: { pairIcon("arrow.counterclockwise") }
                 .accessibilityLabel("重选截面")
-            Button { commitLoft() } label: { loftIcon("checkmark", active: loftPreview != nil) }
-                .disabled(loftPreview == nil || busy)
-                .accessibilityLabel("确认放样")
-            if loftBusy { ProgressView().controlSize(.small) }
+            Button { commitProfilePair() } label: { pairIcon("checkmark", active: pairPreview != nil) }
+                .disabled(pairPreview == nil || busy)
+                .accessibilityLabel(pairTool == .sweep ? "确认扫掠" : "确认放样")
+            if pairBusy { ProgressView().controlSize(.small) }
         }
         .padding(4)
         .background(.regularMaterial, in: Capsule())
@@ -2804,7 +2851,7 @@ struct ContentView: View {
     }
 
     private func begin(_ op: Operation) {
-        if loftMode { stopLoft(clearFailure: false) }
+        if pairMode { stopProfilePair(clearFailure: false) }
         pointMove = false
         moveStart = nil
         failure = nil
@@ -3102,13 +3149,17 @@ struct ContentView: View {
                     }
                     Divider().frame(width: 38)
                 }
-                if loftMode {
-                    SketchToolRow(title: "取消", systemImage: "xmark") { stopLoft() }
+                if pairMode {
+                    SketchToolRow(title: "取消", systemImage: "xmark") { stopProfilePair() }
                 } else {
-                    SketchToolRow(title: "放样", systemImage: "rectangle.stack") { startLoft() }
+                    SketchToolRow(title: "放样", systemImage: "rectangle.stack") { startProfilePair() }
                         .disabled(loftCandidateCount < 2)
+                    SketchToolRow(title:"扫掠",systemImage:"point.topleft.down.to.point.bottomright.curvepath") {
+                        startProfilePair(.sweep)
+                    }.disabled(!sweepAvailable)
                 }
                 SketchToolRow(title: "草图", systemImage: "square.and.pencil", active: sketchPlaneMode) {
+                    if pairMode { stopProfilePair() }
                     if !sketchPlaneMode { hoveredSketchPlane = nil }
                     sketchPlaneMode = true
                     pendingEdgeTool = nil
@@ -3326,12 +3377,17 @@ struct ContentView: View {
             }
             return "选择草图平面 · 用笔悬停预览，点按基准面或实体平面"
         }
-        if loftMode {
+        if pairMode {
             if let failure { return failure }
-            if loftPicks.isEmpty { return "放样 · 用 Apple Pencil 依次点选两个闭合截面" }
-            if loftPicks.count == 1 { return "放样 · 再点选第 2 个闭合截面；点已选截面可取消" }
-            if loftBusy { return "放样 · 正在生成预览" }
-            if loftPreview == nil { return "放样 · 请调整截面，等待有效预览" }
+            if pairTool == .sweep {
+                if pairPicks.isEmpty { return "扫掠 · 点选无孔闭合截面" }
+                if pairPicks.count == 1 { return "扫掠 · 点选另一草图的路径边" }
+                return pairBusy ? "扫掠 · 正在预览" : "扫掠 · 点选新路径替换，或点勾确认"
+            }
+            if pairPicks.isEmpty { return "放样 · 用 Apple Pencil 依次点选两个闭合截面" }
+            if pairPicks.count == 1 { return "放样 · 再点选第 2 个闭合截面；点已选截面可取消" }
+            if pairBusy { return "放样 · 正在生成预览" }
+            if pairPreview == nil { return "放样 · 请调整截面，等待有效预览" }
             return "放样预览 · 点手柄旁确认，或点选另一截面替换第 2 个"
         }
         if let failure { return failure }
@@ -3693,15 +3749,17 @@ struct ContentView: View {
                 Viewport(mesh: mesh, identity: viewportState.id, grid: grid, selection: $selection,
                          camera: $camera,
                          onShortcut: shortcut,
-                         allowPull: !palette && !sketchPlaneMode && free && !busy && edit == nil && !loftMode, onPull: pullFace,
+                         allowPull: !palette && !sketchPlaneMode && free && !busy && edit == nil && !pairMode, onPull: pullFace,
                          pullPreview: pullResult?.mesh, pullPreviewID: pullResult?.id,
                          onFailure: { failure = $0 },
-                         sketchRegions: loftMode
+                         sketchRegions: pairMode
                              ? committed.sketches.filter { $0.visible }
                              : committed.sketches.filter { $0.id == regionSketchID },
+                         sweepSection: pairTool == .sweep ? pairPicks.first : nil,
+                         pickingPair: pairMode,
                          onRegionTap: { sketch, index, point in
-                             if loftMode {
-                                 loftTap(sketch, index, point)
+                             if pairMode {
+                                 pairTap(sketch, index, point)
                                  return
                              }
                              regionProfile = index
@@ -3715,15 +3773,15 @@ struct ContentView: View {
                              edit?.amount = 0
                          },
                          onRegionMiss: {
-                             if loftMode { return }
+                             if pairMode { return }
                              if edit == nil, regionSketch != nil {
                                  regionSketch = nil
                                  regionProfile = 0
                              }
                          },
                          onClearSelection: {
-                             if loftMode {
-                                 clearLoftPicks()
+                             if pairMode {
+                                 clearProfilePairPicks()
                                  return
                              }
                              if !busy && edit != nil { cancelEditCommand() }
@@ -3733,7 +3791,7 @@ struct ContentView: View {
                              pendingEdgeTool = nil
                              palette = false
                          },
-                         onBlankPen: (!loftMode && !sketchPlaneMode && viewportState.mesh == nil && regionSketchID == nil
+                         onBlankPen: (!pairMode && !sketchPlaneMode && viewportState.mesh == nil && regionSketchID == nil
                                       && draft == nil && edit == nil && free && !busy) ? { newSketch(plane: 0) } : nil,
                          pickSketchPlanes: sketchPlaneMode,
                          onPlaneHover: { hoveredSketchPlane = $0 },
@@ -3769,10 +3827,10 @@ struct ContentView: View {
                               extrudeArrowOrigin: showExtrudeArrow ? regionArrowOrigin : nil,
                               extrudeArrowNormal: showExtrudeArrow ? regionSketch?.plane.normalSIMD : nil,
                               extrudeArrowAmount: edit?.amount ?? 0,
-                              loftPicks: loftMode ? loftPicks : [])
+                              pairPicks: pairMode ? pairPicks : [], sweepMode:pairTool == .sweep)
                     .allowsHitTesting(false)
-                if loftMode, let anchor = loftControlAnchor {
-                    loftHandle(anchor)
+                if pairMode, let anchor = pairControlAnchor {
+                    pairHandle(anchor)
                         .disabled(busy)
                 }
             }
@@ -3853,7 +3911,7 @@ struct ContentView: View {
                 }
                 Spacer()
                 if busy { ProgressView() }
-                if preview != nil || loftPreview != nil {
+                if preview != nil || pairPreview != nil {
                     Text("预览 · 未提交").font(.caption).foregroundStyle(.orange)
                 }
                 if shown.stage > 0 || !shown.bodies.isEmpty {
@@ -4175,32 +4233,32 @@ struct ContentView: View {
                 throw fail("loft base snapshot missing")
             }
             let bodiesBeforeLoft = committed.bodies.count
-            startLoft()
-            guard loftMode, loftPicks.isEmpty else { throw fail("loft mode did not start") }
-            loftTap(baseSnapshot, 0, baseSnapshot.profiles[0].start)
-            guard loftPicks.count == 1, loftPicks.first?.sketchID == baseSnapshot.id else {
+            startProfilePair()
+            guard pairMode, pairPicks.isEmpty else { throw fail("loft mode did not start") }
+            pairTap(baseSnapshot, 0, baseSnapshot.profiles[0].start)
+            guard pairPicks.count == 1, pairPicks.first?.sketchID == baseSnapshot.id else {
                 throw fail("loft first pick was not recorded")
             }
-            loftTap(topSnapshot, 0, topSnapshot.profiles[0].start)
-            guard loftPicks.count == 2, loftPicks[1].sketchID == topSnapshot.id else {
+            pairTap(topSnapshot, 0, topSnapshot.profiles[0].start)
+            guard pairPicks.count == 2, pairPicks[1].sketchID == topSnapshot.id else {
                 throw fail("loft second pick was not recorded")
             }
             for _ in 0..<400 {
-                if !loftBusy, loftPreview != nil { break }
+                if !pairBusy, pairPreview != nil { break }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
-            guard let loftCandidate = loftPreview, loftCandidate.volume > 0,
+            guard let loftCandidate = pairPreview, loftCandidate.volume > 0,
                   committed.bodies.count == bodiesBeforeLoft else {
                 throw fail("loft preview failed: \(failure ?? "missing preview")")
             }
-            commitLoft()
+            commitProfilePair()
             for _ in 0..<400 {
                 if !busy, committed.bodies.count == bodiesBeforeLoft + 1 { break }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
             guard committed.bodies.count == bodiesBeforeLoft + 1,
                   committed.items.contains(where: { $0.operation == .loft }),
-                  !loftMode else {
+                  !pairMode else {
                 throw fail("loft commit failed: \(failure ?? "state mismatch")")
             }
             runModel(ModelEdit(op: .undo))
@@ -4208,8 +4266,40 @@ struct ContentView: View {
                   abs(committed.volume - formedVolume) < 0.05 else {
                 throw fail("loft undo failed: \(failure ?? "\(committed.volume)")")
             }
+            // Exercise the same selection and preview state used by the Pencil callbacks.
+            var crossSection = Draft()
+            crossSection.name = "扫掠截面"
+            crossSection.addCircle(center:SketchUV(u:0,v:0),radius:2)
+            committed = try await session.applySketch(.put(crossSection))
+            guard let section = committed.sketches.last else { throw fail("missing sweep section") }
+            var route = Draft(plane:1)
+            route.name = "扫掠路径"
+            route.addSegment(from:SketchUV(u:0,v:0),to:SketchUV(u:10,v:0),through:nil)
+            committed = try await session.applySketch(.put(route))
+            guard let path = committed.sketches.last else { throw fail("missing sweep path") }
+            let unchanged = committed.revision
+            startProfilePair(.sweep)
+            pairTap(section,0,SketchUV(u:0,v:0))
+            pairTap(path,0,SketchUV(u:5,v:0))
+            clearProfilePairPicks()
+            guard committed.revision == unchanged, pairPreview == nil, pairPicks.isEmpty else {
+                throw fail("cancel sweep changed document")
+            }
+            pairTap(section,0,SketchUV(u:0,v:0))
+            pairTap(path,0,SketchUV(u:5,v:0))
+            for _ in 0..<600 {
+                if !pairBusy { break }
+                try await Task.sleep(nanoseconds:10_000_000)
+            }
+            guard let swept = pairPreview, abs(swept.volume-formedVolume-40*Double.pi)<0.05,
+                  committed.revision == unchanged else { throw fail(failure ?? "sweep preview") }
+            commitProfilePair()
+            guard await waitForIdle(), committed.items.contains(where:{$0.operation == .sweep}),
+                  !pairMode else { throw fail(failure ?? "sweep commit") }
+            runModel(ModelEdit(op:.undo))
+            guard await waitForIdle(), abs(committed.volume-formedVolume)<0.05 else { throw fail("sweep undo") }
             writeUIFlowReport("PASS ui-flow sketches=\(committed.sketches.count) objects=copy/rename/visibility/delete " +
-                              "constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok loft=ok", run: run)
+                              "constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok loft=ok sweep=ok", run: run)
         } catch {
             writeUIFlowReport("FAIL ui-flow \(error.localizedDescription)", run: run)
         }

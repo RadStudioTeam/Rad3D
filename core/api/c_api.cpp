@@ -287,7 +287,8 @@ extern "C" int rad3d_items(const rad3d_session* s, rad3d_item_sink sink, void* c
                 if (f.tool.kind==rad3d::ToolKind::RotateEdge) op=R3_ROTATE_EDGE;
                 amount=(op==R3_CIRCULAR || op==R3_ROTATE_EDGE) ? f.tool.value*180/std::numbers::pi : f.tool.value;
             }
-            if (f.kind==rad3d::FeatureKind::Loft) { op=R3_LOFT; amount=0; }
+            if (f.kind==rad3d::FeatureKind::Sweep) { op=R3_SWEEP; amount=0; }
+            else if (f.kind==rad3d::FeatureKind::Loft) { op=R3_LOFT; amount=0; }
             sink(context,f.id,f.resultBodyId,op,amount);
             if (f.kind==rad3d::FeatureKind::SketchForm && !s->document.featureHistory().detached) {
                 auto& sk=s->document.sketch(f.sketchId);
@@ -440,7 +441,7 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
         std::vector<double> p;
         int schema=0;
         auto doc=rad3d::files::open(projectPath(path),&schema,&p);
-        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11) && p.empty() &&
+        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11 || schema==12) && p.empty() &&
             (!doc.bodies().empty() || !doc.sketches().empty()) &&
             std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
             result=std::make_unique<rad3d_session>();
@@ -849,7 +850,7 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
             if (action=="delete") {
                 const bool referenced=std::ranges::any_of(doc.featureHistory().list,[&](const Feature& f) {
                     return (f.kind==FeatureKind::SketchForm && f.sketchId==id) ||
-                        (f.kind==FeatureKind::Loft && (f.sketchId==id || f.sketchIdB==id));
+                        ((f.kind==FeatureKind::Loft || f.kind==FeatureKind::Sweep) && (f.sketchId==id || f.sketchIdB==id));
                 });
                 if (referenced) throw std::invalid_argument("草图已用于建模，不能单独删除");
                 doc.removeSketch(id,true);
@@ -1009,6 +1010,19 @@ extern "C" rad3d_session* rad3d_loft_next(const rad3d_session* source,uint64_t r
             throw std::invalid_argument("工程已更新，请重新确认");
         next=std::make_unique<rad3d_session>(*source);
         next->document.applyLoftFeature(sketchA,profileA,sketchB,profileB);
+    });
+    return failed ? nullptr : next.release();
+}
+
+extern "C" rad3d_session* rad3d_sweep_next(const rad3d_session* source,uint64_t revision,
+    int sketchA,int profileA,int sketchB,int profileB) {
+    using namespace rad3d;
+    std::unique_ptr<rad3d_session> next;
+    const int failed=guard([&] {
+        if (!source || source->document.revision()!=revision)
+            throw std::invalid_argument("工程已更新，请重新确认");
+        next=std::make_unique<rad3d_session>(*source);
+        next->document.applySweepFeature(sketchA,profileA,sketchB,profileB);
     });
     return failed ? nullptr : next.release();
 }

@@ -36,6 +36,25 @@ enum InteropCheck {
         let input = resolve(env["RAD3D_INTEROP_IN"] ?? "")
         let output = resolve(env["RAD3D_INTEROP_OUT"] ?? "")
         switch action {
+        case "create-sweep":
+            guard !output.isEmpty else { throw CocoaError(.fileNoSuchFile) }
+            let core = Rad3DCoreBridge()
+            let section = try core.sketchCommand(
+                #"{"action":"put","id":0,"name":"section","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[0,0],"radius":2,"chain":[]}],"constraints":[]}"#,
+                revision:core.revision())
+            let path = try section.sketchCommand(
+                #"{"action":"put","id":0,"name":"path","visible":true,"plane":{"origin":[0,0,0],"normal":[0,-1,0],"right":[1,0,0]},"profiles":[{"start":[0,0],"radius":0,"chain":[{"end":[10,0]}]}],"constraints":[]}"#,
+                revision:section.revision())
+            let result = try path.sweep(fromSketch:1,profile:0,sketch:2,profile:0,revision:path.revision())
+            try result.saveProject(output,create:true,revision:0)
+            return try summary("ipad sweep",result)
+        case "verify-sweep":
+            let opened = try Rad3DCoreBridge().openProject(input)
+            guard abs(try opened.volume().doubleValue-40*Double.pi)<1e-4 else { throw CocoaError(.fileReadCorruptFile) }
+            let changed = try opened.sketchCommand(
+                #"{"action":"dimension","id":1,"contour":0,"edge":0,"value":3}"#,revision:opened.revision())
+            guard abs(try changed.volume().doubleValue-90*Double.pi)<1e-4 else { throw CocoaError(.fileReadCorruptFile) }
+            return try summary("ipad sweep rebuild",changed)
         case "create":
             guard !output.isEmpty else { throw CocoaError(.fileNoSuchFile) }
             let core = Rad3DCoreBridge()

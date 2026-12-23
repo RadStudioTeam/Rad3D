@@ -4,10 +4,10 @@ import simd
 enum Operation: Int32, CaseIterable {
     case extrude, join, cut, through, revolve, fillet, chamfer, shell, move, copy, rotate, mirror, array
     case update, visibility, undo, redo, union, subtract, intersect, width, height, diameter, pushPull, circular, mirrorCopy, rotateEdge
-    case loft
+    case loft, sweep
     var label: String {
         ["拉伸","合并拉伸","定深切除","贯穿切除","旋转成型","圆角","倒角","抽壳","移动","复制","旋转","镜像","直线阵列",
-         "修改特征","显隐","撤销","重做","并集","差集","交集","草图宽度","草图高度","草图直径","推拉面","圆周阵列","镜像副本","绕边旋转","放样"][Int(rawValue)]
+         "修改特征","显隐","撤销","重做","并集","差集","交集","草图宽度","草图高度","草图直径","推拉面","圆周阵列","镜像副本","绕边旋转","放样","扫掠"][Int(rawValue)]
     }
     var boolean: Bool { rawValue >= 17 && rawValue <= 19 }
     var sketch: Bool { rawValue < 5 }
@@ -48,7 +48,7 @@ struct ModelEdit: Equatable {
     }
 }
 
-struct LoftPick: Equatable, Identifiable {
+struct ProfilePairPick: Equatable, Identifiable {
     let sketchID: Int32
     let profile: Int
     let anchor: SIMD3<Double>

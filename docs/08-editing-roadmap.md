@@ -179,3 +179,24 @@
 - iPad 模拟器：`--verify-kernel` 内核摘要包含 `loft=ok`（覆盖预览不改版本、提交、截面 `put` 重建、撤销、保存重开后再编辑、同截面拒绝）；`--verify-ui-flow` 走真实界面状态方法：点选两截面→序号→预览→手柄确认→提交→撤销，报告包含 `loft=ok`。原有 kernel、generalModeling、fileDelivery、reopen 等全套自检通过。
 - 命令：`cmake --build build/interaction -j4` 与 CTest 7/7；`cmake --build build/mac -j4` 与 CTest 35/35；iPad 模拟器 `./scripts/test-ipad.sh` 全套通过；Android 构建与既有原生探针通过。
 - 未验证：真人持笔选择/重选与手柄位置手感、iPad 真机性能、跨端 schema 11 回存；放样暂不支持三截面以上、带孔截面、不同边数/不等分段对应、路径扫掠与截面绕向自动修复；放样/扫掠的 Android UI 尚未接入。
+
+## 14. T4.3 首轮 · 参数化单路径扫掠
+
+### 操作和边界
+
+- 在三维视图点「扫掠」。Pencil 先选可见草图中的无孔闭合截面，再点另一张可见草图的一条路径边，取该边所在轮廓。第二步优先拾取距笔尖 12 pt 内最近的路径边，包括侧视的开放路径。起点箭头显示路径方向，点选新路径替换第二项。手指负责导航，点空白清选，重选、取消和确认沿用放样的画布手柄。
+- 路径可为直线、圆弧、连续开链、闭链或圆。截面按原有扫掠内核的规则从草图坐标系放到路径起点，法向对齐初始切线，保留截面相对草图原点的偏移。直管测试使用原点为圆心的截面。首轮不支持带孔截面、多路径、导轨、缩放或扭转参数。
+- 预览只生成候选会话，确认后新建一个实体，一次撤销。路径断开时报告首条断开边的序号。截面和路径分别保存草图 ID 和轮廓下标，编辑任一输入时先重定位已有支撑面，再重建。轮廓数量变化或检测到引用换位时拒绝写入。下标引用不能可靠识别同时换位并改变几何的任意外部重写。
+- `rad3d_sweep_next` 检查工程版本。含扫掠的工程写 schema 12 及 `sweep-feature-v1` 必需标记，旧程序会拒绝打开。没有扫掠时沿用原格式。Android 端本批仅覆盖共享内核，未接入扫掠界面。
+
+### 回归样例
+
+- 半径 2 mm、路径长 10 mm 的直管体积为 40π mm³。变为半径 10 mm 的半圆路径后，体积为 40π² mm³，STEP 导出回读保持一致。再把截面半径改为 1 mm 得 10π² mm³。检查断链、路径换位拒绝和撤销栈。
+- iPad 自检验证重叠区域中的路径拾取、预览取消、提交、重开改路径和撤销。自动化使用合成选点，真人持笔和窄屏遮挡另行验收。
+
+### 本批执行记录
+
+- `cmake --build build/interaction -j4`、`ctest --test-dir build/interaction --output-on-failure` 通过 7/7。对应的 `build/mac` 构建及 CTest 通过 35/35，含扫掠历史、断链、路径换位和弯管 STEP 回读。
+- `cmake --build build/iphonesimulator --config Release --target Rad3DiPad -- -quiet`、`./scripts/test-ipad.sh` 通过。拾取报告含 sweepPath=true，内核和 ui-flow 报告含 sweep=ok。
+- `./scripts/build-android.sh app`、`./scripts/test-android.sh` 通过。扩展 `./scripts/test-interop.sh` 后在两个模拟器上通过安装板、自由建模和 schema 12 扫掠互读。iPad 创建和 Android 回存的体积均为 125.663706 mm³，iPad 重开把截面半径从 2 改为 3 mm 后为 282.743339 mm³。
+- 未运行本批开发真机自检、真人持笔或 Android 扫掠界面验收。下一批按 T4.4 先推进平面分割和多结果引用。

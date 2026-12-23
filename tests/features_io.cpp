@@ -1804,6 +1804,58 @@ void verifySketchSupports() {
     }
 }
 
+void verifySweepFeature() {
+    constexpr double pi=std::numbers::pi;
+    Document doc;
+    Sketch section, path;
+    section.name=L"截面";
+    section.plane=Plane::base(0);
+    section.profiles={Profile::circle({0,0},2)};
+    path.name=L"路径";
+    path.plane=Plane::base(1);
+    path.profiles={Profile{{0,20},{{{7,20}}}},Profile{{0,0},{{{10,0}}}}};
+    const int a=doc.putSketch(section,true), b=doc.putSketch(path,true);
+    const int body=doc.applySweepFeature(a,0,b,1);
+    auto near=[&](const Document& d,double v) {
+        return std::abs(d.get(body).solid.metrics().volume_mm3-v)<1e-4;
+    };
+    check(near(doc,40*pi) && doc.feature(1).kind==FeatureKind::Sweep,"sweep uses selected path only");
+    doc.undo();
+    check(doc.bodies().empty(),"one undo removes sweep");
+    doc.redo();
+    TempDir temp;
+    auto file=temp.path/"sweep.rad3d";
+    files::save(doc,file);
+    int schema=0;
+    auto opened=files::open(file,&schema);
+    check(schema==12 && opened.feature(1).profileB==1 && near(opened,40*pi),"schema 12 sweep roundtrip");
+    auto curve=opened.sketch(b);
+    curve.profiles[1]=Profile{{0,0},{{{20,0},UV{10,10}}}};
+    std::string error;
+    check(opened.replaceSketch(curve,false,error) && near(opened,40*pi*pi),"sweep follows semicircle");
+    const auto step=temp.path/"sweep.step";
+    files::exportFile(opened,step,body);
+    Document imported;
+    const int roundtrip=files::importFile(imported,step);
+    check(std::abs(imported.get(roundtrip).solid.metrics().volume_mm3-40*pi*pi)<1e-4,
+          "STEP preserves semicircular sweep volume");
+    auto resized=opened.sketch(a);
+    resized.profiles[0].radius=1;
+    check(opened.replaceSketch(resized,false,error) && near(opened,10*pi*pi),"sweep follows section radius");
+    const auto rev=opened.revision();
+    auto swapped=curve;
+    std::swap(swapped.profiles[0],swapped.profiles[1]);
+    bool refused=false;
+    try { refused=!opened.replaceSketch(swapped,false,error); }
+    catch (const std::invalid_argument&) { refused=true; }
+    check(refused && opened.revision()==rev,"reordered path cannot steal a sweep reference");
+    curve.profiles[1].chain.push_back({{30,0},{},UV{24,0}});
+    check(!opened.replaceSketch(curve,false,error) && contains(error,"第 2") &&
+          opened.revision()==rev && near(opened,10*pi*pi),"sweep rejects break at edge 2 atomically");
+    opened.undo();
+    check(near(opened,40*pi*pi),"failed sweep leaves undo intact");
+}
+
 void verifyLoftFeature() {
     constexpr double pi=std::numbers::pi;
     auto volumeOf=[](const Document& current) {
@@ -1953,6 +2005,7 @@ void verifyFeaturesIO() {
         verifySyntheticHistories(temp,scenario);
         verifyRejections(temp,scenario);
         verifySketchSupports();
+        verifySweepFeature();
         verifyLoftFeature();
     }
     check(!std::filesystem::exists(tempPath),"temporary features IO directory is removed");

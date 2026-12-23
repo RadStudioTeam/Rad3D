@@ -452,7 +452,8 @@ struct SketchOverlay: View {
     var extrudeArrowOrigin: SIMD3<Double>?
     var extrudeArrowNormal: SIMD3<Double>?
     var extrudeArrowAmount = 0.0
-    var loftPicks: [LoftPick] = []
+    var pairPicks: [ProfilePairPick] = []
+    var sweepMode = false
 
     private func project(_ world: SIMD3<Double>, viewport: CGSize) -> CGPoint {
         camera.project(world, mesh: mesh, viewport: viewport)
@@ -511,7 +512,7 @@ struct SketchOverlay: View {
                         let parent = sketch.parents.flatMap { $0.indices.contains(pi) ? $0[pi] : nil }
                         let primary = sketch.id == selectedSketchID && selectedProfile != nil &&
                             (pi == selectedProfile || parent == selectedProfile)
-                        let loftIndex = loftPicks.firstIndex {
+                        let loftIndex = pairPicks.firstIndex {
                             $0.sketchID == sketch.id && $0.profile == pi
                         }
                         let selected = primary || loftIndex != nil
@@ -524,7 +525,17 @@ struct SketchOverlay: View {
                         path.move(to: points[0])
                         for point in points.dropFirst() { path.addLine(to: point) }
                         if profile.closed { path.closeSubpath() }
-                        if profile.closed {
+                        if sweepMode && loftIndex == 1 {
+                            if let end = points.dropFirst().first(where:{ hypot($0.x-points[0].x,$0.y-points[0].y)>2 }) {
+                                let angle = atan2(end.y-points[0].y,end.x-points[0].x)
+                                let arrow = Text("➤").font(.title2.bold()).foregroundColor(.orange)
+                                context.drawLayer { layer in
+                                    layer.translateBy(x:points[0].x,y:points[0].y)
+                                    layer.rotate(by:.radians(Double(angle)))
+                                    layer.draw(arrow,at:.zero,anchor:.leading)
+                                }
+                            }
+                        } else if profile.closed {
                             if selected { area.addPath(path) }
                             else { context.fill(path,with:.color(Color(red:0.38,green:0.79,blue:1).opacity(0.11))) }
                         }
@@ -534,7 +545,7 @@ struct SketchOverlay: View {
                     }
                     context.fill(area,with:.color(.orange.opacity(0.28)),style:FillStyle(eoFill:true))
                 }
-                for (order, pick) in loftPicks.enumerated() {
+                for (order, pick) in pairPicks.enumerated() {
                     let point = project(pick.anchor, viewport: size)
                     let rect = CGRect(x: point.x - 14, y: point.y - 14, width: 28, height: 28)
                     context.fill(Path(ellipseIn: rect),

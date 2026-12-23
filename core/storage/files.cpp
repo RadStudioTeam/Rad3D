@@ -28,7 +28,7 @@
 
 namespace rad3d::files {
 namespace {
-constexpr int kSchema=11;
+constexpr int kSchema=12;
 void check(bool ok) {
     if (!ok) throw std::runtime_error("Invalid or unsupported file");
 }
@@ -259,6 +259,7 @@ const char* featureKindName(FeatureKind kind) {
     case FeatureKind::SketchForm: return "sketch_form";
     case FeatureKind::ToolApply: return "tool_apply";
     case FeatureKind::Loft: return "loft";
+    case FeatureKind::Sweep: return "sweep";
     }
     throw std::runtime_error("Invalid feature kind");
 }
@@ -267,6 +268,7 @@ FeatureKind parseFeatureKind(const rapidjson::Value& value) {
     const std::string_view text(value.GetString(),value.GetStringLength());
     if (text=="sketch_form") return FeatureKind::SketchForm;
     if (text=="tool_apply") return FeatureKind::ToolApply;
+    if (text=="sweep") return FeatureKind::Sweep;
     if (text=="loft") return FeatureKind::Loft;
     throw std::runtime_error("Unknown feature kind");
 }
@@ -488,15 +490,16 @@ Header header(const rapidjson::Document& json) {
     Header h;
     h.schema=integer(json,"schemaVersion");
     check(h.schema>=1 && h.schema<=kSchema);
-    if (h.schema==11) {
+    if (h.schema>=11) {
         const auto& flags=member(json,"requiredFeatures");
-        check(flags.IsArray() && flags.Size()>=1 && flags.Size()<=4 &&
-              flags[0]=="loft-feature-v1","missing loft feature");
+        check(flags.IsArray() && flags.Size()>=1 && flags.Size()<=rapidjson::SizeType(h.schema-7) &&
+              flags[0]==(h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
         rapidjson::SizeType at=1;
+        if (h.schema==12 && at<flags.Size() && flags[at]=="loft-feature-v1") ++at;
         if (at<flags.Size() && flags[at]=="sketch-support-v1") ++at;
         if (at<flags.Size() && flags[at]=="sketch-cell-v1") ++at;
         if (at<flags.Size() && flags[at]=="sketch-patterns-v1") ++at;
-        check(at==flags.Size(),"unknown or out-of-order loft feature");
+        check(at==flags.Size(),"unknown or out-of-order profile feature");
     } else if (h.schema==10) {
         const auto& flags=member(json,"requiredFeatures");
         check(flags.IsArray() && flags.Size()>=1 && flags.Size()<=3 &&
@@ -851,7 +854,8 @@ FeatureHistory readFeatureHistory(const rapidjson::Value& record,const archive::
                 feature.cell.push_back(id.GetInt());
             }
         }
-        if (feature.kind==FeatureKind::Loft) {
+        if (feature.kind==FeatureKind::Loft || feature.kind==FeatureKind::Sweep) {
+            check(feature.kind!=FeatureKind::Sweep || schema>=12,"sweep requires schema 12");
             check(schema>=11,"loft feature requires schema 11");
             check(rec.HasMember("sketchIdB") && rec.HasMember("profileA") && rec.HasMember("profileB"),
                   "loft feature fields");
@@ -902,9 +906,9 @@ void validateFeature(const Feature& f) {
     }
     check(f.targetBodyId>=0,"feature targetBodyId");
     check(f.resultBodyId>=0 && (f.broken || f.resultBodyId>0),"feature resultBodyId");
-    if (f.kind==FeatureKind::Loft) {
+    if (f.kind==FeatureKind::Loft || f.kind==FeatureKind::Sweep) {
         check(f.sketchId>0 && f.sketchIdB>0,"loft sketch ids");
-        check(f.sketchIdB!=f.sketchId || f.profileA!=f.profileB,"loft distinct sections");
+        check(f.sketchIdB!=f.sketchId || (f.kind==FeatureKind::Loft && f.profileA!=f.profileB),"distinct profile references");
         check(f.profileA>=0 && f.profileA<1000 && f.profileB>=0 && f.profileB<1000,"loft profiles");
         check(f.targetBodyId==0 && f.regions.empty() && f.cell.empty(),"loft target");
     }
@@ -977,7 +981,7 @@ template<class Writer> void writeFeature(Writer& w,const Feature& f) {
         for (int i:f.cell) w.Int(i);
         w.EndArray();
     }
-    if (f.kind==FeatureKind::Loft) {
+    if (f.kind==FeatureKind::Loft || f.kind==FeatureKind::Sweep) {
         w.Key("sketchIdB"); w.Int(f.sketchIdB);
         w.Key("profileA"); w.Int(f.profileA);
         w.Key("profileB"); w.Int(f.profileB);
@@ -1023,8 +1027,10 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     const bool supports=std::ranges::any_of(doc.sketches(),[](const auto& s){return s.support.bound();}) ||
                         std::ranges::any_of(doc.featureHistory().baseSketches,[](const auto& s){return s.support.bound();});
     const bool lofts=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return f.kind==FeatureKind::Loft;});
-    json.Key("schemaVersion"); json.Int(lofts ? kSchema : supports ? 10 : cells ? 9 : linked ? 8 : 7);
+    const bool sweeps=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return f.kind==FeatureKind::Sweep;});
+    json.Key("schemaVersion"); json.Int(sweeps ? kSchema : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
     json.Key("requiredFeatures"); json.StartArray();
+    if (sweeps) json.String("sweep-feature-v1");
     if (lofts) json.String("loft-feature-v1");
     if (supports) json.String("sketch-support-v1");
     if (cells) json.String("sketch-cell-v1");

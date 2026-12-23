@@ -251,7 +251,7 @@ Solid buildSketchTool(const Document& scratch,const Sketch& s,FeatureOp op,int f
     return Solid::form(s.plane,profiles,formFromIndex(form),extent,regions);
 }
 
-Sketch loftSection(const Sketch& source,int profile,const char* label) {
+Sketch closedSection(const Sketch& source,int profile,const char* label) {
     if (profile<0 || profile>=int(source.profiles.size()))
         throw std::invalid_argument(std::string(label)+" contour index is out of range");
     const auto analysis=regions::analyze(source.profiles);
@@ -269,9 +269,25 @@ Sketch loftSection(const Sketch& source,int profile,const char* label) {
     return section;
 }
 
-Solid buildLoftTool(const Sketch& a,int profileA,const Sketch& b,int profileB) {
-    const Sketch sectionA=loftSection(a,profileA,"Section A");
-    const Sketch sectionB=loftSection(b,profileB,"Section B");
+Solid buildProfilePair(FeatureKind kind,const Sketch& a,int profileA,const Sketch& b,int profileB) {
+    if (kind==FeatureKind::Sweep) {
+        if (a.id==b.id) throw std::invalid_argument("扫掠路径和截面须来自不同草图");
+        if (profileB<0 || profileB>=int(b.profiles.size())) throw std::invalid_argument("扫掠路径已失效");
+        const auto section=closedSection(a,profileA,"Sweep section");
+        Sketch path;
+        path.name=b.name;
+        path.plane=b.plane;
+        path.profiles={b.profiles.at(profileB)};
+        auto outcome=sweep(section,path);
+        if (!outcome.ok || !outcome.solid) {
+            if (outcome.issue==AdvancedIssue::PathDiscontinuous)
+                throw std::invalid_argument("扫掠路径在第 "+std::to_string(outcome.edge)+" 条边断开");
+            throw std::invalid_argument("扫掠失败 "+outcome.message);
+        }
+        return *outcome.solid;
+    }
+    const Sketch sectionA=closedSection(a,profileA,"Section A");
+    const Sketch sectionB=closedSection(b,profileB,"Section B");
     const AdvancedOutcome outcome=loft(sectionA,sectionB);
     if (!outcome.ok || !outcome.solid) {
         std::string detail=outcome.message;
@@ -282,10 +298,10 @@ Solid buildLoftTool(const Sketch& a,int profileA,const Sketch& b,int profileB) {
 }
 
 // True when a recorded feature depends on the sketch id (either as a sketch
-// form source or as a loft section).
+// form source, a section or a path).
 bool featureUsesSketch(const Feature& feature,int sketchId) {
     if (feature.kind==FeatureKind::SketchForm) return feature.sketchId==sketchId;
-    if (feature.kind==FeatureKind::Loft)
+    if (feature.kind==FeatureKind::Loft || feature.kind==FeatureKind::Sweep)
         return feature.sketchId==sketchId || feature.sketchIdB==sketchId;
     return false;
 }
@@ -829,12 +845,20 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
     return result;
 }
 
+int Document::applySweepFeature(int section,int contour,int path,int chain) {
+    return applyProfilePair(FeatureKind::Sweep,section,contour,path,chain);
+}
+
 int Document::applyLoftFeature(int sketchA,int profileA,int sketchB,int profileB) {
+    return applyProfilePair(FeatureKind::Loft,sketchA,profileA,sketchB,profileB);
+}
+
+int Document::applyProfilePair(FeatureKind kind,int sketchA,int profileA,int sketchB,int profileB) {
     if (features.detached)
         throw std::runtime_error("Feature history is detached: direct edits prevent parametric rebuild");
-    Solid solid=buildLoftTool(sketch(sketchA),profileA,sketch(sketchB),profileB);
+    Solid solid=buildProfilePair(kind,sketch(sketchA),profileA,sketch(sketchB),profileB);
     Document staged=restore(current,nextId,drawings,serial,identity,rev);
-    const std::wstring name=L"放样 "+std::to_wstring(staged.nextBodyId());
+    const std::wstring name=(kind==FeatureKind::Sweep ? L"扫掠 " : L"放样 ")+std::to_wstring(staged.nextBodyId());
     const int result=staged.add(name,std::move(solid));
     FeatureHistory next=features;
     if (next.list.empty()) {
@@ -847,7 +871,7 @@ int Document::applyLoftFeature(int sketchA,int profileA,int sketchB,int profileB
     const int featureId=next.nextFeatureId;
     Feature recorded;
     recorded.id=featureId;
-    recorded.kind=FeatureKind::Loft;
+    recorded.kind=kind;
     recorded.name=name;
     recorded.sketchId=sketchA;
     recorded.sketchIdB=sketchB;
@@ -1107,8 +1131,25 @@ bool Document::replaceSketch(const Sketch& replacement,bool rebuildIfReferenced,
     });
     if (referenced && !features.detached) {
         for (const auto& f:features.list) {
-            if (f.kind==FeatureKind::Loft &&
+            if ((f.kind==FeatureKind::Loft || f.kind==FeatureKind::Sweep) &&
                 (f.sketchId==replacement.id || f.sketchIdB==replacement.id)) {
+                if (f.kind==FeatureKind::Sweep) {
+                    const auto& original=sketch(replacement.id).profiles;
+                    const auto& updated=replacement.profiles;
+                    const int index=f.sketchId==replacement.id ? f.profileA : f.profileB;
+                    if (original.size()!=updated.size() || index<0 || index>=int(updated.size()))
+                        throw std::invalid_argument("扫掠引用的轮廓数量变化，请重新选择截面或路径");
+                    const auto& old=original[index];
+                    for (int i=0;i<int(updated.size());++i) {
+                        if (i==index) continue;
+                        const auto& other=updated[i];
+                        if (other.start.u==old.start.u && other.start.v==old.start.v &&
+                            other.radius==old.radius && other.chain.size()==old.chain.size() &&
+                            (old.chain.empty() || (other.chain.back().end.u==old.chain.back().end.u &&
+                                                   other.chain.back().end.v==old.chain.back().end.v)))
+                            throw std::invalid_argument("扫掠引用的轮廓顺序不明确");
+                    }
+                }
                 rebuildIfReferenced=true;
                 continue;
             }
@@ -1243,9 +1284,9 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                            <<" but replay produced #"<<result;
                     throw std::runtime_error(message.str());
                 }
-            } else if (f.kind==FeatureKind::Loft) {
+            } else if (f.kind==FeatureKind::Loft || f.kind==FeatureKind::Sweep) {
                 if (f.sketchId<=0 || f.sketchIdB<=0)
-                    throw std::runtime_error("Missing loft section sketch");
+                    throw std::runtime_error("Missing section or path sketch");
                 auto section=[&](int id)->Sketch {
                     if (replacement && replacement->id==id) return *replacement;
                     for (const auto& candidate:drawings)
@@ -1262,7 +1303,7 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                 // the historical base copy in the document after section edits.
                 scratch.putSketch(a,true);
                 if (f.sketchIdB!=f.sketchId) scratch.putSketch(b,true);
-                Solid solid=buildLoftTool(a,f.profileA,b,f.profileB);
+                Solid solid=buildProfilePair(f.kind,a,f.profileA,b,f.profileB);
                 const int result=scratch.add(f.name,std::move(solid));
                 if (result!=f.resultBodyId) {
                     std::ostringstream message;

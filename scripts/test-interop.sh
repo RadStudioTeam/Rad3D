@@ -183,4 +183,14 @@ if [[ -n "$sample" ]]; then
     grep -Fq "body=1 volume=23482.407105" "$out/ipad-freeform-verify.txt"
 fi
 
+# A sweep must survive Android re-save as an editable feature, including both inputs.
+ipad_run create-sweep "" "$ios_dir/H-sweep.rad3d" ipad-create-sweep.txt
+android_put "$ios_dir/H-sweep.rad3d" H-sweep.rad3d
+android_run 3 H-sweep.rad3d I-sweep.rad3d android-sweep-resave.txt
+android_get I-sweep.rad3d "$out/I-sweep.rad3d"
+cp "$out/I-sweep.rad3d" "$ios_dir/I-sweep.rad3d"
+ipad_run verify-sweep "$ios_dir/I-sweep.rad3d" "" ipad-rebuild-sweep.txt
+grep -Fq "body=1 volume=125.663706" "$out/android-sweep-resave.txt"
+grep -Fq "body=1 volume=282.743339" "$out/ipad-rebuild-sweep.txt"
+
 echo "M4 cross-platform interop passed. Files and reports: $out"

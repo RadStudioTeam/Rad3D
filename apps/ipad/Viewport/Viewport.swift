@@ -345,6 +345,8 @@ struct Viewport: UIViewRepresentable {
     var pullPreviewID: UUID?
     let onFailure: (String) -> Void
     var sketchRegions: [SketchSnapshot] = []
+    var sweepSection: ProfilePairPick?
+    var pickingPair = false
     var onRegionTap: ((SketchSnapshot, Int, SketchUV) -> Void)?
     var onRegionMiss: (() -> Void)?
     var onClearSelection: (() -> Void)?
@@ -380,6 +382,8 @@ struct Viewport: UIViewRepresentable {
         view.setPreview(pullPreview,id:pullPreviewID)
         view.onShortcut = onShortcut
         view.sketchRegions = sketchRegions
+        view.sweepSection = sweepSection
+        view.pickingPair = pickingPair
         view.onRegionTap = onRegionTap
         view.onRegionMiss = onRegionMiss
         view.onClearSelection = onClearSelection
@@ -406,6 +410,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var onShortcut: ((Bool) -> Void)?
     var onInvalidFace: (() -> Void)?
     var sketchRegions: [SketchSnapshot] = []
+    var sweepSection: ProfilePairPick?
+    var pickingPair = false
     var onRegionTap: ((SketchSnapshot, Int, SketchUV) -> Void)?
     var onRegionMiss: (() -> Void)?
     var onClearSelection: (() -> Void)?
@@ -942,6 +948,29 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             return CGPoint(x: bounds.width / 2 + camera.offset.width + CGFloat(xy.x * fit),
                            y: bounds.height / 2 + camera.offset.height - CGFloat(viewY * fit))
         }
+        if let section = sweepSection {
+            // Screen distance works even when the path plane is viewed edge-on.
+            var best: CGFloat = 12
+            var nearest: (SketchSnapshot,Int,SketchUV)?
+            let scale = 0.415 * Double(min(bounds.width,bounds.height)) * Double(camera.scale) / radius
+            for sketch in sketchRegions where sketch.visible && sketch.id != section.sketchID {
+                for (index,profile) in sketch.profiles.enumerated() where !profile.isEmpty {
+                    var samples = profile.displayPoints(pointsPerMM:scale)
+                    if profile.isCircle, let first = samples.first { samples.append(first) }
+                    for (a,b) in zip(samples,samples.dropFirst()) {
+                        let p = project(sketch.plane.world(a)), q = project(sketch.plane.world(b))
+                        let dx = q.x-p.x, dy = q.y-p.y
+                        let t = max(0,min(1,((point.x-p.x)*dx+(point.y-p.y)*dy)/max(1e-12,dx*dx+dy*dy)))
+                        let distance = hypot(point.x-p.x-t*dx,point.y-p.y-t*dy)
+                        if distance < best {
+                            best = distance
+                            nearest = (sketch,index,SketchUV(u:a.u+Double(t)*(b.u-a.u),v:a.v+Double(t)*(b.v-a.v)))
+                        }
+                    }
+                }
+            }
+            if let nearest { return nearest }
+        }
         var hit: (SketchSnapshot,Int,SketchUV)?
         for sketch in sketchRegions where sketch.visible {
             let plane = sketch.plane
@@ -955,6 +984,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             let x = point.x-origin.x, y = point.y-origin.y
             let uv = SketchUV(u:(x*vy-y*vx)/det,v:(y*ux-x*uy)/det)
             if let index = regionContaining(uv,profiles:sketch.profiles,parents:sketch.parents) {
+                if let section = sweepSection, section.sketchID != sketch.id || section.profile != index { continue }
                 hit = (sketch,index,uv)
             }
         }
@@ -1023,6 +1053,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             onRegionTap?(sketch, profile, uv)
             return
         }
+        if pickingPair { clearCanvasSelection(); return }
         let hit = smartPick(tap.location(in:self))
         guard hit.0 != .zero else { clearCanvasSelection(); return }
         if !sketchRegions.isEmpty { onRegionMiss?() }
@@ -1032,7 +1063,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     @objc private func selectBodyAtDoubleTap(_ gesture: UITapGestureRecognizer) {
         guard moveHandles == nil, dragging == nil, previewBuffers == nil, gesture.state == .ended else { return }
-        if pickSketchPlanes || onMovePoint != nil { selectAtTap(gesture); return }
+        if pickingPair || pickSketchPlanes || onMovePoint != nil { selectAtTap(gesture); return }
         let point = gesture.location(in:self)
         let face = pick(point, edge:false)
         let hit = face == .zero ? smartPick(point) : (face, PickKind.face)
@@ -1210,6 +1241,13 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let regionPoint = CGPoint(x: bounds.width / 2 + rc.offset.width + CGFloat(px * regionFit),
                                   y: bounds.height / 2 + rc.offset.height - CGFloat(viewY * regionFit))
         let regionOK = hitSketchRegion(at: regionPoint)?.1 == 0 && hitSketchRegion(at: CGPoint(x: 3, y: 3)) == nil
+        var path = testRegion
+        path.id = 78
+        path.profiles = [SketchProfile(start:SketchUV(u:-10,v:0),chain:[SketchSegment(end:SketchUV(u:10,v:0))])]
+        sweepSection = ProfilePairPick(sketchID:ring.id,profile:0,anchor:.zero)
+        sketchRegions = [ring,path]
+        let pathOK = hitSketchRegion(at:regionPoint)?.0.id == path.id
+        sweepSection = nil
         sketchRegions = []
         let pe = max(24.0, min(60.0, Double(centerRadius.w) * 0.75))
         func projectWorld(_ world: SIMD3<Double>) -> CGPoint {
@@ -1240,8 +1278,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
-            edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK && planeOK
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) tapRules=\(tapRules) smartPick=\(smartOK) smartKinds=\(smartDebug) region3d=\(regionOK) planeHover=\(hoverOK) planeHit=\(planeOK) planeKinds=\(planeDebug) bodyMeasure=\(bodyMeasure)"
+            edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK && pathOK && planeOK
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) tapRules=\(tapRules) smartPick=\(smartOK) smartKinds=\(smartDebug) sweepPath=\(pathOK) region3d=\(regionOK) planeHover=\(hoverOK) planeHit=\(planeOK) planeKinds=\(planeDebug) bodyMeasure=\(bodyMeasure)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {
