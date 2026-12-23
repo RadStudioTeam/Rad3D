@@ -547,9 +547,16 @@ private actor PlateSession {
         rotated.scale = 1
         rotated.rotation = .pi/2
         rotated.offset = .zero
+        var trace = ProfileEdit(.trim)
+        trace.trimPath = [SketchUV(u:0,v:0),SketchUV(u:10,v:0)]
+        let tail = rotated.canvasAnchor(size,tool:trace)
+        guard abs(tail.x-400)<0.001, abs(tail.y-300)<0.001 else { return false }
         let origin = rotated.canvasAnchor(size)
         guard abs(origin.x-400)<0.001, abs(origin.y-250)<0.001 else { return false }
         for point in [origin,.zero,CGPoint(x:800,y:600),CGPoint(x:780,y:300)] {
+            let tools = ProfileHandleControls.position(point,in:size,extent:CGSize(width:240,height:126),gap:32)
+            guard (120...680).contains(tools.x), (63...537).contains(tools.y),
+                  abs(tools.y-point.y) >= 95 else { return false }
             let pad = DimensionPad.position(point,in:size)
             guard (148...652).contains(pad.x), (148...452).contains(pad.y),
                   abs(point.x-pad.x)>148 || abs(point.y-pad.y)>148 else { return false }
@@ -563,6 +570,11 @@ private actor PlateSession {
         d.apply(snapshot)
         let edge = SketchPick(kind:.edge, contour:0, index:0)
         d.picks = [edge]
+        var offset = ProfileEdit(.offset)
+        let firstKnob = d.canvasAnchor(size,tool:offset)
+        offset.value = "8"
+        let movedKnob = d.canvasAnchor(size,tool:offset)
+        guard abs(hypot(movedKnob.x-firstKnob.x,movedKnob.y-firstKnob.y)-30*d.scale)<0.001 else { return false }
         for tool in ProfileTool.allCases {
             var input = ProfileEdit(tool)
             input.trimPick = edge
@@ -1117,7 +1129,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok calculatorAnchor=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok calculatorAnchor=ok handleControls=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -2588,7 +2600,7 @@ struct ContentView: View {
     }
 
     private func profilePanel(_ input: ProfileEdit, _ active: Draft) -> some View {
-        ProfileEditPanel(input: Binding(get:{ profileEdit ?? input }, set:{ profileEdit = $0 }),
+        ProfileHandleControls(input: Binding(get:{ profileEdit ?? input }, set:{ profileEdit = $0 }),
                          draft:active, message:profileError, ready:validatedEdit == input && !busy,
                          detach: {
                              guard let p = input.pattern, !busy else { return }
@@ -2639,27 +2651,41 @@ struct ContentView: View {
     }
 
     @ViewBuilder private func sketchActions(_ active:Draft) -> some View {
-        Text("绘制").font(.caption2).foregroundStyle(.secondary)
-        SketchToolRow(title:"直线/弧",systemImage:"scribble.variable",active:true) { draft?.picks.removeAll() }
+        Divider().frame(width:52)
+        SketchToolRow(title:"线弧",systemImage:"scribble.variable",active:true) { draft?.picks.removeAll() }.accessibilityLabel("直线和圆弧")
         SketchToolRow(title:"矩形",systemImage:"rectangle") { startShape(circle:false) }.disabled(dimensionPrompt || busy)
         SketchToolRow(title:"圆",systemImage:"circle") { startShape(circle:true) }.disabled(dimensionPrompt || busy)
-        Text("编辑").font(.caption2).foregroundStyle(.secondary)
+        Divider().frame(width:52)
         sketchAction(.trim,"scissors",active)
         sketchAction(.offset,"square.on.square",active)
-        Text("变换").font(.caption2).foregroundStyle(.secondary)
+        Divider().frame(width:52)
         sketchAction(.translate,"arrow.up.and.down.and.arrow.left.and.right",active)
         sketchAction(.rotate,"rotate.right",active)
         sketchAction(.mirror,"arrow.left.and.right",active)
-        Text("阵列").font(.caption2).foregroundStyle(.secondary)
-        sketchAction(.linearPattern,"square.grid.3x2",active)
-        sketchAction(.circularPattern,"circle.hexagongrid",active)
-        ForEach(active.selectedPatterns) { pattern in
-            SketchToolRow(title:"阵列 #\(pattern.id)",systemImage:"slider.horizontal.3") {
-                closeDimension()
-                failure = nil
-                profileEdit = ProfileEdit(pattern:pattern)
-            }.disabled(busy || dimensionPrompt)
-        }
+        Divider().frame(width:52)
+        Menu {
+            ForEach([ProfileTool.linearPattern,.circularPattern],id:\.rawValue) { tool in
+                Button {
+                    closeDimension()
+                    failure = nil
+                    profileEdit = ProfileEdit(tool)
+                } label: {
+                    Label(tool.title,systemImage:tool == .linearPattern ? "square.grid.3x2" : "circle.hexagongrid")
+                }.disabled(active.picks.isEmpty)
+            }
+            if !active.selectedPatterns.isEmpty {
+                Section("重编辑") {
+                    ForEach(active.selectedPatterns) { pattern in
+                        Button("阵列 #\(pattern.id)") {
+                            closeDimension()
+                            failure = nil
+                            profileEdit = ProfileEdit(pattern:pattern)
+                        }
+                    }
+                }
+            }
+        } label: { ToolRailItem(title:"阵列",systemImage:"square.grid.3x2",more:true) }
+        .disabled(busy || dimensionPrompt || active.id == 0 || active.picks.isEmpty)
     }
 
     @ViewBuilder private func scrollableRail<Content:View>(width:CGFloat,@ViewBuilder content:()->Content) -> some View {
@@ -2672,24 +2698,24 @@ struct ContentView: View {
         RailPanel {
             if showingSketch, let active = draft {
                 if active.paused {
-                    RailButton(title: "继续编辑", systemImage: "pencil.tip", active: true) { resumeSketch() }
-                    RailButton(title: "完成", systemImage: "checkmark") { completeSketch() }
+                    SketchToolRow(title: "继续", systemImage: "pencil.tip", active: true) { resumeSketch() }
+                    SketchToolRow(title: "完成", systemImage: "checkmark") { completeSketch() }
                 } else {
-                    RailButton(title: "完成草图", systemImage: "checkmark") { exitSketch() }
+                    SketchToolRow(title: "退出", systemImage: "checkmark") { exitSketch() }
                 }
                 if active.isEmpty {
                     Menu { sketchPlaneButtons } label: {
-                        RailLabel(title: "平面", systemImage: "square.on.square")
+                        ToolRailItem(title: "平面", systemImage: "square.on.square", more:true)
                     }
                 }
                 if !active.paused {
                     sketchActions(active)
                 }
-                RailButton(title: "尺寸", systemImage: "ruler") { askDimension() }
+                SketchToolRow(title: "尺寸", systemImage: "ruler") { askDimension() }
                     .disabled(active.paused || active.dimensionTarget == nil)
                 if active.paused {
                     if selectedRegion != nil, active.ready {
-                        RailButton(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) { begin(.extrude) }
+                        SketchToolRow(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) { begin(.extrude) }
                         Menu {
                             Button("旋转成型") { begin(.revolve) }
                             if currentBody > 0 {
@@ -2699,28 +2725,28 @@ struct ContentView: View {
                                 Button("贯穿切除") { begin(.through) }
                             }
                         } label: {
-                            RailLabel(title: "成型", systemImage: "cube")
+                            ToolRailItem(title: "成型", systemImage: "cube", more:true)
                         }
                     } else if active.ready {
-                        RailLabel(title: "选区域", systemImage: "hand.tap")
+                        ToolRailItem(title: "选区", systemImage: "hand.tap")
                     } else {
-                        RailLabel(title: "待闭合", systemImage: "lock.open")
+                        ToolRailItem(title: "未闭", systemImage: "lock.open")
                     }
                 } else if active.ready {
-                    RailLabel(title: "退出后成型", systemImage: "cube")
+                    ToolRailItem(title: "闭合", systemImage: "cube")
                 } else {
-                    RailLabel(title: "待闭合", systemImage: "lock.open")
+                    ToolRailItem(title: "未闭", systemImage: "lock.open")
                 }
                 Divider().frame(width: 38)
-                RailButton(title: "撤销", systemImage: "arrow.uturn.backward") { undoSketch() }
+                SketchToolRow(title: "撤销", systemImage: "arrow.uturn.backward") { undoSketch() }
                     .disabled(active.id == 0 || !committed.canUndo)
                 if committed.canRedo, active.id != 0 {
-                    RailButton(title: "重做", systemImage: "arrow.uturn.forward") { undoSketch(redo: true) }
+                    SketchToolRow(title: "重做", systemImage: "arrow.uturn.forward") { undoSketch(redo: true) }
                 }
-                RailButton(title: "对象", systemImage: "square.stack.3d.up") { showLibrary = true }
+                SketchToolRow(title: "对象", systemImage: "square.stack.3d.up") { showLibrary = true }
             } else if free && edit == nil {
                 if regionSketch != nil {
-                    RailButton(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) {
+                    SketchToolRow(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) {
                         beginRegion(.extrude)
                     }
                     Menu {
@@ -2732,16 +2758,16 @@ struct ContentView: View {
                             Button("贯穿切除") { beginRegion(.through) }
                         }
                     } label: {
-                        RailLabel(title: "成型", systemImage: "cube")
+                        ToolRailItem(title: "成型", systemImage: "cube", more:true)
                     }
-                    RailButton(title: "取消区域", systemImage: "xmark") {
+                    SketchToolRow(title: "清除", systemImage: "xmark") {
                         regionSketch = nil
                         regionSketchID = nil
                         regionProfile = 0
                     }
                     Divider().frame(width: 38)
                 }
-                RailButton(title: "草图", systemImage: "square.and.pencil", active: sketchPlaneMode) {
+                SketchToolRow(title: "草图", systemImage: "square.and.pencil", active: sketchPlaneMode) {
                     if !sketchPlaneMode { hoveredSketchPlane = nil }
                     sketchPlaneMode = true
                     pendingEdgeTool = nil
@@ -2749,31 +2775,31 @@ struct ContentView: View {
                     message = ""
                 }
                 if sketchPlaneMode {
-                    RailButton(title: "取消平面", systemImage: "xmark") { sketchPlaneMode = false }
+                    SketchToolRow(title: "取消", systemImage: "xmark") { sketchPlaneMode = false }
                 }
                 if selection.kind == .face, selection.ids.count == 1, currentBody > 0 {
-                    RailButton(title: "推拉", systemImage: "arrow.up.and.down.and.arrow.left.and.right") {
+                    SketchToolRow(title: "推拉", systemImage: "arrow.up.and.down.and.arrow.left.and.right") {
                         if let id = selection.ids.first {
                             pullFace(ModelEdit(op: .pushPull, body: Int32(id.x), face: Int32(id.y), amount: 1), finished: true)
                         }
                     }
-                    RailButton(title: "抽壳", systemImage: "cube.transparent") { begin(.shell) }
+                    SketchToolRow(title: "抽壳", systemImage: "cube.transparent") { begin(.shell) }
                 }
                 if let pending = pendingEdgeTool {
-                    RailButton(title: pending == .fillet ? "确认圆角" : "确认倒角",
+                    SketchToolRow(title: pending == .fillet ? "圆角" : "倒角",
                                systemImage: "checkmark.circle", active: true) {
                         begin(pending)
                     }
                     .disabled(selection.kind != .edge || selection.ids.isEmpty || currentBody <= 0)
-                    RailButton(title: "取消工具", systemImage: "xmark") { pendingEdgeTool = nil }
+                    SketchToolRow(title: "取消", systemImage: "xmark") { pendingEdgeTool = nil }
                 } else if selection.kind == .edge, !selection.ids.isEmpty, currentBody > 0 {
-                    RailButton(title: "圆角", systemImage: "capsule") { begin(.fillet) }
-                    RailButton(title: "倒角", systemImage: "square.bottomleft") { begin(.chamfer) }
+                    SketchToolRow(title: "圆角", systemImage: "capsule") { begin(.fillet) }
+                    SketchToolRow(title: "倒角", systemImage: "square.bottomleft") { begin(.chamfer) }
                 } else if currentBody > 0 {
                     Menu {
                         Button("圆角…") { startEdgeTool(.fillet) }
                         Button("倒角…") { startEdgeTool(.chamfer) }
-                    } label: { RailLabel(title: "圆角/倒角", systemImage: "capsule") }
+                    } label: { ToolRailItem(title: "修边", systemImage: "capsule", more:true) }
                 }
                 if currentBody > 0 {
                     Menu {
@@ -2786,21 +2812,21 @@ struct ContentView: View {
                         ForEach([Operation.move,.copy,.rotate,.mirror,.array,.circular], id: \.self) { op in
                             Button(op.label) { begin(op) }
                         }
-                    } label: { RailLabel(title: "变换", systemImage: "move.3d") }
+                    } label: { ToolRailItem(title: "变换", systemImage: "move.3d", more:true) }
                     if committed.bodies.count > 1 {
                         Menu {
                             ForEach([Operation.union,.subtract,.intersect], id: \.self) { op in
                                 Button(op.label) { begin(op) }
                             }
-                        } label: { RailLabel(title: "布尔", systemImage: "circle.circle") }
+                        } label: { ToolRailItem(title: "布尔", systemImage: "circle.circle", more:true) }
                     }
                 }
                 Divider().frame(width: 38)
-                RailButton(title: "撤销", systemImage: "arrow.uturn.backward") { runModel(ModelEdit(op: .undo)) }
+                SketchToolRow(title: "撤销", systemImage: "arrow.uturn.backward") { runModel(ModelEdit(op: .undo)) }
                     .disabled(!committed.canUndo)
-                RailButton(title: "重做", systemImage: "arrow.uturn.forward") { runModel(ModelEdit(op: .redo)) }
+                SketchToolRow(title: "重做", systemImage: "arrow.uturn.forward") { runModel(ModelEdit(op: .redo)) }
                     .disabled(!committed.canRedo)
-                RailButton(title: "对象", systemImage: "square.stack.3d.up") { showLibrary = true }
+                SketchToolRow(title: "对象", systemImage: "square.stack.3d.up") { showLibrary = true }
             }
         }
     }
@@ -3393,7 +3419,7 @@ struct ContentView: View {
             } else if let input = profileEdit, let active = draft {
                 profilePanel(input, active)
             } else if edit == nil {
-                scrollableRail(width:122) { leftRail }
+                scrollableRail(width:98) { leftRail }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topTrailing : .topLeading)
                     .padding(8)
                 scrollableRail(width:100) { rightRail }

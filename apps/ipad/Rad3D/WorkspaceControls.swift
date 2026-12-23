@@ -631,7 +631,7 @@ struct ExtrusionDimension: View {
     }
 }
 
-struct ProfileEditPanel: View {
+struct ProfileHandleControls: View {
     @Binding var input: ProfileEdit
     let draft: Draft
     let message: String?
@@ -640,59 +640,75 @@ struct ProfileEditPanel: View {
     let cancel: () -> Void
     let apply: () -> Void
 
-    private var guide: String {
-        if input.copyOriginal { return "保留原件，变换所选元素所在完整轮廓的独立副本" }
-        if input.singleEdge { return "拖动所选边或双箭头，仅生成这一条边的偏移副本" }
-        if input.total {
-            return input.tool == .linearPattern ? "拖动末个副本调整总位移" : "拖圆环调整总角度，整周均布不重复起点"
+    @State private var extent = CGSize(width:240,height:130)
+
+    nonisolated static func position(_ knob:CGPoint,in size:CGSize,extent:CGSize,gap:CGFloat) -> CGPoint {
+        let w = min(size.width/2,extent.width/2+8)
+        let h = min(size.height/2,extent.height/2+8)
+        let x = min(size.width-w,max(w,knob.x))
+        let offset = gap+extent.height/2
+        let below = knob.y+offset
+        let above = knob.y-offset
+        let y = below <= size.height-h || (above < h && knob.y < size.height/2) ? below : above
+        return CGPoint(x:x,y:min(size.height-h,max(h,y)))
+    }
+
+    private func icon(_ name:String,_ title:String,_ active:Bool = false) -> some View {
+        Image(systemName:name).font(.system(size:16,weight:.semibold))
+            .foregroundStyle(active ? Color.white : Color.primary)
+            .frame(width:34,height:34)
+            .background(active ? AnyShapeStyle(Color.blue) : AnyShapeStyle(.regularMaterial),in:RoundedRectangle(cornerRadius:10))
+            .overlay(RoundedRectangle(cornerRadius:10).stroke(active ? Color.blue : Color.secondary.opacity(0.3)))
+            .shadow(color:.black.opacity(0.12),radius:2,y:1)
+            .frame(width:44,height:44).contentShape(Rectangle()).accessibilityLabel(title)
+    }
+
+    @ViewBuilder private var patternOptions: some View {
+        if input.tool == .linearPattern {
+            Menu {
+                Button("方向 1") { input.selectDirection(false) }
+                Button(input.count2 == 1 ? "添加方向 2" : "方向 2") { input.selectDirection(true) }
+                if input.count2 > 1 {
+                    Button("移除方向 2") {
+                        input.selectDirection(false)
+                        input.count2 = 1
+                        input.total2 = false
+                    }
+                }
+            } label: { icon(input.editingSecond ? "2.circle" : "1.circle","编辑阵列方向") }
         }
-        return input.tool.guide
+        Menu {
+            Button(input.tool == .linearPattern ? "间距" : "间隔角") { input.setTotal(false) }
+            Button(input.tool == .linearPattern ? "总位移" : "总角度") { input.setTotal(true) }
+            if input.tool == .circularPattern {
+                Button("均布一周") {
+                    input.total = true
+                    input.value = (Double(input.value) ?? 0) < 0 ? "-360" : "360"
+                }
+            }
+        } label: { icon(input.total ? "arrow.left.and.right" : "arrow.right","阵列定义",input.total) }
+        if let pattern = input.pattern {
+            Menu {
+                Button("解除阵列 #\(pattern.id) 关联",role:.destructive,action:detach)
+            } label: { icon("link","关联阵列",true) }
+        } else {
+            Button { input.linked.toggle() } label: { icon("link","关联原件",input.linked) }
+        }
     }
 
     @ViewBuilder private var options: some View {
         switch input.tool {
         case .offset:
-            Picker("偏移范围",selection:Binding(get:{ input.singleEdge },
-                set:{ input.setSingle($0,draft:draft) })) {
-                Text("整链").tag(false)
-                Text("单边").tag(true)
-            }.pickerStyle(.segmented).disabled(ProfileEdit.singleTarget(draft) == nil)
-            if ProfileEdit.singleTarget(draft) == nil {
-                Text("单边模式需仅选一条边或一个圆").font(.caption)
-            }
-        case .translate, .rotate:
-            Toggle("复制",isOn:$input.copyOriginal)
-        case .linearPattern, .circularPattern:
-            if let p = input.pattern {
-                HStack {
-                    Text("关联阵列 #\(p.id)")
-                    Spacer()
-                    Button("解除关联",action:detach)
-                }.font(.caption)
-            } else {
-                Toggle("关联原件",isOn:$input.linked)
-            }
-            if input.tool == .linearPattern {
-                Picker("编辑方向",selection:Binding(get:{ input.editingSecond },set:{ input.selectDirection($0) })) {
-                    Text("方向 1").tag(false)
-                    Text(input.count2 == 1 ? "＋方向 2" : "方向 2").tag(true)
-                }.pickerStyle(.segmented)
-                if input.count2 > 1 {
-                    HStack {
-                        Text("共 \(input.count * input.count2) 组（含原件）")
-                        Spacer()
-                        Button("移除方向 2") {
-                            input.selectDirection(false)
-                            input.count2 = 1
-                            input.total2 = false
-                        }
-                    }.font(.caption)
+            Menu {
+                Picker("偏移范围",selection:Binding(get:{ input.singleEdge },set:{ input.setSingle($0,draft:draft) })) {
+                    Label("整链",systemImage:"link").tag(false)
+                    Label("单边",systemImage:"line.diagonal").tag(true)
                 }
-            }
-            Picker("阵列定义",selection:Binding(get:{ input.total },set:{ input.setTotal($0) })) {
-                Text(input.tool == .linearPattern ? "间距" : "间隔角").tag(false)
-                Text(input.tool == .linearPattern ? "总位移" : "总角度").tag(true)
-            }.pickerStyle(.segmented)
+            } label: { icon(input.singleEdge ? "line.diagonal" : "link","偏移范围") }
+            .disabled(ProfileEdit.singleTarget(draft) == nil)
+        case .translate,.rotate:
+            Button { input.copyOriginal.toggle() } label: { icon("plus.square.on.square","复制",input.copyOriginal) }
+        case .linearPattern,.circularPattern: patternOptions
         default: EmptyView()
         }
     }
@@ -709,7 +725,8 @@ struct ProfileEditPanel: View {
             Text(item.rawValue+" "+number+(item == .angle ? "°" : item == .count ? "" : " mm"))
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                 .padding(.horizontal,8).frame(minHeight:38)
-                .background(.blue.opacity(0.22),in:RoundedRectangle(cornerRadius:9))
+                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:9))
+                .overlay(RoundedRectangle(cornerRadius:9).stroke(Color.blue,lineWidth:2))
         }.buttonStyle(.plain)
     }
 
@@ -732,91 +749,92 @@ struct ProfileEditPanel: View {
         return nil
     }
 
-    private var controls: some View {
-        VStack(alignment:.leading,spacing:7) {
-            HStack {
-                Text(input.tool.title).bold()
-                Spacer()
-                Button("取消",action:cancel)
-                Button("应用",action:apply).buttonStyle(.borderedProminent).disabled(!ready)
-            }
+    private var actions: some View {
+        HStack(spacing:0) {
             options
-            if input.tool == .circularPattern {
-                Button("均布一周") {
-                    input.total = true
-                    input.value = (Double(input.value) ?? 0) < 0 ? "-360" : "360"
+            Button(action:cancel) { icon("xmark","取消") }
+            Button(action:apply) { icon("checkmark","应用",ready) }.disabled(!ready)
+        }.buttonStyle(.plain)
+    }
+
+    private var controls: some View {
+        VStack(spacing:1) {
+            if input.tool == .offset {
+                HStack(spacing:2) { chip(.distance,input.value); actions }
+            } else {
+                if input.tool != .trim {
+                    HStack(spacing:4) { chip(.u,input.u); chip(.v,input.v) }
+                    HStack(spacing:4) {
+                        if [.rotate,.mirror,.circularPattern].contains(input.tool) { chip(.angle,input.value) }
+                        if [.linearPattern,.circularPattern].contains(input.tool) { chip(.count,String(input.count)) }
+                    }
                 }
+                actions
             }
-            Text(message ?? guide).font(.caption).foregroundStyle(message == nil ? Color.secondary : Color.orange)
-        }.padding(10).frame(width:274).background(.regularMaterial,in:RoundedRectangle(cornerRadius:14))
+            if let message {
+                Text(message).font(.caption).lineLimit(3).padding(5)
+                    .background(.regularMaterial,in:RoundedRectangle(cornerRadius:7))
+                    .allowsHitTesting(false)
+            }
+        }.font(.callout).frame(maxWidth:272)
     }
 
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
             let knob = draft.canvasAnchor(size,tool:input)
-            let x = min(size.width-148,max(148,knob.x))
-            let gap: CGFloat = input.tool == .offset ? 52 : 110
-            let y = knob.y+gap < size.height-54 ? knob.y+gap : knob.y-gap
-            let anchor = CGPoint(x:x,y:min(size.height-54,max(54,y)))
+            let gap:CGFloat = [.offset,.trim,.mirror].contains(input.tool) ? 32 : 84
             if let field {
                 DimensionPad(title:field.rawValue,unit:field == .count ? "" : field == .angle ? "°" : "mm",
                              text:$buffer,error:invalid,cancel:{ self.field = nil },accept:{ confirm(field) })
                     .position(DimensionPad.position(knob,in:size))
             } else {
-                let side = knob.x < size.width/2 ? size.width-149 : 149
-                let near = abs(side-x) < 294 && anchor.y < 350
-                controls.position(x:side,y:near ? max(size.height/2,size.height-158) : min(size.height/2,150))
-                if input.tool != .trim {
-                    VStack(spacing:4) {
-                        if input.tool != .offset {
-                            HStack { chip(.u,input.u); chip(.v,input.v) }
-                        }
-                        HStack {
-                            if input.tool == .offset { chip(.distance,input.value) }
-                            if [.rotate,.mirror,.circularPattern].contains(input.tool) { chip(.angle,input.value) }
-                            if [.linearPattern,.circularPattern].contains(input.tool) { chip(.count,String(input.count)) }
-                        }
-                    }.font(.callout).padding(5).frame(maxWidth:282)
-                        .background(.ultraThickMaterial,in:RoundedRectangle(cornerRadius:13)).position(anchor)
-                }
+                controls
+                    .onGeometryChange(for:CGSize.self) { $0.size } action: { extent = $0 }
+                    .position(Self.position(knob,in:size,extent:extent,gap:gap))
             }
         }.onChange(of:input) { _ in field = nil }
     }
 }
 
-private extension ProfileTool {
-    var guide: String {
-        switch self {
-        case .translate: return "用笔拖红、绿箭头沿 U、V 移动，拖蓝点自由平移"
-        case .offset: return "沿法向拖动双箭头或所选边，偏移整个轮廓"
-        case .rotate: return "拖圆环旋转轮廓，拖中心或点按画布指定中心"
-        case .mirror: return "用笔点选草图直线，沿橙色虚线镜像所选轮廓"
-        case .linearPattern: return "拖动首个副本的箭头或蓝点调整每步位移"
-        case .circularPattern: return "拖圆环调整间隔角，点按画布指定阵列中心"
-        case .trim: return "用笔点选或连续划过区间，抬笔预览"
-        }
+struct ToolRailItem: View {
+    let title:String
+    let systemImage:String
+    var active = false
+    var more = false
+
+    var body: some View {
+        HStack(spacing:6) {
+            Image(systemName:systemImage)
+                .font(.system(size:18,weight:.medium))
+                .frame(width:36,height:36)
+                .foregroundStyle(active ? Color.white : Color.primary)
+                .background(active ? Color.accentColor : Color.secondary.opacity(0.10),in:RoundedRectangle(cornerRadius:9))
+                .overlay(alignment:.bottomTrailing) {
+                    if more {
+                        Path { path in
+                            path.move(to:CGPoint(x:0,y:7))
+                            path.addLine(to:CGPoint(x:7,y:0))
+                            path.addLine(to:CGPoint(x:7,y:7))
+                            path.closeSubpath()
+                        }.fill(.secondary).frame(width:7,height:7).padding(3)
+                    }
+                }
+            Text(title).font(.system(size:13,weight:.medium)).lineLimit(1)
+            Spacer(minLength:0)
+        }.frame(width:76,height:44).contentShape(Rectangle())
     }
 }
 
 struct SketchToolRow: View {
-    let title: String
-    let systemImage: String
+    let title:String
+    let systemImage:String
     var active = false
-    let action: () -> Void
+    let action:()->Void
 
     var body: some View {
         Button(action:action) {
-            HStack(spacing:7) {
-                Image(systemName:systemImage)
-                    .font(.system(size:18,weight:.medium))
-                    .frame(width:36,height:36)
-                    .foregroundStyle(active ? Color.black : Color.primary)
-                    .background(active ? Color.white : Color.secondary.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
-                Text(title).font(.system(size:13,weight:.medium))
-                    .lineLimit(1).minimumScaleFactor(0.7)
-                Spacer(minLength:0)
-            }.frame(width:104,height:41).contentShape(Rectangle())
+            ToolRailItem(title:title,systemImage:systemImage,active:active)
         }.buttonStyle(.plain).accessibilityLabel(title)
     }
 }

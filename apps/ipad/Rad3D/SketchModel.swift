@@ -2767,7 +2767,11 @@ extension Draft {
             CGPoint(x:pivot.x+(p.u-center.x)*k,y:pivot.y-(p.v-center.y)*k)
         }
         let layout = tool?.handles(self,scale:k,project:local)
-        let p = layout?.knobs.first?.1 ?? layout?.center ?? local(SketchUV(u:0,v:0))
+        let hit = tool?.trimPath.last ?? tool?.hit
+        if tool?.tool == .trim && hit == nil { return CGPoint(x:size.width/2,y:size.height/2) }
+        // Keep the whole rotation ring clear as its angle changes.
+        let arrow = tool?.tool == .offset ? layout?.knobs.first?.1 : nil
+        let p = arrow ?? layout?.center ?? local(hit ?? SketchUV(u:0,v:0))
         let x = p.x-pivot.x, y = p.y-pivot.y
         return CGPoint(x:pivot.x+x*cos(rotation)-y*sin(rotation),y:pivot.y+x*sin(rotation)+y*cos(rotation))
     }
