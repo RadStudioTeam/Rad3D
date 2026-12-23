@@ -42,6 +42,17 @@ struct EdgeFingerprint {
     Point end{};
     bool straight=false;
 };
+// Planar face reference used by sketch supports. `anchor` is the centre of
+// the face's world bounds projected to the plane, expressed in world
+// coordinates. Sliding a prismatic face along its normal leaves the anchor
+// unchanged, while cutting holes inside the face does not move its bounds.
+struct FaceFingerprint {
+    int index=0;                  // one-based TopExp face index
+    Point normal{};               // outward unit normal
+    Point planeOrigin{};          // projection of the world origin onto the plane
+    Point right{};                // canonical in-plane X direction
+    Point anchor{};               // tangential reference point on the plane
+};
 
 // Immutable handles keep OCCT types and ownership inside the library.
 class Solid {
@@ -66,6 +77,8 @@ public:
     static Solid read_step(const std::string& path);
     void write_step(const std::string& path) const;
     Metrics metrics() const;
+    // Returns fingerprints for every planar face in one-based topology order.
+    std::vector<FaceFingerprint> planarFaceFingerprints() const;
     // Stable-reference helpers for feature history. Edge indices use the same
     // one-based TopExp map order as ToolParams::elements.
     int edgeCount() const;

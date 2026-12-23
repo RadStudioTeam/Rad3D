@@ -439,7 +439,8 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
         std::vector<double> p;
         int schema=0;
         auto doc=rad3d::files::open(projectPath(path),&schema,&p);
-        if ((schema==7 || schema==8 || schema==9) && p.empty() && (!doc.bodies().empty() || !doc.sketches().empty()) &&
+        if ((schema==7 || schema==8 || schema==9 || schema==10) && p.empty() &&
+            (!doc.bodies().empty() || !doc.sketches().empty()) &&
             std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
             result=std::make_unique<rad3d_session>();
             result->document=std::move(doc);
@@ -696,6 +697,27 @@ rad3d::Sketch readSketchJSON(const rapidjson::Value& record) {
     s.validate();
     return s;
 }
+void readSketchSupport(const rapidjson::Value& record,rad3d::Sketch& sketch) {
+    using namespace rad3d;
+    if (!record.HasMember("support")) return;
+    const auto& value=record["support"];
+    if (!value.IsObject() || !value.HasMember("kind") || !value["kind"].IsString())
+        throw std::invalid_argument("Invalid sketch support");
+    const std::string kind(value["kind"].GetString(),value["kind"].GetStringLength());
+    SketchSupport support;
+    if (kind=="datum") {
+        support.datum=jsonInt(value,"plane",-1);
+        if (support.datum<0 || support.datum>2)
+            throw std::invalid_argument("Invalid datum plane");
+    } else if (kind=="face") {
+        support.datum=-1;
+        support.body=jsonInt(value,"body");
+        support.face=jsonInt(value,"face");
+        if (support.body<=0 || support.face<=0)
+            throw std::invalid_argument("Invalid support face");
+    } else throw std::invalid_argument("Unknown sketch support kind");
+    sketch.support=support;
+}
 void writeConstraint(rapidjson::Writer<rapidjson::StringBuffer>& w,const rad3d::Constraint& c) {
     using namespace rad3d;
     w.StartObject();
@@ -763,6 +785,21 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
                 }
             }
             rad3d::sketch_tools::writePatterns(w,sketch);
+            if (sketch.support.bound()) {
+                w.Key("support"); w.StartObject();
+                if (sketch.support.datumBound()) {
+                    w.Key("kind"); w.String("datum");
+                    w.Key("plane"); w.Int(sketch.support.datum);
+                } else {
+                    w.Key("kind"); w.String("face");
+                    w.Key("body"); w.Int(sketch.support.body);
+                    w.Key("face"); w.Int(sketch.support.face);
+                    w.Key("origin"); writePoint(w,sketch.support.origin);
+                    w.Key("normal"); writePoint(w,sketch.support.normal);
+                    w.Key("anchor"); writePoint(w,sketch.support.anchor);
+                }
+                w.EndObject();
+            }
             w.EndObject();
         }
         w.EndArray();
@@ -794,6 +831,10 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
         auto& doc=next->document;
         if (action=="put" || action=="reshape") {
             auto sketch=readSketchJSON(command);
+            readSketchSupport(command,sketch);
+            std::string supportReason;
+            if (!doc.bindSketchSupport(sketch,supportReason))
+                throw std::invalid_argument(supportReason);
             if (sketch.id) sketch_tools::syncPatterns(sketch,&doc.sketch(sketch.id));
             if (action=="reshape") {
                 sketch.visible=doc.sketch(sketch.id).visible;

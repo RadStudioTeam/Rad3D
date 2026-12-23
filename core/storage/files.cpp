@@ -28,7 +28,7 @@
 
 namespace rad3d::files {
 namespace {
-constexpr int kSchema=9;
+constexpr int kSchema=10;
 void check(bool ok) {
     if (!ok) throw std::runtime_error("Invalid or unsupported file");
 }
@@ -451,6 +451,21 @@ std::string encodeSketch(const Sketch& s) {
     }
     w.EndArray();
     sketch_tools::writePatterns(w,s);
+    if (s.support.bound()) {
+        w.Key("support"); w.StartObject();
+        if (s.support.datumBound()) {
+            w.Key("kind"); w.String("datum");
+            w.Key("plane"); w.Int(s.support.datum);
+        } else {
+            w.Key("kind"); w.String("face");
+            w.Key("body"); w.Int(s.support.body);
+            w.Key("face"); w.Int(s.support.face);
+            w.Key("origin"); xyz(s.support.origin);
+            w.Key("normal"); xyz(s.support.normal);
+            w.Key("anchor"); xyz(s.support.anchor);
+        }
+        w.EndObject();
+    }
     w.EndObject();
     return buf.GetString();
 }
@@ -471,7 +486,15 @@ Header header(const rapidjson::Document& json) {
     Header h;
     h.schema=integer(json,"schemaVersion");
     check(h.schema>=1 && h.schema<=kSchema);
-    if (h.schema==9) {
+    if (h.schema==10) {
+        const auto& flags=member(json,"requiredFeatures");
+        check(flags.IsArray() && flags.Size()>=1 && flags.Size()<=3 &&
+              flags[0]=="sketch-support-v1","missing support feature");
+        rapidjson::SizeType at=1;
+        if (at<flags.Size() && flags[at]=="sketch-cell-v1") ++at;
+        if (at<flags.Size() && flags[at]=="sketch-patterns-v1") ++at;
+        check(at==flags.Size(),"unknown or out-of-order cell feature");
+    } else if (h.schema==9) {
         const auto& flags=member(json,"requiredFeatures");
         check(flags.IsArray() && (flags.Size()==1 || flags.Size()==2) &&
               flags[0]=="sketch-cell-v1" && (flags.Size()==1 || flags[1]=="sketch-patterns-v1"),
@@ -714,6 +737,25 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
         sketch_tools::readPatterns(json["patterns"],s);
         sketch_tools::syncPatterns(s,nullptr);
     }
+    if (json.HasMember("support")) {
+        check(schema>=10);
+        auto& support=member(json,"support");
+        auto& kind=member(support,"kind");
+        check(kind.IsString());
+        const std::string_view text(kind.GetString(),kind.GetStringLength());
+        if (text=="datum") {
+            s.support=SketchSupport{};
+            s.support.datum=rangedInt(support,"plane",0,2);
+        } else if (text=="face") {
+            s.support=SketchSupport{};
+            s.support.datum=-1;
+            s.support.body=rangedInt(support,"body",1,std::numeric_limits<int>::max());
+            s.support.face=rangedInt(support,"face",1,std::numeric_limits<int>::max());
+            s.support.origin=pointField(support,"origin");
+            s.support.normal=pointField(support,"normal");
+            s.support.anchor=pointField(support,"anchor");
+        } else check(false,"unknown sketch support");
+    }
     auto status=constraints::check(s);
     check(status.ok());
     return s;
@@ -948,8 +990,11 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     const bool linked=std::ranges::any_of(doc.sketches(),hasPatterns) ||
                       std::ranges::any_of(doc.featureHistory().baseSketches,hasPatterns);
     const bool cells=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return !f.cell.empty();});
-    json.Key("schemaVersion"); json.Int(cells ? kSchema : linked ? 8 : 7);
+    const bool supports=std::ranges::any_of(doc.sketches(),[](const auto& s){return s.support.bound();}) ||
+                        std::ranges::any_of(doc.featureHistory().baseSketches,[](const auto& s){return s.support.bound();});
+    json.Key("schemaVersion"); json.Int(supports ? kSchema : cells ? 9 : linked ? 8 : 7);
     json.Key("requiredFeatures"); json.StartArray();
+    if (supports) json.String("sketch-support-v1");
     if (cells) json.String("sketch-cell-v1");
     if (linked) json.String("sketch-patterns-v1");
     json.EndArray();

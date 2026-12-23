@@ -1540,6 +1540,269 @@ void verifyRejections(const TempDir& temp,const Scenario& scenario) {
     expectOpenRejected(truncated,"a truncated v7 history archive cannot be opened");
     check(readBytes(validPath)==validBytes,"the rejection baseline file is never modified");
 }
+void verifySketchSupports() {
+    constexpr double pi=std::numbers::pi;
+    auto volumeOf=[](const Document& current) {
+        double total=0;
+        for (const auto& body:current.bodies()) total+=body.solid.metrics().volume_mm3;
+        return total;
+    };
+    auto near=[](double a,double b,double eps=1e-4) { return std::abs(a-b)<=eps; };
+    auto topFace=[](const Document& current,int bodyId) {
+        FaceFingerprint found;
+        for (const auto& face:current.get(bodyId).solid.planarFaceFingerprints())
+            if (face.normal.z>0.999 && face.planeOrigin.z>1e-6) { found=face; break; }
+        return found;
+    };
+
+    Document doc;
+    SketchFeatureRequest base;
+    base.sketch.name=L"底座";
+    base.sketch.plane=Plane::base(0);
+    base.sketch.support.datum=0;
+    base.sketch.profiles={Profile::rectangle({0,0},{40,30})};
+    base.name=L"底座拉伸";
+    base.operation=FeatureOp::NewBody;
+    base.form=0;
+    base.extent=10;
+    base.keepSketchVisible=true;
+    const int bodyId=doc.applySketchFeature(base);
+    check(bodyId==1 && doc.sketches().size()==1 && doc.sketch(1).support.datumBound() &&
+          doc.sketch(1).support.datum==0 && near(volumeOf(doc),12000),
+          "datum-supported base extrusion has analytic volume");
+
+    const FaceFingerprint top=topFace(doc,bodyId);
+    check(top.index>0 && near(top.planeOrigin.z,10) && near(top.anchor.x,20) && near(top.anchor.y,15),
+          "bind captures the planar face plane and bounds centre");
+    Sketch hole;
+    hole.name=L"顶面切槽";
+    hole.plane=Plane{top.planeOrigin,top.normal,top.right};
+    hole.profiles={Profile::circle({20,15},5)};
+    hole.support.datum=-1;
+    hole.support.body=bodyId;
+    hole.support.face=top.index;
+    SketchFeatureRequest pocket;
+    pocket.sketch=hole;
+    pocket.name=L"顶面切槽";
+    pocket.operation=FeatureOp::CutDepth;
+    pocket.targetBodyId=bodyId;
+    pocket.extent=-4.0;
+    const int cutResult=doc.applySketchFeature(pocket);
+    const double initial=12000-25*pi*4;
+    check(cutResult==bodyId && near(volumeOf(doc),initial) &&
+          doc.sketch(2).support.faceBound() && doc.sketch(2).support.body==bodyId &&
+          near(doc.sketch(2).plane.origin.z,10) && near(doc.sketch(2).support.anchor.x,20),
+          "face-supported pocket binds its support and has analytic volume");
+
+    Feature extended=doc.feature(1);
+    extended.extent=20;
+    std::string error;
+    check(doc.updateFeature(1,extended,error) && error.empty(), "height update rebuilds");
+    const double moved=40.0*30.0*20.0-25*pi*4;
+    check(near(volumeOf(doc),moved), "downstream cut follows the moved support face");
+    check(near(doc.sketch(2).plane.origin.z,20) && near(doc.sketch(2).support.origin.z,20) &&
+          near(doc.sketch(2).support.anchor.x,20) && near(doc.sketch(2).support.anchor.y,15),
+          "face sketch relocates with the moved face");
+    const int movedFace=doc.sketch(2).support.face;
+    check(near(doc.get(bodyId).solid.facePlane(movedFace).origin.z,20),
+          "relocated sketch references the current top face");
+    doc.undo();
+    check(near(volumeOf(doc),initial) && near(doc.sketch(2).plane.origin.z,10) &&
+          near(doc.sketch(2).support.origin.z,10),
+          "undo restores geometry and support plane together");
+    doc.redo();
+    check(near(volumeOf(doc),moved) && near(doc.sketch(2).plane.origin.z,20),
+          "redo restores the rebuilt support plane");
+
+    TempDir temp;
+    const auto path=temp.path/"support.rad3d";
+    files::save(doc,path);
+    int version=0;
+    auto reopened=files::open(path,&version);
+    check(version==10 && reopened.sketch(1).support.datum==0 &&
+          reopened.sketch(2).support.faceBound() && reopened.sketch(2).support.body==bodyId &&
+          near(reopened.sketch(2).plane.origin.z,20) && near(reopened.sketch(2).support.anchor.y,15),
+          "schema 10 persists datum and face support fingerprints");
+    Feature again=reopened.feature(1);
+    again.extent=30;
+    check(reopened.updateFeature(1,again,error) && error.empty() &&
+          near(volumeOf(reopened),40.0*30.0*30.0-25*pi*4) &&
+          near(reopened.sketch(2).plane.origin.z,30),
+          "reopened project rebuilds with support binding");
+
+    Document guarded=reopened;
+    const double guardedVolume=volumeOf(guarded);
+    const uint64_t guardedRevision=guarded.revision();
+    const size_t guardedHistory=guarded.historySteps();
+    const size_t guardedFeatures=guarded.featureHistory().list.size();
+    const auto oldPlane=guarded.sketch(2).plane;
+    Sketch changed=guarded.sketch(1);
+    changed.profiles[0]=Profile::rectangle({0,0},{50,30});
+    std::string failure;
+    const bool rebuilt=guarded.updateFeatureSketch(changed,failure);
+    check(!rebuilt && contains(failure,"support face") &&
+          guarded.revision()==guardedRevision && near(volumeOf(guarded),guardedVolume) &&
+          guarded.historySteps()==guardedHistory &&
+          guarded.featureHistory().list.size()==guardedFeatures &&
+          guarded.sketch(2).plane.origin.z==oldPlane.origin.z,
+          "lost face mapping rejects the rebuild without modifying document or undo stack");
+    files::save(guarded,temp.path/"guarded.rad3d");
+    auto reopenedGuarded=files::open(temp.path/"guarded.rad3d");
+    check(near(volumeOf(reopenedGuarded),guardedVolume),
+          "failed rebuild leaves a saveable document");
+
+    Document empty;
+    Sketch stale;
+    stale.name=L"失联";
+    stale.plane=Plane::base(0);
+    stale.profiles={Profile::rectangle({0,0},{10,10})};
+    stale.support.datum=-1;
+    stale.support.body=7;
+    stale.support.face=1;
+    check(!empty.bindSketchSupport(stale,error) && contains(error,"support body"),
+          "missing support body is rejected on bind");
+    Sketch wrongDatum=stale;
+    wrongDatum.support=SketchSupport{};
+    wrongDatum.support.datum=1;
+    check(!empty.bindSketchSupport(wrongDatum,error) && contains(error,"datum support"),
+          "datum support with a mismatched plane is rejected");
+    Sketch datumOk;
+    datumOk.name=L"基准";
+    datumOk.plane=Plane::base(2);
+    datumOk.profiles={Profile::rectangle({0,0},{10,10})};
+    datumOk.support.datum=2;
+    check(empty.bindSketchSupport(datumOk,error) && datumOk.support.datum==2,
+          "datum support binds the canonical base plane");
+
+    Solid stacked=Solid::box(10,10,5).combine(BooleanOp::Fuse,Solid::box(10,10,5,{0,0,10}));
+    Document ambiguous;
+    const int stackedId=ambiguous.add(L"叠块",stacked);
+    Sketch ambiguousSketch;
+    ambiguousSketch.name=L"歧义";
+    ambiguousSketch.plane={Point{0,0,8},Point{0,0,1},Point{1,0,0}};
+    ambiguousSketch.profiles={Profile::rectangle({0,0},{10,10})};
+    ambiguousSketch.support.datum=-1;
+    ambiguousSketch.support.body=stackedId;
+    ambiguousSketch.support.face=1;
+    ambiguousSketch.support.origin={0,0,8};
+    ambiguousSketch.support.normal={0,0,1};
+    ambiguousSketch.support.anchor={5,5,8};
+    check(!ambiguous.resolveSketchSupport(ambiguousSketch,error) && contains(error,"ambiguous"),
+          "two candidate faces with the same normal and anchor are reported ambiguous");
+    ambiguousSketch.support.origin={0,0,5};
+    ambiguousSketch.plane.origin={0,0,5};
+    ambiguousSketch.support.anchor={5,5,5};
+    check(ambiguous.resolveSketchSupport(ambiguousSketch,error) && error.empty() &&
+          near(ambiguousSketch.plane.origin.z,5),
+          "an exact same-plane candidate resolves without ambiguity");
+
+    // iPad general-modeling chain: datum extrusion, face sketch, signed
+    // previews, through cut, rigid edge rotation, four-edge fillet and
+    // top-face push-pull. Rigid transforms carry the face sketch along.
+    {
+        Document chain;
+        SketchFeatureRequest first;
+        first.name=L"底座";
+        first.sketch.name=L"草图 01";
+        first.sketch.plane=Plane::base(0);
+        first.sketch.support.datum=0;
+        first.sketch.profiles={Profile::rectangle({0,0},{80,50})};
+        first.operation=FeatureOp::NewBody;
+        first.form=0;
+        first.extent=6;
+        first.keepSketchVisible=true;
+        const int body=chain.applySketchFeature(first);
+        const FaceFingerprint top=topFace(chain,body);
+        check(top.index>0 && near(top.anchor.x,40) && near(top.anchor.y,25),
+              "general chain starts from the top support face");
+
+        SketchFeatureRequest hole;
+        hole.name=L"顶面孔";
+        hole.sketch.name=L"草图 02";
+        hole.sketch.plane=Plane{top.planeOrigin,top.normal,top.right};
+        hole.sketch.profiles={Profile::circle({40,25},5)};
+        hole.sketch.support.datum=-1;
+        hole.sketch.support.body=body;
+        hole.sketch.support.face=top.index;
+        hole.keepSketchVisible=true;
+        check(chain.bindSketchSupport(hole.sketch,error) && error.empty(),
+              "general chain face sketch binds");
+        chain.putSketch(hole.sketch,true);
+
+        for (double distance : {2.0,-2.0}) {
+            Document preview=chain;
+            SketchFeatureRequest extra;
+            extra.name=L"预览";
+            extra.sketch=preview.sketch(2);
+            extra.operation=distance>0 ? FeatureOp::Merge : FeatureOp::CutDepth;
+            extra.extent=distance>0 ? distance : -std::abs(distance);
+            extra.targetBodyId=body;
+            extra.keepSketchVisible=true;
+            preview.applySketchFeature(extra);
+            check(near(volumeOf(preview),24000+25*pi*distance) &&
+                  near(preview.sketch(2).plane.origin.z,6),
+                  "signed preview on a face sketch keeps the support face");
+        }
+
+        Document fresh=chain;
+        SketchFeatureRequest through;
+        through.name=L"通孔";
+        through.sketch=fresh.sketch(2);
+        through.operation=FeatureOp::ThroughCut;
+        through.extent=1;
+        through.targetBodyId=body;
+        through.keepSketchVisible=true;
+        fresh.applySketchFeature(through);
+        const double holed=6*(4000-25*pi);
+        check(near(volumeOf(fresh),holed) && near(fresh.sketch(2).plane.origin.z,6),
+              "through cut keeps the bound top face");
+
+        std::vector<int> edges;
+        for (int i=1;i<=fresh.get(body).solid.edgeCount();++i) {
+            const auto fp=fresh.get(body).solid.edgeFingerprint(i);
+            if (!fp.straight || std::abs(fp.length-6)>0.1) continue;
+            if (std::abs(fp.start.x-fp.end.x)<1e-4 && std::abs(fp.start.y-fp.end.y)<1e-4 &&
+                (std::abs(fp.start.x)<1e-4 || std::abs(fp.start.x-80)<1e-4))
+                edges.push_back(i);
+        }
+        check(edges.size()==4,"general chain finds four outer vertical edges");
+
+        Document rotated=fresh;
+        ToolParams turn;
+        turn.kind=ToolKind::RotateEdge;
+        turn.elements={edges.front()};
+        turn.value=pi/2;
+        rotated.applyToolFeature(body,turn);
+        const FaceFingerprint rotatedTop=topFace(rotated,body);
+        check(near(volumeOf(rotated),holed) && rotated.sketch(2).support.faceBound() &&
+              near(rotated.sketch(2).plane.origin.z,6) &&
+              near(rotated.sketch(2).support.anchor.x,rotatedTop.anchor.x) &&
+              near(rotated.sketch(2).support.anchor.y,rotatedTop.anchor.y),
+              "rigid edge rotation carries the face support");
+        rotated.undo();
+        check(near(rotated.sketch(2).support.anchor.x,40) &&
+              near(rotated.sketch(2).support.anchor.y,25),
+              "undo restores the rotated support anchor");
+
+        ToolParams fillet;
+        fillet.kind=ToolKind::Fillet;
+        fillet.value=3;
+        fillet.elements=edges;
+        fresh.applyToolFeature(body,fillet);
+        const double rounded=6*(4000-(4-pi)*9-25*pi);
+        check(near(volumeOf(fresh),rounded) && near(fresh.sketch(2).plane.origin.z,6),
+              "four-edge fillet keeps the face support");
+        const FaceFingerprint ptop=topFace(fresh,body);
+        ToolParams push;
+        push.kind=ToolKind::PushPull;
+        push.elements={ptop.index};
+        push.vector=ptop.normal;
+        push.value=1;
+        fresh.applyToolFeature(body,push);
+        check(near(volumeOf(fresh),rounded*7/6) && near(fresh.sketch(2).plane.origin.z,7),
+              "top-face push-pull slides the bound sketch");
+    }
+}
 } // namespace
 
 void verifyFeaturesIO() {
@@ -1575,6 +1838,7 @@ void verifyFeaturesIO() {
         verifyBrokenAndFlags(temp,scenario);
         verifySyntheticHistories(temp,scenario);
         verifyRejections(temp,scenario);
+        verifySketchSupports();
     }
     check(!std::filesystem::exists(tempPath),"temporary features IO directory is removed");
     std::cout<<"Features IO checks: PASS ("<<passed<<")"<<std::endl;

@@ -174,6 +174,45 @@ Plane Solid::facePlane(int face) const {
     return {{o.X(),o.Y(),o.Z()},{n.X(),n.Y(),n.Z()},{u.X(),u.Y(),u.Z()}};
 }
 
+std::vector<FaceFingerprint> Solid::planarFaceFingerprints() const {
+    NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> map;
+    TopExp::MapShapes(OcctDisplay::shape(*this),TopAbs_FACE,map);
+    std::vector<FaceFingerprint> result;
+    result.reserve(map.Extent());
+    auto dot=[](const Point& a,const Point& b) { return a.x*b.x+a.y*b.y+a.z*b.z; };
+    auto cross=[](const Point& a,const Point& b) {
+        return Point{a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};
+    };
+    auto sub=[](const Point& a,const Point& b) { return Point{a.x-b.x,a.y-b.y,a.z-b.z}; };
+    auto add=[](const Point& a,const Point& b) { return Point{a.x+b.x,a.y+b.y,a.z+b.z}; };
+    auto scale=[](const Point& a,double s) { return Point{a.x*s,a.y*s,a.z*s}; };
+    for (int i=1;i<=map.Extent();++i) {
+        auto face=TopoDS::Face(map(i));
+        BRepAdaptor_Surface surface(face);
+        if (surface.GetType()!=GeomAbs_Plane) continue;
+        const Plane p=facePlane(i);
+        Bnd_Box box;
+        BRepBndLib::Add(face,box);
+        if (box.IsVoid()) continue;
+        Standard_Real xmin=0,ymin=0,zmin=0,xmax=0,ymax=0,zmax=0;
+        box.Get(xmin,ymin,zmin,xmax,ymax,zmax);
+        const Point center{(xmin+xmax)*0.5,(ymin+ymax)*0.5,(zmin+zmax)*0.5};
+        const Point rel=sub(center,p.origin);
+        const Point up=cross(p.normal,p.right);
+        // Anchor lives on the supporting plane; moving the plane along its
+        // normal leaves this tangential reference point unchanged.
+        const Point anchor=add(p.origin,add(scale(p.right,dot(rel,p.right)),scale(up,dot(rel,up))));
+        FaceFingerprint fp;
+        fp.index=i;
+        fp.normal=p.normal;
+        fp.planeOrigin=p.origin;
+        fp.right=p.right;
+        fp.anchor=anchor;
+        result.push_back(fp);
+    }
+    return result;
+}
+
 Profile Profile::rectangle(UV a,UV b) {
     return {a,{{{b.u,a.v},{}},{b,{}},{{a.u,b.v},{}},{a,{}}}};
 }
@@ -338,6 +377,34 @@ void Sketch::validate() const {
                 throw std::invalid_argument("Tangent requires a line and a circle or two circles");
             break;
         }
+    }
+    const auto& sketchSupport=this->support;
+    if (sketchSupport.bound()) {
+        if (sketchSupport.datumBound()) {
+            if (sketchSupport.datum>2 || sketchSupport.body!=0 || sketchSupport.face!=0)
+                throw std::invalid_argument("Invalid datum support");
+            const Plane base=Plane::base(sketchSupport.datum);
+            auto samePoint=[](Point a,Point b) {
+                return std::abs(a.x-b.x)<=1e-8 && std::abs(a.y-b.y)<=1e-8 && std::abs(a.z-b.z)<=1e-8;
+            };
+            if (!samePoint(plane.origin,base.origin) || !samePoint(plane.normal,base.normal) ||
+                !samePoint(plane.right,base.right))
+                throw std::invalid_argument("Datum support plane mismatch");
+        } else {
+            if (sketchSupport.datum!=-1 || sketchSupport.body<=0 || sketchSupport.face<=0)
+                throw std::invalid_argument("Invalid face support");
+            auto subtract=[](Point a,Point b){ return Point{a.x-b.x,a.y-b.y,a.z-b.z}; };
+            auto length=[](Point a){ return std::sqrt(a.x*a.x+a.y*a.y+a.z*a.z); };
+            if (!valid(sketchSupport.origin) || !valid(sketchSupport.normal) || !valid(sketchSupport.anchor) ||
+                std::abs(dot(sketchSupport.normal,sketchSupport.normal)-1.0)>1e-8)
+                throw std::invalid_argument("Invalid support fingerprint");
+            if (dot(plane.normal,sketchSupport.normal)<1.0-1e-8 ||
+                length(subtract(plane.origin,sketchSupport.origin))>1e-6 ||
+                std::abs(dot(subtract(sketchSupport.anchor,sketchSupport.origin),sketchSupport.normal))>1e-6)
+                throw std::invalid_argument("Sketch plane does not match support face");
+        }
+    } else if (sketchSupport.datum!=-1 || sketchSupport.body!=0 || sketchSupport.face!=0) {
+        throw std::invalid_argument("Invalid sketch support");
     }
 }
 

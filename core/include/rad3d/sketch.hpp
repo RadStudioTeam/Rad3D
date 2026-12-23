@@ -62,6 +62,20 @@ struct SketchPattern {
     UV point{}, second{};
     double angle=0;
 };
+// Optional datum-plane or planar-face attachment for a sketch. Unbound
+// sketches keep the historical fixed plane semantics. Face support stores a
+// geometric fingerprint captured when it was bound so parametric rebuilds
+// can relocate the face after upstream dimensions change.
+struct SketchSupport {
+    int datum=-1;                 // 0 XY, 1 XZ, 2 YZ; -1 for a face or unbound
+    int body=0;                   // supporting body id for face support
+    int face=0;                   // one-based topology face index at capture
+    Point origin{}, normal{};     // supporting plane at capture
+    Point anchor{};               // centre of the face bounds projected to the plane
+    bool datumBound() const { return datum>=0; }
+    bool faceBound() const { return datum<0 && body>0 && face>0; }
+    bool bound() const { return datumBound() || faceBound(); }
+};
 struct Sketch {
     int id=0;
     std::wstring name;
@@ -70,6 +84,7 @@ struct Sketch {
     std::vector<Constraint> constraints;
     bool visible=true;
     std::vector<SketchPattern> patterns;
+    SketchSupport support;
     void validate() const;
 };
 enum class Form { Extrude, RevolveU, RevolveV };

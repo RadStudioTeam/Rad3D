@@ -692,6 +692,77 @@ private actor PlateSession {
         return restored.sketches.first == snapshot
     }
 
+    private func verifySketchSupportPlane() async throws -> Bool {
+        let session = PlateSession()
+        var base = Draft()
+        base.name = "支撑面底座"
+        let corners = [SketchUV(u:0,v:0),SketchUV(u:40,v:0),SketchUV(u:40,v:30),SketchUV(u:0,v:30)]
+        for i in corners.indices {
+            base.addSegment(from:corners[i],to:corners[(i+1)%4],through:nil)
+        }
+        let storedBase = try await session.applySketch(.put(base))
+        guard let baseSnapshot = storedBase.sketches.first,
+              baseSnapshot.support?.kind == "datum", baseSnapshot.support?.plane == 0 else { return false }
+        let raised = try await session.apply(
+            ModelEdit(op:.extrude, sketchId:baseSnapshot.id, contour:0, amount:10),
+            revision:storedBase.revision)
+        guard abs(raised.volume-12000)<1e-5,
+              let top = raised.mesh?.metrics.first(where:{ $0.kind == 0 && $0.nz > 0.99 && $0.z > 9.9 })
+        else { return false }
+        let faceID = PickID(UInt32(top.body), UInt32(top.element))
+        var hole = Draft(plane:3, support:faceID, scene:raised.mesh)
+        hole.name = "顶面圆槽"
+        hole.addCircle(center:SketchUV(u:20,v:15), radius:5)
+        guard abs(hole.plane.origin[2]-10)<1e-5, hole.supportPayload?.kind == "face" else { return false }
+        let storedHole = try await session.applySketch(.put(hole))
+        guard let holeSnapshot = storedHole.sketches.first(where:{ $0.id != baseSnapshot.id }),
+              let holeInfo = holeSnapshot.support, holeInfo.kind == "face",
+              holeInfo.body == Int(top.body), holeInfo.face == Int(top.element),
+              abs(holeSnapshot.plane.origin[2]-10)<1e-5,
+              let restored = Optional(Draft(snapshot:holeSnapshot)),
+              restored.planeIndex == 3, restored.support == faceID else { return false }
+        let pocketed = try await session.apply(
+            ModelEdit(op:.cut, body:Int32(top.body), sketchId:holeSnapshot.id, contour:0, amount:4),
+            revision:storedHole.revision)
+        let initial = 12000-25*Double.pi*4
+        guard abs(pocketed.volume-initial)<1e-4,
+              let cutSketch = pocketed.sketches.first(where:{ $0.id == holeSnapshot.id }),
+              cutSketch.support?.kind == "face",
+              abs(cutSketch.plane.origin[2]-10)<1e-5,
+              let feature = pocketed.items.first(where:{ $0.operation == .extrude }) else { return false }
+        let taller = try await session.apply(
+            ModelEdit(op:.update, face:feature.feature, amount:20), revision:pocketed.revision)
+        let moved = 40.0*30.0*20.0-25*Double.pi*4
+        guard abs(taller.volume-moved)<1e-4,
+              let movedSketch = taller.sketches.first(where:{ $0.id == holeSnapshot.id }),
+              movedSketch.support?.kind == "face",
+              abs(movedSketch.plane.origin[2]-20)<1e-5,
+              let movedTop = taller.mesh?.metrics.first(where:{ $0.kind == 0 && $0.nz > 0.99 && $0.z > 19.9 }),
+              abs(movedTop.z-20)<1e-5 else { return false }
+        let undone = try await session.apply(ModelEdit(op:.undo), revision:taller.revision)
+        guard abs(undone.volume-initial)<1e-4,
+              abs((undone.sketches.first(where:{ $0.id == holeSnapshot.id })?.plane.origin[2] ?? 0)-10)<1e-5
+        else { return false }
+        let redone = try await session.apply(ModelEdit(op:.redo), revision:undone.revision)
+        guard abs(redone.volume-moved)<1e-4,
+              abs((redone.sketches.first(where:{ $0.id == holeSnapshot.id })?.plane.origin[2] ?? 0)-20)<1e-5
+        else { return false }
+        let url = try await session.save("支撑面验证", diskRevision:nil)
+        let reopened = PlateSession()
+        let (loaded,_) = try await reopened.load(url)
+        guard abs(loaded.volume-moved)<1e-4,
+              let loadedSketch = loaded.sketches.first(where:{ $0.id == holeSnapshot.id }),
+              loadedSketch.support?.kind == "face", loadedSketch.support?.body == Int(top.body),
+              abs(loadedSketch.plane.origin[2]-20)<1e-5,
+              let loadedExtrude = loaded.items.first(where:{ $0.operation == .extrude }) else { return false }
+        let final = try await reopened.apply(
+            ModelEdit(op:.update, face:loadedExtrude.feature, amount:30), revision:loaded.revision)
+        guard abs(final.volume-(40.0*30.0*30.0-25*Double.pi*4))<1e-4,
+              abs((final.sketches.first(where:{ $0.id == holeSnapshot.id })?.plane.origin[2] ?? 0)-30)<1e-5
+        else { return false }
+        return true
+    }
+
     private func verifySketchDrags() async throws -> Bool {
         var sketch = Draft()
         sketch.name = "直接拖动"
@@ -880,6 +951,7 @@ private actor PlateSession {
         if let reason = try await verifySharedReplay() { return "FAIL M1 replay " + reason }
         guard try await verifyEndpointDrags() else { return "FAIL endpoint snap" }
         guard try await verifyProfileTools() else { return "FAIL profile tools" }
+        guard try await verifySketchSupportPlane() else { return "FAIL sketch support plane" }
         guard try await verifySketchDrags() else { return "FAIL sketch drag" }
         let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
         for _ in 0..<10 {
@@ -1147,7 +1219,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok selectedCell=ok calculatorAnchor=ok handleControls=ok patternAvailability=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok selectedCell=ok supportPlane=ok calculatorAnchor=ok handleControls=ok patternAvailability=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need

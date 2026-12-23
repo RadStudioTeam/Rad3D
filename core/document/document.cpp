@@ -18,6 +18,8 @@
 namespace rad3d {
 namespace {
 constexpr double kEdgeTolerance = 0.05;
+constexpr double kSupportPlaneTolerance = 1e-3;
+constexpr double kSupportAnchorTolerance = 1e-2;
 
 std::string toUtf8(std::wstring_view text) {
     std::string out;
@@ -54,6 +56,144 @@ Point subtract(Point a,Point b) { return {a.x-b.x,a.y-b.y,a.z-b.z}; }
 double dot(Point a,Point b) { return a.x*b.x+a.y*b.y+a.z*b.z; }
 double lengthOf(Point a) { return std::sqrt(dot(a,a)); }
 double distanceBetween(Point a,Point b) { return lengthOf(subtract(a,b)); }
+
+// Locates the planar face that continues a captured support face. Prismatic
+// faces keep their outward normal and tangential bounds centre when they
+// slide along their normal (an upstream extrusion height change), while holes
+// cut inside the face do not move its bounds. A same-plane + same-anchor
+// candidate is preferred; otherwise a unique same-anchor candidate is used.
+// A missing or ambiguous mapping fails instead of silently picking a face.
+bool matchSupportFace(const Body& body,const SketchSupport& support,FaceFingerprint& resolved,
+                      std::string& error) {
+    if (body.solid.isMesh()) {
+        error="support body is not an exact solid";
+        return false;
+    }
+    if (!finitePoint(support.normal) || !finitePoint(support.anchor) ||
+        !finitePoint(support.origin) || std::abs(lengthOf(support.normal)-1)>1e-8) {
+        error="invalid support fingerprint";
+        return false;
+    }
+    const Point n=support.normal;
+    const auto faces=body.solid.planarFaceFingerprints();
+    auto planeOffset=[&](const FaceFingerprint& face) {
+        return std::abs(dot(subtract(face.planeOrigin,support.origin),n));
+    };
+    auto anchorDistance=[&](const FaceFingerprint& face) {
+        const Point delta=subtract(face.anchor,support.anchor);
+        const double along=dot(delta,n);
+        return lengthOf(Point{delta.x-n.x*along,delta.y-n.y*along,delta.z-n.z*along});
+    };
+    std::vector<const FaceFingerprint*> anchored, exact, samePlane;
+    for (const auto& face:faces) {
+        if (dot(face.normal,n)<1.0-1e-6) continue;
+        const double anchor=anchorDistance(face);
+        const double offset=planeOffset(face);
+        if (offset<=kSupportPlaneTolerance) samePlane.push_back(&face);
+        if (anchor<=kSupportAnchorTolerance) {
+            anchored.push_back(&face);
+            if (offset<=kSupportPlaneTolerance) exact.push_back(&face);
+        }
+    }
+    if (exact.size()==1) {
+        resolved=*exact.front();
+        return true;
+    }
+    if (exact.size()>1 || anchored.size()>1) {
+        error="support face is ambiguous after rebuild";
+        return false;
+    }
+    if (anchored.size()==1) {
+        resolved=*anchored.front();
+        return true;
+    }
+    error=samePlane.empty() ? "support face was lost" : "support face changed shape; reselect it";
+    return false;
+}
+
+Point crossProduct(Point a,Point b) {
+    return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};
+}
+Point rotateAround(Point p,Point center,Point axis,double angle) {
+    const Point rel=subtract(p,center);
+    const Point turned=crossProduct(axis,rel);
+    const double c=std::cos(angle), s=std::sin(angle);
+    const double along=dot(axis,rel)*(1.0-c);
+    return {center.x+rel.x*c+turned.x*s+axis.x*along,
+            center.y+rel.y*c+turned.y*s+axis.y*along,
+            center.z+rel.z*c+turned.z*s+axis.z*along};
+}
+Point reflectPoint(Point p,Point center,Point normal) {
+    const double along=2.0*dot(subtract(p,center),normal);
+    return {p.x-normal.x*along,p.y-normal.y*along,p.z-normal.z*along};
+}
+Point reflectVector(Point v,Point normal) {
+    const double along=2.0*dot(v,normal);
+    return {v.x-normal.x*along,v.y-normal.y*along,v.z-normal.z*along};
+}
+Point axisVector(int axis) {
+    return axis==0 ? Point{1,0,0} : (axis==1 ? Point{0,1,0} : Point{0,0,1});
+}
+
+// Rigid tool transforms move the body; attached sketches must ride along.
+// Face fingerprints are transformed with the same rigid map so the normal
+// rebuild-time remap (which also handles sliding faces) resolves them exactly.
+void transformBoundSupports(Document::Bodies&,Document::Sketches& sketches,int bodyId,
+                            const ToolParams& tool,const Solid& before) {
+    const bool move=tool.kind==ToolKind::Move;
+    const bool rotate=tool.kind==ToolKind::Rotate || tool.kind==ToolKind::RotateEdge;
+    const bool mirror=tool.kind==ToolKind::Mirror && !tool.keep;
+    if (!move && !rotate && !mirror) return;
+    Point center{}, axis{}, normal{};
+    if (move) {
+        axis={};
+    } else if (rotate) {
+        if (tool.kind==ToolKind::Rotate) {
+            center=tool.vector;
+            axis=axisVector(tool.axis);
+        } else {
+            if (tool.elements.size()!=1) return;
+            const EdgeFingerprint fp=before.edgeFingerprint(tool.elements.front());
+            center=fp.start;
+            Point direction=subtract(fp.end,fp.start);
+            const double span=lengthOf(direction);
+            if (!(span>1e-9)) return;
+            direction={direction.x/span,direction.y/span,direction.z/span};
+            const double first=std::abs(direction.x)>1e-8 ? direction.x :
+                (std::abs(direction.y)>1e-8 ? direction.y : direction.z);
+            axis=first<0 ? Point{-direction.x,-direction.y,-direction.z} : direction;
+        }
+    } else {
+        center=tool.vector;
+        normal=axisVector(tool.axis);
+    }
+    auto movePoint=[&](Point p) -> Point {
+        if (move) return {p.x+tool.vector.x,p.y+tool.vector.y,p.z+tool.vector.z};
+        if (rotate) return rotateAround(p,center,axis,tool.value);
+        return reflectPoint(p,center,normal);
+    };
+    auto moveVector=[&](Point v) -> Point {
+        if (move) return v;
+        if (rotate) return rotateAround(v,Point{},axis,tool.value);
+        return reflectVector(v,normal);
+    };
+    for (auto& sketch:sketches) {
+        if (!sketch.support.faceBound() || sketch.support.body!=bodyId) continue;
+        const Plane old=sketch.plane;
+        Point transformedNormal=moveVector(old.normal);
+        const double scale=lengthOf(transformedNormal);
+        if (!(scale>1e-12)) continue;
+        transformedNormal={transformedNormal.x/scale,transformedNormal.y/scale,transformedNormal.z/scale};
+        const Point sample=movePoint(old.origin);
+        const double offset=dot(transformedNormal,sample);
+        sketch.plane.origin={transformedNormal.x*offset,transformedNormal.y*offset,transformedNormal.z*offset};
+        sketch.plane.normal=transformedNormal;
+        sketch.plane.right=moveVector(old.right);
+        sketch.support.origin=sketch.plane.origin;
+        sketch.support.normal=transformedNormal;
+        sketch.support.anchor=movePoint(sketch.support.anchor);
+    }
+}
 
 Form formFromIndex(int form) {
     switch (form) {
@@ -586,6 +726,9 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
         throw std::invalid_argument("Missing target body");
     Document staged=restore(current,nextId,drawings,serial,identity,rev);
     Sketch s=request.sketch;
+    std::string supportError;
+    if (s.support.bound() && !staged.bindSketchSupport(s,supportError))
+        throw std::invalid_argument(supportError);
     const int sketchId=staged.putSketch(s);
     s.id=sketchId;
     Solid tool=buildSketchTool(staged,s,request.operation,request.form,request.extent,request.reverse,request.regions,target,request.cell);
@@ -606,6 +749,8 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
     }
     for (auto& sketch:staged.drawings)
         if (sketch.id==sketchId) sketch.visible=request.keepSketchVisible;
+    if (!staged.refreshSketchSupports(staged.current,staged.drawings,false,supportError))
+        throw std::invalid_argument(supportError);
     FeatureHistory next=features;
     if (next.list.empty()) {
         next.baseBodies=current;
@@ -653,7 +798,12 @@ int Document::applyToolFeature(int target,const ToolParams& tool) {
     if (tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer || tool.kind==ToolKind::RotateEdge)
         edgeRefs=captureEdgeReferences(target,tool.elements);
     Document staged=restore(current,nextId,drawings,serial,identity,rev);
+    const Solid beforeSolid=get(target).solid;
     const int result=staged.apply(target,tool);
+    transformBoundSupports(staged.current,staged.drawings,target,tool,beforeSolid);
+    std::string supportError;
+    if (!staged.refreshSketchSupports(staged.current,staged.drawings,false,supportError))
+        throw std::invalid_argument(supportError);
     FeatureHistory next=features;
     if (next.list.empty()) {
         next.baseBodies=current;
@@ -685,6 +835,138 @@ int Document::applyToolFeature(int target,const ToolParams& tool) {
     serial=newSerial;
     features=std::move(next);
     return result;
+}
+
+bool Document::bindSketchSupport(Sketch& sketch,std::string& error) const {
+    error.clear();
+    const auto& support=sketch.support;
+    if (!support.bound()) {
+        if (support.datum!=-1 || support.body!=0 || support.face!=0) {
+            error="invalid sketch support";
+            return false;
+        }
+        return true;
+    }
+    if (support.datumBound()) {
+        if (support.datum>2 || support.body!=0 || support.face!=0) {
+            error="invalid datum support";
+            return false;
+        }
+        const Plane base=Plane::base(support.datum);
+        const bool same=std::abs(sketch.plane.origin.x-base.origin.x)<=1e-6 &&
+            std::abs(sketch.plane.origin.y-base.origin.y)<=1e-6 &&
+            std::abs(sketch.plane.origin.z-base.origin.z)<=1e-6 &&
+            dot(sketch.plane.normal,base.normal)>=1.0-1e-6 &&
+            dot(sketch.plane.right,base.right)>=1.0-1e-6;
+        if (!same) {
+            error="datum support plane mismatch";
+            return false;
+        }
+        sketch.plane=base;
+        sketch.support.origin={};
+        sketch.support.normal={};
+        sketch.support.anchor={};
+        return true;
+    }
+    if (support.datum!=-1 || support.body<=0 || support.face<=0) {
+        error="invalid face support";
+        return false;
+    }
+    auto body=std::ranges::find(current,support.body,&Body::id);
+    if (body==current.end()) {
+        error="support body #"+std::to_string(support.body)+" is missing";
+        return false;
+    }
+    if (body->solid.isMesh()) {
+        error="support body #"+std::to_string(support.body)+" is not an exact solid";
+        return false;
+    }
+    const auto faces=body->solid.planarFaceFingerprints();
+    auto face=std::ranges::find(faces,support.face,&FaceFingerprint::index);
+    if (face==faces.end()) {
+        error="support face #"+std::to_string(support.face)+" is not a planar face of body #"+
+              std::to_string(support.body);
+        return false;
+    }
+    const Plane p{face->planeOrigin,face->normal,face->right};
+    if (dot(sketch.plane.normal,p.normal)<1.0-1e-5 ||
+        distanceBetween(sketch.plane.origin,p.origin)>1e-3 ||
+        dot(sketch.plane.right,p.right)<1.0-1e-4) {
+        error="sketch plane does not match support face #"+std::to_string(support.face)+
+              " of body #"+std::to_string(support.body);
+        return false;
+    }
+    sketch.plane=p;
+    sketch.support.origin=face->planeOrigin;
+    sketch.support.normal=face->normal;
+    sketch.support.anchor=face->anchor;
+    return true;
+}
+
+bool Document::resolveSketchSupport(const Bodies& bodies,Sketch& sketch,std::string& error) const {
+    error.clear();
+    const auto& support=sketch.support;
+    if (!support.bound()) {
+        if (support.datum!=-1 || support.body!=0 || support.face!=0) {
+            error="invalid sketch support";
+            return false;
+        }
+        return true;
+    }
+    if (support.datumBound()) {
+        if (support.datum>2 || support.body!=0 || support.face!=0) {
+            error="invalid datum support";
+            return false;
+        }
+        sketch.plane=Plane::base(support.datum);
+        return true;
+    }
+    if (support.datum!=-1 || support.body<=0 || support.face<=0) {
+        error="invalid face support";
+        return false;
+    }
+    auto body=std::ranges::find(bodies,support.body,&Body::id);
+    if (body==bodies.end()) {
+        error="support body #"+std::to_string(support.body)+" is missing";
+        return false;
+    }
+    FaceFingerprint face;
+    std::string detail;
+    if (!matchSupportFace(*body,support,face,detail)) {
+        error="body #"+std::to_string(support.body)+": "+detail;
+        return false;
+    }
+    sketch.plane=Plane{face.planeOrigin,face.normal,face.right};
+    sketch.support.face=face.index;
+    sketch.support.origin=face.planeOrigin;
+    sketch.support.normal=face.normal;
+    sketch.support.anchor=face.anchor;
+    return true;
+}
+
+bool Document::resolveSketchSupport(Sketch& sketch,std::string& error) const {
+    return resolveSketchSupport(current,sketch,error);
+}
+
+bool Document::refreshSketchSupports(const Bodies& bodies,Sketches& sketches,bool allowMissing,
+                                     std::string& error) const {
+    error.clear();
+    for (auto& sketch:sketches) {
+        if (!sketch.support.bound()) continue;
+        if (!sketch.support.datumBound() &&
+            std::ranges::none_of(bodies,[&](const Body& b){ return b.id==sketch.support.body; })) {
+            if (allowMissing) continue;
+            error="sketch #"+std::to_string(sketch.id)+": support body #"+
+                  std::to_string(sketch.support.body)+" is missing";
+            return false;
+        }
+        std::string detail;
+        if (!resolveSketchSupport(bodies,sketch,detail)) {
+            error="sketch #"+std::to_string(sketch.id)+" '"+toUtf8(sketch.name)+"': "+detail;
+            return false;
+        }
+    }
+    return true;
 }
 
 bool Document::updateFeature(int id,const Feature& updated,std::string& error) {
@@ -854,6 +1136,11 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                 const int target=f.operation==FeatureOp::NewBody?0:f.targetBodyId;
                 if (f.operation!=FeatureOp::NewBody && target<=0)
                     throw std::runtime_error("Missing target body #"+std::to_string(target));
+                if (s.support.bound()) {
+                    std::string supportError;
+                    if (!scratch.resolveSketchSupport(scratch.current,s,supportError))
+                        throw std::runtime_error(supportError);
+                }
                 Solid tool=buildSketchTool(scratch,s,f.operation,f.form,f.extent,f.reverse,f.regions,target,f.cell);
                 int result=0;
                 if (f.operation==FeatureOp::NewBody)
@@ -883,7 +1170,9 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                 ToolParams tool=f.tool;
                 const bool remap=(tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer || tool.kind==ToolKind::RotateEdge) && !f.edgeRefs.empty();
                 if (remap) tool.elements=mapEdgeReferences(targetBody.solid,f.edgeRefs);
+                const Solid beforeSolid=targetBody.solid;
                 const int result=scratch.apply(target,tool);
+                transformBoundSupports(scratch.current,scratch.drawings,target,tool,beforeSolid);
                 if (result!=f.resultBodyId) {
                     std::ostringstream message;
                     message<<"Result body id mismatch: expected #"<<f.resultBodyId
@@ -927,6 +1216,11 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
             sketch.name=it->name;
             sketch.visible=it->visible;
         }
+    }
+    if (!recipe.empty()) {
+        std::string supportError;
+        if (!scratch.refreshSketchSupports(scratch.current,scratch.drawings,false,supportError))
+            return fail(recipe.size()-1,supportError);
     }
     FeatureHistory next=features;
     next.list=std::move(recipe);

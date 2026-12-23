@@ -96,6 +96,16 @@ public:
     // sketch was edited). Same failure semantics as updateFeature.
     bool rebuildFeatureHistory(std::string& error);
     bool updateFeatureSketch(const Sketch& replacement,std::string& error);
+    // Binds a sketch's optional datum or face support against the current
+    // bodies (used by editor put commands before the sketch is stored).
+    // Datum support canonicalizes the base plane; face support binds to the
+    // exact one-based face index and captures its plane and anchor. Returns
+    // false with an explanation when the body/face is missing or non-planar.
+    bool bindSketchSupport(Sketch& sketch,std::string& error) const;
+    // Relocates an already-bound datum or face sketch against the current
+    // bodies using its captured fingerprint. Diagnostics and tests use this;
+    // editor commands bind a new attachment with bindSketchSupport.
+    bool resolveSketchSupport(Sketch& sketch,std::string& error) const;
     // Replaces an existing sketch (or creates one when id==0).  When
     // rebuildIfReferenced is set, every feature referencing the sketch is
     // replayed in the same undo step.  On failure the document is unchanged.
@@ -123,5 +133,7 @@ private:
     bool featureCommit=false;
     void markDetachedIfActive(const char* reason);
     bool rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error,const Sketch* replacement=nullptr);
+    bool resolveSketchSupport(const Bodies& bodies,Sketch& sketch,std::string& error) const;
+    bool refreshSketchSupports(const Bodies& bodies,Sketches& sketches,bool allowMissing,std::string& error) const;
 };
 }

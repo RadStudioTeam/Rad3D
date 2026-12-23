@@ -280,9 +280,20 @@ struct SketchSnapshot: Codable, Equatable, Identifiable {
     var feature: Int32 = 0
     var patterns: [SketchPattern]?
     var parents: [Int]?
+    var support: SketchSupportInfo?
     var plane: SketchPlane
     var profiles: [SketchProfile] = []
     var constraints: [SketchConstraint] = []
+}
+
+struct SketchSupportInfo: Codable, Equatable {
+    var kind: String
+    var plane: Int?
+    var body: Int?
+    var face: Int?
+    var origin: [Double]?
+    var normal: [Double]?
+    var anchor: [Double]?
 }
 
 enum SketchPickKind: String, Codable { case vertex, edge, circle }
@@ -307,6 +318,46 @@ struct Draft: Equatable {
     var constraints: [SketchConstraint] = []
     var patterns: [SketchPattern] = []
     var parents: [Int]?
+    // Datum-plane or planar-face attachment sent with sketch edits. Only an
+    // explicit face binding is persisted as a face reference; unbound legacy
+    // sketches keep their fixed plane.
+    var supportPayload: SketchSupportInfo? {
+        if support.x != 0, support.y != 0 {
+            return SketchSupportInfo(kind: "face", body: Int(support.x), face: Int(support.y))
+        }
+        if (0..<3).contains(planeIndex), Self.isDatumPlane(plane, planeIndex) {
+            return SketchSupportInfo(kind: "datum", plane: Int(planeIndex))
+        }
+        return nil
+    }
+    static func isDatumPlane(_ plane: SketchPlane, _ index: Int32) -> Bool {
+        guard simd_length(plane.originSIMD) < 1e-6 else { return false }
+        let expected: (SIMD3<Double>, SIMD3<Double>)
+        switch index {
+        case 1: expected = (SIMD3(0, -1, 0), SIMD3(1, 0, 0))
+        case 2: expected = (SIMD3(1, 0, 0), SIMD3(0, 1, 0))
+        default: expected = (SIMD3(0, 0, 1), SIMD3(1, 0, 0))
+        }
+        return simd_dot(plane.normalSIMD, expected.0) > 0.999999 &&
+            simd_dot(plane.rightSIMD, expected.1) > 0.999999
+    }
+    mutating func adoptSupport(_ info: SketchSupportInfo?, plane snapshotPlane: SketchPlane) {
+        guard let info else {
+            support = .zero
+            planeIndex = Self.inferPlaneIndex(snapshotPlane)
+            return
+        }
+        if info.kind == "face", let body = info.body, let face = info.face, body > 0, face > 0 {
+            planeIndex = 3
+            support = PickID(UInt32(body), UInt32(face))
+        } else if info.kind == "datum" {
+            planeIndex = Int32(info.plane ?? 0)
+            support = .zero
+        } else {
+            support = .zero
+            planeIndex = Self.inferPlaneIndex(snapshotPlane)
+        }
+    }
     func isInstance(_ index: Int) -> Bool { patterns.contains { $0.isInstance(index) } }
     var selectedPatterns: [SketchPattern] {
         patterns.filter { pattern in picks.contains { pattern.contains($0.contour) } }
@@ -360,7 +411,12 @@ struct Draft: Equatable {
         constraints = snapshot.constraints
         patterns = snapshot.patterns ?? []
         parents = snapshot.parents
-        self.planeIndex = planeIndex ?? Self.inferPlaneIndex(snapshot.plane)
+        if let index = planeIndex {
+            self.planeIndex = index
+            support = .zero
+        } else {
+            adoptSupport(snapshot.support, plane: snapshot.plane)
+        }
         activeContour = profiles.indices.last(where: { !profiles[$0].closed && !isInstance($0) })
         if let scene, let lines = scene.buffers["segments"] {
             let n = snapshot.plane.normalSIMD, u = snapshot.plane.rightSIMD, up = snapshot.plane.upSIMD
@@ -380,9 +436,10 @@ struct Draft: Equatable {
 
     static func inferPlaneIndex(_ plane: SketchPlane) -> Int32 {
         let n = plane.normalSIMD
-        if abs(n.z) > 0.999 { return 0 }
-        if abs(n.y + 1) < 0.001 { return 1 }
-        if abs(n.x - 1) < 0.001 { return 2 }
+        guard simd_length(plane.originSIMD) < 1e-6 else { return 3 }
+        if abs(n.z) > 0.999, abs(plane.rightSIMD.x) > 0.999 { return 0 }
+        if abs(n.y + 1) < 0.001, abs(plane.rightSIMD.x) > 0.999 { return 1 }
+        if abs(n.x - 1) < 0.001, abs(plane.rightSIMD.y) > 0.999 { return 2 }
         return 3
     }
 
@@ -418,6 +475,7 @@ struct Draft: Equatable {
         constraints = snapshot.constraints
         patterns = snapshot.patterns ?? []
         parents = snapshot.parents
+        adoptSupport(snapshot.support, plane: snapshot.plane)
         picks = picks.filter { pick in
             guard pick.contour < profiles.count else { return false }
             let p = profiles[pick.contour]
@@ -592,6 +650,7 @@ struct SketchCommand: Codable {
     var plane: SketchPlane?
     var profiles: [SketchProfile]?
     var constraints: [SketchConstraint]?
+    var support: SketchSupportInfo?
     var constraint: SketchConstraint?
     var contour: Int?
     var edge: Int?
@@ -613,7 +672,8 @@ struct SketchCommand: Codable {
 
     static func put(_ draft: Draft) -> SketchCommand {
         SketchCommand(action: "put", id: draft.id, name: draft.name, visible: true,
-                      plane: draft.plane, profiles: draft.profiles, constraints: draft.constraints)
+                      plane: draft.plane, profiles: draft.profiles, constraints: draft.constraints,
+                      support: draft.supportPayload)
     }
     static func delete(_ id: Int32) -> SketchCommand { SketchCommand(action: "delete", id: id) }
     static func copy(_ id: Int32) -> SketchCommand { SketchCommand(action: "copy", id: id) }
