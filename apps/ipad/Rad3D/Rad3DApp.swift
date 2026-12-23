@@ -2499,10 +2499,32 @@ struct ContentView: View {
     private func splineControlAnchor(_ active: Draft) -> CGPoint? {
         guard let last = splinePlacement.last, canvasSize.width > 80, canvasSize.height > 80 else { return nil }
         let point = sketchCanvasPoint(last, active, canvasSize)
-        // Reserve room for the icon row and keep it clear of both tool rails.
-        let inset = min(186, canvasSize.width / 2)
-        return CGPoint(x: min(max(point.x, inset), max(inset, canvasSize.width - inset)),
-                       y: min(max(point.y - 58, 56), max(56, canvasSize.height - 104)))
+        let rowHalf: CGFloat = splinePlacement.count >= 3 ? 60 : 42
+        let minX = min(114 + rowHalf, canvasSize.width / 2)
+        let maxX = max(minX, canvasSize.width - 114 - rowHalf)
+        let minY: CGFloat = 62
+        let maxY = max(minY, canvasSize.height - 104)
+        let placed = splinePlacement.map { sketchCanvasPoint($0, active, canvasSize) }
+        let candidates = [
+            CGPoint(x: point.x, y: point.y - 66),
+            CGPoint(x: point.x + rowHalf + 34, y: point.y + 8),
+            CGPoint(x: point.x, y: point.y + 70),
+            CGPoint(x: point.x - rowHalf - 34, y: point.y + 8),
+            CGPoint(x: point.x, y: point.y - 104)
+        ]
+        var fallback: CGPoint?
+        for candidate in candidates {
+            let clamped = CGPoint(x: min(max(candidate.x, minX), maxX),
+                                  y: min(max(candidate.y, minY), maxY))
+            if fallback == nil { fallback = clamped }
+            // Avoid covering any placed point, especially the start point the
+            // user must tap to close the spline.
+            let overlaps = placed.contains {
+                abs($0.x - clamped.x) < rowHalf + 9 && abs($0.y - clamped.y) < 33
+            }
+            if !overlaps { return clamped }
+        }
+        return fallback
     }
 
     private func splineIcon(_ name: String, tint: Color) -> some View {
