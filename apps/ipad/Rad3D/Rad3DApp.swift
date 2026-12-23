@@ -1715,6 +1715,7 @@ struct ContentView: View {
     @State private var extrudeDragBase: Double = 6
     @State private var profileEdit: ProfileEdit?
     @State private var splineTool = false
+    @State private var splinePlacement: [SketchUV] = []
     @State private var profilePreview: SketchSnapshot?
     @State private var validatedEdit: ProfileEdit?
     @State private var profileError: String?
@@ -2318,6 +2319,7 @@ struct ContentView: View {
         guard free, !busy, !pulling, edit == nil else { return }
         if pairMode { stopProfilePair(clearFailure: false) }
         splineTool = false
+        splinePlacement.removeAll()
         let fresh = makeDraft(plane: plane, support: support)
         draft = fresh
         lastStableDraft = fresh
@@ -2347,6 +2349,7 @@ struct ContentView: View {
         regionSketchID = nil
         sketchPlaneMode = false
         splineTool = false
+        splinePlacement.removeAll()
         showLibrary = false
         selection.ids.removeAll()
         failure = nil
@@ -2489,6 +2492,98 @@ struct ContentView: View {
             return
         }
         editActiveSketch(.erase(d.id, picks: picks), hint: "已删除所选草图图元")
+    }
+
+    // MARK: Inline spline point placement
+
+    private func splineControlAnchor(_ active: Draft) -> CGPoint? {
+        guard let last = splinePlacement.last, canvasSize.width > 80, canvasSize.height > 80 else { return nil }
+        let point = sketchCanvasPoint(last, active, canvasSize)
+        // Reserve room for the icon row and keep it clear of both tool rails.
+        let inset = min(186, canvasSize.width / 2)
+        return CGPoint(x: min(max(point.x, inset), max(inset, canvasSize.width - inset)),
+                       y: min(max(point.y - 58, 56), max(56, canvasSize.height - 104)))
+    }
+
+    private func splineIcon(_ name: String, tint: Color) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 32, height: 32)
+            .background(tint, in: Circle())
+    }
+
+    @ViewBuilder private func sketchSplinePlacementControl(_ active: Draft) -> some View {
+        if let anchor = splineControlAnchor(active) {
+            HStack(spacing: 7) {
+                Button {
+                    splinePlacement.removeLast()
+                    failure = nil
+                } label: {
+                    splineIcon("arrow.uturn.backward", tint: Color(white: 0.18))
+                }.accessibilityLabel("撤销上一个样条点")
+                if splinePlacement.count >= 3 {
+                    Button {
+                        commitSpline(closed: false)
+                    } label: {
+                        splineIcon("checkmark", tint: .green)
+                    }.accessibilityLabel("完成开放样条")
+                }
+                Button {
+                    splinePlacement.removeAll()
+                    failure = nil
+                    message = "已取消样条点"
+                } label: {
+                    splineIcon("xmark", tint: .red)
+                }.accessibilityLabel("取消当前样条")
+            }
+            .padding(5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.6))
+            .position(anchor)
+            .disabled(busy)
+        }
+    }
+
+    private func splineTap(_ uv: SketchUV, closes: Bool) {
+        guard splineTool, !busy else { return }
+        failure = nil
+        message = ""
+        if closes {
+            guard splinePlacement.count >= 3 else {
+                failure = "样条至少需要 3 个点，再点起点闭合"
+                return
+            }
+            commitSpline(closed: true)
+            return
+        }
+        if let last = splinePlacement.last, last.distance(to: uv) <= 1e-4 { return }
+        splinePlacement.append(uv)
+    }
+
+    private func commitSpline(closed: Bool) {
+        guard !busy, splineTool, let active = draft, !splinePlacement.isEmpty else { return }
+        let points = splinePlacement
+        guard points.count >= 3 else {
+            failure = "样条至少需要 3 个点"
+            return
+        }
+        let start = points[0]
+        let end = closed ? start : points[points.count - 1]
+        let interior = closed ? Array(points.dropFirst()) : Array(points.dropFirst().dropLast())
+        guard !interior.isEmpty else { return }
+        var next = active
+        next.picks.removeAll()
+        guard next.addSpline(from: start, to: end, knots: interior) != nil else {
+            failure = "无法创建样条，请检查点位"
+            return
+        }
+        next.hint = (closed ? "闭合样条" : "样条") + " · \(points.count) 个插值点"
+        splinePlacement.removeAll()
+        failure = nil
+        message = ""
+        draft = next
+        persistStroke(next)
     }
 
     private func askDimension() {
@@ -2663,6 +2758,7 @@ struct ContentView: View {
 
     private func undoSketch(redo: Bool = false) {
         guard !busy, let active = draft else { return }
+        splinePlacement.removeAll()
         guard active.id != 0 else {
             failure = "当前草图还没有可撤销的操作"
             return
@@ -2699,6 +2795,7 @@ struct ContentView: View {
         // without an existing body.
         let id = draft?.id ?? 0
         splineTool = false
+        splinePlacement.removeAll()
         regionSupport = draft?.support ?? .zero
         completeSketch()
         if id != 0 { regionSketchID = id }
@@ -2707,6 +2804,7 @@ struct ContentView: View {
     private func resumeSketch() {
         draft?.paused = false
         splineTool = false
+        splinePlacement.removeAll()
         selectedRegion = nil
         lastStableDraft = draft
         failure = nil
@@ -2715,6 +2813,7 @@ struct ContentView: View {
     private func completeSketch() {
         draft = nil
         splineTool = false
+        splinePlacement.removeAll()
         lastStableDraft = nil
         selectedRegion = nil
         regionSketch = nil
@@ -3307,8 +3406,9 @@ struct ContentView: View {
             let turnOn = !splineTool
             dismissCanvasTools()
             splineTool = turnOn
+            splinePlacement.removeAll()
             draft?.picks.removeAll()
-        }.accessibilityLabel("样条曲线").disabled(busy || active.paused)
+        }.accessibilityLabel("样条曲线：逐点放置插值点").disabled(busy || active.paused)
         SketchToolRow(title:"矩形",systemImage:"rectangle",active:numericShapePrompt) {
             startRectangle()
         }.disabled(busy || numericShapePrompt)
@@ -3819,7 +3919,13 @@ struct ContentView: View {
                 return "已退出草图 · 点选一个封闭区域，再选择拉伸/切除；「继续编辑」可返回"
             }
             if splineTool {
-                return "样条 · 用 Apple Pencil 拖动绘制平滑曲线 · 起终点吸附，回到起点闭合 · 点「线弧」返回"
+                if splinePlacement.isEmpty {
+                    return "样条 · 用 Pencil 逐点落点，至少 3 点 · 点起点闭合 · 勾确认开放样条 · 叉取消"
+                }
+                if splinePlacement.count < 3 {
+                    return "样条 · 已放 \(splinePlacement.count) 点，继续点按（至少 3 点） · 点起点闭合 · 叉取消"
+                }
+                return "样条 · 已放 \(splinePlacement.count) 点，继续点按或点起点闭合 · 勾确认开放样条 · 叉取消"
             }
             return active.hint.isEmpty
                 ? "Apple Pencil 绘制 · 点空白取消选择 · 「完成草图」进入 3D · 单指平移 · 双指旋转/缩放"
@@ -4016,6 +4122,7 @@ struct ContentView: View {
         numericShapePrompt = false
         palette = false
         splineTool = false
+        splinePlacement.removeAll()
         closeProfileEdit()
         closeDimension()
     }
@@ -4161,10 +4268,13 @@ struct ContentView: View {
                           }, toolActive:profileEdit != nil || canvasToolsOpen || dimensionPrompt, toolInput:profileEdit,
                           onHandle: { next in
                               if profileEdit?.tool == next.tool { profileEdit = next }
-                          }, splineMode: splineTool)
+                          }, splineMode: splineTool, splinePoints: splinePlacement, onSplineTap: splineTap)
                     .disabled(busy)
                 if !active.paused, !splineTool, profileEdit == nil, !canvasToolsOpen, !dimensionPrompt, !busy {
                     sketchDeleteControl(active)
+                }
+                if splineTool, !active.paused, !splinePlacement.isEmpty, profileEdit == nil, !canvasToolsOpen, !dimensionPrompt {
+                    sketchSplinePlacementControl(active)
                 }
             } else {
                 let mesh = viewportState.mesh ?? worldMesh
@@ -4725,36 +4835,81 @@ struct ContentView: View {
                   !pairMode else { throw fail(failure ?? "sweep commit") }
             runModel(ModelEdit(op:.undo))
             guard await waitForIdle(), abs(committed.volume-formedVolume)<0.05 else { throw fail("sweep undo") }
-            var splineDraft = makeDraft(plane: 0)
-            splineDraft.name = "样条界面验证"
-            let splineRadius = 10.0
-            let splineStart = SketchUV(u: splineRadius, v: 0)
-            var splineKnots: [SketchUV] = []
-            for i in 1..<8 {
-                let angle = Double(i) * Double.pi / 4
-                splineKnots.append(SketchUV(u: splineRadius * cos(angle), v: splineRadius * sin(angle)))
+            var splineBase = makeDraft(plane: 0)
+            splineBase.name = "样条界面验证"
+            splineBase.addCircle(center: SketchUV(u: 50, v: 0), radius: 5)
+            committed = try await session.applySketch(.put(splineBase))
+            guard let splineSnapshot = committed.sketches.last(where: { $0.name == "样条界面验证" }) else {
+                throw fail("spline base missing")
             }
-            guard splineDraft.addSpline(from: splineStart, to: splineStart, knots: splineKnots) != nil,
-                  splineDraft.ready, splineDraft.profiles.count == 1,
-                  splineDraft.profiles[0].isSpline(0),
-                  splineDraft.profiles[0].splineSamples(edge: 0, steps: 12).count > 20 else {
-                throw fail("spline draft")
+            draft = Draft(snapshot: splineSnapshot)
+            lastStableDraft = draft
+            // Let the draft-id onChange hook settle before enabling the tool
+            // state, mirroring real user taps on the persistent toolbar.
+            try await Task.sleep(nanoseconds: 50_000_000)
+            splineTool = true
+            splinePlacement = []
+            splineTap(SketchUV(u: 0, v: 0), closes: false)
+            splineTap(SketchUV(u: 10, v: 10), closes: false)
+            splineTap(SketchUV(u: 0, v: 0), closes: true)
+            guard failure != nil, splinePlacement.count == 2 else { throw fail("spline under-three close") }
+            splineTap(SketchUV(u: 20, v: 0), closes: false)
+            splineTap(SketchUV(u: 0, v: 0), closes: true)
+            guard await waitForIdle(), failure == nil, let closedDraft = draft,
+                  closedDraft.id == splineSnapshot.id, closedDraft.profiles.count == 2,
+                  let closedSpline = closedDraft.profiles.last,
+                  closedSpline.closed, closedSpline.chain.count == 1,
+                  closedSpline.isSpline(0), closedSpline.chain[0].spline?.count == 2,
+                  splinePlacement.isEmpty, splineTool else {
+                throw fail("spline point placement " + (failure ?? "state"))
             }
-            committed = try await session.applySketch(.put(splineDraft))
-            guard let splineSnapshot = committed.sketches.last(where: { $0.name == "样条界面验证" }),
-                  splineSnapshot.profiles.first?.chain.first?.spline?.count == 7 else {
-                throw fail("spline persisted")
+            draft?.picks = [SketchPick(kind: .edge, contour: 1, index: 0)]
+            if let selected = draft { deleteSketchSelection(selected) }
+            guard await waitForIdle(), failure == nil, let deletedSpline = draft,
+                  deletedSpline.profiles.count == 1, deletedSpline.profiles[0].isCircle else {
+                throw fail("spline inline delete")
             }
-            let splineErased = try await session.applySketch(
-                .erase(splineSnapshot.id, picks: [SketchPick(kind: .edge, contour: 0, index: 0)]),
-                baseRevision: committed.revision)
-            guard splineErased.sketches.first(where: { $0.id == splineSnapshot.id })?.profiles.isEmpty == true else {
-                throw fail("spline delete")
+            shortcut(false)
+            guard await waitForIdle(), draft?.profiles.count == 2 else { throw fail("spline delete undo") }
+            shortcut(false)
+            guard await waitForIdle(), draft?.profiles.count == 1, draft?.profiles.first?.isCircle == true else {
+                throw fail("spline placement undo")
             }
-            committed = try await session.apply(ModelEdit(op: .undo), revision: splineErased.revision)
-            guard committed.sketches.first(where: { $0.id == splineSnapshot.id })?.profiles.count == 1 else {
-                throw fail("spline delete undo")
+            splinePlacement = []
+            for point in [SketchUV(u: 0, v: 0), SketchUV(u: 10, v: 8),
+                          SketchUV(u: 22, v: -4), SketchUV(u: 30, v: 10)] {
+                splineTap(point, closes: false)
             }
+            commitSpline(closed: false)
+            guard await waitForIdle(), failure == nil, let openDraft = draft,
+                  openDraft.profiles.count == 2, let openSpline = openDraft.profiles.last,
+                  !openSpline.closed, openSpline.chain.count == 1, openSpline.isSpline(0),
+                  openSpline.chain[0].spline?.count == 2, splinePlacement.isEmpty else {
+                throw fail("spline open confirm")
+            }
+            var reshaped = openDraft
+            guard var reshapedKnots = reshaped.profiles[1].chain[0].spline,
+                  reshapedKnots.count == 2 else { throw fail("spline knots missing") }
+            reshapedKnots[0] = SketchUV(u: 13, v: 16)
+            reshaped.profiles[1].chain[0].spline = reshapedKnots
+            var reshapeCommand = SketchCommand.put(reshaped)
+            reshapeCommand.action = "reshape"
+            editActiveSketch(reshapeCommand, hint: "几何已更新", clearPicks: false)
+            guard await waitForIdle(), failure == nil,
+                  draft?.profiles.last?.chain.first?.spline?.first == SketchUV(u: 13, v: 16) else {
+                throw fail("spline knot reshape")
+            }
+            shortcut(false)
+            guard await waitForIdle(),
+                  draft?.profiles.last?.chain.first?.spline?.first == openSpline.chain[0].spline?.first else {
+                throw fail("spline knot undo")
+            }
+            shortcut(false)
+            guard await waitForIdle(), draft?.profiles.count == 1, draft?.profiles.first?.isCircle == true else {
+                throw fail("spline open undo")
+            }
+            splineTool = false
+            splinePlacement = []
             writeUIFlowReport("PASS ui-flow sketches=\(committed.sketches.count) objects=copy/rename/visibility/delete " +
                               "constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok loft=ok sweep=ok spline=ok delete=ok", run: run)
         } catch {

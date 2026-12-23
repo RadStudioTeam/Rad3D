@@ -587,9 +587,13 @@ struct Draft: Equatable {
     @discardableResult
     mutating func addSpline(from a: SketchUV, to b: SketchUV, knots: [SketchUV]) -> Int? {
         guard !knots.isEmpty else { return nil }
-        guard a.distance(to: b) > 1e-7 || !knots.isEmpty else { return nil }
         var index: Int
-        if let current = activeContour, current < profiles.count, !isInstance(current),
+        if a.distance(to: b) <= 1e-7 {
+            // A closed spline is a standalone loop, like a circle; never append
+            // it onto an unrelated open chain that happens to end there.
+            profiles.append(SketchProfile(start: a))
+            index = profiles.count - 1
+        } else if let current = activeContour, current < profiles.count, !isInstance(current),
            !profiles[current].closed, profiles[current].end.distance(to: a) <= 1e-7 {
             index = current
         } else if let current = profiles.indices.last(where: {
@@ -1172,6 +1176,8 @@ struct SketchPad: UIViewRepresentable {
     var toolInput: ProfileEdit?
     var onHandle: ((ProfileEdit) -> Void)?
     var splineMode = false
+    var splinePoints: [SketchUV] = []
+    var onSplineTap: ((SketchUV, Bool) -> Void)?
     func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
     func updateUIView(_ view: SketchSurface, context: Context) {
         view.model = $draft
@@ -1191,6 +1197,8 @@ struct SketchPad: UIViewRepresentable {
         view.toolInput = toolInput
         view.onHandle = onHandle
         view.splineMode = splineMode
+        view.splinePoints = splinePoints
+        view.onSplineTap = onSplineTap
         let state = draft.paused ? "区域选择" : splineMode ? "样条绘制" : "编辑中"
         view.accessibilityValue = "\(draft.name)，\(draft.profiles.count) 个轮廓，\(state)"
         view.setNeedsDisplay()
@@ -1215,6 +1223,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var toolInput: ProfileEdit?
     var onHandle: ((ProfileEdit) -> Void)?
     var splineMode = false
+    var splinePoints: [SketchUV] = []
+    var onSplineTap: ((SketchUV, Bool) -> Void)?
     private var sharedEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-drag")
     private var sharedHitEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-hit")
     private struct Drag {
@@ -1258,6 +1268,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     private var pendingMove: SketchCommand?
     private weak var stroke: UITouch?
     private var ink: [CGPoint] = []
+    private var splineDownPoint: CGPoint?
+    private var splineMoved = false
+    private var knotDrag: (source: Draft, contour: Int, edge: Int, index: Int, origin: SketchUV)?
     private var tracker = PencilArcTracker()
     private var displayedCurve: PencilStroke?
     private var arcStart: CGPoint?
@@ -1722,6 +1735,10 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         handleMoved = false
         clearingSelection = false
         drag?.shared?.cancel()
+        if knotDrag != nil { moving?.wrappedValue = nil }
+        knotDrag = nil
+        splineDownPoint = nil
+        splineMoved = false
         if drag != nil { moving?.wrappedValue = nil; drag = nil }
         dragSnap = nil
         pendingMove = nil
@@ -1876,6 +1893,15 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         } else {
             m.picks.removeAll()
         }
+        if m.picks.count == 1, let pick = m.picks.first, pick.kind == .edge,
+           m.profiles.indices.contains(pick.contour) {
+            let profile = m.profiles[pick.contour]
+            if profile.chain.indices.contains(pick.index), profile.isSpline(pick.index) {
+                m.hint = "已选样条 · 拖动橙色插值点调整曲线，或拖动曲线平移"
+                model?.wrappedValue = m
+                return
+            }
+        }
         m.hint = m.picks.isEmpty ? "" : "已选 \(m.picks.count) 项 · 拖动已选图元，点空白取消"
         model?.wrappedValue = m
     }
@@ -2022,115 +2048,64 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         setNeedsDisplay()
     }
 
-    // MARK: Spline drawing
-
-    private func collectSpline(_ pen: UITouch, event: UIEvent?) {
-        for touch in event?.coalescedTouches(for: pen) ?? [pen] {
-            let p = touch.preciseLocation(in: self)
-            if let last = ink.last, hypot(last.x - p.x, last.y - p.y) < 0.75 { continue }
-            ink.append(p)
-        }
-        setNeedsDisplay()
-    }
-
-    // Fits the visible freehand trace with a small set of evenly spaced
-    // interpolation knots. Endpoints keep the existing snap rules; the curve
-    // itself is interpolated and sampled by the shared C++ spline helper.
-    private func splineFit() -> (start: SketchUV, end: SketchUV, interior: [SketchUV],
-                                 closed: Bool, samples: [SketchUV])? {
-        guard ink.count >= 2 else { return nil }
-        var raw = ink
-        if raw.count >= 3 {
-            var smooth = raw
-            for i in 1..<(raw.count - 1) {
-                smooth[i] = CGPoint(x: (raw[i - 1].x + 2 * raw[i].x + raw[i + 1].x) / 4,
-                                    y: (raw[i - 1].y + 2 * raw[i].y + raw[i + 1].y) / 4)
-            }
-            smooth[0] = raw[0]
-            smooth[smooth.count - 1] = raw[raw.count - 1]
-            raw = smooth
-        }
-        var cumulative: [CGFloat] = [0]
-        for i in 1..<raw.count {
-            cumulative.append(cumulative[i - 1] + hypot(raw[i].x - raw[i - 1].x, raw[i].y - raw[i - 1].y))
-        }
-        let total = cumulative.last ?? 0
-        guard total >= 8 else { return nil }
-        func at(_ fraction: CGFloat) -> CGPoint {
-            let target = max(0, min(total, total * fraction))
-            var low = 0, high = cumulative.count - 1
-            while low + 1 < high {
-                let mid = (low + high) / 2
-                if cumulative[mid] < target { low = mid } else { high = mid }
-            }
-            let span = cumulative[high] - cumulative[low]
-            let t = span > 1e-9 ? (target - cumulative[low]) / span : 0
-            return CGPoint(x: raw[low].x + (raw[high].x - raw[low].x) * t,
-                           y: raw[low].y + (raw[high].y - raw[low].y) * t)
-        }
-        let closesByScreen = hypot(ink.last!.x - ink.first!.x, ink.last!.y - ink.first!.y) <= 12
-        let spans = min(9, max(closesByScreen ? 3 : 2, Int((Double(total / scale) / 7.0).rounded())))
-        let start = SketchUV(world(ink.first!))
-        var end = closesByScreen ? start : SketchUV(world(ink.last!))
-        let closed = closesByScreen || start == end
-        if closed { end = start }
-        if !closed && start == end { return nil }
-        var interior: [SketchUV] = []
-        if closed {
-            for i in 1..<spans {
-                interior.append(SketchUV(unsnappedWorld(at(CGFloat(i) / CGFloat(spans)))))
-            }
-            let unique = [start] + interior
-            // Reject a closed trace that collapsed onto a single point.
-            guard unique.contains(where: { $0.distance(to: start) > 1e-3 }) else { return nil }
-        } else {
-            for i in 1..<spans {
-                interior.append(SketchUV(unsnappedWorld(at(CGFloat(i) / CGFloat(spans)))))
-            }
-        }
-        guard !interior.isEmpty else { return nil }
-        let samples = splineCurveSamples([start] + interior + [end], steps: 16)
-        return (start, end, interior, closed, samples)
-    }
-
-    private func finishSpline(_ pen: UITouch, event: UIEvent?) {
-        guard let first = ink.first else { cancel(); return }
-        let lift = pen.preciseLocation(in: self)
-        if let last = ink.last, hypot(last.x - lift.x, last.y - lift.y) >= 0.5 { ink.append(lift) }
-        var length: CGFloat = 0
-        for i in 1..<max(1, ink.count) { length += hypot(ink[i].x - ink[i - 1].x, ink[i].y - ink[i - 1].y) }
-        if ink.count < 2 || length < 6 {
-            if ink.allSatisfy({ hypot($0.x - first.x, $0.y - first.y) < 4 }) {
-                if pick(at: first) == nil && dimensionPick(at: localPoint(first)) == nil {
-                    clearAtBlank(first)
-                } else {
-                    selectSketch(screenPoint: first)
+    // A selected spline exposes its interior interpolation knots as direct
+    // handles. They are not document vertices: dragging one sends one reshape
+    // command with the complete knot list, never per-frame writes.
+    private func splineKnotTarget(at point: CGPoint)
+        -> (source: Draft, contour: Int, edge: Int, index: Int, origin: SketchUV)? {
+        guard !toolActive, !editing, !d.paused else { return nil }
+        for pick in d.picks where pick.kind == .edge && d.profiles.indices.contains(pick.contour) {
+            let profile = d.profiles[pick.contour]
+            guard profile.chain.indices.contains(pick.index), profile.isSpline(pick.index),
+                  let knots = profile.chain[pick.index].spline else { continue }
+            for (index, knot) in knots.enumerated() {
+                let target = screenPointForVertex(screen(knot))
+                if hypot(target.x - point.x, target.y - point.y) <= 16 {
+                    return (d, pick.contour, pick.index, index, SketchUV(unsnappedWorld(point)))
                 }
-            } else {
-                var next = d
-                next.hint = "样条轨迹太短，请拖动 Apple Pencil 绘制平滑曲线"
-                model?.wrappedValue = next
             }
-            cancel()
+        }
+        return nil
+    }
+
+    private func updateKnotDrag(to point: CGPoint, finish: Bool) {
+        guard let drag = knotDrag,
+              drag.source.profiles.indices.contains(drag.contour) else { return }
+        let profile = drag.source.profiles[drag.contour]
+        guard profile.chain.indices.contains(drag.edge),
+              var knots = profile.chain[drag.edge].spline,
+              knots.indices.contains(drag.index) else { return }
+        let tip = SketchUV(world(point))
+        let neighbours = [
+            drag.index == 0 ? profile.from(drag.edge) : knots[drag.index - 1],
+            drag.index + 1 == knots.count ? profile.to(drag.edge) : knots[drag.index + 1]
+        ]
+        if neighbours.contains(where: { $0.distance(to: tip) <= 1e-4 }) { return }
+        if knots[drag.index] == tip {
+            if finish { moving?.wrappedValue = nil; knotDrag = nil }
             return
         }
-        defer { cancel() }
-        guard let fit = splineFit() else {
-            var next = d
-            next.hint = "两端吸附到了同一点，请放大后重画"
-            model?.wrappedValue = next
-            return
+        knots[drag.index] = tip
+        var next = drag.source
+        next.profiles[drag.contour].chain[drag.edge].spline = knots
+        if finish {
+            var command = SketchCommand.put(next)
+            command.action = "reshape"
+            onMove?(command)
+            moving?.wrappedValue = nil
+            knotDrag = nil
+        } else {
+            moving?.wrappedValue = next
+            setNeedsDisplay()
         }
-        var next = d
-        next.picks.removeAll()
-        guard next.addSpline(from: fit.start, to: fit.end, knots: fit.interior) != nil else {
-            next.hint = "样条轨迹无效，请重新绘制"
-            model?.wrappedValue = next
-            return
-        }
-        next.hint = (fit.closed ? "闭合样条" : "样条") + " · \(fit.interior.count + 2) 个插值点"
-        model?.wrappedValue = next
-        onStroke?(next)
+    }
+
+    // MARK: Spline point placement
+
+    private func splinePreviewSamples() -> [SketchUV]? {
+        guard splinePoints.count >= 2 else { return nil }
+        if splinePoints.count == 2 { return splinePoints }
+        return splineCurveSamples(splinePoints, steps: 16)
     }
 
     private func regionIndex(at p: SketchUV) -> Int? {
@@ -2245,7 +2220,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         stroke = pen
         let point = pen.preciseLocation(in:self)
         if splineMode {
-            ink = [point]
+            ink = []
+            splineDownPoint = point
+            splineMoved = false
             setNeedsDisplay()
             return
         }
@@ -2253,6 +2230,11 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             ink = [point]
             if toolInput?.tool == .trim { trimStart = toolInput; trimLastUpdate = 0 }
             else { startHandle(point) }
+            return
+        }
+        if let target = splineKnotTarget(at: point) {
+            ink = [point]
+            knotDrag = target
             return
         }
         drag = dragTarget(point,time:UInt64(pen.timestamp*1_000_000))
@@ -2263,7 +2245,12 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
         if splineMode {
-            collectSpline(stroke,event:event)
+            let point = stroke.preciseLocation(in:self)
+            if let down = splineDownPoint, hypot(point.x-down.x, point.y-down.y) > 6 { splineMoved = true }
+            return
+        }
+        if knotDrag != nil {
+            updateKnotDrag(to: stroke.preciseLocation(in:self), finish: false)
             return
         }
         if toolActive {
@@ -2279,7 +2266,22 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
         if splineMode {
-            finishSpline(stroke,event:event)
+            let point = stroke.preciseLocation(in:self)
+            defer { cancel() }
+            guard let down = splineDownPoint, !splineMoved,
+                  hypot(point.x-down.x, point.y-down.y) <= 10 else { return }
+            let uv = SketchUV(world(point))
+            var closes = false
+            if let first = splinePoints.first, !splinePoints.isEmpty {
+                let target = screenPointForVertex(screen(first))
+                closes = hypot(target.x-point.x, target.y-point.y) <= 14
+            }
+            onSplineTap?(uv, closes)
+            return
+        }
+        if knotDrag != nil {
+            updateKnotDrag(to: stroke.preciseLocation(in:self), finish: true)
+            cancel()
             return
         }
         if toolActive {
@@ -2488,19 +2490,38 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             path.stroke()
         }
 
-        if splineMode, !draft.paused, ink.count >= 2, let fit = splineFit(), fit.samples.count > 1 {
-            let path = UIBezierPath()
-            path.move(to: screen(fit.samples[0]))
-            for point in fit.samples.dropFirst() { path.addLine(to: screen(point)) }
-            path.lineWidth = 2.6
-            path.lineJoinStyle = .round
-            path.lineCapStyle = .round
-            UIColor(red: 0.34, green: 0.76, blue: 1.0, alpha: 1).setStroke()
-            path.stroke()
-            for (index, knot) in ([fit.start] + fit.interior + [fit.end]).enumerated() {
+        if splineMode, !draft.paused, !splinePoints.isEmpty {
+            if let samples = splinePreviewSamples(), samples.count > 1 {
+                let path = UIBezierPath()
+                path.move(to: screen(samples[0]))
+                for point in samples.dropFirst() { path.addLine(to: screen(point)) }
+                path.lineWidth = 2.4
+                path.lineJoinStyle = .round
+                path.lineCapStyle = .round
+                UIColor(red: 0.34, green: 0.76, blue: 1.0, alpha: 1).setStroke()
+                if splinePoints.count == 2 {
+                    ctx.saveGState()
+                    ctx.setLineDash(phase: 0, lengths: [4, 4])
+                    path.stroke()
+                    ctx.restoreGState()
+                } else {
+                    path.stroke()
+                }
+            }
+            for (index, knot) in splinePoints.enumerated() {
                 let p = screen(knot)
-                ctx.setFillColor((index == 0 ? UIColor.systemGreen : UIColor.systemPurple.withAlphaComponent(0.85)).cgColor)
-                ctx.fillEllipse(in: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6))
+                let radius: CGFloat = index == 0 ? 5.2 : 4.2
+                ctx.setFillColor((index == 0 ? UIColor.systemGreen : UIColor.systemPurple).cgColor)
+                ctx.fillEllipse(in: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2))
+                ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.95).cgColor)
+                ctx.setLineWidth(1.4)
+                ctx.strokeEllipse(in: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2))
+            }
+            if splinePoints.count >= 3, let first = splinePoints.first {
+                let p = screen(first)
+                ctx.setStrokeColor(UIColor.systemGreen.withAlphaComponent(0.9).cgColor)
+                ctx.setLineWidth(2)
+                ctx.strokeEllipse(in: CGRect(x: p.x - 9, y: p.y - 9, width: 18, height: 18))
             }
         }
 
@@ -2544,6 +2565,19 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                     let c = screen(arc.center)
                     ctx.setFillColor(UIColor.systemBlue.cgColor)
                     ctx.fillEllipse(in:CGRect(x:c.x-3,y:c.y-3,width:6,height:6))
+                    continue
+                }
+                if profile.isSpline(edge) {
+                    guard draft.picks.contains(SketchPick(kind: .edge, contour: ci, index: edge)),
+                          let knots = profile.chain[edge].spline else { continue }
+                    for knot in knots {
+                        let p = screen(knot)
+                        ctx.setFillColor(UIColor.systemOrange.cgColor)
+                        ctx.fillEllipse(in: CGRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9))
+                        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.95).cgColor)
+                        ctx.setLineWidth(1.4)
+                        ctx.strokeEllipse(in: CGRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9))
+                    }
                     continue
                 }
                 let p = screen(profile.midpoint(edge))
