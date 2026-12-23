@@ -1804,6 +1804,96 @@ void verifySketchSupports() {
     }
 }
 
+void verifyAdvancedSolids() {
+    Document d;
+    int a=d.add(L"Block",Solid::box(10,10,10));
+    int target=d.add(L"Target",Solid::box(10,10,10,{30,0,0}));
+    SketchFeatureRequest round;
+    round.sketch.name=L"Circle";
+    round.sketch.plane=Plane::base(0);
+    round.sketch.profiles={Profile::circle({40,25},5)};
+    round.name=L"Cylinder";
+    round.operation=FeatureOp::NewBody;
+    round.form=0;
+    round.extent=10;
+    int cylinder=d.applySketchFeature(round);
+    ToolParams split;
+    split.kind=ToolKind::Split;
+    const double angle=std::numbers::pi/180;
+    split.vector={std::cos(35*angle)*std::sin(60*angle),std::sin(35*angle)*std::sin(60*angle),std::cos(60*angle)};
+    auto reject=[&](int id,ToolParams invalid) {
+        const auto count=d.featureHistory().list.size();
+        const auto volume=d.get(id).solid.metrics().volume_mm3;
+        try { d.applyToolFeature(id,invalid); }
+        catch (const std::exception&) {
+            return d.featureHistory().list.size()==count &&
+                   std::abs(d.get(id).solid.metrics().volume_mm3-volume)<1e-6;
+        }
+        return false;
+    };
+    split.value=20;
+    check(reject(a,split),"reject outside oblique cut");
+    split.value=0;
+    int b=d.applyToolFeature(a,split);
+    for (int id:{a,b}) check(std::abs(d.get(id).solid.metrics().volume_mm3-500)<1e-5,"oblique halves");
+    ToolParams scale;
+    scale.kind=ToolKind::Scale;
+    scale.vector={2,0,0.5};
+    check(reject(b,scale),"reject collapsed axis");
+    scale.vector={2,3,0.5};
+    d.applyToolFeature(b,scale);
+    check(std::abs(d.get(b).solid.metrics().volume_mm3-1500)<1e-4,"affine volume");
+    check(!d.get(b).solid.planarFaceFingerprints().empty(),"scaled planes remain selectable");
+    ToolParams mate;
+    mate.kind=ToolKind::Align;
+    mate.elements={target};
+    for (auto f:d.get(a).solid.planarFaceFingerprints())
+        if (f.normal.z < -0.99) mate.elements.push_back(f.index);
+    for (auto f:d.get(target).solid.planarFaceFingerprints())
+        if (f.normal.x < -0.99) mate.elements.push_back(f.index);
+    check(mate.elements.size()==3,"mate refs");
+    auto invalid=mate;
+    invalid.elements[0]=a;
+    check(reject(a,invalid),"reject self mate");
+    d.applyToolFeature(a,mate);
+    auto matches=[&](const Document& doc){
+        for (auto f:doc.get(a).solid.planarFaceFingerprints())
+            if (f.normal.x>0.99 && std::abs(f.anchor.x-30)<1e-6) return true;
+        return false;
+    };
+    check(matches(d) && std::abs(d.get(target).solid.center().x-35)<1e-6,"face contact");
+    d.undo();
+    check(!matches(d),"undo mate");
+    d.redo();
+    check(matches(d),"redo mate");
+    ToolParams offset;
+    offset.kind=ToolKind::OffsetFaces;
+    offset.elements={1};
+    offset.value=1;
+    auto missing=offset;
+    missing.elements.push_back(999);
+    check(reject(cylinder,missing),"invalid second face rejects curved offset");
+    d.applyToolFeature(cylinder,offset);
+    auto radius=[&](const Document& doc,double r){
+        return std::abs(doc.get(cylinder).solid.metrics().volume_mm3-10*r*r*std::numbers::pi)<1e-4;
+    };
+    check(radius(d,6),"offset cylinder");
+    auto sphere=Solid::sphere(5);
+    offset.value=-1;
+    auto inner=sphere.evaluate(offset).front();
+    check(std::abs(inner.metrics().volume_mm3-256*std::numbers::pi/3)<1e-4,"inward sphere");
+    d.undo();
+    check(radius(d,5),"undo cylinder");
+    d.redo();
+    TempDir temp;
+    auto path=temp.path/"advanced.rad3d";
+    files::save(d,path);
+    int schema=0;
+    auto opened=files::open(path,&schema);
+    std::string error;
+    check(schema==14 && opened.rebuildFeatureHistory(error) && matches(opened) && radius(opened,6),"advanced replay");
+}
+
 void verifyDirectEdits() {
     Document doc;
     int a=doc.add(L"Block",Solid::box(10,10,10));
@@ -2061,6 +2151,7 @@ void verifyFeaturesIO() {
         verifySyntheticHistories(temp,scenario);
         verifyRejections(temp,scenario);
         verifySketchSupports();
+        verifyAdvancedSolids();
         verifyDirectEdits();
         verifySweepFeature();
         verifyLoftFeature();

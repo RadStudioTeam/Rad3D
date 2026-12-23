@@ -449,7 +449,7 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
         std::vector<double> p;
         int schema=0;
         auto doc=rad3d::files::open(projectPath(path),&schema,&p);
-        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11 || schema==12 || schema==13) && p.empty() &&
+        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11 || schema==12 || schema==13 || schema==14) && p.empty() &&
             (!doc.bodies().empty() || !doc.sketches().empty()) &&
             std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
             result=std::make_unique<rad3d_session>();

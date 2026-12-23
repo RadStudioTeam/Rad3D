@@ -321,11 +321,12 @@ struct MoveHandles {
     let center: CGPoint
     let knobs: [Knob]
 
-    init(center: CGPoint, camera: Camera, size: CGSize, radius: Double) {
+    init(center: CGPoint, camera: Camera, size: CGSize, radius: Double,
+         normal: SIMD3<Double>? = nil) {
         self.center = center
-        knobs = (0..<3).compactMap { i -> Knob? in
+        knobs = (normal == nil ? [0,1,2] : [3]).compactMap { i -> Knob? in
             var direction = SIMD3<Double>.zero
-            direction[i] = 1
+            if let normal { direction = normal } else { direction[i] = 1 }
             let drag = FaceDrag(id:.zero, origin:center, normal:direction, camera:camera,
                                 viewport:size, radius:Float(radius))
             guard !drag.frontFacing else { return nil }
@@ -343,12 +344,12 @@ struct MoveHandles {
     var overlay: some View {
         Canvas { ctx, _ in
             for k in knobs {
-                let color = [Color.red, .green, .blue][k.index]
+                let color = [Color.red, .green, .blue, .accentColor][k.index]
                 var path = Path()
                 path.move(to:center); path.addLine(to:k.point)
                 ctx.stroke(path, with:.color(color), lineWidth:3)
                 ctx.fill(Path(ellipseIn:CGRect(x:k.point.x-16,y:k.point.y-16,width:32,height:32)), with:.color(color))
-                ctx.draw(Text(["X","Y","Z"][k.index]).bold().foregroundColor(.white), at:k.point)
+                ctx.draw(Text(["X","Y","Z","N"][k.index]).bold().foregroundColor(.white), at:k.point)
             }
         }.allowsHitTesting(false)
     }
@@ -379,6 +380,7 @@ struct Viewport: UIViewRepresentable {
     var onSketchFace: ((PickID) -> Void)?
     var moveHandles: MoveHandles?
     var onMoveAxis: ((Int, Double?) -> Void)?
+    var onMateFace: ((PickID) -> Void)?
     var onMovePoint: ((PickID) -> Void)?
     var extrudeDragEnabled = false
     var extrudeNormal: SIMD3<Double>?
@@ -416,6 +418,7 @@ struct Viewport: UIViewRepresentable {
         view.onSketchFace = onSketchFace
         view.moveHandles = moveHandles
         view.onMoveAxis = onMoveAxis
+        view.onMateFace = onMateFace
         view.onMovePoint = onMovePoint
         view.extrudeDragEnabled = extrudeDragEnabled
         view.extrudeNormal = extrudeNormal
@@ -453,6 +456,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var onSketchFace: ((PickID) -> Void)?
     var moveHandles: MoveHandles?
     var onMoveAxis: ((Int, Double?) -> Void)?
+    var onMateFace: ((PickID) -> Void)?
     var onMovePoint: ((PickID) -> Void)?
     var extrudeDragEnabled = false
     var extrudeNormal: SIMD3<Double>?
@@ -1049,6 +1053,11 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     @objc private func selectAtTap(_ tap: UITapGestureRecognizer) {
         guard dragging == nil else { return }
+        if let onMateFace {
+            let hit = pick(tap.location(in:self),edge:false)
+            if hit == .zero { clearIfBlank(tap) } else { onMateFace(hit) }
+            return
+        }
         if previewBuffers != nil || moveHandles != nil {
             clearIfBlank(tap)
             return
@@ -1085,7 +1094,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     @objc private func selectBodyAtDoubleTap(_ gesture: UITapGestureRecognizer) {
         guard moveHandles == nil, dragging == nil, previewBuffers == nil, gesture.state == .ended else { return }
-        if pickingPair || pickSketchPlanes || onMovePoint != nil { selectAtTap(gesture); return }
+        if pickingPair || pickSketchPlanes || onMateFace != nil || onMovePoint != nil { selectAtTap(gesture); return }
         let point = gesture.location(in:self)
         let face = pick(point, edge:false)
         let hit = face == .zero ? smartPick(point) : (face, PickKind.face)
@@ -1293,7 +1302,10 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let planeOK = hp0 == 0 && hp1 == 1 && hp2 == 2 && hoverOK && hoveredPlane == nil
         let planeDebug = "\(hp0 ?? -1),\(hp1 ?? -1),\(hp2 ?? -1) e=\(pe)"
         let handles = MoveHandles(center:CGPoint(x:bounds.midX,y:bounds.midY), camera:top, size:bounds.size, radius:Double(radius))
-        let axisOK = handles.knobs.count == 2 && handles.knobs.allSatisfy { handles.hit($0.point)?.index == $0.index }
+        let tilted = MoveHandles(center:handles.center,camera:top,size:bounds.size,radius:Double(radius),
+                                 normal:simd_normalize(SIMD3<Double>(1,2,3)))
+        let normalOK = tilted.knobs.count == 1 && tilted.hit(tilted.knobs[0].point)?.index == 3
+        let axisOK = normalOK && handles.knobs.count == 2 && handles.knobs.allSatisfy { handles.hit($0.point)?.index == $0.index }
             && handles.hit(handles.center) == nil
         let valid = axisOK && navigationOK && projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
             diameter.hasPrefix("直径 Ø" + mm(10)) && !directions.contains(0) && Set(directions).count == 6 &&

@@ -771,6 +771,42 @@ private actor PlateSession {
         return true
     }
 
+    private func verifyAdvancedSolids() async throws -> Bool {
+        let session = PlateSession()
+        func apply(_ cmd: ModelEdit,revision: UInt64,preview: Bool = false) async throws -> PlateState {
+            do { return try await session.apply(cmd,revision:revision,preview:preview) }
+            catch { throw NSError(domain:"Rad3D",code:1,userInfo:[NSLocalizedDescriptionKey:cmd.op.label + " " + error.localizedDescription]) }
+        }
+        let box = try await apply(ModelEdit(op:.extrude,amount:10,data:[0,0,10,10]),revision:0)
+        guard let a = box.bodies.first?.body else { return false }
+        let split = ModelEdit(op:.split,body:a,amount:0,tilted:true,azimuth:35,inclination:60)
+        let preview = try await apply(split,revision:box.revision,preview:true)
+        let halves = try await apply(split,revision:box.revision)
+        guard preview.bodies.count == 2, abs(halves.volume-1000)<0.001,
+              let b = halves.bodies.first(where:{$0.body != a})?.body,
+              let faces = halves.mesh?.metrics,
+              let source = faces.first(where:{$0.kind == 0 && $0.body == a && $0.nx < -0.99}),
+              let target = faces.first(where:{$0.kind == 0 && $0.body == b && $0.nz > 0.99}) else { return false }
+        let mate = ModelEdit(op:.align,body:a,amount:0,
+                             data:[Double(b),Double(source.element),Double(target.element)])
+        let joined = try await apply(mate,revision:halves.revision)
+        let scale = ModelEdit(op:.scale,body:b,independent:true,factors:SIMD3(2,3,0.5))
+        let scaled = try await apply(scale,revision:joined.revision)
+        guard abs(scaled.volume-2000)<0.01 else { return false }
+        let round = ModelEdit(op:.extrude,profile:1,amount:10,data:[40,25,10])
+        let cylinder = try await apply(round,revision:scaled.revision)
+        guard let c = cylinder.bodies.first(where:{$0.body != a && $0.body != b})?.body,
+              let side = cylinder.mesh?.metrics.first(where:{$0.kind == 0 && $0.body == c && abs($0.nz)<0.1})
+        else { return false }
+        let offset = ModelEdit(op:.offsetFaces,body:c,amount:1,data:[Double(side.element)])
+        let result = try await apply(offset,revision:cylinder.revision)
+        guard abs(result.volume-cylinder.volume-110*Double.pi)<0.01 else { return false }
+        let url = try await session.exportProjectCopy(named:"斜切贴合回读")
+        defer { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
+        let (loaded,_) = try await PlateSession().load(url)
+        return loaded.bodies.count == 3 && abs(loaded.volume-result.volume)<0.01
+    }
+
     private func verifyDirectSolids() async throws -> Bool {
         let session = PlateSession()
         let box = try await session.apply(ModelEdit(op:.extrude,data:[0,0,80,50]),revision:0)
@@ -1070,6 +1106,7 @@ private actor PlateSession {
         guard try await verifyEndpointDrags() else { return "FAIL endpoint snap" }
         guard try await verifyProfileTools() else { return "FAIL profile tools" }
         guard try await verifySketchSupportPlane() else { return "FAIL sketch support plane" }
+        guard try await verifyAdvancedSolids() else { return "FAIL advancedSolids" }
         guard try await verifyDirectSolids() else { return "FAIL directSolids" }
         guard try await verifySweep() else { return "FAIL sweep" }
         if let reason = try await verifyLoft() { return "FAIL loft " + reason }
@@ -1340,7 +1377,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok selectedCell=ok supportPlane=ok loft=ok sweep=ok directSolids=ok calculatorAnchor=ok handleControls=ok patternAvailability=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok selectedCell=ok supportPlane=ok loft=ok sweep=ok directSolids=ok advancedSolids=ok calculatorAnchor=ok handleControls=ok patternAvailability=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -1585,6 +1622,7 @@ struct ContentView: View {
     @State private var pointMove = false
     @State private var moveStart: SIMD3<Double>?
     @State private var solidBounds: (center: SIMD3<Double>, half: SIMD3<Double>)?
+    @State private var validatedSolid: ModelEdit?
     @State private var solidDragBase: ModelEdit?
     @State private var axisBase = SIMD3<Double>.zero
     @State private var canvasSize: CGSize = .zero
@@ -2123,7 +2161,8 @@ struct ContentView: View {
     private var shown: PlateState { preview ?? pairPreview ?? committed }
 
     private func updateModelPreview(_ command: ModelEdit?) {
-        guard let command, !busy, !(command.op == .move && command.vector == .zero), !(inlineDistance && command.amount == 0) else {
+        validatedSolid = nil
+        guard let command, !(command.op == .align && command.data.isEmpty), !busy, !(command.op == .move && command.vector == .zero), !(inlineDistance && command.amount == 0) else {
             previewTask?.cancel()
             previewTask = nil
             preview = nil
@@ -2143,6 +2182,7 @@ struct ContentView: View {
                           let current = edit else { return }
                     if current.op == next.op && current.sketchId == next.sketchId && current.contour == next.contour {
                         preview = result
+                        if current == next && current.op.directSolid { validatedSolid = current }
                         failure = nil
                     }
                 } catch {
@@ -2865,12 +2905,13 @@ struct ContentView: View {
         let center = vertices.isEmpty ? mesh.center :
             vertices.reduce(SIMD3<Double>.zero) { $0 + SIMD3($1.x,$1.y,$1.z) } / Double(vertices.count)
         var origin = cmd.op.directSolid ? (solidBounds?.center ?? center) : center + cmd.vector
-        if cmd.op == .split { origin[Int(cmd.axis)] += cmd.amount }
+        if cmd.op == .split { origin += cmd.splitNormal * cmd.amount }
         if cmd.op == .offsetFaces, let face = mesh.metrics.first(where: {
             $0.kind == 0 && $0.body == cmd.body && $0.element == cmd.face
         }) { origin = SIMD3(face.x,face.y,face.z) }
         let point = camera.project(origin, mesh:mesh, viewport:canvasSize)
-        return MoveHandles(center:point,camera:camera,size:canvasSize,radius:mesh.radius)
+        return MoveHandles(center:point,camera:camera,size:canvasSize,radius:mesh.radius,
+                           normal:cmd.tilted ? cmd.splitNormal : nil)
     }
 
     private func moveAxis(_ index: Int, _ delta: Double?) {
@@ -2878,8 +2919,13 @@ struct ContentView: View {
             guard let delta else { solidDragBase = cmd; return }
             guard var next = solidDragBase, next.op == cmd.op else { return }
             if delta != 0 {
-                if cmd.op == .split { next.axis = Int32(index) }
-                next.amount += cmd.op == .scale ? delta / max(1,committed.mesh?.radius ?? 1) : delta
+                if cmd.op == .split && !cmd.tilted && index < 3 { next.axis = Int32(index) }
+                if cmd.op == .scale && cmd.independent && index < 3 {
+                    let half = solidBounds?.half[index] ?? 1
+                    next.factors[index] += delta / max(0.001,half)
+                } else {
+                    next.amount += cmd.op == .scale ? delta / max(1,committed.mesh?.radius ?? 1) : delta
+                }
             }
             edit = next
             return
@@ -2926,13 +2972,16 @@ struct ContentView: View {
             if op == .scale { cmd.amount = 1.2 }
             if op == .align {
                 guard let other = committed.bodies.first(where: { $0.body != cmd.body && $0.amount != 0 }) else { return }
-                cmd.data = [Double(other.body)]
+                if selection.kind == .face, selection.ids.count == 1, let source = selection.ids.first {
+                    cmd.face = Int32(source.y)
+                    cmd.data = []
+                } else { cmd.data = [Double(other.body)] }
                 cmd.amount = 0
             }
             if op == .offsetFaces {
                 guard selection.kind == .face, !selection.ids.isEmpty,
                       selection.ids.allSatisfy({ $0.x == UInt32(cmd.body) }) else {
-                    failure = "请在同一实体上选择平面"; return
+                    failure = "请在同一实体上选择要偏移的面"; return
                 }
                 cmd.data = selection.ids.map { Double($0.y) }.sorted()
                 cmd.face = Int32(selection.ids.first!.y)
@@ -3370,9 +3419,9 @@ struct ContentView: View {
     private func modelCalculator(_ target:ModelNumber,_ command:ModelEdit) -> some View {
         GeometryReader { geo in
             let mesh = viewportState.mesh ?? worldMesh
-            let anchor = moveAxes(mesh)?.center ?? distanceAnchor(command,mesh:mesh)
+            let anchor = moveAxes(mesh)?.center ?? (command.op.directSolid ? solidBodyAnchor(command,mesh) : distanceAnchor(command,mesh:mesh))
             let n = Double(modelBuffer) ?? .nan
-            let valid = n.isFinite && (target.key != nil || ((2...50).contains(n) && n.rounded() == n))
+            let valid = n.isFinite && (!command.op.directSolid || abs(n) <= 100000) && !(command.op == .scale && n <= 0) && (target.key != nil || ((2...50).contains(n) && n.rounded() == n))
             DimensionPad(title:target.title,unit:target.unit,text:$modelBuffer,
                          error:valid ? nil : target.key == nil ? "数量须为 2 至 50 的整数" : "请输入有效数值",
                          cancel:{ modelNumber = nil }) {
@@ -3386,14 +3435,16 @@ struct ContentView: View {
     }
 
     private func splitPlane(_ cmd: ModelEdit,_ center: SIMD3<Double>,_ half: SIMD3<Double>,_ mesh: SceneMesh) -> some View {
-        let axis = Int(cmd.axis), u = (axis+1)%3, v = (axis+2)%3
-        let color: Color = abs(cmd.amount) < half[axis] ? .blue : .red
+        let n = cmd.splitNormal
+        let ref = abs(n.z) < 0.95 ? SIMD3<Double>(0,0,1) : SIMD3<Double>(0,1,0)
+        let u = simd_normalize(simd_cross(ref,n)), v = simd_cross(n,u)
+        let extent = simd_length(half)*1.05
+        let color: Color = abs(cmd.amount) < simd_dot(simd_abs(n),half) && failure == nil ? .blue : .red
         let path = Path { path in
             for i in 0..<4 {
-                var point = center
-                point[axis] += cmd.amount
-                point[u] += (i == 0 || i == 3 ? -1.1 : 1.1)*half[u]
-                point[v] += (i < 2 ? -1.1 : 1.1)*half[v]
+                var point = center + n * cmd.amount
+                point += u * (i == 0 || i == 3 ? -extent : extent)
+                point += v * (i < 2 ? -extent : extent)
                 let p = camera.project(point,mesh:mesh,viewport:canvasSize)
                 if i == 0 { path.move(to:p) } else { path.addLine(to:p) }
             }
@@ -3402,39 +3453,102 @@ struct ContentView: View {
         return path.fill(color.opacity(0.15)).overlay(path.stroke(color,lineWidth:1.5)).allowsHitTesting(false)
     }
 
+    private func pickMateFace(_ hit: PickID) {
+        guard var cmd = edit, cmd.op == .align, cmd.face > 0, cmd.data.isEmpty, !busy else { return }
+        guard Int32(hit.x) != cmd.body else { failure = "请选择另一个实体的平面"; return }
+        failure = nil
+        cmd.data = [Double(hit.x),Double(cmd.face),Double(hit.y)]
+        edit = cmd
+    }
+
+    private func solidValue(_ cmd: ModelEdit,_ title: String,_ unit: String,
+                            _ key: WritableKeyPath<ModelEdit,Double>) -> some View {
+        let value = cmd[keyPath:key]
+        return Button {
+            modelBuffer = String(value)
+            modelNumber = ModelNumber(title:title,unit:unit,key:key)
+        } label: {
+            Text((key == \.amount ? "" : title) + value.formatted(.number.precision(.fractionLength(0...3))) + unit)
+                .monospacedDigit()
+        }
+    }
+
+    @ViewBuilder private func solidModes(_ cmd: ModelEdit) -> some View {
+        if cmd.op == .split || cmd.op == .align {
+            Menu {
+                ForEach(0..<3,id:\.self) { axis in
+                    Button(["X","Y","Z"][axis]) {
+                        var next = cmd
+                        next.axis = Int32(axis)
+                        next.tilted = false
+                        if cmd.op == .align {
+                            guard let target = committed.bodies.first(where: { $0.body != cmd.body && $0.amount != 0 }) else { return }
+                            next.data = [next.data.first ?? Double(target.body)]
+                        }
+                        failure = nil
+                        edit = next
+                    }
+                }
+                if cmd.op == .split {
+                    Button("任意角度") { edit?.tilted = true }
+                } else if cmd.face > 0 {
+                    Button("重新拾取贴合面") { failure = nil; edit?.data = [] }
+                }
+            } label: {
+                if cmd.tilted { Image(systemName:"angle") }
+                else if cmd.op == .align && cmd.data.count != 1 { Image(systemName:"rectangle.on.rectangle") }
+                else { Text(["X","Y","Z"][Int(cmd.axis)]) }
+            }
+        }
+        if cmd.op == .scale {
+            Button {
+                var next = cmd
+                if !next.independent && next.factors == SIMD3<Double>(repeating:1) { next.factors = SIMD3(repeating:cmd.amount) }
+                next.independent.toggle()
+                edit = next
+            } label: { Image(systemName:cmd.independent ? "arrow.up.left.and.down.right.and.arrow.up.right.and.down.left" : "link") }
+                .accessibilityLabel(cmd.independent ? "等比缩放" : "分轴缩放")
+        }
+    }
+
     private func solidControls(_ cmd: ModelEdit) -> some View {
         let mesh = viewportState.mesh ?? worldMesh
         let anchor = moveAxes(mesh)?.center ?? solidBodyAnchor(cmd,mesh)
         let unit = cmd.op == .scale ? "×" : "mm"
         return HStack(spacing:5) {
-            if cmd.op == .split || cmd.op == .align {
-                Menu {
-                    ForEach(0..<3,id:\.self) { axis in
-                        Button(["X","Y","Z"][axis]) { edit?.axis = Int32(axis) }
-                    }
-                } label: { Text(["X","Y","Z"][Int(cmd.axis)]) }
-            }
+            solidModes(cmd)
             if cmd.op == .align {
-                Menu {
-                    ForEach(committed.bodies.filter { $0.body != cmd.body && $0.amount != 0 }) { target in
-                        Button("实体 \(target.body)") { edit?.data = [Double(target.body)] }
-                    }
-                } label: { Text("居中 → \(Int(cmd.data.first ?? 0))") }
+                if cmd.data.count == 1 {
+                    Menu {
+                        ForEach(committed.bodies.filter { $0.body != cmd.body && $0.amount != 0 }) { target in
+                            Button("实体 \(target.body)") { edit?.data = [Double(target.body)] }
+                        }
+                    } label: { Text("居中 → \(Int(cmd.data[0]))") }
+                } else {
+                    Button(cmd.data.isEmpty ? "点选目标平面" : "重选贴合面") { failure = nil; edit?.data = [] }
+                }
+            } else if cmd.independent {
+                VStack(spacing:3) {
+                    solidValue(cmd,"X",unit,\.factors.x)
+                    solidValue(cmd,"Y",unit,\.factors.y)
+                    solidValue(cmd,"Z",unit,\.factors.z)
+                }
             } else {
-                Button {
-                    modelBuffer = String(cmd.amount)
-                    modelNumber = ModelNumber(title:cmd.op.label,unit:unit,key:\.amount)
-                } label: {
-                    Text(cmd.amount.formatted(.number.precision(.fractionLength(0...4))) + unit).monospacedDigit()
+                VStack(spacing:3) {
+                    solidValue(cmd,cmd.op.label,unit,\.amount)
+                    if cmd.tilted {
+                        solidValue(cmd,"方位","°",\.azimuth)
+                        solidValue(cmd,"倾角","°",\.inclination)
+                    }
                 }
             }
             Button(action:cancelEditCommand) { Image(systemName:"xmark") }.accessibilityLabel("取消")
             Button { runModel(cmd) } label: { Image(systemName:"checkmark") }
-                .accessibilityLabel("确认").disabled(failure != nil || preview == nil)
+                .accessibilityLabel("确认").disabled(failure != nil || preview == nil || validatedSolid != cmd)
         }
         .buttonStyle(.bordered).controlSize(.small).fixedSize().disabled(busy)
         .position(x:max(150,min(canvasSize.width-150,anchor.x)),
-                  y:max(36,min(canvasSize.height-48,anchor.y > 130 ? anchor.y-110 : anchor.y+110)))
+                  y:max(65,min(canvasSize.height-65,anchor.y > 205 ? anchor.y-140 : anchor.y+140)))
     }
 
     private func solidBodyAnchor(_ cmd: ModelEdit,_ mesh: SceneMesh) -> CGPoint {
@@ -3518,6 +3632,8 @@ struct ContentView: View {
             return "放样预览 · 点手柄旁确认，或点选另一截面替换第 2 个"
         }
         if let failure { return failure }
+        if edit?.op == .align && edit?.data.isEmpty == true { return "贴合 · 用 Pencil 点选另一实体的目标平面" }
+        if edit?.tilted == true { return "方位角从 X 轴起算，倾角从 Z 轴起算 · 拖动 N 调整距离" }
         if inlineDistance { return nil }
         if edit?.op == .move {
             if pointMove { return nil }
@@ -3931,6 +4047,7 @@ struct ContentView: View {
                              startFace(id)
                          },
                          moveHandles: handles, onMoveAxis: moveAxis,
+                         onMateFace: edit?.op == .align && edit?.data.isEmpty == true ? pickMateFace : nil,
                          onMovePoint: pointMove && edit?.op == .move ? pickMovePoint : nil,
                          extrudeDragEnabled: free && !busy && showExtrudeArrow,
                          extrudeNormal: regionSketch?.plane.normalSIMD,

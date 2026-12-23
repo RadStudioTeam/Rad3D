@@ -136,12 +136,37 @@ Point axisVector(int axis) {
     return axis==0 ? Point{1,0,0} : (axis==1 ? Point{0,1,0} : Point{0,0,1});
 }
 
+struct FacePlacement {
+    Point from,to,axis;
+    double angle;
+};
+FacePlacement facePlacement(const Solid& source,const Solid& target,const ToolParams& tool) {
+    auto plane=[](const Solid& solid,int id) {
+        auto faces=solid.planarFaceFingerprints();
+        auto it=std::ranges::find(faces,id,&FaceFingerprint::index);
+        if (it==faces.end()) throw std::invalid_argument("贴合需要两个平面");
+        return *it;
+    };
+    auto a=plane(source,tool.elements.at(1)), b=plane(target,tool.elements.at(2));
+    Point n{-b.normal.x,-b.normal.y,-b.normal.z};
+    Point axis=crossProduct(a.normal,n);
+    double len=lengthOf(axis);
+    axis=len<1e-12 ? a.right : Point{axis.x/len,axis.y/len,axis.z/len};
+    return {a.anchor,b.anchor,axis,std::atan2(len,dot(a.normal,n))};
+}
+
 // Rigid tool transforms move the body; attached sketches must ride along.
 // Face fingerprints are transformed with the same rigid map so the normal
 // rebuild-time remap (which also handles sliding faces) resolves them exactly.
 void transformBoundSupports(Document::Bodies& bodies,Document::Sketches& sketches,int bodyId,
                             const ToolParams& tool,const Solid& before) {
-    if (tool.kind==ToolKind::Align) {
+    const bool mate=tool.kind==ToolKind::Align && tool.elements.size()==3;
+    FacePlacement placement{};
+    if (mate) {
+        auto target=std::ranges::find(bodies,tool.elements.front(),&Body::id);
+        if (target==bodies.end()) throw std::invalid_argument("贴合目标失效");
+        placement=facePlacement(before,target->solid,tool);
+    } else if (tool.kind==ToolKind::Align) {
         auto after=std::ranges::find(bodies,bodyId,&Body::id);
         if (after==bodies.end()) throw std::invalid_argument("Aligned body missing");
         ToolParams move;
@@ -152,7 +177,7 @@ void transformBoundSupports(Document::Bodies& bodies,Document::Sketches& sketche
     const bool move=tool.kind==ToolKind::Move;
     const bool rotate=tool.kind==ToolKind::Rotate || tool.kind==ToolKind::RotateEdge;
     const bool mirror=tool.kind==ToolKind::Mirror && !tool.keep;
-    if (!move && !rotate && !mirror) return;
+    if (!move && !rotate && !mirror && !mate) return;
     Point center{}, axis{}, normal{};
     if (move) {
         axis={};
@@ -177,11 +202,16 @@ void transformBoundSupports(Document::Bodies& bodies,Document::Sketches& sketche
         normal=axisVector(tool.axis);
     }
     auto movePoint=[&](Point p) -> Point {
+        if (mate) {
+            auto v=rotateAround(subtract(p,placement.from),{},placement.axis,placement.angle);
+            return {v.x+placement.to.x,v.y+placement.to.y,v.z+placement.to.z};
+        }
         if (move) return {p.x+tool.vector.x,p.y+tool.vector.y,p.z+tool.vector.z};
         if (rotate) return rotateAround(p,center,axis,tool.value);
         return reflectPoint(p,center,normal);
     };
     auto moveVector=[&](Point v) -> Point {
+        if (mate) return rotateAround(v,{},placement.axis,placement.angle);
         if (move) return v;
         if (rotate) return rotateAround(v,Point{},axis,tool.value);
         return reflectVector(v,normal);
@@ -624,10 +654,18 @@ int Document::apply(int id,const ToolParams& p) {
     const auto& body=get(id);
     if (!body.visible || body.solid.isMesh()) throw std::invalid_argument("Select a visible solid");
     if (p.kind==ToolKind::Align) {
-        if (p.elements.size()!=1 || p.elements.front()==id || p.axis<0 || p.axis>2)
+        if ((p.elements.size()!=1 && p.elements.size()!=3) || p.elements.front()==id || p.axis<0 || p.axis>2)
             throw std::invalid_argument("请选择另一实体");
         const auto& other=get(p.elements.front());
         if (!other.visible || other.solid.isMesh()) throw std::invalid_argument("对齐目标不可用");
+        if (p.elements.size()==3) {
+            auto m=facePlacement(body.solid,other.solid,p);
+            auto next=current;
+            findBody(next,id)->solid=body.solid.placed(m.from,m.axis,m.angle,m.to);
+            commit(std::move(next));
+            markDetachedIfActive("Mate");
+            return id;
+        }
         auto a=body.solid.center(), b=other.solid.center();
         ToolParams move;
         move.vector={p.axis==0?b.x-a.x:0,p.axis==1?b.y-a.y:0,p.axis==2?b.z-a.z:0};
@@ -956,6 +994,12 @@ int Document::applyToolFeature(int target,const ToolParams& tool) {
     recorded.kind=FeatureKind::ToolApply;
     recorded.name=toolBaseName(tool.kind)+L" #"+std::to_wstring(featureId);
     recorded.tool=tool;
+    if (tool.kind==ToolKind::OffsetFaces) {
+        auto planes=beforeSolid.planarFaceFingerprints();
+        recorded.tool.keep=std::ranges::any_of(tool.elements,[&](int id){
+            return std::ranges::find(planes,id,&FaceFingerprint::index)==planes.end();
+        });
+    }
     recorded.edgeRefs=std::move(edgeRefs);
     recorded.targetBodyId=target;
     recorded.resultBodyId=result;

@@ -2,6 +2,9 @@
 #include "occt_display.hpp"
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepOffset_MakeOffset.hxx>
+#include <BRepBuilderAPI_GTransform.hxx>
+#include <gp_GTrsf.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
@@ -179,6 +182,15 @@ Point Solid::center() const {
     return {p.X(),p.Y(),p.Z()};
 }
 
+Solid Solid::placed(Point pivot,Point axis,double radians,Point destination) const {
+    return kernel([&] {
+        gp_Trsf turn,move;
+        turn.SetRotation(gp_Ax1(origin(pivot,{}),gp_Dir(axis.x,axis.y,axis.z)),radians);
+        move.SetTranslation(gp_Vec(origin(pivot,{}),origin(destination,{})));
+        return checked(BRepBuilderAPI_Transform(data_->shape,move*turn,true).Shape());
+    });
+}
+
 std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
     return kernel([&] {
         const auto& s=data_->shape;
@@ -195,6 +207,20 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
             gp_Trsf tr;
             switch (p.kind) {
             case ToolKind::Scale:
+                if (p.vector.x || p.vector.y || p.vector.z) {
+                    auto k=p.vector;
+                    for (double f:{k.x,k.y,k.z})
+                        if (!(f>=1e-5 && f<=1e5)) throw std::invalid_argument("各轴比例必须为正");
+                    if (k.x==1 && k.y==1 && k.z==1) throw std::invalid_argument("请改变比例");
+                    auto c=center();
+                    gp_GTrsf affine(gp_Mat(k.x,0,0,0,k.y,0,0,0,k.z),
+                                    gp_XYZ(c.x*(1-k.x),c.y*(1-k.y),c.z*(1-k.z)));
+                    auto result=checked(BRepBuilderAPI_GTransform(s,affine,true).Shape());
+                    auto expected=metrics().volume_mm3*k.x*k.y*k.z;
+                    if (std::abs(result.metrics().volume_mm3-expected)>expected*1e-4)
+                        throw std::invalid_argument("缩放体积校验失败");
+                    return std::vector<Solid>{result};
+                }
                 if (p.value<1e-5 || p.value>1e5 || p.value==1)
                     throw std::invalid_argument("请设置有效的正缩放比例");
                 tr.SetScale(origin(center(),{}),p.value);
@@ -203,17 +229,17 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                 Bnd_Box bounds;
                 BRepBndLib::AddOptimal(s,bounds,false,false);
                 const auto low=bounds.CornerMin(), high=bounds.CornerMax();
-                int axis=p.axis+1;
-                double cut=(low.Coord(axis)+high.Coord(axis))/2+p.value;
-                if (cut<=low.Coord(axis)+1e-6 || cut>=high.Coord(axis)-1e-6)
-                    throw std::invalid_argument("分割平面必须穿过实体");
+                const gp_Dir normal=pivot.XYZ().Modulus()>1e-9 ? gp_Dir(pivot.XYZ()) : dir;
+                const double span=low.Distance(high)+1;
+                if (std::abs(p.value)>=span/2) throw std::invalid_argument("分割平面必须穿过实体");
+                const auto at=origin(center(),{}).Translated(gp_Vec(normal)*p.value);
                 double volume=0;
                 for (bool upper:{false,true}) {
-                    gp_Pnt a(low.XYZ()-gp_XYZ(1,1,1)), b(high.XYZ()+gp_XYZ(1,1,1));
-                    (upper?a:b).SetCoord(axis,cut);
+                    gp_Ax2 frame(at,upper ? normal : normal.Reversed());
+                    frame.SetLocation(at.Translated((gp_Vec(frame.XDirection())+gp_Vec(frame.YDirection()))*(-span)));
                     NCollection_List<TopoDS_Shape> args,tools;
                     args.Append(s);
-                    tools.Append(BRepPrimAPI_MakeBox(a,b).Shape());
+                    tools.Append(BRepPrimAPI_MakeBox(frame,2*span,2*span,span).Shape());
                     BRepAlgoAPI_BooleanOperation op;
                     op.SetNonDestructive(true);
                     op.SetArguments(args);
@@ -235,6 +261,35 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
             case ToolKind::OffsetFaces: {
                 if (p.elements.empty()) throw std::invalid_argument("请选择平面");
                 const auto original=planarFaceFingerprints();
+                if (std::ranges::any_of(p.elements,[&](int id){
+                    return std::ranges::find(original,id,&FaceFingerprint::index)==original.end();
+                })) {
+                    if (std::abs(p.value)<1e-5) throw std::invalid_argument("请输入非零偏移量");
+                    NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> faces;
+                    // Prism extrusion wraps even a single solid in a compound.
+                    // Work on a private copy so OCCT cannot change preview inputs.
+                    auto input=BRepBuilderAPI_Copy(s).Shape();
+                    if (metrics().solid_count==1) {
+                        TopExp_Explorer solid(input,TopAbs_SOLID);
+                        input=solid.Current();
+                    }
+                    TopExp::MapShapes(input,TopAbs_FACE,faces);
+                    BRepOffset_MakeOffset builder;
+                    builder.Initialize(input,0,1e-6,BRepOffset_Skin,false,false,GeomAbs_Intersection);
+                    for (int id:p.elements) {
+                        if (id<1 || id>faces.Extent()) throw std::invalid_argument("面引用失效");
+                        builder.SetOffsetOnFace(TopoDS::Face(faces(id)),p.value);
+                    }
+                    builder.MakeOffsetShape();
+                    if (!builder.IsDone()) throw std::invalid_argument("曲面偏移失败，请减小距离");
+                    if (!BRepCheck_Analyzer(builder.Shape()).IsValid())
+                        throw std::invalid_argument("曲面偏移产生无效拓扑");
+                    auto result=checked(builder.Shape());
+                    auto before=metrics(),after=result.metrics();
+                    if (after.solid_count!=before.solid_count || (after.volume_mm3-before.volume_mm3)*p.value<=0)
+                        throw std::invalid_argument("曲面偏移结果无效");
+                    return std::vector<Solid>{result};
+                }
                 Solid work=*this;
                 for (int id:p.elements) {
                     auto it=std::ranges::find(original,id,&FaceFingerprint::index);

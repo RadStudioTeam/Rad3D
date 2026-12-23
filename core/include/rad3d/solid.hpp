@@ -23,11 +23,12 @@ enum class BooleanOp { Fuse, Cut, Common };
 enum class ToolKind { Move, Rotate, Copy, Mirror, Linear, Circular, Fillet, Chamfer, Shell, PushPull, RotateEdge, Split, OffsetFaces, Scale, Align };
 struct ToolParams {
     ToolKind kind=ToolKind::Move;
+    // Split uses a nonzero plane normal, Scale uses positive XYZ factors. Zero retains axis/uniform mode.
     Point vector{}; // displacement, array step, point on axis/plane in mm, or PushPull outward normal
     int axis=2; // X=0, Y=1, Z=2
     double value=0; // radians for rotation/array step, mm for modifiers
     int count=2; // includes source
-    std::vector<int> elements; // one-based topology indices, or one target body ID for Align
+    std::vector<int> elements; // Align stores target body ID, optionally followed by source and target face IDs
     bool keep=false;
 };
 struct Metrics {
@@ -87,6 +88,7 @@ public:
     // counts or triangle count; not a byte-exact BRep size).
     std::size_t estimatedBytes() const;
     Point center() const;
+    Solid placed(Point pivot,Point axis,double radians,Point destination) const;
     std::vector<Solid> evaluate(const ToolParams&) const;
     bool isMesh() const;
     int triangles() const;

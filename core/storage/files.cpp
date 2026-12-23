@@ -28,7 +28,13 @@
 
 namespace rad3d::files {
 namespace {
-constexpr int kSchema=13;
+constexpr int kSchema=14;
+bool extendedTool(const ToolParams& t) {
+    return ((t.kind==ToolKind::Scale || t.kind==ToolKind::Split) &&
+            (t.vector.x || t.vector.y || t.vector.z)) ||
+           (t.kind==ToolKind::Align && t.elements.size()==3) ||
+           (t.kind==ToolKind::OffsetFaces && t.keep);
+}
 void check(bool ok) {
     if (!ok) throw std::runtime_error("Invalid or unsupported file");
 }
@@ -501,9 +507,9 @@ Header header(const rapidjson::Document& json) {
     if (h.schema>=11) {
         const auto& flags=member(json,"requiredFeatures");
         check(flags.IsArray() && flags.Size()>=1 && flags.Size()<=rapidjson::SizeType(h.schema-7) &&
-              flags[0]==(h.schema==13 ? "solid-edits-v1" : h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
+              flags[0]==(h.schema==14 ? "advanced-solid-edits-v1" : h.schema==13 ? "solid-edits-v1" : h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
         rapidjson::SizeType at=1;
-        if (h.schema==13 && at<flags.Size() && flags[at]=="sweep-feature-v1") ++at;
+        if (h.schema>=13 && at<flags.Size() && flags[at]=="sweep-feature-v1") ++at;
         if (h.schema>=12 && at<flags.Size() && flags[at]=="loft-feature-v1") ++at;
         if (at<flags.Size() && flags[at]=="sketch-support-v1") ++at;
         if (at<flags.Size() && flags[at]=="sketch-cell-v1") ++at;
@@ -864,6 +870,7 @@ FeatureHistory readFeatureHistory(const rapidjson::Value& record,const archive::
             }
         }
         if (feature.kind==FeatureKind::Loft || feature.kind==FeatureKind::Sweep) {
+            check(!extendedTool(feature.tool) || schema>=14,"extended tools require schema 14");
             check(feature.tool.kind<ToolKind::Split || schema>=13,"solid edits require schema 13");
             check(feature.kind!=FeatureKind::Sweep || schema>=12,"sweep requires schema 12");
             check(schema>=11,"loft feature requires schema 11");
@@ -1039,9 +1046,11 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     const bool lofts=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return f.kind==FeatureKind::Loft;});
     const bool sweeps=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return f.kind==FeatureKind::Sweep;});
     const bool edits=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return f.tool.kind>=ToolKind::Split;});
-    json.Key("schemaVersion"); json.Int(edits ? kSchema : sweeps ? 12 : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
+    const bool advanced=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return extendedTool(f.tool);});
+    json.Key("schemaVersion"); json.Int(advanced ? kSchema : edits ? 13 : sweeps ? 12 : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
     json.Key("requiredFeatures"); json.StartArray();
-    if (edits) json.String("solid-edits-v1");
+    if (advanced) json.String("advanced-solid-edits-v1");
+    else if (edits) json.String("solid-edits-v1");
     if (sweeps) json.String("sweep-feature-v1");
     if (lofts) json.String("loft-feature-v1");
     if (supports) json.String("sketch-support-v1");

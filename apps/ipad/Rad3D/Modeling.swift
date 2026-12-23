@@ -43,8 +43,25 @@ struct ModelEdit: Equatable {
     var amount = 6.0
     var vector = SIMD3<Double>.zero
     var data: [Double] = []
+    var tilted = false
+    var azimuth = 45.0
+    var inclination = 45.0
+    var independent = false
+    var factors = SIMD3<Double>(repeating:1)
+    var splitNormal: SIMD3<Double> {
+        if !tilted {
+            var n = SIMD3<Double>.zero
+            n[Int(axis)] = 1
+            return n
+        }
+        let a = azimuth * .pi / 180, b = inclination * .pi / 180
+        return SIMD3(cos(a)*sin(b),sin(a)*sin(b),cos(b))
+    }
     var native: rad3d_edit {
-        rad3d_edit(operation: op.rawValue, body: body, face: face, plane: plane, profile: profile,
+        var vector = self.vector
+        if op == .split && tilted { vector = splitNormal }
+        if op == .scale && independent { vector = factors }
+        return rad3d_edit(operation: op.rawValue, body: body, face: face, plane: plane, profile: profile,
                    axis: axis, copies: copies, amount: amount, x: vector.x, y: vector.y, z: vector.z)
     }
 }

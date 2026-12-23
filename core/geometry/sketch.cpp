@@ -1,6 +1,8 @@
 #include "occt_display.hpp"
 #include <rad3d/regions.hpp>
 #include <BRepAdaptor_Surface.hxx>
+#include <GeomLib_IsPlanarSurface.hxx>
+#include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -164,11 +166,25 @@ Plane Solid::facePlane(int face) const {
     if (face<1 || face>map.Extent()) throw std::invalid_argument("Missing face");
     auto f=TopoDS::Face(map(face));
     BRepAdaptor_Surface surface(f);
-    if (surface.GetType()!=GeomAbs_Plane) throw std::invalid_argument("Select a flat face");
-    auto n=surface.Plane().Axis().Direction();
+    gp_Pln plane;
+    if (surface.GetType()==GeomAbs_Plane) plane=surface.Plane();
+    else {
+        // An affine transform can encode an exact plane as a B-spline.
+        if (surface.GetType()!=GeomAbs_BSplineSurface) throw std::invalid_argument("Select a flat face");
+        GeomLib_IsPlanarSurface test(BRep_Tool::Surface(f));
+        if (!test.IsPlanar()) throw std::invalid_argument("Select a flat face");
+        plane=test.Plan();
+        gp_Pnt point;
+        gp_Vec du,dv;
+        surface.D1((surface.FirstUParameter()+surface.LastUParameter())/2,
+                   (surface.FirstVParameter()+surface.LastVParameter())/2,point,du,dv);
+        if (du.Crossed(dv).Dot(gp_Vec(plane.Axis().Direction()))<0) plane.UReverse();
+    }
+    auto n=plane.Axis().Direction();
+    if (!plane.Direct()) n.Reverse();
     if (f.Orientation()==TopAbs_REVERSED) n.Reverse();
     // Project the world origin and a stable world axis onto the support plane.
-    auto o=n.XYZ()*surface.Plane().Location().XYZ().Dot(n.XYZ());
+    auto o=n.XYZ()*plane.Location().XYZ().Dot(n.XYZ());
     gp_Dir x=std::abs(n.X())<0.99?gp::DX():gp::DY();
     auto u=gp_Ax2(gp_Pnt(o),n,x).XDirection();
     return {{o.X(),o.Y(),o.Z()},{n.X(),n.Y(),n.Z()},{u.X(),u.Y(),u.Z()}};
@@ -189,8 +205,10 @@ std::vector<FaceFingerprint> Solid::planarFaceFingerprints() const {
     for (int i=1;i<=map.Extent();++i) {
         auto face=TopoDS::Face(map(i));
         BRepAdaptor_Surface surface(face);
-        if (surface.GetType()!=GeomAbs_Plane) continue;
-        const Plane p=facePlane(i);
+        if (surface.GetType()!=GeomAbs_Plane && surface.GetType()!=GeomAbs_BSplineSurface) continue;
+        Plane p;
+        try { p=facePlane(i); }
+        catch (const std::invalid_argument&) { continue; }
         Bnd_Box box;
         BRepBndLib::Add(face,box);
         if (box.IsVoid()) continue;
