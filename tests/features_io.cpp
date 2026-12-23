@@ -2382,6 +2382,204 @@ void verifyEraseSelection() {
     rad3d_session_destroy(raw);
     closer.p=nullptr;
 }
+
+void verifyHandledSplines() {
+    auto makeFit=[](const std::vector<UV>& full,const std::vector<UV>& handles) {
+        Profile p;
+        p.start=full.front();
+        Segment s;
+        s.end=full.back();
+        s.splineKind=SplineKind::Fit;
+        s.spline.assign(full.begin()+1,full.end()-1);
+        s.splineHandles=handles;
+        p.chain={s};
+        return p;
+    };
+    auto makeControl=[](const std::vector<UV>& control) {
+        Profile p;
+        p.start=control.front();
+        Segment s;
+        s.end=control.back();
+        s.splineKind=SplineKind::Control;
+        s.spline.assign(control.begin()+1,control.end()-1);
+        p.chain={s};
+        return p;
+    };
+    auto profileSamples=[](const Profile& profile,int perSpan) {
+        const Segment& segment=profile.chain[0];
+        std::vector<double> uv,handles;
+        auto add=[&](const UV& point){ uv.push_back(point.u); uv.push_back(point.v); };
+        add(profile.start);
+        for (const UV& knot:segment.spline) add(knot);
+        add(segment.end);
+        for (const UV& handle:segment.splineHandles) { handles.push_back(handle.u); handles.push_back(handle.v); }
+        const int count=int(uv.size()/2);
+        const int spans=std::max(1,count-1);
+        const int effective=segment.splineKind==SplineKind::Control
+            ? std::max(perSpan,8*spans) : spans*perSpan;
+        const int capacity=effective+1;
+        std::vector<double> out(size_t(capacity)*2,0);
+        const int wrote=rad3d_spline_samples_v2(uv.data(),count,
+            handles.empty()?nullptr:handles.data(),int(handles.size()/2),
+            int(segment.splineKind),perSpan,out.data(),capacity);
+        std::vector<UV> points;
+        for (int i=0;i<wrote;++i) points.push_back({out[2*i],out[2*i+1]});
+        return points;
+    };
+    const std::vector<UV> fitKnots={{0,0},{10,10},{20,0}};
+    const std::vector<UV> fitHandles={{0,0},{4,0},{6,10},{14,10},{16,0},{20,0}};
+    Profile fit=makeFit(fitKnots,fitHandles);
+    check(!fit.closed() && fit.chain.size()==1 && !fit.chain[0].spline.empty(),
+          "fit spline stores on-curve knots and tangent handles");
+    check(fit.dimension(0)>20,"fit spline dimension follows the Hermite curve");
+    {
+        Sketch sk;
+        sk.name=L"拟合样条";
+        sk.plane=Plane::base(0);
+        sk.profiles={fit};
+        sk.validate();
+        const auto samples=profileSamples(sk.profiles[0],8);
+        check(samples.size()==(fitKnots.size()-1)*8+1 &&
+              nearValue(samples.front().u,0) && nearValue(samples.back().u,20),
+              "fit cubic Hermite chain samples both spans");
+        check(nearValue(samples[4].u,5,0.2) && samples[4].v>2.0,
+              "fit spline passes through its interior knot neighborhood");
+        Profile closed;
+        closed.start=fit.start;
+        closed.chain=fit.chain;
+        closed.chain.push_back(Segment{closed.start});
+        const auto analysis=regions::analyze({closed});
+        check(analysis.ok() && analysis.regions.size()==1 && analysis.regions[0].area>40,
+              "fit spline plus closing line forms a valid region");
+        Solid solid=Solid::form(Plane::base(0),closed,Form::Extrude,10);
+        check(nearValue(solid.metrics().volume_mm3,analysis.regions[0].area*10,analysis.regions[0].area*0.2),
+              "fit spline region extrudes through the shared OCCT curve");
+    }
+    // Quadratic and cubic Bezier control polygons: A,C are on-curve endpoints,
+    // B (and C) are external control points; the whole curve is one Bezier.
+    Profile quad=makeControl({{0,0},{10,12},{20,0}});
+    {
+        Sketch sk;
+        sk.name=L"控制样条";
+        sk.plane=Plane::base(0);
+        sk.profiles={quad};
+        sk.validate();
+        const auto samples=profileSamples(quad,16);
+        check(samples.size()==17 && nearValue(samples[8].u,10,1e-6) && nearValue(samples[8].v,6,1e-6),
+              "quadratic Bezier A-B-C has its midpoint at (A+2B+C)/4");
+        Profile closed;
+        closed.start=quad.start;
+        closed.chain=quad.chain;
+        closed.chain.push_back(Segment{closed.start});
+        const auto analysis=regions::analyze({closed});
+        check(analysis.ok() && analysis.regions.size()==1 && analysis.regions[0].area>50,
+              "quadratic Bezier plus closing line forms a valid region");
+        Solid solid=Solid::form(Plane::base(0),closed,Form::Extrude,10);
+        check(nearValue(solid.metrics().volume_mm3,analysis.regions[0].area*10,analysis.regions[0].area*0.2),
+              "quadratic Bezier region extrudes through the shared OCCT curve");
+    }
+    Profile cubic=makeControl({{0,0},{8,15},{14,-5},{24,6}});
+    {
+        Sketch sk;
+        sk.name=L"三次控制样条";
+        sk.plane=Plane::base(0);
+        sk.profiles={cubic};
+        sk.validate();
+        const auto samples=profileSamples(cubic,16);
+        const size_t mid=samples.size()/2;
+        const double ex=(0+3*8+3*14+24)/8.0, ey=(0+3*15+3*(-5)+6)/8.0;
+        check(samples.size()%2==1 && nearValue(samples[mid].u,ex,1e-6) && nearValue(samples[mid].v,ey,1e-6),
+              "cubic Bezier A-B-C-D has its midpoint at (A+3B+3C+D)/8");
+    }
+    Profile quartic=makeControl({{0,0},{4,8},{10,-4},{16,10},{24,0}});
+    {
+        Sketch sk;
+        sk.name=L"四次控制样条";
+        sk.plane=Plane::base(0);
+        sk.profiles={quartic};
+        sk.validate();
+        const auto samples=profileSamples(quartic,16);
+        check(samples.size()>=33 && quartic.chain[0].spline.size()==3,
+              "five control points form a quartic Bezier (N-degree continuation)");
+    }
+    {
+        Sketch bad;
+        bad.name=L"坏手柄";
+        bad.plane=Plane::base(0);
+        Profile broken=fit;
+        broken.chain[0].splineHandles.pop_back();
+        bad.profiles={broken};
+        bool rejected=false;
+        try { bad.validate(); } catch (const std::exception&) { rejected=true; }
+        check(rejected,"fit spline rejects a mismatched handle list");
+        bad.profiles={quad};
+        bad.profiles[0].chain[0].splineHandles={{0,0},{1,1},{2,2},{3,3},{4,4}};
+        rejected=false;
+        try { bad.validate(); } catch (const std::exception&) { rejected=true; }
+        check(rejected,"control spline rejects a mismatched handle list");
+    }
+    // Mode-aware samples and schema 16 round trip.
+    {
+        std::vector<double> full={0,0,10,10,20,0};
+        std::vector<double> handles={0,0,4,0,6,10,14,10,16,0,20,0};
+        std::vector<double> out(17*2,0);
+        const int wrote=rad3d_spline_samples_v2(full.data(),3,handles.data(),6,1,8,out.data(),17);
+        check(wrote==17 && nearValue(out[0],0) && nearValue(out[32],20),
+              "C ABI v2 samples a fit Hermite chain");
+        std::vector<double> control={0,0,10,12,20,0};
+        const int quadWrote=rad3d_spline_samples_v2(control.data(),3,nullptr,0,2,16,out.data(),17);
+        check(quadWrote==17 && nearValue(out[16],10,1e-6) && nearValue(out[17],6,1e-6),
+              "C ABI v2 samples a quadratic Bezier control polygon");
+    }
+    {
+        Document doc;
+        Sketch sk;
+        sk.name=L"两种样条模式";
+        sk.plane=Plane::base(0);
+        sk.profiles={fit,quad,cubic,quartic};
+        std::string error;
+        check(doc.replaceSketch(sk,false,error),"mode spline document created");
+        TempDir temp;
+        const auto path=temp.path/"modes.rad3d";
+        files::save(doc,path);
+        const auto bytes=readBytes(path);
+        check(contains(bytes,"\"schemaVersion\":16") && contains(bytes,"\"sketch-spline-modes-v1\"") &&
+              contains(bytes,"\"splineKind\":\"fit\"") && contains(bytes,"\"splineKind\":\"control\"") &&
+              contains(bytes,"\"splineHandles\""),
+              "fit/control splines persist as schema 16 with the mode feature flag");
+        int schema=0;
+        auto opened=files::open(path,&schema);
+        check(schema==16 && opened.sketches().size()==1 &&
+              opened.sketches()[0].profiles.size()==4 &&
+              opened.sketches()[0].profiles[0].chain[0].splineKind==SplineKind::Fit &&
+              opened.sketches()[0].profiles[0].chain[0].splineHandles.size()==6 &&
+              opened.sketches()[0].profiles[1].chain[0].splineKind==SplineKind::Control &&
+              opened.sketches()[0].profiles[3].chain[0].spline.size()==3,
+              "schema 16 reopens fit knots, handles and N-degree Bezier control polygons");
+        rad3d_session* raw=rad3d_open_project(path.string().c_str());
+        check(raw!=nullptr,"schema 16 project opens through the C API");
+        if (raw) rad3d_session_destroy(raw);
+        auto rotated=opened.sketch(opened.sketches()[0].id);
+        auto rotate=sketch_tools::Request{"rotate"};
+        rotate.contours={0,1};
+        rotate.value=90;
+        sketch_tools::apply(rotated,rotate);
+        check(rotated.profiles[0].chain[0].splineKind==SplineKind::Fit &&
+              rotated.profiles[0].chain[0].splineHandles.size()==6 &&
+              nearValue(rotated.profiles[0].chain[0].splineHandles[1].u,0,1e-2) &&
+              nearValue(rotated.profiles[0].chain[0].splineHandles[1].v,4,1e-2) &&
+              rotated.profiles[1].chain[0].splineKind==SplineKind::Control &&
+              nearValue(rotated.profiles[1].chain[0].spline[0].u,-12,1e-2),
+              "rotate transforms fit handles and control points with their mode");
+        auto trim=sketch_tools::Request{"trim"};
+        trim.contours={0}; trim.edge=0; trim.point={0,0};
+        bool trimRejected=false;
+        try { sketch_tools::apply(rotated,trim); } catch (const std::exception& e) {
+            trimRejected=std::string(e.what()).find("样条暂不支持修剪")!=std::string::npos;
+        }
+        check(trimRejected,"trim rejects fit splines with a clear message");
+    }
+}
 } // namespace
 
 void verifyFeaturesIO() {
@@ -2420,6 +2618,7 @@ void verifyFeaturesIO() {
         verifySketchSupports();
         verifySplineFeature();
         verifyEraseSelection();
+        verifyHandledSplines();
         verifyAdvancedSolids();
         verifyDirectEdits();
         verifySweepFeature();

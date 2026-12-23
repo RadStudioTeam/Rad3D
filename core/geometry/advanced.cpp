@@ -115,13 +115,15 @@ gp_Vec worldCentre(const Sketch& sketch) {
     const std::size_t n = profile.chain.size();
     if (n == 0) return vec(worldPoint(sketch.plane, profile.start));
     if (std::any_of(profile.chain.begin(), profile.chain.end(),
-                    [](const Segment& s) { return !s.spline.empty(); })) {
+                    [](const Segment& s) { return s.splineLike(); })) {
         gp_Vec sum(0.0, 0.0, 0.0);
         int count = 0;
         for (std::size_t i = 0; i < n; ++i) {
             const Segment& segment = profile.chain[i];
-            if (!segment.spline.empty()) {
-                for (const UV& p : spline::samples(spline::points(profile.from(i), segment.spline, segment.end), 8)) {
+            if (segment.splineLike()) {
+                const auto def=spline::definition(profile.from(i),segment.spline,
+                                                  segment.splineHandles,segment.splineKind,segment.end);
+                for (const UV& p : spline::samples(def, 8)) {
                     sum += vec(worldPoint(sketch.plane, p));
                     ++count;
                 }
@@ -146,8 +148,9 @@ double signedArea(const Profile& profile) {
     double area = 0;
     for (std::size_t i = 0; i < profile.chain.size(); ++i) {
         auto p0 = profile.from(i), p1 = profile.chain[i].end;
-        if (!profile.chain[i].spline.empty()) {
-            area += spline::signedArea(spline::points(p0, profile.chain[i].spline, p1), {0, 0});
+        if (profile.chain[i].splineLike()) {
+            area += spline::signedArea(spline::definition(
+                p0,profile.chain[i].spline,profile.chain[i].splineHandles,profile.chain[i].splineKind,p1), {0, 0});
         } else if (auto m = profile.chain[i].through) {
             auto cross = [](UV a, UV b) { return a.u * b.v - a.v * b.u; };
             double d = 2 * (cross(p0, *m) + cross(*m, p1) + cross(p1, p0));
@@ -182,8 +185,21 @@ Profile reversedProfile(const Profile& profile) {
         Segment segment;
         segment.end = k == 0 ? profile.start : profile.chain[k - 1].end;
         segment.through = profile.chain[k].through;
+        segment.splineKind = profile.chain[k].splineKind;
         segment.spline = profile.chain[k].spline;
         std::reverse(segment.spline.begin(), segment.spline.end());
+        segment.splineHandles = profile.chain[k].splineHandles;
+        if (profile.chain[k].splineLike() && !segment.splineHandles.empty()) {
+            const std::size_t knots = 2 + segment.spline.size();
+            if (segment.splineHandles.size() == 2 * knots) {
+                std::vector<UV> reversed(2 * knots);
+                for (std::size_t j = 0; j < knots; ++j) {
+                    reversed[2 * j] = segment.splineHandles[2 * (knots - 1 - j) + 1];
+                    reversed[2 * j + 1] = segment.splineHandles[2 * (knots - 1 - j)];
+                }
+                segment.splineHandles = std::move(reversed);
+            }
+        }
         out.chain.push_back(std::move(segment));
     }
     return out;
@@ -204,7 +220,9 @@ Profile rotatedProfile(const Profile& profile, std::size_t shift) {
         Segment segment;
         segment.end = profile.chain[source].end;
         segment.through = profile.chain[source].through;
+        segment.splineKind = profile.chain[source].splineKind;
         segment.spline = profile.chain[source].spline;
+        segment.splineHandles = profile.chain[source].splineHandles;
         out.chain.push_back(std::move(segment));
     }
     return out;

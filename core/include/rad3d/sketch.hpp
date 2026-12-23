@@ -10,6 +10,12 @@ struct Plane {
     Point origin{}, normal{0,0,1}, right{1,0,0};
     static Plane base(int index);
 };
+// Spline geometry stored on one profile edge:
+//  Interpolating: legacy OCCT interpolation through all interior knots.
+//  Fit:          cubic Hermite chain through on-curve knots (start/spline/end).
+//  Control:      single N-degree Bezier (start/spline/end form the control polygon);
+//                with only two points and handles it is a preliminary Hermite curve.
+enum class SplineKind : int { Interpolating=0, Fit=1, Control=2 };
 struct Segment {
     UV end;
     std::optional<UV> through;
@@ -17,6 +23,16 @@ struct Segment {
     // Interior knots of a smooth interpolating spline from from(edge) to end.
     // Non-empty only for spline edges (mutually exclusive with through).
     std::vector<UV> spline;
+    // Fit splines (and the two-point preliminary control spline) store two
+    // handle control points per full knot in [in, out] order. Missing endpoint
+    // handles repeat the endpoint itself.
+    std::vector<UV> splineHandles;
+    SplineKind splineKind=SplineKind::Interpolating;
+    bool splineLike() const { return splineKind!=SplineKind::Interpolating || !spline.empty(); }
+    bool splineHasHandles() const {
+        return splineKind==SplineKind::Fit ||
+               (splineKind==SplineKind::Control && !splineHandles.empty());
+    }
 };
 struct Profile {
     UV start;

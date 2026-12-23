@@ -28,7 +28,7 @@
 ## 3. T1 验证记录
 
 - `cmake --build build/mac -j4` 和 `ctest --test-dir build/mac --output-on-failure` 通过 35/35，含上述 C 接口回归。单独执行 `ctest --test-dir build/interaction --output-on-failure` 通过 7/7，未重复计数。
-- `cmake --build build/iphonesimulator --config Release --target Rad3DiPad -- -quiet` 和 `./scripts/test-ipad.sh` 通过。新增 circular=ok 校验阵列预览数量、体积及历史角度，translate=ok 校验圆心精确位移和零位移拒绝。文件回读使用原样件，未验证新阵列的跨端往返。
+- `cmake --build build/iphonesimulator --config Release --target Rad3D -- -quiet` 和 `./scripts/test-ipad.sh` 通过。新增 circular=ok 校验阵列预览数量、体积及历史角度，translate=ok 校验圆心精确位移和零位移拒绝。文件回读使用原样件，未验证新阵列的跨端往返。
 - `./scripts/build-android.sh app` 和 `./scripts/test-android.sh` 通过现有 Android 模拟器探针。未进行本批 iPad 真机安装、真人触笔、Android 新工具 UI 验收。
 
 ## 4. T2 首轮 · 实体直接操作
@@ -197,7 +197,7 @@
 ### 本批执行记录
 
 - `cmake --build build/interaction -j4`、`ctest --test-dir build/interaction --output-on-failure` 通过 7/7。对应的 `build/mac` 构建及 CTest 通过 35/35，含扫掠历史、断链、路径换位和弯管 STEP 回读。
-- `cmake --build build/iphonesimulator --config Release --target Rad3DiPad -- -quiet`、`./scripts/test-ipad.sh` 通过。拾取报告含 sweepPath=true，内核和 ui-flow 报告含 sweep=ok。
+- `cmake --build build/iphonesimulator --config Release --target Rad3D -- -quiet`、`./scripts/test-ipad.sh` 通过。拾取报告含 sweepPath=true，内核和 ui-flow 报告含 sweep=ok。
 - `./scripts/build-android.sh app`、`./scripts/test-android.sh` 通过。扩展 `./scripts/test-interop.sh` 后在两个模拟器上通过安装板、自由建模和 schema 12 扫掠互读。iPad 创建和 Android 回存的体积均为 125.663706 mm³，iPad 重开把截面半径从 2 改为 3 mm 后为 282.743339 mm³。
 - 未运行本批开发真机自检、真人持笔或 Android 扫掠界面验收。下一批按 T4.4 先推进平面分割和多结果引用。
 
@@ -220,28 +220,40 @@
 - 扩展命令写入 schema 14，历史记录分割法向、分轴倍率、贴合目标和两面索引。拓扑顺序发生变化后仍有面引用失配风险。基础 T4.4 文件继续使用 schema 13。
 - 回归包含 35° 方位和 60° 倾角二分、2/3/0.5 三轴倍率、垂直面贴合与撤销重做、草图圆柱半径 5→6 mm、球面半径 5→4 mm、失效输入回滚及保存重建。iPad 的 advancedSolids 自检从拉伸开始串联四项命令，并重开工程。自动化不代替真人 Pencil 验收。
 
-## 17. T4 后续 · 草图样条线与删除
+## 17. T4 后续 · 草图样条线（拟合/控制）与删除
 
-### 操作、命中与撤销
+### 操作与交互
 
-- 草图编辑左侧新增一级工具「样条」。用 Apple Pencil 在画布上**逐点落点**：每个点是一个插值点；1–2 个点时以虚线预览待补段，≥3 点后实时显示通过各点的平滑插值曲线。点按起点 14 pt 内（且至少 3 点）立即闭合为周期样条；或点当前点旁内联手柄的勾确认开放样条。每次有效创建只有一次撤销。各点沿用草图吸附（端点、原点、中点、网格）。
-- 落点过程中的内联手柄贴在前一点：撤销上一点、勾确认开放样条（≥3 点出现）、叉取消当前样条（保留样条工具可重新开始）。少于 3 点时点起点只给出提示、不创建；1–2 点时仍可撤销/取消。手指仍负责导航，拖动不误提交。其它工具、退出/完成、暂停或切换草图会使未提交点失效。点「线弧」返回直线、圆弧和圆的自动识别。显示与命中使用与内核相同的 OCCT 插值曲线采样，不用弦线代替曲线。
-- 创建后选中样条边显示内部插值点（橙色手柄）与端点；用 Pencil 直接拖动内部点即可重塑曲线，拖动端点/曲线沿用现有移动。每次拖动只发送一条 `reshape` 命令并产生一次撤销，不改其它图元或约束。样条至少需要 3 个落点；闭合样条把起点作为周期端点（内部点=起点之后的所有落点），开放样条内部点=除首尾外的落点。
-- 删除是选区旁的独立图标：在草图编辑中选中一条或多条边、圆后，红色垃圾桶贴近所选图元的屏幕平均位置，随缩放、旋转、平移和几何拖动重新定位。Pencil 点按一次提交；只选顶点时不显示；空白点按仍清选。删除圆即删除整圆轮廓；一条边属于至多两边的链时删除整条轮廓；多边链删除所选边并重新接续剩余链，被移除区间后的新一段带断链起点。一次删除多个元素只产生一次撤销，取消或失败不写入；点选空白不会误删。
-- 删除与约束的引用规则沿用 `eraseElement`：涉及被编辑轮廓的约束全部移除，删除整轮廓时更高轮廓的约束编号下移；未受影响的轮廓、样条内部插值点与约束保留。删除仍支持既有草图对象删除入口（被建模特征引用时拒绝）。
+- 草图左侧「样条」带二级菜单（图标右下角三角），含「拟合样条」「控制样条」；上次使用的模式保存在本地并显示为当前，点选模式即以该模式开始。选中已有样条后再打开样条菜单，选择的是下一笔的模式，已有样条的存储模式不会被改写（两种模式不能互换，只能重画）。
+- 两种模式的通用起手式都是**徒手画一条曲线**：用 Apple Pencil 在画布上拖动，抬笔后生成一条样条。**拟合模式**按弧长把笔迹采样为多个在曲线上的插值点（约每 8 mm 一段，最多 8 段），在每点按笔迹切线自动给出两侧手柄，曲线为分段三次 Hermite/B 样条；**控制模式**首笔先用同样的拟合曲线预览（此时 A/B 是临时在曲线上的端点并各有一个临时手柄），第一次从端点续画后丢弃拟合形状，整条重新生成为 N 次 Bézier。
+- **端点续画**：抬笔后从最后端点（也允许从起始端点反向延长）重新落笔画一条自由曲线，该笔仍属于同一条样条。拟合模式下原连接点变成曲线上的插值点，其左右手柄初始方向分别来自前后两段笔迹的切线，之后可独立拖动（可形成尖角）；A、D 端点各有一个手柄。控制模式下原端点变成**外部控制点**，新端点是曲线终点：A–B–C 为二次 Bézier（B 为外部控制点，A/C 在曲线上且无手柄），A–B–C–D 为三次，继续增加控制点即升为更高次，最多 25 个控制点（OCCT Bezier 限制）。
+- **直接编辑**：有效落笔后新样条保持选中，样条工具仍激活；选中样条会显示可编辑结构并可直接拖动。拟合/控制首笔：橙色在曲线上的插值点、紫色手柄点及手柄线；拖插值点会带着该点自己的两侧手柄平移，拖手柄只改该手柄。成形的控制样条：虚线控制多边形、橙色外部控制点和两个在曲线上的端点，拖任一控制点即可重塑。手柄与点都不强制共线/对称，允许独立拖动成尖角。每次拖点/手柄只产生一次 `reshape` 撤销；拖动过程只预览，抬笔提交；取消或失败不写入。也可点「线弧」退出样条工具后按普通选区选择样条再编辑。
+- **结束**：抬笔后不从端点续画、在空白处轻点即结束当前样条并清除选区；不需要回到起点闭合，也没有操作点旁的 ✓/×。下一笔从空白开始是新样条，从已有端点开始则续画。切换到其它工具、退出/完成或暂停也会结束当前样条。
+- 第一笔、每次续画、每次拖点/手柄各算一次撤销，可用全局撤销/重做恢复。删除仍为选区旁的独立垃圾桶图标（见下）；删除整条样条或多选删元素都保持一次撤销。
+- 删除：选中一条或多条边、圆后，垃圾桶贴近所选图元的屏幕平均位置，随缩放、旋转、平移和几何拖动重新定位；只选顶点时不显示；空白点按仍清选。删除圆即删除整圆轮廓；一条边属于至多两边的链时删除整条轮廓；多边链删除所选边并重新接续剩余链。一次删除多个元素只产生一次撤销；取消或失败不写入。
 
 ### 数据、共享几何与边界
 
-- `rad3d::Segment` 增加内部插值点数组 `spline`（`from(edge)` 与 `end` 之间，不含两端）；单段样条首尾相合且带内部点时可作为一个闭合轮廓。`Profile::closed`、`OcctDisplay::outline`、`regions::analyze` 的区域面积/包围盒/采样与面构造、`Solid::form` 的拉伸/旋转、`advanced` 的放样/扫掠轮廓与重心、翻转/旋转轮廓均使用同一套 `rad3d::spline` 辅助函数：`core/geometry/spline_curve.hpp` 以 OCCT 周期/非周期插值构造曲线与边，并提供采样、长度和带符号面积。`rad3d_spline_samples_v1` 将同一采样结果提供给 iPad 显示与命中。
-- 平移、旋转、镜像、线性和圆周阵列的共享 `transformed` 同步变换样条内部点；`sameProfile` 比较内部点。`trim` 与 `offset` 对样条给出明确拒绝并保持文档不变；水平/竖直/长度/角度/平行/垂直/相切等直线类约束及数值尺寸不适用于样条边，重合等端点约束仍可引用样条端点。样条作为放样/扫掠输入仅按图纸几何传入，未新增曲面法向/相切控制；放样对齐仍按首顶点，建议在复杂样条截面上先点选预览再提交。
-- 工程只在存在样条时写 schema 15 与必需标记 `sketch-spline-v1`（可与 advanced-solid-edits/sweep/loft/support/cell/patterns 标记叠加），没有样条时保持原 schema 7–14；`rad3d_open_project` 接受 7–15。`rad3d_sketches_json`、`put`/`reshape` 与 `rad3d_sketch_next` 的 JSON 都读写 `spline`。共享交互 C ABI 的 `rad_segment_view` 不增加字段：包含样条的草图文案自动回退到 Swift 拖动/测量/命中路径，避免预览或拖动丢失插值点；其余草图继续使用共享路径。
-- `erase` 命令新增 `picks:[{kind:"edge"|"circle",contour,index}]` 批量形式（旧的 `contour`+`edge` 单元素形式保留），由一个 `rad3d_sketch_next` 原子提交；`circle` 删整圆，`vertex` 拒绝并报「删除仅支持边和圆」。共享函数 `constraints::eraseSelection` 按轮廓号从高到低重建剩余链，支持同一轮廓多条边、跨轮廓删除和整轮廓移除。
-- 本批未接入 Android 样条/删除 UI；仅共享内核参与现有 Android 探针。未验证真人 Apple Pencil 样条落点/拖点手感、样条编辑的逐帧性能、跨端 schema 15 回读、样条端点与直线重合约束下的求解重排、样条截面放样/扫掠的完整产品路径，以及修剪/偏移样条（明确拒绝）。圆弧/直线原有的修剪、偏移、约束与特征重建规则不变。
+- `rad3d::Segment` 增加 `splineKind`（`Interpolating`/`Fit`/`Control`）、`splineHandles`（拟合及控制首笔：每个完整点两个 `[in,out]` 手柄控制点；缺失端点重复该端点本身）以及既有 `spline` 数组：拟合时 `spline` 为在曲线上的内部插值点；控制时 `[start]+spline+[end]` 为完整控制多边形。`Profile::closed`、`OcctDisplay::outline`、`regions::analyze` 的面积/包围盒/采样、`Solid::form` 的拉伸/旋转、`advanced` 的放样/扫掠与重心、翻转/旋转轮廓都通过同一个 `rad3d::spline::Definition` 和 `core/geometry/spline_curve.hpp` 构造：拟合用三次 B 样条（内部节点重数 3，使独立手柄可形成尖角），控制用 OCCT `Geom_BezierCurve`；旧 `Interpolating` 样条保持 OCCT `GeomAPI_Interpolate`。`rad3d_spline_samples_v2` 把同一几何的采样交给 iPad 显示与命中，`rad3d_spline_samples_v1` 保留旧插值样条。
+- 平移、旋转、镜像、线性和圆周阵列的共享 `transformed`、`sameProfile` 同步处理内部点、手柄与模式；`SketchMotion` 传统整体移动同步平移样条内部点与手柄；拟合样条/控制首笔的插值点与手柄、控制样条的任一控制点均可直接拖动成新形状。`trim`、`offset` 与数值尺寸对样条明确拒绝；水平/竖直/长度/角度/平行/垂直/相切等直线类约束不适用于样条边，重合等端点约束仍可引用端点。样条作为放样/扫掠输入仅按几何传入，未新增曲面法向/相切控制；放样对齐仍按首顶点，建议在复杂样条截面上先点选预览再提交。
+- 工程只含旧 `Interpolating` 样条时写 schema 15 与 `sketch-spline-v1`；含拟合/控制模式时写 schema 16 与 `sketch-spline-v1`+`sketch-spline-modes-v1`（可叠加 advanced-solid-edits/sweep/loft/support/cell/patterns 标记），没有样条时保持原 schema 7–14。`rad3d_open_project` 接受 7–16。`rad3d_sketches_json`、`put`/`reshape` 与 `rad3d_sketch_next` 的 JSON 都读写 `spline`、`splineKind`、`splineHandles`。共享交互 C ABI 的 `rad_segment_view` 不增加字段：含样条的草图文案自动回退到 Swift 拖动/测量/命中路径，避免预览或拖动丢失手柄；其余草图继续使用共享路径。
+- `erase` 命令支持 `picks:[{kind:"edge"|"circle",contour,index}]` 批量形式（旧的 `contour`+`edge` 单元素形式保留），由一个 `rad3d_sketch_next` 原子提交；`circle` 删整圆，仅 `vertex` 拒绝并报「删除仅支持边和圆」。共享函数 `constraints::eraseSelection` 按轮廓号从高到低重建剩余链，支持同一轮廓多条边、跨轮廓删除和整轮廓移除。
+- 本批未接入 Android 样条/删除 UI；仅共享内核参与现有 Android 探针。未验证真人 Apple Pencil 自由落笔、端点续画、拖点/拖手柄的手感与误触率，以及样条专用性能、跨端 schema 16 回读；样条截面放样/扫掠未做完整产品路径验证，修剪/偏移/直线类约束对样条明确拒绝。圆弧/直线原有的修剪、偏移、约束与特征重建规则不变。
 
 ### 验收与执行记录
 
-- 主机回归：`cmake --build build/interaction -j4` + `ctest --test-dir build/interaction --output-on-failure` 通过 7/7；`cmake --build build/mac -j4` + `ctest --test-dir build/mac --output-on-failure` 通过 35/35。`build/mac/rad3d_verify features_io` 通过 499 项（新增约 30 项样条/删除断言），覆盖：闭环样条区域面积约 313.8 mm²、拉伸体积约 3139.4 mm³、Schema 15 保存重开重建、C ABI 采样数量与圆度、旋转/线性阵列内部点、修剪/偏移拒绝、直线约束/尺寸拒绝、批量删除同轮廓多边与断链起点、跨轮廓删除的约束裁剪与轮廓号下移、C ABI 批量删除单次撤销/重做及 `vertex` 拒绝、旧单元素 `erase` 兼容。
-- iPad 模拟器：`./scripts/test-ipad.sh` 全套通过。`--verify-kernel` 内核摘要含 `spline=ok delete=ok`（样条预览/提交/撤销/重做/保存重开；批量删除边与圆后剩余样条链、撤销重做、保存重开、拒绝仅顶点删除）；`--verify-ui-flow` 报告含 `spline=ok delete=ok`，覆盖逐点落点、两点时点起点拒绝、第三点后点起点闭合、内联删除与撤销、开放样条勾确认、内部插值点 reshape 及其撤销；pick、generalModeling、fileDelivery、reopen、STEP 独立回读等既有检查均通过。
-- iPad 开发真机（iPad Air 11-inch M4）：`./scripts/test-ipad-device.sh 00008132-001E60580ED1401C 448735YNJT` 的 Debug 构建、安装、全套 `RAD3D_DEVICE_TEST` 自检与 Gmsh STEP 独立回读通过；真机 kernel 与 ui-flow 报告均含 `spline=ok delete=ok`（ui-flow 另含并发会话的 `firstStrokeUndo=ok`），pick、reopen、fileDelivery、generalModeling、crashResume、undoDepth、frameRate（约 60 fps）、startupProbe、memoryProbe、stepImport 均通过。最终应用已重新安装并启动。自动自检使用合成落点调用，不等同于真人 Pencil 逐点落点和拖点的操作手感。
-- Android 与跨端：`./scripts/build-android.sh app` 与 `./scripts/test-android.sh` 通过既有 M2/M3/M4 原生探针；`./scripts/test-interop.sh` 通过既有安装板、自由建模与 schema 12 扫掠的 iPad/Android 互读和重存。本批没有 Android 样条/删除 UI，互读脚本未覆盖 schema 15 样条工程。
-- 未验证：真人 Apple Pencil 逐点样条的落点/闭合/拖点手感与误触率、Android 新功能 UI、样条跨端 schema 15 往返与样条专用性能测试。
+- 主机回归：`cmake --build build/interaction -j4` + `ctest --test-dir build/interaction --output-on-failure` 通过 7/7；`cmake --build build/mac -j4` + `ctest --test-dir build/mac --output-on-failure` 通过 35/35。`build/mac/rad3d_verify features_io` 通过 520 项（本轮新增拟合/控制样条与删除断言），覆盖：
+  - 旧闭合插值样条、其区域面积约 313.8 mm²、拉伸约 3139.4 mm³、schema 15 重开重建、批量删除单次撤销/重做与旧单元素删除兼容；
+  - 拟合样条（三点+独立手柄）Hermite 采样、重新成型区域与拉伸、手柄不匹配拒绝；
+  - 控制样条二次/三次/四次 Bézier 的中点解析值、A–B–C 三点二次与 A–B–C–D 四点三次语义、五控制点的四次曲线、闭合区域与拉伸、错误手柄列表拒绝；
+  - C ABI v2 采样、schema 16 重开恢复 `splineKind`/手柄/控制点、旋转同步变换拟合手柄和控制点、修剪拒绝、`rad3d_open_project` 接受 16。
+- iPad 模拟器：`./scripts/test-ipad.sh` 全套通过。`--verify-kernel` 内核摘要含 `spline=ok delete=ok`；`--verify-ui-flow` 报告含 `spline=ok delete=ok`，用真实界面状态回调覆盖：
+  - 拟合模式徒手画 A→B（多点笔迹、拟合插值点+手柄、选中）→ 从 B 续画 B→C（连接点 B 变为有左右手柄的曲线内插值点）→ 删除整条样条及撤销 → 手柄 reshape 及撤销 → 续画撤销 → 首笔撤销；
+  - 控制模式徒手画 A→B（临时拟合曲线）→ 从 B 续画 B→C（重建为三点二次 Bézier，B 变为外部控制点、手柄清空）→ 在工具模式被改成拟合时仍按原控制模式续画 C→D（三点→四点三次 Bézier）→ D→E（五点四次 Bézier）→ 逐级撤销至首笔；
+  - pick、generalModeling、fileDelivery、reopen、STEP 独立回读等既有检查均通过。
+- iPad 开发真机（iPad Air 11-inch M4）：Debug 构建、安装与 `RAD3D_DEVICE_TEST` 全套自检通过；真机 kernel 与 ui-flow 报告均含 `spline=ok delete=ok`（ui-flow 另含并发会话的 `firstStrokeUndo=ok`），pick、reopen、fileDelivery、generalModeling、crashResume、undoDepth、frameRate（约 59–60 fps）、startupProbe、memoryProbe、stepImport 与 Gmsh STEP 独立回读均通过。最终应用已重新安装并启动。自动自检使用合成笔迹调用真实状态方法，不等同于真人 Pencil 自由落笔、端点续画和拖手柄的操作手感。
+- Android：`./scripts/build-android.sh app` 与 `./scripts/test-android.sh` 通过既有 M2/M3/M4 原生探针；本批没有 Android 样条/删除 UI。`./scripts/test-interop.sh` 重新运行并通过既有安装板/自由建模/扫掠互读；没有运行含 schema 16 拟合/控制样条的跨端互读。
+
+### 未验证与后续
+
+- 未验证：真人 Apple Pencil 自由落笔、从端点续画、拖插值点/手柄/控制点的手感与误触率；样条专用性能；Android 新功能 UI；schema 16 跨端读回；样条截面放样/扫掠的完整产品路径。修剪、偏移与直线类约束对样条明确拒绝。

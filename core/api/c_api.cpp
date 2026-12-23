@@ -450,7 +450,7 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
         std::vector<double> p;
         int schema=0;
         auto doc=rad3d::files::open(projectPath(path),&schema,&p);
-        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11 || schema==12 || schema==13 || schema==14 || schema==15) && p.empty() &&
+        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11 || schema==12 || schema==13 || schema==14 || schema==15 || schema==16) && p.empty() &&
             (!doc.bodies().empty() || !doc.sketches().empty()) &&
             std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
             result=std::make_unique<rad3d_session>();
@@ -706,6 +706,16 @@ rad3d::Sketch readSketchJSON(const rapidjson::Value& record) {
                 for (const auto& knot:jsonArray(raw,"spline").GetArray())
                     segment.spline.push_back(jsonUV(knot));
             }
+            if (raw.HasMember("splineKind") && !raw["splineKind"].IsNull()) {
+                const std::string kind=jsonString(raw,"splineKind");
+                if (kind=="fit") segment.splineKind=SplineKind::Fit;
+                else if (kind=="control") segment.splineKind=SplineKind::Control;
+                else throw std::invalid_argument("Invalid spline kind");
+            }
+            if (raw.HasMember("splineHandles") && !raw["splineHandles"].IsNull()) {
+                for (const auto& handle:jsonArray(raw,"splineHandles").GetArray())
+                    segment.splineHandles.push_back(jsonUV(handle));
+            }
             p.chain.push_back(segment);
         }
         s.profiles.push_back(std::move(p));
@@ -783,6 +793,39 @@ extern "C" int rad3d_spline_samples_v1(const double* uv,int count,int closed,int
     } catch (...) { return 0; }
 }
 
+extern "C" int rad3d_spline_samples_v2(const double* uv,int count,const double* handles,int handleCount,
+                                       int kind,int perSpan,double* out,int capacity) {
+    using namespace rad3d;
+    if (!uv || !out || count<2 || count>65 || perSpan<2 || perSpan>256) return 0;
+    if (kind<0 || kind>2 || handleCount<0 || handleCount>130) return 0;
+    if (handleCount>0 && !handles) return 0;
+    try {
+        std::vector<UV> pts;
+        pts.reserve(size_t(count));
+        for (int i=0;i<count;++i) {
+            const double u=uv[2*i],v=uv[2*i+1];
+            if (!std::isfinite(u) || !std::isfinite(v)) return 0;
+            pts.push_back({u,v});
+        }
+        std::vector<UV> h;
+        h.reserve(size_t(handleCount));
+        for (int i=0;i<handleCount;++i) {
+            const double u=handles[2*i],v=handles[2*i+1];
+            if (!std::isfinite(u) || !std::isfinite(v)) return 0;
+            h.push_back({u,v});
+        }
+        const std::vector<UV> interior(pts.begin()+1,pts.end()-1);
+        const auto def=spline::definition(pts.front(),interior,h,SplineKind(kind),pts.back());
+        const auto path=spline::samples(def,perSpan);
+        if (path.size()<2 || int(path.size())>capacity) return 0;
+        for (size_t i=0;i<path.size();++i) {
+            out[2*i]=path[i].u;
+            out[2*i+1]=path[i].v;
+        }
+        return int(path.size());
+    } catch (...) { return 0; }
+}
+
 extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
     sketchJsonBuffer.clear();
     if (!s) { error="Null session"; return nullptr; }
@@ -819,6 +862,15 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
                     if (!segment.spline.empty()) {
                         w.Key("spline"); w.StartArray();
                         for (const auto& p:segment.spline) writeUV(w,p);
+                        w.EndArray();
+                    }
+                    if (segment.splineKind != rad3d::SplineKind::Interpolating) {
+                        w.Key("splineKind");
+                        w.String(segment.splineKind == rad3d::SplineKind::Fit ? "fit" : "control");
+                    }
+                    if (!segment.splineHandles.empty()) {
+                        w.Key("splineHandles"); w.StartArray();
+                        for (const auto& p:segment.splineHandles) writeUV(w,p);
                         w.EndArray();
                     }
                     w.EndObject();

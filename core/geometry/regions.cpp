@@ -166,6 +166,7 @@ struct Piece {
     bool arc = false;
     bool spline = false;
     std::vector<UV> path;
+    spline::Definition splineDef;
     Arc geom;
     Box box;
 };
@@ -273,25 +274,46 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
             out = degenerate(ci, i);
             return false;
         }
-        if (s.through && !s.spline.empty()) {
+        if (s.through && s.splineLike()) {
             out = degenerate(ci, i);
             return false;
         }
-        if (!s.spline.empty()) {
+        if (s.splineLike()) {
             if (s.spline.size() > 64) {
                 out = degenerate(ci, i);
                 return false;
             }
             isSpline[i] = 1;
+            const auto def = spline::definition(a, s.spline, s.splineHandles, s.splineKind, b);
+            if (def.points.size() < 2 || def.points.size() > 65) {
+                out = degenerate(ci, i);
+                return false;
+            }
+            bool valid = true;
             UV previous = a;
-            for (const UV& knot : s.spline) {
+            for (size_t k = 1; k + 1 < def.points.size(); ++k) {
+                const UV& knot = def.points[k];
                 if (!finite(knot) || distance(previous, knot) <= kCloseTol) {
-                    out = degenerate(ci, i);
-                    return false;
+                    valid = false;
+                    break;
                 }
                 previous = knot;
             }
-            if (distance(previous, b) <= kCloseTol) {
+            if (!valid || distance(previous, b) <= kCloseTol) {
+                out = degenerate(ci, i);
+                return false;
+            }
+            const bool handleMode = def.kind == SplineKind::Fit ||
+                (def.kind == SplineKind::Control && !def.handles.empty());
+            if (handleMode) {
+                if (def.handles.size() != def.points.size() * 2) {
+                    out = degenerate(ci, i);
+                    return false;
+                }
+                for (const UV& h : def.handles)
+                    if (!finite(h)) { out = degenerate(ci, i); return false; }
+            } else if (!def.handles.empty() ||
+                       (def.kind == SplineKind::Control && def.points.size() > 25)) {
                 out = degenerate(ci, i);
                 return false;
             }
@@ -360,8 +382,11 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
         s.spline = isSpline[i] != 0;
         s.through = throughs[i];
         if (s.spline) {
-            s.path = spline::points(s.a, p.chain[size_t(i)].spline, s.b);
-            const auto path = spline::samples(s.path, 16);
+            const auto& source = p.chain[size_t(i)];
+            s.splineDef = spline::definition(s.a, source.spline, source.splineHandles,
+                                             source.splineKind, s.b);
+            s.path = spline::samples(s.splineDef, 16);
+            const auto& path = s.path;
             s.box = Box{};
             for (const UV& point : path) include(s.box, point.u, point.v);
             double twice = 0;
@@ -412,7 +437,7 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
         try {
             TopoDS_Edge edge;
             if (s.spline) {
-                edge = spline::edge2d(s.path);
+                edge = spline::edge2d(s.splineDef);
             } else if (s.arc) {
                 GC_MakeArcOfCircle arc(gp_Pnt(s.a.u, s.a.v, 0.0),
                                        gp_Pnt(s.through.u, s.through.v, 0.0),

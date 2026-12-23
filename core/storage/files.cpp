@@ -28,7 +28,7 @@
 
 namespace rad3d::files {
 namespace {
-constexpr int kSchema=15;
+constexpr int kSchema=16;
 bool extendedTool(const ToolParams& t) {
     return ((t.kind==ToolKind::Scale || t.kind==ToolKind::Split) &&
             (t.vector.x || t.vector.y || t.vector.z)) ||
@@ -388,6 +388,15 @@ std::string encodeSketch(const Sketch& s) {
                 for (const auto& p:e.spline) uv(p);
                 w.EndArray();
             }
+            if (e.splineKind != SplineKind::Interpolating) {
+                w.Key("splineKind");
+                w.String(e.splineKind == SplineKind::Fit ? "fit" : "control");
+            }
+            if (!e.splineHandles.empty()) {
+                w.Key("splineHandles"); w.StartArray();
+                for (const auto& p:e.splineHandles) uv(p);
+                w.EndArray();
+            }
             w.Key("end"); uv(e.end);
             w.EndObject();
         }
@@ -512,8 +521,9 @@ Header header(const rapidjson::Document& json) {
     if (h.schema>=11) {
         const auto& flags=member(json,"requiredFeatures");
         check(flags.IsArray() && flags.Size()>=1 && flags.Size()<=rapidjson::SizeType(h.schema-7) &&
-              flags[0]==(h.schema==15 ? "sketch-spline-v1" : h.schema==14 ? "advanced-solid-edits-v1" : h.schema==13 ? "solid-edits-v1" : h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
+              flags[0]==(h.schema>=15 ? "sketch-spline-v1" : h.schema==14 ? "advanced-solid-edits-v1" : h.schema==13 ? "solid-edits-v1" : h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
         rapidjson::SizeType at=1;
+        if (h.schema>=16 && at<flags.Size() && flags[at]=="sketch-spline-modes-v1") ++at;
         if (h.schema>=15 && at<flags.Size() && flags[at]=="advanced-solid-edits-v1") ++at;
         if (h.schema>=15 && at<flags.Size() && flags[at]=="solid-edits-v1") ++at;
         if (h.schema>=13 && at<flags.Size() && flags[at]=="sweep-feature-v1") ++at;
@@ -703,6 +713,18 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
                 auto& knots=member(e,"spline");
                 check(knots.IsArray() && knots.Size()>=1 && knots.Size()<=64);
                 for (auto& knot:knots.GetArray()) seg.spline.push_back(uv(knot));
+            }
+            if (e.HasMember("splineKind")) {
+                check(e["splineKind"].IsString());
+                const std::string_view kind(e["splineKind"].GetString(),e["splineKind"].GetStringLength());
+                if (kind=="fit") seg.splineKind=SplineKind::Fit;
+                else if (kind=="control") seg.splineKind=SplineKind::Control;
+                else check(false,"invalid spline kind");
+            }
+            if (e.HasMember("splineHandles")) {
+                auto& handles=member(e,"splineHandles");
+                check(handles.IsArray() && handles.Size()<=140);
+                for (auto& handle:handles.GetArray()) seg.splineHandles.push_back(uv(handle));
             }
             p.chain.push_back(seg);
         }
@@ -1061,14 +1083,24 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     const bool advanced=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return extendedTool(f.tool);});
     auto hasSpline=[](const Sketch& s){
         return std::ranges::any_of(s.profiles,[](const Profile& p){
-            return std::ranges::any_of(p.chain,[](const Segment& e){return !e.spline.empty();});
+            return std::ranges::any_of(p.chain,[](const Segment& e){return e.splineLike();});
         });
     };
     const bool splines=std::ranges::any_of(doc.sketches(),hasSpline) ||
                        std::ranges::any_of(doc.featureHistory().baseSketches,hasSpline);
-    json.Key("schemaVersion"); json.Int(splines ? kSchema : advanced ? 14 : edits ? 13 : sweeps ? 12 : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
+    auto hasSplineModes=[](const Sketch& s){
+        return std::ranges::any_of(s.profiles,[](const Profile& p){
+            return std::ranges::any_of(p.chain,[](const Segment& e){
+                return e.splineKind != SplineKind::Interpolating;
+            });
+        });
+    };
+    const bool splineModes=std::ranges::any_of(doc.sketches(),hasSplineModes) ||
+                           std::ranges::any_of(doc.featureHistory().baseSketches,hasSplineModes);
+    json.Key("schemaVersion"); json.Int(splineModes ? kSchema : splines ? 15 : advanced ? 14 : edits ? 13 : sweeps ? 12 : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
     json.Key("requiredFeatures"); json.StartArray();
     if (splines) json.String("sketch-spline-v1");
+    if (splineModes) json.String("sketch-spline-modes-v1");
     if (advanced) json.String("advanced-solid-edits-v1");
     else if (edits) json.String("solid-edits-v1");
     if (sweeps) json.String("sweep-feature-v1");

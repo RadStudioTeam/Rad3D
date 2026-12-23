@@ -230,7 +230,7 @@ RefCheck checkLinearRef(const Sketch& sketch, const PointRef& point, int edge, c
     if (profile.chain[static_cast<size_t>(edge)].through.has_value())
         return {Code::InvalidReference,
                 prefix + " requires a straight line segment; arcs are not supported"};
-    if (!profile.chain[static_cast<size_t>(edge)].spline.empty())
+    if (profile.chain[static_cast<size_t>(edge)].splineLike())
         return {Code::InvalidReference,
                 prefix + " requires a straight line segment; splines are not supported"};
     return {};
@@ -256,7 +256,7 @@ RefCheck checkCircleRef(const Sketch& sketch, const PointRef& point, const char*
     const bool arc = std::any_of(profile.chain.begin(), profile.chain.end(),
                                  [](const Segment& segment) { return segment.through.has_value(); });
     const bool spline = std::any_of(profile.chain.begin(), profile.chain.end(),
-                                    [](const Segment& segment) { return !segment.spline.empty(); });
+                                    [](const Segment& segment) { return segment.splineLike(); });
     return {Code::InvalidReference,
             prefix + " requires a circle profile; contour " + std::to_string(point.contour) + " is " +
                 (spline ? "a spline profile, not a circle"
@@ -1263,7 +1263,7 @@ std::vector<int> constraintsTouchingVertex(const Sketch& sketch, int contour, in
 bool axisAlignedRectangle(const Profile& profile, double tolerance = 1e-7) {
     if (profile.radius > 0.0 || profile.chain.size() != 4 || !profile.closed()) return false;
     for (const auto& segment : profile.chain)
-        if (segment.through.has_value() || !segment.spline.empty() || segment.restart.has_value())
+        if (segment.through.has_value() || segment.splineLike() || segment.restart.has_value())
             return false;
     const double width = profile.chain[1].end.u - profile.start.u;
     const double height = profile.chain[1].end.v - profile.start.v;
@@ -1749,7 +1749,7 @@ Result editDimension(Sketch& sketch, int contour, int edge, double value) {
         return {Code::InvalidReference, 0, {},
                 "Edge index " + std::to_string(edge) + " is out of range for contour " +
                     std::to_string(contour)};
-    } else if (!original.chain[static_cast<size_t>(edge)].spline.empty()) {
+    } else if (original.chain[static_cast<size_t>(edge)].splineLike()) {
         return {Code::InvalidReference, 0, {},
                 "Spline edges do not support numeric dimensions; move the spline instead"};
     }

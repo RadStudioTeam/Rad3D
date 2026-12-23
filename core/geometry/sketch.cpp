@@ -27,6 +27,9 @@
 #include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 #include <GeomAPI_Interpolate.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <NCollection_Array1.hxx>
 #include <NCollection_HArray1.hxx>
 #include <cmath>
 #include <limits>
@@ -116,6 +119,132 @@ TopoDS_Edge edge3d(const std::vector<UV>& pts,const gp_Ax2& axes) {
 TopoDS_Edge edge2d(const std::vector<UV>& pts) {
     return edge3d(pts,gp_Ax2(gp::Origin(),gp::DZ(),gp::DX()));
 }
+
+Definition definition(const UV& start,const std::vector<UV>& interior,
+                      const std::vector<UV>& handles,SplineKind kind,const UV& end) {
+    Definition out;
+    out.kind=kind;
+    out.points.reserve(interior.size()+2);
+    out.points.push_back(start);
+    out.points.insert(out.points.end(),interior.begin(),interior.end());
+    out.points.push_back(end);
+    out.handles=handles;
+    return out;
+}
+bool closed(const Definition& def) {
+    return def.points.size()>2 &&
+           std::hypot(def.points.front().u-def.points.back().u,
+                      def.points.front().v-def.points.back().v)<=1e-7;
+}
+namespace {
+// A fit spline is a cubic Hermite chain. Two-point control splines before the
+// first extension use the same preliminary Hermite representation; once a
+// third control point exists the whole curve is a single N-degree Bezier.
+bool fitGeometry(const Definition& def) {
+    return def.kind==SplineKind::Fit ||
+           (def.kind==SplineKind::Control && !def.handles.empty());
+}
+std::vector<UV> fitPoles(const Definition& def) {
+    if (def.points.size()<2 || def.handles.size()!=def.points.size()*2)
+        throw std::invalid_argument("Invalid fit spline handles");
+    std::vector<UV> poles;
+    poles.reserve(def.points.size()*3-2);
+    poles.push_back(def.points.front());
+    for (size_t i=0;i+1<def.points.size();++i) {
+        poles.push_back(def.handles[2*i+1]);
+        poles.push_back(def.handles[2*(i+1)]);
+        poles.push_back(def.points[i+1]);
+    }
+    return poles;
+}
+template<class Map>
+occ::handle<Geom_BSplineCurve> fitCurve(const Definition& def,Map map) {
+    const auto uvPoles=fitPoles(def);
+    const int spans=int(def.points.size())-1;
+    NCollection_Array1<gp_Pnt> poles(1,int(uvPoles.size()));
+    for (int i=0;i<int(uvPoles.size());++i) poles.SetValue(i+1,map(uvPoles[size_t(i)]));
+    NCollection_Array1<double> knots(1,spans+1);
+    NCollection_Array1<int> mult(1,spans+1);
+    for (int i=0;i<=spans;++i) {
+        knots.SetValue(i+1,double(i));
+        mult.SetValue(i+1,(i==0||i==spans)?4:3);
+    }
+    return new Geom_BSplineCurve(poles,knots,mult,3,false);
+}
+template<class Map>
+occ::handle<Geom_BezierCurve> bezierCurve(const Definition& def,Map map) {
+    if (def.points.size()<2 || def.points.size()>25)
+        throw std::invalid_argument("Invalid Bezier spline");
+    NCollection_Array1<gp_Pnt> poles(1,int(def.points.size()));
+    for (size_t i=0;i<def.points.size();++i) poles.SetValue(int(i)+1,map(def.points[i]));
+    return new Geom_BezierCurve(poles);
+}
+gp_Pnt identityPoint(UV p) { return gp_Pnt(p.u,p.v,0.0); }
+} // namespace
+
+std::vector<UV> samples(const Definition& def,int perSpan) {
+    if (def.points.size()<2) return def.points;
+    perSpan=std::clamp(perSpan,2,256);
+    if (def.kind==SplineKind::Interpolating) return samples(def.points,perSpan);
+    try {
+        if (fitGeometry(def)) {
+            const auto curve=fitCurve(def,identityPoint);
+            const int spans=int(def.points.size())-1;
+            const int total=spans*perSpan;
+            std::vector<UV> out;
+            out.reserve(size_t(total+1));
+            for (int i=0;i<=total;++i) {
+                const gp_Pnt p=curve->Value(double(i)/double(perSpan));
+                out.push_back({p.X(),p.Y()});
+            }
+            return out;
+        }
+        const auto curve=bezierCurve(def,identityPoint);
+        const int degree=std::max(1,int(def.points.size())-1);
+        const int total=std::max(perSpan,8*degree);
+        std::vector<UV> out;
+        out.reserve(size_t(total+1));
+        for (int i=0;i<=total;++i) {
+            const gp_Pnt p=curve->Value(double(i)/double(total));
+            out.push_back({p.X(),p.Y()});
+        }
+        return out;
+    } catch (...) { return def.points; }
+}
+double length(const Definition& def) {
+    const auto path=samples(def,24);
+    double total=0;
+    for (size_t i=1;i<path.size();++i)
+        total+=std::hypot(path[i].u-path[i-1].u,path[i].v-path[i-1].v);
+    return total;
+}
+double signedArea(const Definition& def,const UV& origin) {
+    const auto path=samples(def,16);
+    double twice=0;
+    for (size_t i=1;i<path.size();++i) {
+        const double au=path[i-1].u-origin.u,av=path[i-1].v-origin.v;
+        const double bu=path[i].u-origin.u,bv=path[i].v-origin.v;
+        twice+=au*bv-bu*av;
+    }
+    return 0.5*twice;
+}
+TopoDS_Edge edge3d(const Definition& def,const gp_Ax2& axes) {
+    if (def.kind==SplineKind::Interpolating) return edge3d(def.points,axes);
+    occ::handle<Geom_Curve> curve;
+    if (fitGeometry(def)) {
+        const auto built=fitCurve(def,[&](UV p){ return point(axes,p); });
+        curve=occ::handle<Geom_Curve>(built);
+    } else {
+        const auto built=bezierCurve(def,[&](UV p){ return point(axes,p); });
+        curve=occ::handle<Geom_Curve>(built);
+    }
+    BRepBuilderAPI_MakeEdge build(curve);
+    if (!build.IsDone()) throw std::invalid_argument("Invalid spline edge");
+    return build.Edge();
+}
+TopoDS_Edge edge2d(const Definition& def) {
+    return edge3d(def,gp_Ax2(gp::Origin(),gp::DZ(),gp::DX()));
+}
 } // namespace spline
 namespace {
 TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
@@ -131,9 +260,10 @@ TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
     for (size_t i=0;i<profile.chain.size();++i) {
         const auto& segment=profile.chain[i];
         auto end=point(a,segment.end);
-        if (!segment.spline.empty()) {
+        if (segment.splineLike()) {
             if (segment.through) throw std::invalid_argument("Spline cannot have a through point");
-            build.Add(spline::edge3d(spline::points(profile.from(i),segment.spline,segment.end),a));
+            build.Add(spline::edge3d(spline::definition(
+                profile.from(i),segment.spline,segment.splineHandles,segment.splineKind,segment.end),a));
         } else if (last.Distance(end)<=Precision::Confusion()) throw std::invalid_argument("Short edge");
         else if (segment.through) {
             GC_MakeArcOfCircle arc(last,point(a,*segment.through),end);
@@ -152,8 +282,9 @@ double signedArea(const Profile& profile) {
     double area=0;
     for (size_t i=0;i<profile.chain.size();++i) {
         auto p0=profile.from(i),p1=profile.chain[i].end;
-        if (!profile.chain[i].spline.empty()) {
-            area+=spline::signedArea(spline::points(p0,profile.chain[i].spline,p1),{0,0});
+        if (profile.chain[i].splineLike()) {
+            area+=spline::signedArea(spline::definition(
+                p0,profile.chain[i].spline,profile.chain[i].splineHandles,profile.chain[i].splineKind,p1),{0,0});
         } else if (auto m=profile.chain[i].through) {
             auto cross=[](UV a,UV b){return a.u*b.v-a.v*b.u;};
             double d=2*(cross(p0,*m)+cross(*m,p1)+cross(p1,p0));
@@ -326,7 +457,7 @@ Profile Profile::circle(UV center,double r) {
 bool Profile::closed() const {
     if (radius>0) return true;
     if (chain.empty()) return false;
-    if (chain.size()<2 && chain.front().spline.empty()) return false;
+    if (chain.size()<2 && !chain.front().splineLike()) return false;
     for (const auto& e:chain) if (e.restart) return false;
     auto end=chain.back().end;
     return std::hypot(start.u-end.u,start.v-end.v)<=Precision::Confusion();
@@ -407,17 +538,33 @@ void Sketch::validate() const {
                 if (!finite(segment.end)) throw std::invalid_argument("Invalid point");
                 if (segment.through && !finite(*segment.through)) throw std::invalid_argument("Invalid arc point");
                 if (segment.restart && !finite(*segment.restart)) throw std::invalid_argument("Invalid restart");
-                if (!segment.spline.empty()) {
-                    if (segment.through || segment.spline.size()>64)
-                        throw std::invalid_argument("Invalid spline");
-                    UV previous=profile.from(size_t(&segment-profile.chain.data()));
-                    for (const UV& knot:segment.spline) {
-                        if (!finite(knot) || std::hypot(knot.u-previous.u,knot.v-previous.v)<=1e-9)
+                if (segment.splineKind<SplineKind::Interpolating || segment.splineKind>SplineKind::Control)
+                    throw std::invalid_argument("Invalid spline kind");
+                if (segment.splineLike()) {
+                    if (segment.through) throw std::invalid_argument("Invalid spline");
+                    const UV start=profile.from(size_t(&segment-profile.chain.data()));
+                    const auto def=spline::definition(
+                        start,segment.spline,segment.splineHandles,segment.splineKind,segment.end);
+                    if (def.points.size()<2 || def.points.size()>65)
+                        throw std::invalid_argument("Invalid spline point count");
+                    for (size_t k=0;k<def.points.size();++k) {
+                        if (!finite(def.points[k])) throw std::invalid_argument("Invalid spline");
+                        if (k && std::hypot(def.points[k].u-def.points[k-1].u,
+                                            def.points[k].v-def.points[k-1].v)<=1e-9)
                             throw std::invalid_argument("Invalid spline knot");
-                        previous=knot;
                     }
-                    if (std::hypot(previous.u-segment.end.u,previous.v-segment.end.v)<=1e-9)
-                        throw std::invalid_argument("Invalid spline knot");
+                    if (def.kind==SplineKind::Fit ||
+                        (def.kind==SplineKind::Control && !def.handles.empty())) {
+                        if (def.handles.size()!=def.points.size()*2)
+                            throw std::invalid_argument("Invalid spline handles");
+                        for (const UV& handle:def.handles)
+                            if (!finite(handle)) throw std::invalid_argument("Invalid spline handle");
+                    } else {
+                        if (!def.handles.empty())
+                            throw std::invalid_argument("Unexpected spline handles");
+                        if (def.kind==SplineKind::Control && def.points.size()>25)
+                            throw std::invalid_argument("Too many Bezier control points");
+                    }
                 }
             }
         }
@@ -445,7 +592,7 @@ void Sketch::validate() const {
             if (contour<0 || contour>=int(profiles.size())) return false;
             const auto& p=profiles[size_t(contour)];
             return p.radius<=0 && edge>=0 && size_t(edge)<p.chain.size() &&
-                   !p.chain[size_t(edge)].through && p.chain[size_t(edge)].spline.empty();
+                   !p.chain[size_t(edge)].through && !p.chain[size_t(edge)].splineLike();
         };
         auto circle=[&](int contour) {
             return contour>=0 && contour<int(profiles.size()) && profiles[size_t(contour)].radius>0;
@@ -553,7 +700,7 @@ void Profile::movePoint(size_t vertex,UV pos) {
 
 bool Profile::rectangleShape() const {
     if (chain.size()!=4 || !closed()) return false;
-    for (auto& e:chain) if (e.through || !e.spline.empty() || e.restart) return false;
+    for (auto& e:chain) if (e.through || e.splineLike() || e.restart) return false;
     auto same=[](double a,double b){return std::abs(a-b)<=Precision::Confusion();};
     return same(start.v,chain[0].end.v) && same(chain[0].end.u,chain[1].end.u) &&
            same(chain[1].end.v,chain[2].end.v) && same(chain[2].end.u,start.u);
@@ -562,7 +709,8 @@ bool Profile::rectangleShape() const {
 double Profile::dimension(size_t i) const {
     if (radius) return radius;
     auto a=from(i),b=chain.at(i).end;
-    if (!chain[i].spline.empty()) return spline::length(spline::points(a,chain[i].spline,b));
+    if (chain[i].splineLike()) return spline::length(spline::definition(
+        a,chain[i].spline,chain[i].splineHandles,chain[i].splineKind,b));
     if (auto m=chain[i].through) {
         auto length=[](UV p,UV q){return std::hypot(p.u-q.u,p.v-q.v);};
         double cross=(b.u-a.u)*(m->v-a.v)-(b.v-a.v)*(m->u-a.u);
@@ -575,6 +723,7 @@ double Profile::dimension(size_t i) const {
 void Profile::resizeElement(size_t i,double size) {
     if (!(size>Precision::Confusion()) || !std::isfinite(size)) throw std::invalid_argument("Invalid size");
     if (radius) { radius=size; return; }
+    if (chain.at(i).splineLike()) throw std::invalid_argument("样条不支持尺寸调整，请拖动插值点或手柄");
     auto a=from(i),b=chain.at(i).end;
     double x=b.u-a.u,y=b.v-a.v,len=std::hypot(x,y);
     if (auto m=chain[i].through) {

@@ -141,6 +141,14 @@ RAD3D_C_API rad3d_session* rad3d_sketch_next(const rad3d_session* source,
 // returns the number of points written, or 0 for invalid input/capacity.
 RAD3D_C_API int rad3d_spline_samples_v1(const double* uv, int count, int closed,
     int per_span, double* out_uv, int capacity_points);
+// Mode-aware spline sampling. `kind` is 0 = interpolating, 1 = fit (cubic
+// Hermite chain), 2 = control (N-degree Bezier; a two-point control spline
+// with handles is preliminary Hermite). `uv` contains the full point list,
+// `handles` contains two [in, out] control points per point for fit/handle mode.
+// Returns the number of UV points written (0 on invalid input/capacity).
+RAD3D_C_API int rad3d_spline_samples_v2(const double* uv, int count,
+    const double* handles, int handle_count, int kind, int per_span,
+    double* out_uv, int capacity_points);
 // Forms a solid from an existing sketch without creating a duplicate sketch.
 // operation: 0 new body, 1 merge, 2 depth cut, 3 through cut.
 // form: 0 extrude, 1 revolve.  target_body is ignored for a new body.
