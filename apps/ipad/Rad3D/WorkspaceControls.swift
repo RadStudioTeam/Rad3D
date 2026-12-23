@@ -637,10 +637,11 @@ struct ProfileEditPanel: View {
             if input.tool == .trim {
                 Text("用笔点选两交点之间或延伸到端点的区间。可重新点选。")
             } else {
-                Text("复制选中元素所在的完整轮廓").font(.caption)
+                Text(input.tool == .rotate ? "旋转所选轮廓，用笔点按画布指定中心" : "复制选中元素所在的完整轮廓").font(.caption)
                 if input.tool != .offset {
                     Text(input.tool == .mirror ? "轴上一点 (mm)" :
-                         input.tool == .linearPattern ? "每步位移 (mm)" : "阵列中心 (mm)")
+                         input.tool == .linearPattern ? "每步位移 (mm)" :
+                         input.tool == .rotate ? "旋转中心 (mm)" : "阵列中心 (mm)")
                     HStack {
                         Text("U")
                         TextField("U", text:$input.u)
@@ -651,7 +652,8 @@ struct ProfileEditPanel: View {
                 if input.tool != .linearPattern {
                     HStack {
                         Text(input.tool == .offset ? "距离 (mm)" :
-                             input.tool == .mirror ? "轴与 U 夹角 (°)" : "每步角度 (°)")
+                             input.tool == .mirror ? "轴与 U 夹角 (°)" :
+                             input.tool == .rotate ? "旋转角度 (°)" : "每步角度 (°)")
                         TextField("数值", text:$input.value)
                     }
                 }

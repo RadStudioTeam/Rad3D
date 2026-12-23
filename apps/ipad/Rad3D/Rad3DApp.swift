@@ -556,6 +556,11 @@ private actor PlateSession {
             if tool == .mirror || tool == .circularPattern { input.u = "30" }
             guard let cmd = input.command(d) else { return false }
             let preview = try await trial.applySketch(cmd, previewOnly:true, baseRevision:base.revision)
+            if tool == .rotate {
+                guard let profiles = preview.sketches.first?.profiles, profiles.count == 2,
+                      profiles[0].start.distance(to:SketchUV(u:0,v:-10)) < 1e-7 else { return false }
+                continue
+            }
             let expected = tool == .linearPattern || tool == .circularPattern ? 5 : 3
             guard preview.sketches.first?.profiles.count == expected else { return false }
         }
@@ -3100,11 +3105,16 @@ struct ContentView: View {
                           onDimensionTap: dimensionTapped, preview:profileEdit != nil ? profilePreview : (translating ? translationPreview : dimensionPreview), moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
                           editing:dimensionPrompt,revision:committed.revision,
-                          onFinish: { exitSketch() }, onTrim: { pick, point in
+                          onFinish: { exitSketch() }, onToolTap: { pick, point in
+                              if profileEdit?.tool == .rotate {
+                                  profileEdit?.u = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.u)
+                                  profileEdit?.v = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.v)
+                                  return
+                              }
                               guard profileEdit?.tool == .trim else { return }
                               profileEdit?.trimPick = pick
                               profileEdit?.hit = point
-                          }, toolActive:profileEdit != nil)
+                          }, toolActive:profileEdit != nil, rotationCenter:profileEdit?.rotationCenter)
                     .disabled(busy)
             } else {
                 let mesh = viewportState.mesh ?? worldMesh

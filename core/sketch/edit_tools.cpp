@@ -176,7 +176,8 @@ Profile offset(const Profile& p,double distance) {
 }
 
 void apply(Sketch& sketch,const Request& req) {
-    require(req.action=="trim" || req.action=="mirror" || req.action=="offset" ||
+    const bool rotate=req.action=="rotate";
+    require(rotate || req.action=="trim" || req.action=="mirror" || req.action=="offset" ||
             req.action=="linearPattern" || req.action=="circularPattern","未知草图工具");
     require(std::isfinite(req.point.u) && std::isfinite(req.point.v) && std::isfinite(req.value),"参数无效");
     require(!req.contours.empty(),"请选择轮廓");
@@ -188,15 +189,27 @@ void apply(Sketch& sketch,const Request& req) {
     } else {
         bool linear=req.action=="linearPattern", circular=req.action=="circularPattern";
         int count=linear || circular ? req.count : 2;
-        require(count>=2 && count<=100 && sketch.profiles.size()+indices.size()*(count-1)<=1000,"阵列数量超限");
+        require(rotate || (count>=2 && count<=100 && sketch.profiles.size()+indices.size()*(count-1)<=1000),"阵列数量超限");
         if (linear) require(std::hypot(req.point.u,req.point.v)>eps,"阵列间距不能为零");
+        const double degrees=std::remainder(req.value,360.0);
+        const double a=degrees*std::numbers::pi/180;
+        if (rotate) {
+            require(std::abs(a)>1e-9,"请输入非整圈的旋转角度");
+            using K=ConstraintKind;
+            for (auto& k:sketch.constraints) {
+                if (!indices.contains(k.a.contour) || (k.kind!=K::Vertical && k.kind!=K::Horizontal)) continue;
+                require(std::abs(std::remainder(degrees,90.0))<1e-9,"请先解除水平或竖直约束，或旋转 90° 的整数倍");
+                if (std::abs(std::abs(degrees)-90.0)<1e-9)
+                    k.kind=k.kind==K::Vertical ? K::Horizontal : K::Vertical;
+            }
+        }
+        bool moved=false;
         for (int i=1;i<count;++i) {
-            double a=req.value*std::numbers::pi/180;
             if (circular) require(std::abs(std::remainder(i*a,tau))>1e-9,"阵列位置重复");
             auto transform=[&](UV q)->UV {
                 if (linear) return {q.u+i*req.point.u,q.v+i*req.point.v};
-                const double angle=circular ? i*a : 2*a;
-                const double x=q.u-req.point.u, y=(q.v-req.point.v)*(circular?1:-1);
+                const double angle=(rotate || circular) ? i*a : 2*a;
+                const double x=q.u-req.point.u, y=(q.v-req.point.v)*((rotate || circular)?1:-1);
                 return {req.point.u+x*std::cos(angle)-y*std::sin(angle),
                         req.point.v+x*std::sin(angle)+y*std::cos(angle)};
             };
@@ -205,7 +218,9 @@ void apply(Sketch& sketch,const Request& req) {
                 if (req.action=="offset") copy=offset(copy,req.value);
                 else {
                     auto start=transform(copy.start);
-                    if (copy.radius>0) require(xy(start).Distance(xy(copy.start))>eps,"副本与原圆重合");
+                    const bool shifted=xy(start).Distance(xy(copy.start))>eps;
+                    if (!rotate && copy.radius>0) require(shifted,"副本与原圆重合");
+                    moved=moved || shifted || !copy.chain.empty();
                     copy.start=start;
                     for (auto& s:copy.chain) {
                         s.end=transform(s.end);
@@ -213,9 +228,11 @@ void apply(Sketch& sketch,const Request& req) {
                         if (s.restart) s.restart=transform(*s.restart);
                     }
                 }
-                sketch.profiles.push_back(std::move(copy));
+                if (rotate) sketch.profiles[index]=std::move(copy);
+                else sketch.profiles.push_back(std::move(copy));
             }
         }
+        require(!rotate || moved,"旋转后轮廓未变化");
     }
     sketch.validate();
     require(constraints::check(sketch).ok(),"编辑与已有约束冲突");

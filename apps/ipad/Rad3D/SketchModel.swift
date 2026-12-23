@@ -917,8 +917,9 @@ struct SketchPad: UIViewRepresentable {
     var editing: Bool
     var revision: UInt64
     var onFinish: (() -> Void)?
-    var onTrim: ((SketchPick?, SketchUV) -> Void)?
+    var onToolTap: ((SketchPick?, SketchUV) -> Void)?
     var toolActive = false
+    var rotationCenter: SketchUV?
     func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
     func updateUIView(_ view: SketchSurface, context: Context) {
         view.model = $draft
@@ -933,8 +934,9 @@ struct SketchPad: UIViewRepresentable {
         view.selectedRegion = selectedRegion
         view.onRegionTap = { selectedRegion = $0 }
         view.onFinish = onFinish
-        view.onTrim = onTrim
+        view.onToolTap = onToolTap
         view.toolActive = toolActive
+        view.rotationCenter = rotationCenter
         let state = draft.paused ? "区域选择" : "编辑中"
         view.accessibilityValue = "\(draft.name)，\(draft.profiles.count) 个轮廓，\(state)"
         view.setNeedsDisplay()
@@ -954,8 +956,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var selectedRegion: Int?
     var onRegionTap: ((Int) -> Void)?
     var onFinish: (() -> Void)?
-    var onTrim: ((SketchPick?, SketchUV) -> Void)?
+    var onToolTap: ((SketchPick?, SketchUV) -> Void)?
     var toolActive = false
+    var rotationCenter: SketchUV?
     private var sharedEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-drag")
     private var sharedHitEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-hit")
     private struct Drag {
@@ -1810,7 +1813,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
         if toolActive {
-            if let first = ink.first { onTrim?(pick(at:first, vertices:false), SketchUV(unsnappedWorld(first))) }
+            if let first = ink.first { onToolTap?(pick(at:first, vertices:false), SketchUV(unsnappedWorld(first))) }
             cancel()
             return
         }
@@ -2137,6 +2140,17 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 }
             }
         }
+        if let rotationCenter {
+            let center = screen(rotationCenter)
+            ctx.setLineWidth(2)
+            ctx.setStrokeColor(UIColor.systemOrange.cgColor)
+            ctx.strokeEllipse(in:CGRect(x:center.x-8, y:center.y-8, width:16, height:16))
+            ctx.move(to:CGPoint(x:center.x-13,y:center.y))
+            ctx.addLine(to:CGPoint(x:center.x+13,y:center.y))
+            ctx.move(to:CGPoint(x:center.x,y:center.y-13))
+            ctx.addLine(to:CGPoint(x:center.x,y:center.y+13))
+            ctx.strokePath()
+        }
         ctx.restoreGState()
     }
 
@@ -2257,12 +2271,13 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
 }
 
 enum ProfileTool: String, CaseIterable {
-    case trim, offset, mirror, linearPattern, circularPattern
+    case trim, offset, rotate, mirror, linearPattern, circularPattern
 
     var title: String {
         switch self {
         case .trim: return "修剪"
         case .offset: return "偏移"
+        case .rotate: return "旋转"
         case .mirror: return "镜像"
         case .linearPattern: return "线性阵列"
         case .circularPattern: return "环形阵列"
@@ -2285,7 +2300,14 @@ struct ProfileEdit: Equatable {
         if tool == .linearPattern { u = "20" }
     }
 
+    var rotationCenter: SketchUV? {
+        guard tool == .rotate, let x = Double(u), let y = Double(v),
+              x.isFinite, y.isFinite else { return nil }
+        return SketchUV(u:x,v:y)
+    }
+
     func command(_ draft: Draft) -> SketchCommand? {
+        if tool == .rotate && rotationCenter == nil { return nil }
         var cmd = SketchCommand(action:tool.rawValue, id:draft.id)
         if tool == .trim {
             guard let pick = trimPick, let hit, pick.kind != .vertex else { return nil }

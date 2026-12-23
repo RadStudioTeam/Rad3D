@@ -347,6 +347,15 @@ static void verifySketchTools() {
     Sketch s;
     s.name=L"T3";
     s.profiles={Profile{{-10,0},{{{10,0}}}},Profile::circle({0,0},5)};
+    auto spun=s;
+    spun.constraints={{1,ConstraintKind::Horizontal,{0}}};
+    check(rejects(spun,{"rotate",{0},0,2,{},45}),"rotation conflicts with horizontal");
+    check(rejects(spun,{"rotate",{0},0,2,{},360}),"reject full turn");
+    check(rejects(spun,{"rotate",{1},0,2,{},90}),"reject unchanged circle");
+    apply(spun,{"rotate",{0,1},0,2,{2,0},-90});
+    check(spun.profiles.size()==2 && std::abs(spun.profiles[0].start.v-12)<1e-7 &&
+          std::abs(spun.profiles[1].start.v-2)<1e-7 && spun.profiles[1].radius==5 &&
+          spun.constraints.at(0).kind==ConstraintKind::Vertical,"rotate profiles in place");
     auto line=s;
     apply(line,{"trim",{0},0,2,{0,0}});
     check(line.profiles.size()==3 && std::abs(line.profiles[0].chain.back().end.u+5)<1e-6 &&
@@ -355,6 +364,11 @@ static void verifySketchTools() {
     apply(circle,{"trim",{1},0,2,{0,5}});
     check(circle.profiles[1].chain.size()==1 && circle.profiles[1].chain[0].through->v < -4.99,
           "trim circle preserves complement");
+    auto rotatedArc=circle;
+    apply(rotatedArc,{"rotate",{1},0,2,{},45});
+    const auto midpoint=rotatedArc.profiles[1].chain.at(0).through.value();
+    check(std::abs(midpoint.u-5/std::sqrt(2.0))<1e-6 &&
+          std::abs(midpoint.v+5/std::sqrt(2.0))<1e-6,"rotate arc through point");
     auto arc=circle;
     arc.profiles[0]={{0,-9},{{{0,9}}}};
     apply(arc,{"trim",{1},0,2,{3,-4}});
@@ -433,6 +447,9 @@ void verifySketchAPI() {
     s=send(s,rectangle);
     {
         const auto before=sketches(s);
+        auto rotated=send(s,R"({"action":"rotate","id":1,"contours":[0,1],"u":0,"v":0,"value":45})");
+        if (sketches(rotated)==before || sketches(s)!=before || rad3d_undo(rotated.get()) ||
+            sketches(rotated)!=before) throw std::runtime_error("rotation snapshot and undo");
         auto bad=rad3d_sketch_next(s.get(),rad3d_revision(s.get()),
             R"({"action":"offset","id":1,"contours":[0,1],"value":-6})");
         if (bad || sketches(s)!=before) throw std::runtime_error("partial offset committed");

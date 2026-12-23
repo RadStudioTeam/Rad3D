@@ -117,6 +117,7 @@ RAD3D_C_API const char* rad3d_sketches_json(const rad3d_session* session);
 //   erase      id, contour, edge
 //   trim       id, contours (one index), edge, u, v (hit)
 //   offset     id, contours, value (signed mm)
+//   rotate     id, contours, u, v (pivot), value (signed degrees, in place)
 //   mirror     id, contours, u, v (axis point), value (degrees from U)
 //   linearPattern   id, contours, u, v (step), count (2..100 including source)
 //   circularPattern id, contours, u, v (center), value (step degrees), count
