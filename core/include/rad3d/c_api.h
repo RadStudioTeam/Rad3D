@@ -115,6 +115,11 @@ RAD3D_C_API const char* rad3d_sketches_json(const rad3d_session* session);
 //   dimension  id, contour, edge, value (adds or updates a driving dimension)
 //   move       id, contour, vertex, u, v
 //   erase      id, contour, edge
+//   trim       id, contours (one index), edge, u, v (hit)
+//   offset     id, contours, value (signed mm)
+//   mirror     id, contours, u, v (axis point), value (degrees from U)
+//   linearPattern   id, contours, u, v (step), count (2..100 including source)
+//   circularPattern id, contours, u, v (center), value (step degrees), count
 //   removeConstraint id, constraintId
 // All actions honour the supplied base revision.  Null returns on failure;
 // rad3d_last_error explains why and the source session is unchanged.

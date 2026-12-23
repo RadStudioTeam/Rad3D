@@ -529,6 +529,8 @@ struct SketchCommand: Codable {
     var vertex: Int?
     var u: Double?
     var v: Double?
+    var contours: [Int]?
+    var count: Int?
 
     static func put(_ draft: Draft) -> SketchCommand {
         SketchCommand(action: "put", id: draft.id, name: draft.name, visible: true,
@@ -915,6 +917,8 @@ struct SketchPad: UIViewRepresentable {
     var editing: Bool
     var revision: UInt64
     var onFinish: (() -> Void)?
+    var onTrim: ((SketchPick?, SketchUV) -> Void)?
+    var toolActive = false
     func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
     func updateUIView(_ view: SketchSurface, context: Context) {
         view.model = $draft
@@ -929,6 +933,8 @@ struct SketchPad: UIViewRepresentable {
         view.selectedRegion = selectedRegion
         view.onRegionTap = { selectedRegion = $0 }
         view.onFinish = onFinish
+        view.onTrim = onTrim
+        view.toolActive = toolActive
         let state = draft.paused ? "区域选择" : "编辑中"
         view.accessibilityValue = "\(draft.name)，\(draft.profiles.count) 个轮廓，\(state)"
         view.setNeedsDisplay()
@@ -948,6 +954,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var selectedRegion: Int?
     var onRegionTap: ((Int) -> Void)?
     var onFinish: (() -> Void)?
+    var onTrim: ((SketchPick?, SketchUV) -> Void)?
+    var toolActive = false
     private var sharedEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-drag")
     private var sharedHitEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-hit")
     private struct Drag {
@@ -1566,7 +1574,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
 
     @objc private func tapDimension(_ tap: UITapGestureRecognizer) {
-        guard !d.paused, let target = dimensionPick(at: localPoint(tap.location(in: self))) else { return }
+        guard !toolActive, !d.paused, let target = dimensionPick(at: localPoint(tap.location(in: self))) else { return }
         var m = d
         m.hint = "点按尺寸修改"
         model?.wrappedValue = m
@@ -1758,7 +1766,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     /// Shapr3D-style finish: a finger tap on empty grid leaves sketching for the
     /// 3D viewport. Taps on geometry/dimensions do not finish.
     @objc private func tapFinish(_ gesture: UITapGestureRecognizer) {
-        guard !d.paused, gesture.state == .ended, moving?.wrappedValue == nil else { return }
+        guard !toolActive, !d.paused, gesture.state == .ended, moving?.wrappedValue == nil else { return }
         let uv = SketchUV(unsnappedWorld(gesture.location(in: self)))
         guard !nearGeometry(uv) else { return }
         if !d.picks.isEmpty {
@@ -1786,6 +1794,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         cancel()
         stroke = pen
         let point = pen.preciseLocation(in:self)
+        if toolActive { ink = [point]; return }
         drag = dragTarget(point,time:UInt64(pen.timestamp*1_000_000))
         clearingSelection = drag == nil && clearsSelection(at: point)
         if clearingSelection { ink = [point]; return }
@@ -1793,13 +1802,18 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
-        guard !clearingSelection else { return }
+        guard !toolActive, !clearingSelection else { return }
         if drag != nil {
             moveGeometry(to:stroke.preciseLocation(in:self),finish:false,time:UInt64(stroke.timestamp*1_000_000))
         } else { collect(stroke,event) }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let stroke, touches.contains(stroke) else { return }
+        if toolActive {
+            if let first = ink.first { onTrim?(pick(at:first, vertices:false), SketchUV(unsnappedWorld(first))) }
+            cancel()
+            return
+        }
         if clearingSelection {
             if let first = ink.first { selectSketch(screenPoint: first) }
             cancel()
@@ -2239,5 +2253,55 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 }
             }
         }
+    }
+}
+
+enum ProfileTool: String, CaseIterable {
+    case trim, offset, mirror, linearPattern, circularPattern
+
+    var title: String {
+        switch self {
+        case .trim: return "修剪"
+        case .offset: return "偏移"
+        case .mirror: return "镜像"
+        case .linearPattern: return "线性阵列"
+        case .circularPattern: return "环形阵列"
+        }
+    }
+}
+
+struct ProfileEdit: Equatable {
+    let tool: ProfileTool
+    var u = "0"
+    var v = "0"
+    var value = "90"
+    var count = 4
+    var trimPick: SketchPick?
+    var hit: SketchUV?
+
+    init(_ tool: ProfileTool) {
+        self.tool = tool
+        if tool == .offset { value = "2" }
+        if tool == .linearPattern { u = "20" }
+    }
+
+    func command(_ draft: Draft) -> SketchCommand? {
+        var cmd = SketchCommand(action:tool.rawValue, id:draft.id)
+        if tool == .trim {
+            guard let pick = trimPick, let hit, pick.kind != .vertex else { return nil }
+            cmd.contours = [pick.contour]
+            cmd.edge = pick.kind == .circle ? 0 : pick.index
+            cmd.u = hit.u
+            cmd.v = hit.v
+            return cmd
+        }
+        guard !draft.picks.isEmpty, let x = Double(u), let y = Double(v),
+              let amount = Double(value), x.isFinite, y.isFinite, amount.isFinite else { return nil }
+        cmd.contours = Set(draft.picks.map { $0.contour }).sorted()
+        cmd.u = x
+        cmd.v = y
+        cmd.value = amount
+        cmd.count = count
+        return cmd
     }
 }

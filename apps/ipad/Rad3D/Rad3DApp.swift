@@ -538,6 +538,36 @@ private actor PlateSession {
         return restored
     }
 
+    private func verifyProfileTools() async throws -> Bool {
+        var d = Draft()
+        d.name = "轮廓工具"
+        d.addSegment(from:SketchUV(u:-10,v:0), to:SketchUV(u:10,v:0), through:nil)
+        d.addCircle(center:SketchUV(u:0,v:0), radius:5)
+        let trial = PlateSession()
+        let base = try await trial.applySketch(.put(d))
+        guard let snapshot = base.sketches.first else { return false }
+        d.apply(snapshot)
+        let edge = SketchPick(kind:.edge, contour:0, index:0)
+        d.picks = [edge]
+        for tool in ProfileTool.allCases {
+            var input = ProfileEdit(tool)
+            input.trimPick = edge
+            input.hit = SketchUV(u:0,v:0)
+            if tool == .mirror || tool == .circularPattern { input.u = "30" }
+            guard let cmd = input.command(d) else { return false }
+            let preview = try await trial.applySketch(cmd, previewOnly:true, baseRevision:base.revision)
+            let expected = tool == .linearPattern || tool == .circularPattern ? 5 : 3
+            guard preview.sketches.first?.profiles.count == expected else { return false }
+        }
+        var trim = ProfileEdit(.trim)
+        trim.trimPick = edge
+        trim.hit = SketchUV(u:0,v:0)
+        guard let cmd = trim.command(d) else { return false }
+        let changed = try await trial.applySketch(cmd, baseRevision:base.revision)
+        let restored = try await trial.apply(ModelEdit(op:.undo), revision:changed.revision)
+        return restored.sketches.first == snapshot
+    }
+
     private func verifySketchDrags() async throws -> Bool {
         var sketch = Draft()
         sketch.name = "直接拖动"
@@ -725,6 +755,7 @@ private actor PlateSession {
     func verifyKernel() async throws -> String {
         if let reason = try await verifySharedReplay() { return "FAIL M1 replay " + reason }
         guard try await verifyEndpointDrags() else { return "FAIL endpoint snap" }
+        guard try await verifyProfileTools() else { return "FAIL profile tools" }
         guard try await verifySketchDrags() else { return "FAIL sketch drag" }
         let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
         for _ in 0..<10 {
@@ -992,7 +1023,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -1231,6 +1262,10 @@ struct ContentView: View {
     @State private var axisBase = SIMD3<Double>.zero
     @State private var canvasSize: CGSize = .zero
     @State private var extrudeDragBase: Double = 6
+    @State private var profileEdit: ProfileEdit?
+    @State private var profilePreview: SketchSnapshot?
+    @State private var validatedEdit: ProfileEdit?
+    @State private var profileError: String?
     @State private var translating = false
     @State private var deltaU = "0"
     @State private var deltaV = "0"
@@ -2163,6 +2198,7 @@ struct ContentView: View {
     }
 
     private func shortcut(_ squeeze: Bool) {
+        guard profileEdit == nil else { return }
         guard !busy, !pulling, edit == nil else { return }
         if squeeze && free { palette = true }
         else if draft != nil { undoSketch() }
@@ -2490,6 +2526,41 @@ struct ContentView: View {
         }
     }
 
+    private func closeProfileEdit() {
+        profileEdit = nil
+        validatedEdit = nil
+        profilePreview = nil
+        profileError = nil
+    }
+
+    private func profilePanel(_ input: ProfileEdit, _ active: Draft) -> some View {
+        ProfileEditPanel(input: Binding(get:{ profileEdit ?? input }, set:{ profileEdit = $0 }),
+                         message:profileError, ready:validatedEdit == input && !busy,
+                         cancel:closeProfileEdit) {
+            guard validatedEdit == input, let command = input.command(active) else { return }
+            closeProfileEdit()
+            editActiveSketch(command, hint:input.tool.title + "完成")
+        }
+        .onChange(of:committed.revision) { _ in closeProfileEdit() }
+        .task(id:input) {
+            guard !Task.isCancelled else { return }
+            profilePreview = nil
+            validatedEdit = nil
+            profileError = nil
+            guard let command = input.command(active) else {
+                if input.tool != .trim { profileError = "请输入有效数值" }
+                return
+            }
+            do {
+                let result = try await session.applySketch(command, previewOnly:true, baseRevision:committed.revision)
+                guard !Task.isCancelled, profileEdit == input,
+                      let preview = result.sketches.first(where:{ $0.id == active.id }) else { return }
+                profilePreview = preview
+                validatedEdit = input
+            } catch { if !Task.isCancelled { profileError = error.localizedDescription } }
+        }
+    }
+
     private var leftRail: some View {
         RailPanel {
             if showingSketch, let active = draft {
@@ -2503,6 +2574,18 @@ struct ContentView: View {
                     Menu { sketchPlaneButtons } label: {
                         RailLabel(title: "平面", systemImage: "square.on.square")
                     }
+                }
+                if !active.paused && !active.isEmpty {
+                    Menu {
+                        ForEach(ProfileTool.allCases, id: \.rawValue) { tool in
+                            Button(tool.title) {
+                                closeDimension()
+                                failure = nil
+                                profileEdit = ProfileEdit(tool)
+                            }.disabled(tool != .trim && active.picks.isEmpty)
+                        }
+                    } label: { RailLabel(title:"编辑", systemImage:"scissors") }
+                    .disabled(busy || dimensionPrompt || active.id == 0)
                 }
                 if !active.picks.isEmpty && !active.paused {
                     RailButton(title:"平移", systemImage:"arrow.up.and.down.and.arrow.left.and.right") {
@@ -2754,6 +2837,7 @@ struct ContentView: View {
     }
 
     private var statusText: String? {
+        if profileEdit != nil { return nil }
         if let failure { return failure }
         if inlineDistance { return nil }
         if edit?.op == .move {
@@ -3008,10 +3092,14 @@ struct ContentView: View {
             if let active = draft, edit == nil {
                 let binding = Binding<Draft>(get: { draft ?? active }, set: { if draft != nil { draft = $0 } })
                 SketchPad(draft: binding, selectedRegion: $selectedRegion, shortcut: shortcut, onStroke: persistStroke,
-                          onDimensionTap: dimensionTapped, preview:translating ? translationPreview : dimensionPreview, moving:$movingSketch,
+                          onDimensionTap: dimensionTapped, preview:profileEdit != nil ? profilePreview : (translating ? translationPreview : dimensionPreview), moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
                           editing:dimensionPrompt,revision:committed.revision,
-                          onFinish: { exitSketch() })
+                          onFinish: { exitSketch() }, onTrim: { pick, point in
+                              guard profileEdit?.tool == .trim else { return }
+                              profileEdit?.trimPick = pick
+                              profileEdit?.hit = point
+                          }, toolActive:profileEdit != nil)
                     .disabled(busy)
             } else {
                 let mesh = viewportState.mesh ?? worldMesh
@@ -3077,7 +3165,11 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             }
 
-            if edit == nil {
+            if let input = profileEdit, let active = draft {
+                profilePanel(input, active)
+                    .frame(maxWidth:.infinity, maxHeight:.infinity, alignment:leftHand ? .topLeading : .topTrailing)
+                    .padding(12)
+            } else if edit == nil {
                 leftRail
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topTrailing : .topLeading)
                     .padding(8)
@@ -3098,7 +3190,7 @@ struct ContentView: View {
                     .padding(.horizontal, 130)
             }
 
-            if let active = draft, edit == nil { measureOverlay(movingSketch ?? active) }
+            if let active = draft, edit == nil, profileEdit == nil { measureOverlay(movingSketch ?? active) }
             if inlineDistance, let cmd = edit {
                 ExtrusionDimension(anchor: distanceAnchor(cmd, mesh: committed.mesh ?? worldMesh),
                     size: canvasSize, amount: cmd.amount,

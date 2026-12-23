@@ -620,3 +620,52 @@ struct ExtrusionDimension: View {
         }
     }
 }
+
+struct ProfileEditPanel: View {
+    @Binding var input: ProfileEdit
+    let message: String?
+    let ready: Bool
+    let cancel: () -> Void
+    let apply: () -> Void
+
+    var body: some View {
+        VStack(alignment:.leading, spacing:12) {
+            Text(input.tool.title).font(.headline)
+            if input.tool == .trim {
+                Text("用笔点选两交点之间或延伸到端点的区间。可重新点选。")
+            } else {
+                Text("复制选中元素所在的完整轮廓").font(.caption)
+                if input.tool != .offset {
+                    Text(input.tool == .mirror ? "轴上一点 (mm)" :
+                         input.tool == .linearPattern ? "每步位移 (mm)" : "阵列中心 (mm)")
+                    HStack {
+                        Text("U")
+                        TextField("U", text:$input.u)
+                        Text("V")
+                        TextField("V", text:$input.v)
+                    }
+                }
+                if input.tool != .linearPattern {
+                    HStack {
+                        Text(input.tool == .offset ? "距离 (mm)" :
+                             input.tool == .mirror ? "轴与 U 夹角 (°)" : "每步角度 (°)")
+                        TextField("数值", text:$input.value)
+                    }
+                }
+                if input.tool == .linearPattern || input.tool == .circularPattern {
+                    Stepper("总数（含原件） \(input.count)",value:$input.count,in:2...100)
+                }
+                if input.tool == .circularPattern {
+                    Button("均布一周") { input.value = String(360.0 / Double(input.count)) }
+                }
+            }
+            if let message { Text(message).foregroundStyle(.orange).font(.caption) }
+            HStack {
+                Button("取消", action:cancel)
+                Spacer()
+                Button("应用", action:apply).buttonStyle(.borderedProminent).disabled(!ready)
+            }
+        }.textFieldStyle(.roundedBorder).padding().frame(width:290)
+            .background(.regularMaterial, in:RoundedRectangle(cornerRadius:16))
+    }
+}

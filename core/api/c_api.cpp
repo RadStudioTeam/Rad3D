@@ -1,4 +1,5 @@
 #include <rad3d/c_api.h>
+#include "../sketch/edit_tools.hpp"
 #include <rad3d/document.hpp>
 #include <rad3d/constraints.hpp>
 #include <rad3d/files.hpp>
@@ -857,6 +858,21 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
                     const auto result=constraints::editPoint(sketch,jsonInt(command,"contour"),
                         jsonInt(command,"vertex"),UV{jsonDouble(command,"u"),jsonDouble(command,"v")});
                     if (!result.ok()) throw std::runtime_error(result.message);
+                } else if (action=="trim" || action=="offset" || action=="mirror" ||
+                           action=="linearPattern" || action=="circularPattern") {
+                    if (action=="trim" && (!command.HasMember("u") || !command["u"].IsNumber() ||
+                                            !command.HasMember("v") || !command["v"].IsNumber()))
+                        throw std::invalid_argument("缺少修剪位置");
+                    sketch_tools::Request req{action};
+                    for (const auto& item:jsonArray(command,"contours").GetArray()) {
+                        if (!item.IsInt()) throw std::invalid_argument("无效轮廓编号");
+                        req.contours.push_back(item.GetInt());
+                    }
+                    req.edge=jsonInt(command,"edge",-1);
+                    req.count=jsonInt(command,"count");
+                    req.point={jsonDouble(command,"u"),jsonDouble(command,"v")};
+                    req.value=jsonDouble(command,"value");
+                    sketch_tools::apply(sketch,req);
                 } else if (action=="erase") {
                     constraints::eraseElement(sketch,jsonInt(command,"contour"),jsonInt(command,"edge"));
                 } else if (action=="rebuild") {

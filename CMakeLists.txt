@@ -59,7 +59,7 @@ find_package(ZLIB REQUIRED)
 find_path(RAPIDJSON_INCLUDE_DIR rapidjson/document.h REQUIRED)
 add_library(rad3d_core STATIC core/api/c_api.cpp core/geometry/solid.cpp core/document/document.cpp
   core/storage/files.cpp core/storage/archive.cpp core/geometry/sketch.cpp
-  core/sketch/constraints.cpp core/geometry/regions.cpp
+  core/sketch/constraints.cpp core/sketch/edit_tools.cpp core/geometry/regions.cpp
   core/storage/projects.cpp core/storage/recovery.cpp
   core/geometry/advanced.cpp core/exchange/threemf.cpp core/i18n/i18n.cpp
   core/i18n/strings_core.cpp core/i18n/strings_sketch.cpp core/i18n/strings_features.cpp core/i18n/strings_projects.cpp)

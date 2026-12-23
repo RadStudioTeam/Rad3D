@@ -1,4 +1,5 @@
 #include <rad3d/solid.hpp>
+#include "../core/sketch/edit_tools.hpp"
 #include <rad3d/document.hpp>
 #include <rad3d/c_api.h>
 #include <memory>
@@ -335,7 +336,76 @@ int main(int argc, char** argv) try {
     return 1;
 }
 
+static void verifySketchTools() {
+    using namespace rad3d;
+    using namespace rad3d::sketch_tools;
+    auto check=[](bool ok,const char* what){ if (!ok) throw std::runtime_error(what); };
+    auto rejects=[&](Sketch s,Request r){
+        try { apply(s,r); } catch (const std::exception&) { return true; }
+        return false;
+    };
+    Sketch s;
+    s.name=L"T3";
+    s.profiles={Profile{{-10,0},{{{10,0}}}},Profile::circle({0,0},5)};
+    auto line=s;
+    apply(line,{"trim",{0},0,2,{0,0}});
+    check(line.profiles.size()==3 && std::abs(line.profiles[0].chain.back().end.u+5)<1e-6 &&
+          std::abs(line.profiles[2].start.u-5)<1e-6,"trim line between circle intersections");
+    auto circle=s;
+    apply(circle,{"trim",{1},0,2,{0,5}});
+    check(circle.profiles[1].chain.size()==1 && circle.profiles[1].chain[0].through->v < -4.99,
+          "trim circle preserves complement");
+    auto arc=circle;
+    arc.profiles[0]={{0,-9},{{{0,9}}}};
+    apply(arc,{"trim",{1},0,2,{3,-4}});
+    check(arc.profiles[1].chain[0].through->u<0,"trim arc");
+    check(rejects(s,{"trim",{1},0,2,{5,0}}),"reject ambiguous trim");
+    auto box=s;
+    box.profiles={Profile::rectangle({0,0},{20,10})};
+    auto locked=box;
+    locked.constraints={{1,ConstraintKind::Length,{0},{},0,0,20}};
+    check(rejects(locked,{"trim",{0},0,2,{10,0}}),"protect trimmed dimension");
+    locked.constraints[0].edge=2;
+    apply(locked,{"trim",{0},0,2,{10,0}});
+    check(locked.constraints.at(0).edge==1,"remap surviving length dimension");
+    auto cross=s;
+    cross.profiles[1]={{0,-5},{{{0,5}}}};
+    apply(cross,{"trim",{0},0,2,{-4,0}});
+    check(std::abs(cross.profiles[0].start.u)<1e-6,"trim crossing");
+    auto open=box;
+    apply(open,{"trim",{0},0,2,{10,0}});
+    check(open.profiles[0].chain.size()==3 && !open.profiles[0].closed(),"open closed contour");
+    apply(open,{"offset",{0},0,2,{},1});
+    check(!open.profiles.at(1).closed() && open.profiles[1].chain.size()==3,"offset open chain");
+    auto curved=circle;
+    apply(curved,{"offset",{1},0,2,{},1});
+    check(curved.profiles.back().chain[0].through &&
+          std::abs(curved.profiles.back().chain[0].through->v+4)<1e-6,"offset semicircle");
+    auto inner=box;
+    apply(inner,{"offset",{0},0,2,{},-2});
+    check(inner.profiles[1].closed(),"inward offset");
+    auto tangent=s;
+    tangent.profiles[1].start.v=5;
+    check(rejects(tangent,{"trim",{1},0,2,{0,10}}),"one tangent cannot split circle");
+    apply(box,{"offset",{0},0,2,{},2});
+    check(box.profiles.size()==2 && box.profiles[1].closed(),"closed offset");
+    double maxU=-100;
+    for (const auto& seg:box.profiles[1].chain) maxU=std::max(maxU,seg.end.u);
+    check(std::abs(maxU-22)<1e-6,"outward offset direction");
+    apply(s,{"offset",{0,1},0,2,{},2});
+    check(s.profiles[2].start.v==2 && s.profiles[3].radius==7,"line and circle offsets");
+    check(rejects(s,{"offset",{1},0,2,{},-5}),"collapsed circle");
+    apply(s,{"linearPattern",{0,1},0,3,{12,3}});
+    check(s.profiles.size()==8 && s.profiles.back().start.u==24,"linear pattern");
+    apply(s,{"circularPattern",{7},0,4,{0,0},90});
+    check(s.profiles.size()==11 && std::abs(s.profiles.back().start.v+24)<1e-6,"circular pattern");
+    check(rejects(s,{"circularPattern",{7},0,5,{},90}),"reject duplicate angle");
+    apply(arc,{"mirror",{1},0,2,{},90});
+    check(arc.profiles.back().chain.front().through->u>0,"mirror arc midpoint");
+}
+
 void verifySketchAPI() {
+    verifySketchTools();
     using Session = std::unique_ptr<rad3d_session,decltype(&rad3d_session_destroy)>;
     auto send = [](const Session& base,const std::string& json) {
         Session out(rad3d_sketch_next(base.get(),rad3d_revision(base.get()),json.c_str()),
@@ -361,6 +431,17 @@ void verifySketchAPI() {
           {"start":[40,25],"radius":5,"chain":[]}],"constraints":[]})";
     Session s(rad3d_session_create(),rad3d_session_destroy);
     s=send(s,rectangle);
+    {
+        const auto before=sketches(s);
+        auto bad=rad3d_sketch_next(s.get(),rad3d_revision(s.get()),
+            R"({"action":"offset","id":1,"contours":[0,1],"value":-6})");
+        if (bad || sketches(s)!=before) throw std::runtime_error("partial offset committed");
+        auto nested=send(s,R"({"action":"offset","id":1,"contours":[0,1],"value":1})");
+        if (rad3d_undo(nested.get()) || sketches(nested)!=before) throw std::runtime_error("nested offset undo");
+        auto array=send(s,R"({"action":"linearPattern","id":1,"contours":[1],"count":3,"u":15,"v":0})");
+        if (rad3d_revision(array.get())!=rad3d_revision(s.get())+1 || rad3d_undo(array.get()) ||
+            sketches(array)!=sketches(s)) throw std::runtime_error("T3 single undo");
+    }
     auto json=sketches(s);
     if (json.find(R"("id":1)")==std::string::npos || json.find("草图 01")==std::string::npos ||
         json.find("\"visible\":true")==std::string::npos || json.find("\"feature\":0")==std::string::npos)
