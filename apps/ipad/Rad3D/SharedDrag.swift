@@ -23,6 +23,7 @@ final class SharedDrag {
 
     init?(_ d: Draft, revision: UInt64, pivot: CGPoint, scale: CGFloat, down: CGPoint, time: UInt64) {
         guard d.picks.count == 1, let picked = d.picks.first, picked.kind == .edge else { return nil }
+        guard !d.hasSpline else { return nil }
         var points: [rad_uv] = [], edges: [rad_edge] = []
         var offsets: [Int] = [], edgeOffsets: [Int] = []
         for p in d.profiles {

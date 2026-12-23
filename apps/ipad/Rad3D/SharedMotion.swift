@@ -56,6 +56,7 @@ struct SharedSketchMotion {
 
     func update(from origin: SketchUV, to tip: SketchUV, tolerance: Double,
                 previous: SketchMotion.Snap? = nil, gridStep: Double = 0) -> (command: SketchCommand, snap: SketchMotion.Snap?)? {
+        guard !source.hasSpline else { return nil }
         var config = rad_motion_config()
         config.size = UInt32(MemoryLayout<rad_motion_config>.size)
         config.snap = source.snap ? 1 : 0

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -228,6 +230,9 @@ RefCheck checkLinearRef(const Sketch& sketch, const PointRef& point, int edge, c
     if (profile.chain[static_cast<size_t>(edge)].through.has_value())
         return {Code::InvalidReference,
                 prefix + " requires a straight line segment; arcs are not supported"};
+    if (!profile.chain[static_cast<size_t>(edge)].spline.empty())
+        return {Code::InvalidReference,
+                prefix + " requires a straight line segment; splines are not supported"};
     return {};
 }
 
@@ -250,9 +255,12 @@ RefCheck checkCircleRef(const Sketch& sketch, const PointRef& point, const char*
                     " has no circle geometry"};
     const bool arc = std::any_of(profile.chain.begin(), profile.chain.end(),
                                  [](const Segment& segment) { return segment.through.has_value(); });
+    const bool spline = std::any_of(profile.chain.begin(), profile.chain.end(),
+                                    [](const Segment& segment) { return !segment.spline.empty(); });
     return {Code::InvalidReference,
             prefix + " requires a circle profile; contour " + std::to_string(point.contour) + " is " +
-                (arc ? "an arc, not a circle" : "a straight-line profile, not a circle")};
+                (spline ? "a spline profile, not a circle"
+                        : (arc ? "an arc, not a circle" : "a straight-line profile, not a circle"))};
 }
 
 // Validates the structural references and value domains of one constraint.
@@ -1255,7 +1263,8 @@ std::vector<int> constraintsTouchingVertex(const Sketch& sketch, int contour, in
 bool axisAlignedRectangle(const Profile& profile, double tolerance = 1e-7) {
     if (profile.radius > 0.0 || profile.chain.size() != 4 || !profile.closed()) return false;
     for (const auto& segment : profile.chain)
-        if (segment.through.has_value()) return false;
+        if (segment.through.has_value() || !segment.spline.empty() || segment.restart.has_value())
+            return false;
     const double width = profile.chain[1].end.u - profile.start.u;
     const double height = profile.chain[1].end.v - profile.start.v;
     if (!(std::abs(width) > tolerance) || !(std::abs(height) > tolerance)) return false;
@@ -1740,6 +1749,9 @@ Result editDimension(Sketch& sketch, int contour, int edge, double value) {
         return {Code::InvalidReference, 0, {},
                 "Edge index " + std::to_string(edge) + " is out of range for contour " +
                     std::to_string(contour)};
+    } else if (!original.chain[static_cast<size_t>(edge)].spline.empty()) {
+        return {Code::InvalidReference, 0, {},
+                "Spline edges do not support numeric dimensions; move the spline instead"};
     }
     for (const auto& constraint : sketch.constraints) {
         const RefCheck check = validateConstraint(sketch, constraint);
@@ -1931,6 +1943,86 @@ void eraseElement(Sketch& sketch, int contour, int edge) {
         sketch.profiles.erase(sketch.profiles.begin() + static_cast<std::ptrdiff_t>(contour));
     } else {
         profile.erase(static_cast<size_t>(edge));
+    }
+}
+
+void eraseSelection(Sketch& sketch, const std::vector<std::pair<int, int>>& elements) {
+    std::map<int, std::set<int>> selected;
+    for (const auto& [contour, edge] : elements)
+        if (contour >= 0 && contour < static_cast<int>(sketch.profiles.size()))
+            selected[contour].insert(edge);
+
+    // Higher contours first, so removing a whole profile never invalidates a
+    // lower contour index that is still waiting to be edited.
+    for (auto group = selected.rbegin(); group != selected.rend(); ++group) {
+        const int contour = group->first;
+        Profile& profile = sketch.profiles[static_cast<size_t>(contour)];
+        bool removeProfile = false;
+        std::set<int> erased;
+        if (profile.radius > 0.0) {
+            removeProfile = true;
+        } else {
+            for (int edge : group->second)
+                if (edge >= 0 && static_cast<size_t>(edge) < profile.chain.size())
+                    erased.insert(edge);
+            if (erased.empty()) continue;
+            const int remaining = static_cast<int>(profile.chain.size()) - static_cast<int>(erased.size());
+            removeProfile = profile.chain.size() <= 2 || remaining <= 1;
+        }
+
+        // Same reference rule as eraseElement: every constraint touching the
+        // edited contour is dropped; only removing the profile shifts later
+        // contour indices.
+        std::vector<Constraint> remaining;
+        remaining.reserve(sketch.constraints.size());
+        for (auto constraint : sketch.constraints) {
+            const bool refers = constraint.a.contour == contour ||
+                                (usesSecondContour(constraint.kind) && constraint.b.contour == contour);
+            if (refers) continue;
+            if (removeProfile) {
+                if (constraint.a.contour > contour) --constraint.a.contour;
+                if (usesSecondContour(constraint.kind) && constraint.b.contour > contour)
+                    --constraint.b.contour;
+            }
+            remaining.push_back(constraint);
+        }
+        sketch.constraints = std::move(remaining);
+
+        if (removeProfile) {
+            sketch.profiles.erase(sketch.profiles.begin() + static_cast<std::ptrdiff_t>(contour));
+            continue;
+        }
+
+        // Rebuild the surviving chain in original order. A closed chain is
+        // re-rooted just after a removed edge, mirroring Profile::erase();
+        // surviving runs separated by removed edges keep explicit restarts.
+        const int n = static_cast<int>(profile.chain.size());
+        std::vector<int> kept;
+        kept.reserve(static_cast<size_t>(n) - erased.size());
+        for (int i = 0; i < n; ++i)
+            if (!erased.contains(i)) kept.push_back(i);
+        if (profile.closed()) {
+            size_t first = 0;
+            for (size_t k = 0; k < kept.size(); ++k) {
+                if (erased.contains((kept[k] - 1 + n) % n)) { first = k; break; }
+            }
+            std::rotate(kept.begin(), kept.begin() + static_cast<std::ptrdiff_t>(first), kept.end());
+        }
+        Profile rebuilt;
+        rebuilt.start = profile.from(static_cast<size_t>(kept[0]));
+        for (size_t k = 0; k < kept.size(); ++k) {
+            const size_t index = static_cast<size_t>(kept[k]);
+            Segment segment = profile.chain[index];
+            segment.restart.reset();
+            if (k > 0) {
+                const UV edgeStart = profile.from(index);
+                const UV previousEnd = rebuilt.chain.back().end;
+                if (std::hypot(edgeStart.u - previousEnd.u, edgeStart.v - previousEnd.v) > 1e-7)
+                    segment.restart = edgeStart;
+            }
+            rebuilt.chain.push_back(std::move(segment));
+        }
+        profile = std::move(rebuilt);
     }
 }
 

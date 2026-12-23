@@ -1,4 +1,5 @@
 #include <rad3d/regions.hpp>
+#include "spline_curve.hpp"
 
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -163,6 +164,8 @@ double arcArea(const UV& origin, const Arc& arc) {
 struct Piece {
     UV a{}, b{}, through{};
     bool arc = false;
+    bool spline = false;
+    std::vector<UV> path;
     Arc geom;
     Box box;
 };
@@ -257,6 +260,7 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
     std::vector<UV> starts(n), ends(n), throughs(n);
     std::vector<Arc> arcs(n);
     std::vector<char> isArc(n, 0);
+    std::vector<char> isSpline(n, 0);
 
     // Per-edge geometry validation and error localisation.
     for (int i = 0; i < n; ++i) {
@@ -269,7 +273,29 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
             out = degenerate(ci, i);
             return false;
         }
-        if (distance(a, b) <= kCloseTol) {
+        if (s.through && !s.spline.empty()) {
+            out = degenerate(ci, i);
+            return false;
+        }
+        if (!s.spline.empty()) {
+            if (s.spline.size() > 64) {
+                out = degenerate(ci, i);
+                return false;
+            }
+            isSpline[i] = 1;
+            UV previous = a;
+            for (const UV& knot : s.spline) {
+                if (!finite(knot) || distance(previous, knot) <= kCloseTol) {
+                    out = degenerate(ci, i);
+                    return false;
+                }
+                previous = knot;
+            }
+            if (distance(previous, b) <= kCloseTol) {
+                out = degenerate(ci, i);
+                return false;
+            }
+        } else if (distance(a, b) <= kCloseTol) {
             out = degenerate(ci, i);
             return false;
         }
@@ -289,7 +315,8 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
         }
     }
 
-    if (n < 2) {
+    const bool singleClosedSpline = n == 1 && isSpline[0];
+    if (n < 2 && !singleClosedSpline) {
         out = open(ci, 0);
         return false;
     }
@@ -330,8 +357,21 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
         s.a = starts[i];
         s.b = ends[i];
         s.arc = isArc[i] != 0;
+        s.spline = isSpline[i] != 0;
         s.through = throughs[i];
-        if (s.arc) {
+        if (s.spline) {
+            s.path = spline::points(s.a, p.chain[size_t(i)].spline, s.b);
+            const auto path = spline::samples(s.path, 16);
+            s.box = Box{};
+            for (const UV& point : path) include(s.box, point.u, point.v);
+            double twice = 0;
+            for (size_t j = 1; j < path.size(); ++j) {
+                const double au = path[j - 1].u - origin.u, av = path[j - 1].v - origin.v;
+                const double bu = path[j].u - origin.u, bv = path[j].v - origin.v;
+                twice += au * bv - bu * av;
+            }
+            twiceArea += twice;
+        } else if (s.arc) {
             s.geom = arcs[i];
             s.box = arcBox(s.a, s.b, s.geom);
             twiceArea += 2 * arcArea(origin, s.geom);
@@ -356,7 +396,9 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
     // A point strictly on the boundary of this contour, used to test whether
     // it lies inside the other contours. Pick the interior of the first edge.
     const Piece& first = c.segments[0];
-    if (first.arc) {
+    if (first.spline) {
+        c.sample = first.path.size() > 1 ? first.path[first.path.size() / 3] : first.a;
+    } else if (first.arc) {
         const double t = first.geom.start + 0.5 * first.geom.sweep;
         c.sample = {first.geom.center.u + first.geom.radius * std::cos(t),
                     first.geom.center.v + first.geom.radius * std::sin(t)};
@@ -369,7 +411,9 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
         const Piece& s = c.segments[i];
         try {
             TopoDS_Edge edge;
-            if (s.arc) {
+            if (s.spline) {
+                edge = spline::edge2d(s.path);
+            } else if (s.arc) {
                 GC_MakeArcOfCircle arc(gp_Pnt(s.a.u, s.a.v, 0.0),
                                        gp_Pnt(s.through.u, s.through.v, 0.0),
                                        gp_Pnt(s.b.u, s.b.v, 0.0));

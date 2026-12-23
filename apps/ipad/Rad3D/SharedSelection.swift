@@ -96,6 +96,7 @@ enum SharedSelection {
 
     static func pick(_ d: Draft, pivot: CGPoint, scale: CGFloat,
                      viewPoint: CGPoint, vertices: Bool) -> PickResult? {
+        guard !d.hasSpline else { return nil }
         let (profiles,segments) = geometry(d)
         var cfg = config(d,pivot:pivot,scale:scale,vertices:vertices)
         var hit = rad_hit()

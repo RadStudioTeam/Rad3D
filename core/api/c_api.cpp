@@ -7,6 +7,7 @@
 #include <rad3d/files.hpp>
 #include <rad3d/solid.hpp>
 #include "../geometry/occt_display.hpp"
+#include "../geometry/spline_curve.hpp"
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
@@ -449,7 +450,7 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
         std::vector<double> p;
         int schema=0;
         auto doc=rad3d::files::open(projectPath(path),&schema,&p);
-        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11 || schema==12 || schema==13 || schema==14) && p.empty() &&
+        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11 || schema==12 || schema==13 || schema==14 || schema==15) && p.empty() &&
             (!doc.bodies().empty() || !doc.sketches().empty()) &&
             std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
             result=std::make_unique<rad3d_session>();
@@ -621,6 +622,11 @@ bool jsonBool(const rapidjson::Value& object,const char* key,bool fallback=false
     if (!object[key].IsBool()) throw std::invalid_argument(std::string("Expected boolean field: ")+key);
     return object[key].GetBool();
 }
+std::string jsonString(const rapidjson::Value& object,const char* key) {
+    if (!object.IsObject() || !object.HasMember(key) || !object[key].IsString())
+        throw std::invalid_argument(std::string("Expected string field: ")+key);
+    return {object[key].GetString(),object[key].GetStringLength()};
+}
 const rapidjson::Value& jsonObject(const rapidjson::Value& object,const char* key) {
     if (!object.IsObject() || !object.HasMember(key) || !object[key].IsObject())
         throw std::invalid_argument(std::string("Expected object field: ")+key);
@@ -696,6 +702,10 @@ rad3d::Sketch readSketchJSON(const rapidjson::Value& record) {
             segment.end=jsonUV(raw["end"]);
             if (raw.HasMember("through") && !raw["through"].IsNull()) segment.through=jsonUV(raw["through"]);
             if (raw.HasMember("restart") && !raw["restart"].IsNull()) segment.restart=jsonUV(raw["restart"]);
+            if (raw.HasMember("spline") && !raw["spline"].IsNull()) {
+                for (const auto& knot:jsonArray(raw,"spline").GetArray())
+                    segment.spline.push_back(jsonUV(knot));
+            }
             p.chain.push_back(segment);
         }
         s.profiles.push_back(std::move(p));
@@ -744,6 +754,35 @@ void writeConstraint(rapidjson::Writer<rapidjson::StringBuffer>& w,const rad3d::
 }
 }
 
+extern "C" int rad3d_spline_samples_v1(const double* uv,int count,int closed,int perSpan,double* out,int capacity) {
+    using namespace rad3d;
+    if (!uv || !out || count<3 || count>100 || perSpan<2 || perSpan>64) return 0;
+    try {
+        std::vector<UV> pts;
+        pts.reserve(size_t(count));
+        for (int i=0;i<count;++i) {
+            const double u=uv[2*i],v=uv[2*i+1];
+            if (!std::isfinite(u) || !std::isfinite(v)) return 0;
+            pts.push_back({u,v});
+        }
+        const auto same=[](const UV& a,const UV& b){
+            return std::hypot(a.u-b.u,a.v-b.v)<=1e-7;
+        };
+        if (closed) {
+            if (!same(pts.front(),pts.back())) pts.back()=pts.front();
+        } else if (same(pts.front(),pts.back())) return 0;
+        const int needed=(count-1)*perSpan+1;
+        if (capacity<needed) return 0;
+        const auto path=spline::samples(pts,perSpan);
+        if (int(path.size())!=needed) return 0;
+        for (int i=0;i<needed;++i) {
+            out[2*i]=path[size_t(i)].u;
+            out[2*i+1]=path[size_t(i)].v;
+        }
+        return needed;
+    } catch (...) { return 0; }
+}
+
 extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
     sketchJsonBuffer.clear();
     if (!s) { error="Null session"; return nullptr; }
@@ -777,6 +816,11 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
                     w.Key("end"); writeUV(w,segment.end);
                     if (segment.through) { w.Key("through"); writeUV(w,*segment.through); }
                     if (segment.restart) { w.Key("restart"); writeUV(w,*segment.restart); }
+                    if (!segment.spline.empty()) {
+                        w.Key("spline"); w.StartArray();
+                        for (const auto& p:segment.spline) writeUV(w,p);
+                        w.EndArray();
+                    }
                     w.EndObject();
                 }
                 w.EndArray();
@@ -950,7 +994,21 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
                 } else if (action=="unlinkPattern") {
                     sketch_tools::unlink(sketch,jsonInt(command,"patternId"));
                 } else if (action=="erase") {
-                    constraints::eraseElement(sketch,jsonInt(command,"contour"),jsonInt(command,"edge"));
+                    if (command.HasMember("picks") && !command["picks"].IsNull()) {
+                        std::vector<std::pair<int,int>> elements;
+                        for (const auto& item:jsonArray(command,"picks").GetArray()) {
+                            if (!item.IsObject()) throw std::invalid_argument("无效的删除选择");
+                            const std::string kind=jsonString(item,"kind");
+                            const int contour=jsonInt(item,"contour");
+                            const int index=jsonInt(item,"index",-1);
+                            if (kind=="circle") elements.push_back({contour,0});
+                            else if (kind=="edge") elements.push_back({contour,index});
+                            else throw std::invalid_argument("删除仅支持边和圆");
+                        }
+                        constraints::eraseSelection(sketch,elements);
+                    } else {
+                        constraints::eraseElement(sketch,jsonInt(command,"contour"),jsonInt(command,"edge"));
+                    }
                 } else if (action=="rebuild") {
                     std::string reason;
                     if (!doc.rebuildFeatureHistory(reason)) throw std::runtime_error(reason);

@@ -917,6 +917,91 @@ private actor PlateSession {
         return nil
     }
 
+    private func verifySplineAndDelete() async throws -> String? {
+        // A closed freehand-like spline loop must form a region and extrude,
+        // survive undo/redo and a save/reopen with its interior knots.
+        var draft = Draft()
+        draft.name = "样条验证"
+        let radius = 10.0
+        let start = SketchUV(u: radius, v: 0)
+        var knots: [SketchUV] = []
+        for i in 1..<8 {
+            let angle = Double(i) * Double.pi / 4
+            knots.append(SketchUV(u: radius * cos(angle), v: radius * sin(angle)))
+        }
+        guard draft.addSpline(from: start, to: start, knots: knots) != nil,
+              draft.profiles.count == 1, draft.profiles[0].closed,
+              draft.profiles[0].isSpline(0), draft.profiles[0].chain[0].spline?.count == 7,
+              draft.profiles[0].splineSamples(edge: 0, steps: 12).count > 20 else {
+            return "spline draft"
+        }
+        let session = PlateSession()
+        let stored = try await session.applySketch(.put(draft))
+        guard let snapshot = stored.sketches.first, snapshot.id != 0,
+              abs(stored.volume) < 1e-9 else { return "spline store" }
+        let command = ModelEdit(op: .extrude, sketchId: snapshot.id, contour: 0, amount: 10)
+        let preview = try await session.apply(command, revision: stored.revision, preview: true)
+        guard preview.bodies.count == 1, stored.bodies.isEmpty,
+              preview.volume > 2950, preview.volume < 3300 else {
+            return "spline preview bodies=\(preview.bodies.count) volume=\(preview.volume)"
+        }
+        let formed = try await session.apply(command, revision: stored.revision)
+        guard formed.bodies.count == 1, formed.volume > 2950, formed.volume < 3300 else {
+            return "spline form"
+        }
+        let undone = try await session.apply(ModelEdit(op: .undo), revision: formed.revision)
+        guard undone.bodies.isEmpty, abs(undone.volume) < 1e-9 else { return "spline undo" }
+        let redone = try await session.apply(ModelEdit(op: .redo), revision: undone.revision)
+        guard abs(redone.volume - formed.volume) < 1e-4 else { return "spline redo" }
+        let url = try await session.save("样条验证", diskRevision: nil)
+        let reopened = PlateSession()
+        let (loaded, _) = try await reopened.load(url)
+        guard abs(loaded.volume - formed.volume) < 1e-4,
+              loaded.sketches.contains(where: { $0.profiles.first?.chain.first?.spline?.count == 7 }) else {
+            return "spline reopen"
+        }
+
+        // Deleting a selected line and circle leaves the spline chain intact,
+        // in the same snapshot/undo/redo transaction.
+        let eraseSession = PlateSession()
+        var shapes = Draft()
+        shapes.name = "删除验证"
+        shapes.addSegment(from: SketchUV(u: 0, v: 20), to: SketchUV(u: 20, v: 20), through: nil)
+        shapes.addSpline(from: SketchUV(u: 20, v: 20), to: SketchUV(u: 30, v: 35),
+                         knots: [SketchUV(u: 23, v: 31), SketchUV(u: 27, v: 34)])
+        shapes.addSegment(from: SketchUV(u: 30, v: 35), to: SketchUV(u: 0, v: 20), through: nil)
+        shapes.addCircle(center: SketchUV(u: 50, v: 0), radius: 5)
+        guard shapes.profiles.count == 2, shapes.profiles[0].closed,
+              shapes.profiles[0].chain.count == 3, shapes.profiles[0].isSpline(1),
+              shapes.profiles[1].isCircle else { return "erase fixture" }
+        let eraseStored = try await eraseSession.applySketch(.put(shapes))
+        guard let eraseSnapshot = eraseStored.sketches.first else { return "erase store" }
+        let before = eraseStored.sketches
+        let eraseCommand = SketchCommand.erase(eraseSnapshot.id, picks: [
+            SketchPick(kind: .edge, contour: 0, index: 0),
+            SketchPick(kind: .circle, contour: 1, index: 0)])
+        let erased = try await eraseSession.applySketch(eraseCommand, baseRevision: eraseStored.revision)
+        guard let after = erased.sketches.first(where: { $0.id == eraseSnapshot.id }),
+              after.profiles.count == 1, after.profiles[0].chain.count == 2,
+              !after.profiles[0].closed, after.profiles[0].isSpline(0),
+              after.profiles[0].chain[0].spline?.count == 2,
+              after.constraints.isEmpty else { return "erase result" }
+        let restored = try await eraseSession.apply(ModelEdit(op: .undo), revision: erased.revision)
+        guard restored.sketches == before else { return "erase undo" }
+        let redoneErase = try await eraseSession.apply(ModelEdit(op: .redo), revision: restored.revision)
+        guard redoneErase.sketches == erased.sketches else { return "erase redo" }
+        let eraseURL = try await eraseSession.save("删除验证", diskRevision: nil)
+        let (eraseLoaded, _) = try await PlateSession().load(eraseURL)
+        guard eraseLoaded.sketches == erased.sketches else { return "erase reopen" }
+        do {
+            _ = try await eraseSession.applySketch(
+                .erase(eraseSnapshot.id, picks: [SketchPick(kind: .vertex, contour: 0, index: 0)]),
+                baseRevision: redoneErase.revision)
+            return "vertex delete accepted"
+        } catch {}
+        return nil
+    }
+
     private func verifySketchDrags() async throws -> Bool {
         var sketch = Draft()
         sketch.name = "直接拖动"
@@ -1110,6 +1195,7 @@ private actor PlateSession {
         guard try await verifyDirectSolids() else { return "FAIL directSolids" }
         guard try await verifySweep() else { return "FAIL sweep" }
         if let reason = try await verifyLoft() { return "FAIL loft " + reason }
+        if let reason = try await verifySplineAndDelete() { return "FAIL spline/delete " + reason }
         guard try await verifySketchDrags() else { return "FAIL sketch drag" }
         let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
         for _ in 0..<10 {
@@ -1377,7 +1463,7 @@ private actor PlateSession {
         guard abs(testCut.volume-expected*5/6)<1e-5, proposal.id == taller.id,
               abs(taller.volume-expected*8/6)<1e-5 else { return "FAIL push/pull" }
         _ = try await model.save("推拉验证",diskRevision:nil)
-        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok selectedCell=ok supportPlane=ok loft=ok sweep=ok directSolids=ok advancedSolids=ok calculatorAnchor=ok handleControls=ok patternAvailability=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
+        return "PASS sessions=10 bodies=\(core.bodyCount()) volume_mm3=\(try core.volume().doubleValue) plate=ok files=ok free=ok pushPull=ok circular=ok translate=ok stroke=ok freeLine=ok jitter=ok liveArc=ok arcLift=ok inspector=ok drag=ok groupMove=ok endpointSnap=ok replay=ok mixed=ok sketch=ok profileTools=ok selectedCell=ok supportPlane=ok loft=ok sweep=ok spline=ok delete=ok directSolids=ok advancedSolids=ok calculatorAnchor=ok handleControls=ok patternAvailability=ok sketchHandles=ok sketchOptions=ok patternReopen=ok trimStroke=ok"
     }
 
     /// Automated file-delivery and failure-injection checks that do not need
@@ -1628,6 +1714,7 @@ struct ContentView: View {
     @State private var canvasSize: CGSize = .zero
     @State private var extrudeDragBase: Double = 6
     @State private var profileEdit: ProfileEdit?
+    @State private var splineTool = false
     @State private var profilePreview: SketchSnapshot?
     @State private var validatedEdit: ProfileEdit?
     @State private var profileError: String?
@@ -2230,6 +2317,7 @@ struct ContentView: View {
     private func newSketch(plane: Int32, support: PickID = .zero) {
         guard free, !busy, !pulling, edit == nil else { return }
         if pairMode { stopProfilePair(clearFailure: false) }
+        splineTool = false
         let fresh = makeDraft(plane: plane, support: support)
         draft = fresh
         lastStableDraft = fresh
@@ -2258,6 +2346,7 @@ struct ContentView: View {
         regionSketch = nil
         regionSketchID = nil
         sketchPlaneMode = false
+        splineTool = false
         showLibrary = false
         selection.ids.removeAll()
         failure = nil
@@ -2331,6 +2420,77 @@ struct ContentView: View {
         editActiveSketch(.addConstraint(d.id, constraint), hint: "已添加\(kind.label)约束")
     }
 
+    // MARK: Inline sketch delete
+
+    private func sketchDeletablePicks(_ d: Draft) -> [SketchPick] {
+        d.picks.filter {
+            ($0.kind == .edge || $0.kind == .circle) && d.profiles.indices.contains($0.contour)
+        }
+    }
+
+    private func sketchCanvasPoint(_ p: SketchUV, _ d: Draft, _ size: CGSize) -> CGPoint {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let k = max(0.001, min(size.width, size.height) / 120 * d.scale)
+        let pivot = CGPoint(x: size.width / 2 + d.offset.width, y: size.height / 2 + d.offset.height)
+        let local = CGPoint(x: pivot.x + (p.u - d.center.x) * k,
+                            y: pivot.y - (p.v - d.center.y) * k)
+        let dx = local.x - pivot.x, dy = local.y - pivot.y
+        return CGPoint(x: pivot.x + dx * cos(d.rotation) - dy * sin(d.rotation),
+                       y: pivot.y + dx * sin(d.rotation) + dy * cos(d.rotation))
+    }
+
+    private func sketchDeleteAnchor(_ d: Draft) -> CGPoint? {
+        let picks = sketchDeletablePicks(d)
+        guard !picks.isEmpty, canvasSize.width > 80, canvasSize.height > 80 else { return nil }
+        var points: [CGPoint] = []
+        for pick in picks {
+            let p = d.profiles[pick.contour]
+            let uv: SketchUV
+            if pick.kind == .edge, p.chain.indices.contains(pick.index) {
+                uv = p.midpoint(pick.index)
+            } else {
+                uv = p.start
+            }
+            points.append(sketchCanvasPoint(uv, d, canvasSize))
+        }
+        let average = CGPoint(x: points.map(\.x).reduce(0, +) / CGFloat(points.count),
+                              y: points.map(\.y).reduce(0, +) / CGFloat(points.count))
+        // Keep the inline icon clear of both tool rails and the bottom status.
+        let inset: CGFloat = 122
+        return CGPoint(x: min(max(average.x, inset), max(inset, canvasSize.width - inset)),
+                       y: min(max(average.y - 48, 44), max(44, canvasSize.height - 92)))
+    }
+
+    @ViewBuilder private func sketchDeleteControl(_ d: Draft) -> some View {
+        if let anchor = sketchDeleteAnchor(d), !sketchDeletablePicks(d).isEmpty {
+            Button {
+                deleteSketchSelection(d)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Color.red.opacity(0.92), in: Circle())
+                    .overlay(Circle().stroke(.white.opacity(0.85), lineWidth: 1.2))
+                    .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+            }
+            .buttonStyle(.plain)
+            .position(anchor)
+            .accessibilityLabel("删除所选草图图元")
+            .disabled(busy)
+        }
+    }
+
+    private func deleteSketchSelection(_ d: Draft) {
+        guard !busy else { return }
+        let picks = sketchDeletablePicks(d)
+        guard !picks.isEmpty else {
+            failure = "请先用 Apple Pencil 选择要删除的边或圆"
+            return
+        }
+        editActiveSketch(.erase(d.id, picks: picks), hint: "已删除所选草图图元")
+    }
+
     private func askDimension() {
         guard let target = draft?.dimensionTarget else {
             failure = "请先用 Apple Pencil 选中一条直线或一个圆"
@@ -2346,6 +2506,10 @@ struct ContentView: View {
     private func presentDimension(contour: Int, edge: Int) {
         guard let d = draft, d.profiles.indices.contains(contour) else { return }
         let profile = d.profiles[contour]
+        if !profile.isCircle, profile.chain.indices.contains(edge), profile.isSpline(edge) {
+            failure = "样条不支持数值尺寸，可拖动端点或控制点调整"
+            return
+        }
         let isCircle = profile.isCircle
         draft?.picks = [SketchPick(kind:isCircle ? .circle : .edge,contour:contour,index:edge)]
         openMeasure(isCircle || !profile.isStraight(edge) ? .radius : .length,false,.zero)
@@ -2534,6 +2698,7 @@ struct ContentView: View {
         // visible there; its closed profiles are selectable as regions, with or
         // without an existing body.
         let id = draft?.id ?? 0
+        splineTool = false
         regionSupport = draft?.support ?? .zero
         completeSketch()
         if id != 0 { regionSketchID = id }
@@ -2541,6 +2706,7 @@ struct ContentView: View {
 
     private func resumeSketch() {
         draft?.paused = false
+        splineTool = false
         selectedRegion = nil
         lastStableDraft = draft
         failure = nil
@@ -2548,6 +2714,7 @@ struct ContentView: View {
 
     private func completeSketch() {
         draft = nil
+        splineTool = false
         lastStableDraft = nil
         selectedRegion = nil
         regionSketch = nil
@@ -3132,10 +3299,16 @@ struct ContentView: View {
 
     @ViewBuilder private func sketchActions(_ active:Draft) -> some View {
         Divider().frame(width:52)
-        SketchToolRow(title:"线弧",systemImage:"scribble.variable",active:!sketchOverlayOpen) {
+        SketchToolRow(title:"线弧",systemImage:"scribble.variable",active:!sketchOverlayOpen && !splineTool) {
             dismissCanvasTools()
             draft?.picks.removeAll()
         }.accessibilityLabel("直线、圆弧和圆").disabled(busy)
+        SketchToolRow(title:"样条",systemImage:"point.topleft.down.curvedto.point.bottomright.up",active:splineTool) {
+            let turnOn = !splineTool
+            dismissCanvasTools()
+            splineTool = turnOn
+            draft?.picks.removeAll()
+        }.accessibilityLabel("样条曲线").disabled(busy || active.paused)
         SketchToolRow(title:"矩形",systemImage:"rectangle",active:numericShapePrompt) {
             startRectangle()
         }.disabled(busy || numericShapePrompt)
@@ -3645,6 +3818,9 @@ struct ContentView: View {
                 if selectedRegion != nil { return "已选封闭区域 · 选择拉伸/成型，或「继续编辑」返回草图" }
                 return "已退出草图 · 点选一个封闭区域，再选择拉伸/切除；「继续编辑」可返回"
             }
+            if splineTool {
+                return "样条 · 用 Apple Pencil 拖动绘制平滑曲线 · 起终点吸附，回到起点闭合 · 点「线弧」返回"
+            }
             return active.hint.isEmpty
                 ? "Apple Pencil 绘制 · 点空白取消选择 · 「完成草图」进入 3D · 单指平移 · 双指旋转/缩放"
                 : active.hint
@@ -3839,6 +4015,7 @@ struct ContentView: View {
         showConstraintList = false
         numericShapePrompt = false
         palette = false
+        splineTool = false
         closeProfileEdit()
         closeDimension()
     }
@@ -3984,8 +4161,11 @@ struct ContentView: View {
                           }, toolActive:profileEdit != nil || canvasToolsOpen || dimensionPrompt, toolInput:profileEdit,
                           onHandle: { next in
                               if profileEdit?.tool == next.tool { profileEdit = next }
-                          })
+                          }, splineMode: splineTool)
                     .disabled(busy)
+                if !active.paused, !splineTool, profileEdit == nil, !canvasToolsOpen, !dimensionPrompt, !busy {
+                    sketchDeleteControl(active)
+                }
             } else {
                 let mesh = viewportState.mesh ?? worldMesh
                 let handles = moveAxes(mesh)
@@ -4545,8 +4725,38 @@ struct ContentView: View {
                   !pairMode else { throw fail(failure ?? "sweep commit") }
             runModel(ModelEdit(op:.undo))
             guard await waitForIdle(), abs(committed.volume-formedVolume)<0.05 else { throw fail("sweep undo") }
+            var splineDraft = makeDraft(plane: 0)
+            splineDraft.name = "样条界面验证"
+            let splineRadius = 10.0
+            let splineStart = SketchUV(u: splineRadius, v: 0)
+            var splineKnots: [SketchUV] = []
+            for i in 1..<8 {
+                let angle = Double(i) * Double.pi / 4
+                splineKnots.append(SketchUV(u: splineRadius * cos(angle), v: splineRadius * sin(angle)))
+            }
+            guard splineDraft.addSpline(from: splineStart, to: splineStart, knots: splineKnots) != nil,
+                  splineDraft.ready, splineDraft.profiles.count == 1,
+                  splineDraft.profiles[0].isSpline(0),
+                  splineDraft.profiles[0].splineSamples(edge: 0, steps: 12).count > 20 else {
+                throw fail("spline draft")
+            }
+            committed = try await session.applySketch(.put(splineDraft))
+            guard let splineSnapshot = committed.sketches.last(where: { $0.name == "样条界面验证" }),
+                  splineSnapshot.profiles.first?.chain.first?.spline?.count == 7 else {
+                throw fail("spline persisted")
+            }
+            let splineErased = try await session.applySketch(
+                .erase(splineSnapshot.id, picks: [SketchPick(kind: .edge, contour: 0, index: 0)]),
+                baseRevision: committed.revision)
+            guard splineErased.sketches.first(where: { $0.id == splineSnapshot.id })?.profiles.isEmpty == true else {
+                throw fail("spline delete")
+            }
+            committed = try await session.apply(ModelEdit(op: .undo), revision: splineErased.revision)
+            guard committed.sketches.first(where: { $0.id == splineSnapshot.id })?.profiles.count == 1 else {
+                throw fail("spline delete undo")
+            }
             writeUIFlowReport("PASS ui-flow sketches=\(committed.sketches.count) objects=copy/rename/visibility/delete " +
-                              "constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok loft=ok sweep=ok", run: run)
+                              "constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok loft=ok sweep=ok spline=ok delete=ok", run: run)
         } catch {
             writeUIFlowReport("FAIL ui-flow \(error.localizedDescription)", run: run)
         }

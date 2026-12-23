@@ -3,6 +3,7 @@
 #include <rad3d/regions.hpp>
 
 #include "occt_display.hpp"
+#include "spline_curve.hpp"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -113,6 +114,24 @@ gp_Vec worldCentre(const Sketch& sketch) {
     if (profile.radius != 0) return vec(worldPoint(sketch.plane, profile.start));
     const std::size_t n = profile.chain.size();
     if (n == 0) return vec(worldPoint(sketch.plane, profile.start));
+    if (std::any_of(profile.chain.begin(), profile.chain.end(),
+                    [](const Segment& s) { return !s.spline.empty(); })) {
+        gp_Vec sum(0.0, 0.0, 0.0);
+        int count = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Segment& segment = profile.chain[i];
+            if (!segment.spline.empty()) {
+                for (const UV& p : spline::samples(spline::points(profile.from(i), segment.spline, segment.end), 8)) {
+                    sum += vec(worldPoint(sketch.plane, p));
+                    ++count;
+                }
+            } else {
+                sum += vec(worldPoint(sketch.plane, profile.vertex(i)));
+                ++count;
+            }
+        }
+        return count ? sum / double(count) : vec(worldPoint(sketch.plane, profile.start));
+    }
     gp_Vec sum(0.0, 0.0, 0.0);
     for (std::size_t i = 0; i < n; ++i)
         sum += vec(worldPoint(sketch.plane, profile.vertex(i)));
@@ -127,7 +146,9 @@ double signedArea(const Profile& profile) {
     double area = 0;
     for (std::size_t i = 0; i < profile.chain.size(); ++i) {
         auto p0 = profile.from(i), p1 = profile.chain[i].end;
-        if (auto m = profile.chain[i].through) {
+        if (!profile.chain[i].spline.empty()) {
+            area += spline::signedArea(spline::points(p0, profile.chain[i].spline, p1), {0, 0});
+        } else if (auto m = profile.chain[i].through) {
             auto cross = [](UV a, UV b) { return a.u * b.v - a.v * b.u; };
             double d = 2 * (cross(p0, *m) + cross(*m, p1) + cross(p1, p0));
             if (std::abs(d) <= 1e-18) continue;
@@ -161,6 +182,8 @@ Profile reversedProfile(const Profile& profile) {
         Segment segment;
         segment.end = k == 0 ? profile.start : profile.chain[k - 1].end;
         segment.through = profile.chain[k].through;
+        segment.spline = profile.chain[k].spline;
+        std::reverse(segment.spline.begin(), segment.spline.end());
         out.chain.push_back(std::move(segment));
     }
     return out;
@@ -181,6 +204,7 @@ Profile rotatedProfile(const Profile& profile, std::size_t shift) {
         Segment segment;
         segment.end = profile.chain[source].end;
         segment.through = profile.chain[source].through;
+        segment.spline = profile.chain[source].spline;
         out.chain.push_back(std::move(segment));
     }
     return out;

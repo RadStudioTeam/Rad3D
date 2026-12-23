@@ -4,6 +4,7 @@ import CoreGraphics
 // measurement values and annotation anchor points come from the shared C ABI.
 enum SharedMeasure {
     static func measure(_ d: Draft, pick: SketchPick) -> rad_measure? {
+        guard !d.hasSpline else { return nil }
         let (profiles,segments) = SharedSelection.geometry(d)
         var result = rad_measure()
         let status = rad_measure_v1(

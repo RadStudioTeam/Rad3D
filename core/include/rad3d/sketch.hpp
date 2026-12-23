@@ -14,6 +14,9 @@ struct Segment {
     UV end;
     std::optional<UV> through;
     std::optional<UV> restart; // start of a disconnected run after an edge is deleted
+    // Interior knots of a smooth interpolating spline from from(edge) to end.
+    // Non-empty only for spline edges (mutually exclusive with through).
+    std::vector<UV> spline;
 };
 struct Profile {
     UV start;

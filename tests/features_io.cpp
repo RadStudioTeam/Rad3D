@@ -1,9 +1,12 @@
 #include <rad3d/constraints.hpp>
+#include <rad3d/c_api.h>
 #include <rad3d/document.hpp>
 #include <rad3d/files.hpp>
 #include <rad3d/projects.hpp>
+#include <rad3d/regions.hpp>
 #include <rad3d/sketch.hpp>
 #include "../core/storage/archive.hpp"
+#include "../core/sketch/edit_tools.hpp"
 
 #include <cmath>
 #include <filesystem>
@@ -30,6 +33,12 @@ void check(bool ok,const std::string& what) {
 bool contains(const std::string& text,const std::string& part) {
     return text.find(part)!=std::string::npos;
 }
+int countOf(const std::string& text,const std::string& part) {
+    int count=0;
+    for (size_t at=0;(at=text.find(part,at))!=std::string::npos;at+=part.size()) ++count;
+    return count;
+}
+bool nearValue(double a,double b,double eps=1e-3) { return std::abs(a-b)<=eps; }
 std::string narrow(const std::wstring& text) {
     auto bytes=files::Path(text).u8string();
     return {bytes.begin(),bytes.end()};
@@ -2115,6 +2124,264 @@ void verifyLoftFeature() {
     rejectsLoft(sid,0,cid,7,"out of range","loft rejects an out-of-range section contour");
     check(near(volumeOf(bad),0),"failed loft attempts leave the document empty");
 }
+
+Profile splineLoop() {
+    constexpr double pi=std::numbers::pi;
+    Profile p;
+    p.start={10,0};
+    std::vector<UV> interior;
+    for (int i=1;i<8;++i) {
+        const double angle=i*pi/4;
+        interior.push_back({10*std::cos(angle),10*std::sin(angle)});
+    }
+    p.chain.push_back(Segment{p.start,std::nullopt,std::nullopt,interior});
+    return p;
+}
+
+void verifySplineFeature() {
+    constexpr double pi=std::numbers::pi;
+    auto volumeOf=[](const Document& current) {
+        double total=0;
+        for (const auto& body:current.bodies()) total+=body.solid.metrics().volume_mm3;
+        return total;
+    };
+    Profile loop=splineLoop();
+    check(loop.closed() && loop.chain.size()==1 && loop.vertexCount()==1 &&
+          loop.chain[0].spline.size()==7,"spline loop is one closed vertex-less-edge chain");
+    check(nearValue(loop.dimension(0),2*pi*10,1.0),"spline dimension follows its arc length");
+    check(nearValue(loop.chain[0].end.u,loop.start.u) &&
+          nearValue(loop.chain[0].end.v,loop.start.v),
+          "closed spline stores start as its endpoint");
+
+    const auto analysis=regions::analyze({loop});
+    check(analysis.ok() && analysis.regions.size()==1 && !analysis.regions[0].holes.size(),
+          "closed spline is a valid single region");
+    const double area=analysis.regions[0].area;
+    std::cout<<"INFO spline area "<<area<<" length "<<loop.dimension(0)<<std::endl;
+    check(area>295 && area<330,"closed spline area approximates the drawn circle");
+    {
+        std::vector<double> input;
+        auto add=[&](const UV& point) {
+            input.push_back(point.u);
+            input.push_back(point.v);
+        };
+        add(loop.start);
+        for (const UV& point : loop.chain[0].spline) add(point);
+        add(loop.start);
+        const int perSpan=8;
+        const int capacity=(int(input.size())/2-1)*perSpan+1;
+        std::vector<double> out(size_t(capacity)*2,0);
+        const int wrote=rad3d_spline_samples_v1(input.data(),int(input.size()/2),1,perSpan,
+                                                out.data(),capacity);
+        bool onCircle=true;
+        for (int i=0;i<wrote;++i)
+            if (!nearValue(std::hypot(out[2*i],out[2*i+1]),10,0.4)) onCircle=false;
+        check(wrote==capacity && nearValue(out[0],10) && nearValue(out[1],0) &&
+              onCircle && nearValue(out[2*(wrote-1)],10),
+              "C ABI spline samples span the closed loop and stay on the drawn circle");
+    }
+    Solid solid=Solid::form(Plane::base(0),loop,Form::Extrude,10);
+    const double volume=solid.metrics().volume_mm3;
+    std::cout<<"INFO spline volume "<<volume<<std::endl;
+    check(nearValue(volume,area*10,area*0.08) && volume>2950 && volume<3300,
+          "a closed spline extrudes to a valid solid");
+
+    {
+        Sketch bad;
+        bad.plane=Plane::base(0);
+        Profile k=loop;
+        k.chain[0].through=UV{0,0};
+        bad.profiles={k};
+        bool rejected=false;
+        try { bad.validate(); } catch (const std::exception&) { rejected=true; }
+        check(rejected,"spline with an arc through point is rejected");
+        bad.profiles={loop};
+        bad.profiles[0].chain[0].spline[2]=bad.profiles[0].chain[0].spline[1];
+        rejected=false;
+        try { bad.validate(); } catch (const std::exception&) { rejected=true; }
+        check(rejected,"spline with a repeated knot is rejected");
+        bad.profiles={loop};
+        Constraint c;
+        c.kind=ConstraintKind::Horizontal;
+        c.a.contour=0; c.a.vertex=0; c.edge=0;
+        check(!constraints::add(bad,c).ok() &&
+              constraints::editDimension(bad,0,0,5).code==constraints::Code::InvalidReference,
+              "splines reject straight-line constraints and numeric dimensions");
+    }
+
+    Document doc;
+    SketchFeatureRequest request;
+    request.sketch.plane=Plane::base(0);
+    request.sketch.name=L"样条轮廓";
+    request.sketch.visible=true;
+    request.sketch.profiles={loop};
+    request.operation=FeatureOp::NewBody;
+    request.form=0;
+    request.extent=10;
+    request.name=L"样条实体";
+    request.keepSketchVisible=true;
+    const int body=doc.applySketchFeature(request);
+    const double initial=doc.get(body).solid.metrics().volume_mm3;
+    check(body>0 && doc.sketches().size()==1 && nearValue(initial,volume,1e-6),
+          "document forms a solid from the spline sketch");
+
+    TempDir temp;
+    const auto path=temp.path/"spline.rad3d";
+    files::save(doc,path);
+    const auto bytes=readBytes(path);
+    check(contains(bytes,"\"schemaVersion\":15") && contains(bytes,"\"sketch-spline-v1\"") &&
+          contains(bytes,"\"spline\""),"spline saves as schema 15 with the sketch-spline feature");
+    int schema=0;
+    auto opened=files::open(path,&schema);
+    check(schema==15 && opened.sketches().size()==1 &&
+          opened.sketches()[0].profiles.size()==1 &&
+          opened.sketches()[0].profiles[0].closed() &&
+          opened.sketches()[0].profiles[0].chain[0].spline.size()==7,
+          "schema 15 reopens the spline with all interior knots");
+    std::string reason;
+    check(opened.rebuildFeatureHistory(reason) && nearValue(volumeOf(opened),initial,1e-3),
+          "spline extrusion rebuilds from persisted geometry");
+
+    // Transforms (rotate/mirror/pattern instances) must carry the spline knots.
+    Sketch rotated=opened.sketch(opened.sketches()[0].id);
+    auto rotate=sketch_tools::Request{"rotate"};
+    rotate.contours={0};
+    rotate.value=90;
+    sketch_tools::apply(rotated,rotate);
+    check(rotated.profiles.size()==1 && rotated.profiles[0].chain[0].spline.size()==7 &&
+          nearValue(rotated.profiles[0].chain[0].spline[0].u,-7.0710678,1e-2) &&
+          nearValue(rotated.profiles[0].chain[0].spline[0].v,7.0710678,1e-2) &&
+          nearValue(rotated.profiles[0].chain[0].spline[1].u,-10,1e-2) &&
+          nearValue(rotated.profiles[0].chain[0].spline[1].v,0,1e-2),
+          "rotate transforms interior spline knots with the curve");
+    Sketch patterned=opened.sketch(opened.sketches()[0].id);
+    auto pattern=sketch_tools::Request{"linearPattern"};
+    pattern.contours={0};
+    pattern.count=2;
+    pattern.point={30,0};
+    sketch_tools::apply(patterned,pattern);
+    check(patterned.profiles.size()==2 && patterned.profiles[1].chain[0].spline.size()==7 &&
+          nearValue(patterned.profiles[1].start.u,40,1e-5) &&
+          nearValue(patterned.profiles[1].chain[0].spline[0].u,37.0710678,1e-2),
+          "linear pattern copies the spline knots shifted with its instance");
+    Sketch trimmed=opened.sketch(opened.sketches()[0].id);
+    auto trim=sketch_tools::Request{"trim"};
+    trim.contours={0};
+    trim.edge=0;
+    trim.point={10,0};
+    bool trimRejected=false;
+    try { sketch_tools::apply(trimmed,trim); } catch (const std::exception& e) {
+        trimRejected=std::string(e.what()).find("样条暂不支持修剪")!=std::string::npos;
+    }
+    check(trimRejected,"trim rejects spline edges with a clear message");
+    bool offsetRejected=false;
+    auto offset=sketch_tools::Request{"offset"};
+    offset.contours={0};
+    offset.value=1;
+    try { sketch_tools::apply(trimmed,offset); } catch (const std::exception& e) {
+        offsetRejected=std::string(e.what()).find("样条暂不支持偏移")!=std::string::npos;
+    }
+    check(offsetRejected,"offset rejects spline edges with a clear message");
+}
+
+Profile splineChain() {
+    Profile p;
+    p.start={0,20};
+    p.chain.push_back(Segment{{20,20}});
+    p.chain.push_back(Segment{{30,35},std::nullopt,std::nullopt,{{23,31},{27,34}}});
+    p.chain.push_back(Segment{{0,20}});
+    return p;
+}
+
+void verifyEraseSelection() {
+    Sketch s;
+    s.plane=Plane::base(0);
+    s.name=L"删除测试";
+    s.profiles={Profile::rectangle({0,0},{20,10}),Profile::circle({50,0},5),splineChain()};
+    Constraint c;
+    c.kind=ConstraintKind::Horizontal; c.a.contour=0; c.a.vertex=0; c.edge=0; c.id=1;
+    check(constraints::add(s,c).ok(),"erase fixture: horizontal constraint accepted");
+    c=Constraint{}; c.kind=ConstraintKind::Radius; c.a.contour=1; c.a.vertex=0; c.id=2; c.value=5;
+    check(constraints::add(s,c).ok(),"erase fixture: radius constraint accepted");
+    c=Constraint{}; c.kind=ConstraintKind::Horizontal; c.a.contour=2; c.a.vertex=0; c.edge=0; c.id=3;
+    check(constraints::add(s,c).ok(),"erase fixture: spline-chain horizontal constraint accepted");
+    check(constraints::check(s).ok(),"erase fixture: initial sketch checks clean");
+
+    Sketch batch=s;
+    constraints::eraseSelection(batch,{{0,0},{1,0}});
+    check(batch.profiles.size()==2 && batch.profiles[0].chain.size()==3 && !batch.profiles[0].closed(),
+          "batch erase drops the selected edge and circle and keeps the spline chain");
+    check(batch.profiles[1].chain.size()==3 && batch.profiles[1].chain[1].spline.size()==2,
+          "batch erase leaves an untouched spline chain and its knots intact");
+    check(batch.constraints.size()==1 && batch.constraints[0].id==3 &&
+          batch.constraints[0].a.contour==1,
+          "batch erase prunes edited contours and shifts higher constraint references");
+    batch.validate();
+    check(constraints::check(batch).ok(),"batch-erased sketch remains valid");
+
+    Sketch rect;
+    rect.plane=Plane::base(0);
+    rect.name=L"矩形";
+    rect.profiles={Profile::rectangle({0,0},{20,10})};
+    constraints::eraseSelection(rect,{{0,0},{0,2}});
+    check(rect.profiles.size()==1 && rect.profiles[0].chain.size()==2 &&
+          !rect.profiles[0].closed() &&
+          nearValue(rect.profiles[0].start.u,20) && nearValue(rect.profiles[0].start.v,0) &&
+          nearValue(rect.profiles[0].chain[0].end.u,20) && nearValue(rect.profiles[0].chain[0].end.v,10) &&
+          rect.profiles[0].chain[1].restart.has_value() &&
+          nearValue(rect.profiles[0].chain[1].restart->u,0) &&
+          nearValue(rect.profiles[0].chain[1].restart->v,10) &&
+          nearValue(rect.profiles[0].chain[1].end.u,0) && nearValue(rect.profiles[0].chain[1].end.v,0),
+          "two non-adjacent edges of one closed chain leave two marked runs");
+    rect.validate();
+    constraints::eraseSelection(rect,{{0,0}});
+    check(rect.profiles.empty(),
+          "erasing one of two remaining edges removes the whole profile");
+
+    // C ABI: one batch command is one undo step; legacy single erase still works.
+    Document doc;
+    std::string error;
+    check(doc.replaceSketch(s,false,error),"sketch-only document created for C ABI erase");
+    TempDir temp;
+    const auto path=temp.path/"erase.rad3d";
+    files::save(doc,path);
+    rad3d_session* raw=rad3d_open_project(path.string().c_str());
+    check(raw!=nullptr,"schema 15 sketch-only project opens through the C API");
+    struct Closer { rad3d_session* p; ~Closer(){ if(p) rad3d_session_destroy(p); } } closer{raw};
+    const std::string before=rad3d_sketches_json(raw);
+    const char* picks=R"({"action":"erase","id":1,"picks":[{"kind":"edge","contour":0,"index":0},{"kind":"circle","contour":1,"index":0}]})";
+    rad3d_session* erased=rad3d_sketch_next(raw,rad3d_revision(raw),picks);
+    check(erased!=nullptr,"C ABI erases a batch of sketch elements");
+    if (erased) {
+        const std::string after=rad3d_sketches_json(erased);
+        check(countOf(after,"\"radius\":")==2 && contains(after,"\"spline\"") &&
+              !contains(after,"\"kind\":\"radius\"") && contains(after,"\"contour\":1"),
+              "C ABI batch erase returns the edited sketch in one snapshot");
+        check(rad3d_undo(erased)==0 && rad3d_sketches_json(erased)==before,
+              "one undo restores every element removed by the batch");
+        check(rad3d_can_redo(erased)==1 &&
+              rad3d_redo(erased)==0 && rad3d_sketches_json(erased)==after,
+              "batch erase is a single redo step");
+        rad3d_session_destroy(erased);
+    }
+    rad3d_session* legacy=rad3d_sketch_next(raw,rad3d_revision(raw),
+        R"({"action":"erase","id":1,"contour":0,"edge":0})");
+    check(legacy!=nullptr && countOf(rad3d_sketches_json(legacy),"\"radius\":")==3,
+          "legacy single-element erase C ABI remains supported");
+    if (legacy) {
+        check(rad3d_undo(legacy)==0 && rad3d_sketches_json(legacy)==before,
+              "legacy erase still has a single undo step");
+        rad3d_session_destroy(legacy);
+    }
+    rad3d_session* vertex=rad3d_sketch_next(raw,rad3d_revision(raw),
+        R"({"action":"erase","id":1,"picks":[{"kind":"vertex","contour":0,"index":0}]})");
+    check(vertex==nullptr &&
+          std::string(rad3d_last_error()).find("删除仅支持边和圆")!=std::string::npos,
+          "vertex-only delete is rejected without changing the source");
+    if (vertex) rad3d_session_destroy(vertex);
+    rad3d_session_destroy(raw);
+    closer.p=nullptr;
+}
 } // namespace
 
 void verifyFeaturesIO() {
@@ -2151,6 +2418,8 @@ void verifyFeaturesIO() {
         verifySyntheticHistories(temp,scenario);
         verifyRejections(temp,scenario);
         verifySketchSupports();
+        verifySplineFeature();
+        verifyEraseSelection();
         verifyAdvancedSolids();
         verifyDirectEdits();
         verifySweepFeature();

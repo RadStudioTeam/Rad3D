@@ -116,7 +116,8 @@ RAD3D_C_API const char* rad3d_sketches_json(const rad3d_session* session);
 //   constraint id, constraint (same object shape as the snapshot)
 //   dimension  id, contour, edge, value (adds or updates a driving dimension)
 //   move       id, contour, vertex, u, v
-//   erase      id, contour, edge
+//   erase      id, contour, edge  or  id, picks:[{kind:"edge"|"circle",contour,index}]
+//              (a picks batch removes all selected elements in one undo)
 //   trim       id, contours (one index), edge, u, v (hit) or id, path:[[u,v],...]
 //   offsetEdge id, contours (one index), edge, value (signed mm, left of edge)
 //   offset     id, contours, value (signed mm)
@@ -134,6 +135,12 @@ RAD3D_C_API const char* rad3d_sketches_json(const rad3d_session* session);
 // rad3d_last_error explains why and the source session is unchanged.
 RAD3D_C_API rad3d_session* rad3d_sketch_next(const rad3d_session* source,
     uint64_t revision, const char* json);
+// Samples the shared interpolating spline through `count` full plane points
+// (start, interior knots, end; count >= 3). A closed spline repeats its first
+// point as the last point. Writes UV pairs to out_uv (capacity in points) and
+// returns the number of points written, or 0 for invalid input/capacity.
+RAD3D_C_API int rad3d_spline_samples_v1(const double* uv, int count, int closed,
+    int per_span, double* out_uv, int capacity_points);
 // Forms a solid from an existing sketch without creating a duplicate sketch.
 // operation: 0 new body, 1 merge, 2 depth cut, 3 through cut.
 // form: 0 extrude, 1 revolve.  target_body is ignored for a new body.

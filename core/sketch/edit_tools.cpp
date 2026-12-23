@@ -102,6 +102,8 @@ std::vector<std::pair<double,double>> keepIntervals(const Sketch& source,int ci,
 bool trim(Sketch& sketch,const Sketch& source,int ci,const Hits& hits,bool stroke) {
     const auto& p=source.profiles.at(ci);
     const bool circle=p.radius>0;
+    require(std::none_of(p.chain.begin(),p.chain.end(),[](const Segment& s){return !s.spline.empty();}),
+            "样条暂不支持修剪，请使用删除");
     struct Piece { UV start; Segment segment; int old; };
     std::vector<Piece> pieces;
     const int n=circle ? 1 : int(p.chain.size());
@@ -211,6 +213,8 @@ void trimStroke(Sketch& s,const std::vector<UV>& path) {
 
 Profile offset(const Profile& p,double distance) {
     require(std::abs(distance)>eps,"偏移距离不能为零");
+    require(std::none_of(p.chain.begin(),p.chain.end(),[](const Segment& s){return !s.spline.empty();}),
+            "样条暂不支持偏移");
     if (p.radius>0) return Profile::circle(p.start,p.radius+distance);
     require(std::none_of(p.chain.begin(),p.chain.end(),[](auto& s){return bool(s.restart);}),
             "请先连接断开的轮廓");
@@ -271,6 +275,7 @@ template<class Transform> Profile transformed(Profile copy,Transform transform) 
         s.end=transform(s.end);
         if (s.through) s.through=transform(*s.through);
         if (s.restart) s.restart=transform(*s.restart);
+        for (auto& p:s.spline) p=transform(p);
     }
     return copy;
 }
@@ -323,7 +328,9 @@ bool sameProfile(const Profile& a,const Profile& b) {
     if (std::abs(a.radius-b.radius)>1e-8 || !same(a.start,b.start) || a.chain.size()!=b.chain.size()) return false;
     for (size_t i=0;i<a.chain.size();++i) {
         auto& x=a.chain[i]; auto& y=b.chain[i];
-        if (!same(x.end,y.end) || !optional(x.through,y.through) || !optional(x.restart,y.restart)) return false;
+        if (!same(x.end,y.end) || !optional(x.through,y.through) || !optional(x.restart,y.restart) ||
+            x.spline.size()!=y.spline.size()) return false;
+        for (size_t j=0;j<x.spline.size();++j) if (!same(x.spline[j],y.spline[j])) return false;
     }
     return true;
 }

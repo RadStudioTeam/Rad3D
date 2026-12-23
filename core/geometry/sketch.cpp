@@ -1,4 +1,5 @@
 #include "occt_display.hpp"
+#include "spline_curve.hpp"
 #include <rad3d/regions.hpp>
 #include <BRepAdaptor_Surface.hxx>
 #include <GeomLib_IsPlanarSurface.hxx>
@@ -22,8 +23,11 @@
 #include <TopoDS_Wire.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <gp_Circ.hxx>
+#include <gp.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <NCollection_HArray1.hxx>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -39,6 +43,81 @@ gp_Pnt point(const gp_Ax2& a,UV p) {
     if (!std::isfinite(p.u) || !std::isfinite(p.v)) throw std::invalid_argument("Nonfinite point");
     return a.Location().Translated(gp_Vec(a.XDirection())*p.u+gp_Vec(a.YDirection())*p.v);
 }
+} // namespace
+namespace spline {
+std::vector<UV> points(const UV& start,const std::vector<UV>& interior,const UV& end) {
+    std::vector<UV> out;
+    out.reserve(interior.size()+2);
+    out.push_back(start);
+    out.insert(out.end(),interior.begin(),interior.end());
+    out.push_back(end);
+    return out;
+}
+bool closed(const std::vector<UV>& pts) {
+    return pts.size()>2 && std::hypot(pts.front().u-pts.back().u,pts.front().v-pts.back().v)<=1e-7;
+}
+std::vector<UV> samples(const std::vector<UV>& pts,int perSpan) {
+    if (pts.size()<2) return pts;
+    perSpan=std::clamp(perSpan,2,256);
+    const bool periodic=closed(pts);
+    try {
+        const int count=int(pts.size())-(periodic?1:0);
+        occ::handle<NCollection_HArray1<gp_Pnt>> array=new NCollection_HArray1<gp_Pnt>(1,count);
+        for (int i=0;i<count;++i) array->SetValue(i+1,gp_Pnt(pts[size_t(i)].u,pts[size_t(i)].v,0.0));
+        GeomAPI_Interpolate interp(array,periodic,1e-7);
+        interp.Perform();
+        if (!interp.IsDone() || interp.Curve().IsNull()) return pts;
+        const auto curve=interp.Curve();
+        const int spans=int(pts.size())-1;
+        const int total=spans*perSpan;
+        const double first=curve->FirstParameter(),last=curve->LastParameter();
+        std::vector<UV> out;
+        out.reserve(size_t(total+1));
+        for (int i=0;i<=total;++i) {
+            const gp_Pnt p=curve->Value(first+(last-first)*double(i)/double(total));
+            out.push_back({p.X(),p.Y()});
+        }
+        if (periodic) { out.front()=pts.front(); out.back()=pts.front(); }
+        return out;
+    } catch (...) { return pts; }
+}
+double length(const std::vector<UV>& pts) {
+    const auto path=samples(pts,24);
+    double total=0;
+    for (size_t i=1;i<path.size();++i)
+        total+=std::hypot(path[i].u-path[i-1].u,path[i].v-path[i-1].v);
+    return total;
+}
+double signedArea(const std::vector<UV>& pts,const UV& origin) {
+    if (pts.size()<2) return 0;
+    const auto path=samples(pts,16);
+    double twice=0;
+    for (size_t i=1;i<path.size();++i) {
+        const double au=path[i-1].u-origin.u,av=path[i-1].v-origin.v;
+        const double bu=path[i].u-origin.u,bv=path[i].v-origin.v;
+        twice+=au*bv-bu*av;
+    }
+    return 0.5*twice;
+}
+TopoDS_Edge edge3d(const std::vector<UV>& pts,const gp_Ax2& axes) {
+    if (pts.size()<3) throw std::invalid_argument("Invalid spline");
+    const bool periodic=closed(pts);
+    const int count=int(pts.size())-(periodic?1:0);
+    occ::handle<NCollection_HArray1<gp_Pnt>> array=new NCollection_HArray1<gp_Pnt>(1,count);
+    for (int i=0;i<count;++i) array->SetValue(i+1,point(axes,pts[size_t(i)]));
+    GeomAPI_Interpolate interp(array,periodic,1e-7);
+    interp.Perform();
+    if (!interp.IsDone() || interp.Curve().IsNull()) throw std::invalid_argument("Invalid spline");
+    occ::handle<Geom_Curve> curve=interp.Curve();
+    BRepBuilderAPI_MakeEdge build(curve);
+    if (!build.IsDone()) throw std::invalid_argument("Invalid spline edge");
+    return build.Edge();
+}
+TopoDS_Edge edge2d(const std::vector<UV>& pts) {
+    return edge3d(pts,gp_Ax2(gp::Origin(),gp::DZ(),gp::DX()));
+}
+} // namespace spline
+namespace {
 TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
     auto last=point(a,profile.start);
     BRepBuilderAPI_MakeWire build;
@@ -49,10 +128,14 @@ TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
         center.SetLocation(last);
         build.Add(BRepBuilderAPI_MakeEdge(gp_Circ(center,profile.radius)).Edge());
     }
-    for (auto& segment:profile.chain) {
+    for (size_t i=0;i<profile.chain.size();++i) {
+        const auto& segment=profile.chain[i];
         auto end=point(a,segment.end);
-        if (last.Distance(end)<=Precision::Confusion()) throw std::invalid_argument("Short edge");
-        if (segment.through) {
+        if (!segment.spline.empty()) {
+            if (segment.through) throw std::invalid_argument("Spline cannot have a through point");
+            build.Add(spline::edge3d(spline::points(profile.from(i),segment.spline,segment.end),a));
+        } else if (last.Distance(end)<=Precision::Confusion()) throw std::invalid_argument("Short edge");
+        else if (segment.through) {
             GC_MakeArcOfCircle arc(last,point(a,*segment.through),end);
             if (!arc.IsDone()) throw std::invalid_argument("Invalid arc");
             build.Add(BRepBuilderAPI_MakeEdge(arc.Value()).Edge());
@@ -69,7 +152,9 @@ double signedArea(const Profile& profile) {
     double area=0;
     for (size_t i=0;i<profile.chain.size();++i) {
         auto p0=profile.from(i),p1=profile.chain[i].end;
-        if (auto m=profile.chain[i].through) {
+        if (!profile.chain[i].spline.empty()) {
+            area+=spline::signedArea(spline::points(p0,profile.chain[i].spline,p1),{0,0});
+        } else if (auto m=profile.chain[i].through) {
             auto cross=[](UV a,UV b){return a.u*b.v-a.v*b.u;};
             double d=2*(cross(p0,*m)+cross(*m,p1)+cross(p1,p0));
             if (std::abs(d)<=1e-18) throw std::invalid_argument("Collinear arc");
@@ -240,7 +325,8 @@ Profile Profile::circle(UV center,double r) {
 }
 bool Profile::closed() const {
     if (radius>0) return true;
-    if (chain.size()<2) return false;
+    if (chain.empty()) return false;
+    if (chain.size()<2 && chain.front().spline.empty()) return false;
     for (const auto& e:chain) if (e.restart) return false;
     auto end=chain.back().end;
     return std::hypot(start.u-end.u,start.v-end.v)<=Precision::Confusion();
@@ -321,6 +407,18 @@ void Sketch::validate() const {
                 if (!finite(segment.end)) throw std::invalid_argument("Invalid point");
                 if (segment.through && !finite(*segment.through)) throw std::invalid_argument("Invalid arc point");
                 if (segment.restart && !finite(*segment.restart)) throw std::invalid_argument("Invalid restart");
+                if (!segment.spline.empty()) {
+                    if (segment.through || segment.spline.size()>64)
+                        throw std::invalid_argument("Invalid spline");
+                    UV previous=profile.from(size_t(&segment-profile.chain.data()));
+                    for (const UV& knot:segment.spline) {
+                        if (!finite(knot) || std::hypot(knot.u-previous.u,knot.v-previous.v)<=1e-9)
+                            throw std::invalid_argument("Invalid spline knot");
+                        previous=knot;
+                    }
+                    if (std::hypot(previous.u-segment.end.u,previous.v-segment.end.v)<=1e-9)
+                        throw std::invalid_argument("Invalid spline knot");
+                }
             }
         }
         try { OcctDisplay::outline(plane,profile); }
@@ -346,7 +444,8 @@ void Sketch::validate() const {
         auto straight=[&](int contour,int edge) {
             if (contour<0 || contour>=int(profiles.size())) return false;
             const auto& p=profiles[size_t(contour)];
-            return p.radius<=0 && edge>=0 && size_t(edge)<p.chain.size() && !p.chain[size_t(edge)].through;
+            return p.radius<=0 && edge>=0 && size_t(edge)<p.chain.size() &&
+                   !p.chain[size_t(edge)].through && p.chain[size_t(edge)].spline.empty();
         };
         auto circle=[&](int contour) {
             return contour>=0 && contour<int(profiles.size()) && profiles[size_t(contour)].radius>0;
@@ -454,7 +553,7 @@ void Profile::movePoint(size_t vertex,UV pos) {
 
 bool Profile::rectangleShape() const {
     if (chain.size()!=4 || !closed()) return false;
-    for (auto& e:chain) if (e.through) return false;
+    for (auto& e:chain) if (e.through || !e.spline.empty() || e.restart) return false;
     auto same=[](double a,double b){return std::abs(a-b)<=Precision::Confusion();};
     return same(start.v,chain[0].end.v) && same(chain[0].end.u,chain[1].end.u) &&
            same(chain[1].end.v,chain[2].end.v) && same(chain[2].end.u,start.u);
@@ -463,6 +562,7 @@ bool Profile::rectangleShape() const {
 double Profile::dimension(size_t i) const {
     if (radius) return radius;
     auto a=from(i),b=chain.at(i).end;
+    if (!chain[i].spline.empty()) return spline::length(spline::points(a,chain[i].spline,b));
     if (auto m=chain[i].through) {
         auto length=[](UV p,UV q){return std::hypot(p.u-q.u,p.v-q.v);};
         double cross=(b.u-a.u)*(m->v-a.v)-(b.v-a.v)*(m->u-a.u);

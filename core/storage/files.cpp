@@ -28,7 +28,7 @@
 
 namespace rad3d::files {
 namespace {
-constexpr int kSchema=14;
+constexpr int kSchema=15;
 bool extendedTool(const ToolParams& t) {
     return ((t.kind==ToolKind::Scale || t.kind==ToolKind::Split) &&
             (t.vector.x || t.vector.y || t.vector.z)) ||
@@ -383,6 +383,11 @@ std::string encodeSketch(const Sketch& s) {
             w.StartObject();
             if (e.restart) { w.Key("restart"); uv(*e.restart); }
             if (e.through) { w.Key("through"); uv(*e.through); }
+            if (!e.spline.empty()) {
+                w.Key("spline"); w.StartArray();
+                for (const auto& p:e.spline) uv(p);
+                w.EndArray();
+            }
             w.Key("end"); uv(e.end);
             w.EndObject();
         }
@@ -507,8 +512,10 @@ Header header(const rapidjson::Document& json) {
     if (h.schema>=11) {
         const auto& flags=member(json,"requiredFeatures");
         check(flags.IsArray() && flags.Size()>=1 && flags.Size()<=rapidjson::SizeType(h.schema-7) &&
-              flags[0]==(h.schema==14 ? "advanced-solid-edits-v1" : h.schema==13 ? "solid-edits-v1" : h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
+              flags[0]==(h.schema==15 ? "sketch-spline-v1" : h.schema==14 ? "advanced-solid-edits-v1" : h.schema==13 ? "solid-edits-v1" : h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
         rapidjson::SizeType at=1;
+        if (h.schema>=15 && at<flags.Size() && flags[at]=="advanced-solid-edits-v1") ++at;
+        if (h.schema>=15 && at<flags.Size() && flags[at]=="solid-edits-v1") ++at;
         if (h.schema>=13 && at<flags.Size() && flags[at]=="sweep-feature-v1") ++at;
         if (h.schema>=12 && at<flags.Size() && flags[at]=="loft-feature-v1") ++at;
         if (at<flags.Size() && flags[at]=="sketch-support-v1") ++at;
@@ -692,6 +699,11 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
             Segment seg{uv(member(e,"end"))};
             if (e.HasMember("through")) seg.through=uv(e["through"]);
             if (e.HasMember("restart")) seg.restart=uv(e["restart"]);
+            if (e.HasMember("spline")) {
+                auto& knots=member(e,"spline");
+                check(knots.IsArray() && knots.Size()>=1 && knots.Size()<=64);
+                for (auto& knot:knots.GetArray()) seg.spline.push_back(uv(knot));
+            }
             p.chain.push_back(seg);
         }
         return p;
@@ -1047,8 +1059,16 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     const bool sweeps=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return f.kind==FeatureKind::Sweep;});
     const bool edits=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return f.tool.kind>=ToolKind::Split;});
     const bool advanced=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return extendedTool(f.tool);});
-    json.Key("schemaVersion"); json.Int(advanced ? kSchema : edits ? 13 : sweeps ? 12 : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
+    auto hasSpline=[](const Sketch& s){
+        return std::ranges::any_of(s.profiles,[](const Profile& p){
+            return std::ranges::any_of(p.chain,[](const Segment& e){return !e.spline.empty();});
+        });
+    };
+    const bool splines=std::ranges::any_of(doc.sketches(),hasSpline) ||
+                       std::ranges::any_of(doc.featureHistory().baseSketches,hasSpline);
+    json.Key("schemaVersion"); json.Int(splines ? kSchema : advanced ? 14 : edits ? 13 : sweeps ? 12 : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
     json.Key("requiredFeatures"); json.StartArray();
+    if (splines) json.String("sketch-spline-v1");
     if (advanced) json.String("advanced-solid-edits-v1");
     else if (edits) json.String("solid-edits-v1");
     if (sweeps) json.String("sweep-feature-v1");

@@ -57,6 +57,12 @@ Result editDimension(Sketch& sketch,int contour,int edge,double value);
 // edited contour. Constraints are session-local index references in S3.
 void eraseElement(Sketch& sketch,int contour,int edge);
 
+// Removes several selected elements atomically. Each pair is (contour, edge);
+// a circle contour or a chain left with at most one edge is removed whole.
+// Constraints touching edited contours are pruned and later contour indices
+// are shifted, matching eraseElement semantics for the whole batch.
+void eraseSelection(Sketch& sketch,const std::vector<std::pair<int,int>>& elements);
+
 // Validates references and reports constraints whose residual is out of
 // tolerance. check() also verifies the geometry is still valid.
 std::vector<int> violated(const Sketch& sketch,double tolerance=1e-6);
