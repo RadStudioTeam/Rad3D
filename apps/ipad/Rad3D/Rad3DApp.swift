@@ -1226,6 +1226,9 @@ struct ContentView: View {
     @State private var regionProfile: Int = 0
     @State private var pendingEdgeTool: Operation?
     @State private var sketchPlaneMode = false
+    @State private var pointMove = false
+    @State private var moveStart: SIMD3<Double>?
+    @State private var axisBase = SIMD3<Double>.zero
     @State private var canvasSize: CGSize = .zero
     @State private var extrudeDragBase: Double = 6
     @State private var translating = false
@@ -1764,7 +1767,7 @@ struct ContentView: View {
     private var shown: PlateState { preview ?? committed }
 
     private func updateModelPreview(_ command: ModelEdit?) {
-        guard let command, !busy, !(inlineDistance && command.amount == 0) else {
+        guard let command, !busy, !(command.op == .move && command.vector == .zero), !(inlineDistance && command.amount == 0) else {
             previewTask?.cancel()
             previewTask = nil
             preview = nil
@@ -2309,7 +2312,43 @@ struct ContentView: View {
         message = ""
     }
 
+    private func pickMovePoint(_ id: PickID) {
+        guard let cmd = edit, cmd.op == .move, pointMove, !busy else { return }
+        guard let m = committed.mesh?.metrics.first(where: {
+            $0.kind == PickKind.vertex.rawValue && $0.body == id.x && $0.element == id.y
+        }) else { failure = "请点选可见顶点"; return }
+        let point = SIMD3(m.x,m.y,m.z)
+        if let start = moveStart {
+            guard simd_distance(start,point) > 1e-7 else { failure = "请选择不同的目标顶点"; return }
+            edit?.vector = point-start
+            pointMove = false
+        } else {
+            guard id.x == cmd.body else { failure = "起点须在待移动实体上"; return }
+            moveStart = point
+        }
+        failure = nil
+    }
+
+    private func moveAxes(_ mesh: SceneMesh) -> MoveHandles? {
+        guard let cmd = edit, cmd.op == .move, !pointMove, !busy, canvasSize.width > 0 else { return nil }
+        let vertices = mesh.metrics.filter { $0.kind == PickKind.vertex.rawValue && $0.body == cmd.body }
+        let center = vertices.isEmpty ? mesh.center :
+            vertices.reduce(SIMD3<Double>.zero) { $0 + SIMD3($1.x,$1.y,$1.z) } / Double(vertices.count)
+        let point = camera.project(center + cmd.vector, mesh:mesh, viewport:canvasSize)
+        return MoveHandles(center:point,camera:camera,size:canvasSize,radius:mesh.radius)
+    }
+
+    private func moveAxis(_ index: Int, _ delta: Double?) {
+        guard let cmd = edit, cmd.op == .move, !pointMove, !busy else { return }
+        guard let delta else { axisBase = cmd.vector; return }
+        var next = axisBase
+        next[index] += delta
+        edit?.vector = next
+    }
+
     private func begin(_ op: Operation) {
+        pointMove = false
+        moveStart = nil
         failure = nil
         pendingEdgeTool = nil
         var cmd = ModelEdit(op: op, body: currentBody)
@@ -2335,9 +2374,15 @@ struct ContentView: View {
             if op == .revolve { cmd.amount = 360 }
             camera = Camera()
         } else {
-            cmd.amount = op == .rotate ? 45 : 1
+            cmd.amount = [.rotate,.rotateEdge].contains(op) ? 45 : 1
+            if op == .rotateEdge {
+                guard selection.kind == .edge, selection.ids.count == 1,
+                      let edge = selection.ids.first else { failure = "请先选一条直边"; return }
+                cmd.body = Int32(edge.x)
+                cmd.data = [Double(edge.y)]
+            }
             if op == .circular { cmd.amount = 90; cmd.copies = 4 }
-            if [.move,.copy,.array].contains(op) { cmd.vector.x = 20 }
+            if [.copy,.array].contains(op) { cmd.vector.x = 20 }
             if [.fillet,.chamfer,.shell].contains(op) {
                 guard selection.ids.allSatisfy({ $0.x == UInt32(cmd.body) }) else { failure = "请选择同一实体上的元素"; return }
                 cmd.data = selection.ids.map { Double($0.y) }.sorted()
@@ -2576,6 +2621,12 @@ struct ContentView: View {
                 }
                 if currentBody > 0 {
                     Menu {
+                        Button("绕所选直边旋转") { begin(.rotateEdge) }
+                            .disabled(selection.kind != .edge || selection.ids.count != 1)
+                        Button("双点平移") {
+                            begin(.move)
+                            pointMove = true
+                        }
                         ForEach([Operation.move,.copy,.rotate,.mirror,.array,.circular], id: \.self) { op in
                             Button(op.label) { begin(op) }
                         }
@@ -2672,7 +2723,12 @@ struct ContentView: View {
                 set: { if edit != nil { edit = $0 } })
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    EditFields(cmd: binding, bodies: committed.bodies)
+                    if activeEdit.op == .move && pointMove {
+                        Text(moveStart == nil ? "点选源实体顶点" : "点选目标顶点")
+                        Button("重选") { moveStart = nil; failure = nil }
+                    } else {
+                        EditFields(cmd: binding, bodies: committed.bodies)
+                    }
                     if activeEdit.sketchId != 0 {
                         Menu {
                             Button("拉伸") { setRegionOp(.extrude) }
@@ -2687,6 +2743,7 @@ struct ContentView: View {
                     }
                     Button("取消") { cancelEditCommand() }
                     Button("确认") { if let edit { runModel(edit) } }
+                        .disabled(activeEdit.op == .move && (pointMove || activeEdit.vector == .zero))
                         .buttonStyle(.borderedProminent)
                     if busy { ProgressView() }
                 }.buttonStyle(.bordered).padding(.horizontal).frame(height: 62)
@@ -2699,6 +2756,10 @@ struct ContentView: View {
     private var statusText: String? {
         if let failure { return failure }
         if inlineDistance { return nil }
+        if edit?.op == .move {
+            if pointMove { return nil }
+            return "用 Apple Pencil 拖动轴端，或输入 X、Y、Z 位移（mm）"
+        }
         if !message.isEmpty { return message }
         if let active = draft, edit == nil {
             if active.paused {
@@ -2954,6 +3015,7 @@ struct ContentView: View {
                     .disabled(busy)
             } else {
                 let mesh = viewportState.mesh ?? worldMesh
+                let handles = moveAxes(mesh)
                 Viewport(mesh: mesh, identity: viewportState.id, grid: grid, selection: $selection,
                          camera: $camera, pencilOnly: penOnly,
                          onPlane: startFace, onShortcut: shortcut,
@@ -2989,6 +3051,8 @@ struct ContentView: View {
                              sketchPlaneMode = false
                              startFace(id)
                          },
+                         moveHandles: handles, onMoveAxis: moveAxis,
+                         onMovePoint: pointMove && edit?.op == .move ? pickMovePoint : nil,
                          extrudeDragEnabled: free && !busy && showExtrudeArrow,
                          extrudeNormal: regionSketch?.plane.normalSIMD,
                          onExtrudeCancel: { changeDistance(extrudeDragBase) },
@@ -2996,6 +3060,11 @@ struct ContentView: View {
                          onExtrudeDrag: { delta in
                              changeDistance(extrudeDragBase + delta)
                          })
+                if let handles { handles.overlay }
+                if pointMove, edit?.op == .move, let start = moveStart {
+                    Circle().stroke(Color.orange,lineWidth:3).frame(width:20,height:20)
+                        .position(camera.project(start,mesh:mesh,viewport:canvasSize)).allowsHitTesting(false)
+                }
                 SketchOverlay(sketches: committed.sketches, camera: camera, mesh: mesh,
                               selectedSketchID: regionSketch?.id,
                               selectedProfile: regionSketch == nil ? nil : regionProfile,
@@ -3461,6 +3530,24 @@ struct ContentView: View {
                 }
             }
 
+            begin(.move)
+            pointMove = true
+            guard let corners = committed.mesh?.metrics.filter({ $0.kind == PickKind.vertex.rawValue }),
+                  let first = corners.first, let last = corners.last else { throw fail("move references") }
+            let source = PickID(UInt32(first.body),UInt32(first.element))
+            pickMovePoint(source)
+            pickMovePoint(source)
+            guard pointMove, edit?.vector == .zero else { throw fail("accepted zero move") }
+            pickMovePoint(PickID(UInt32(last.body),UInt32(last.element)))
+            let expectedShift = SIMD3(last.x-first.x,last.y-first.y,last.z-first.z)
+            guard !pointMove, edit?.vector == expectedShift else { throw fail("point displacement") }
+            moveAxis(1,nil)
+            moveAxis(1,4)
+            guard edit?.vector == expectedShift + SIMD3(0,4,0) else { throw fail("axis displacement") }
+            moveAxis(1,0)
+            guard edit?.vector == expectedShift else { throw fail("axis cancel") }
+            cancelEditCommand()
+
             // 3. Top-face sketch: pick the top planar face and draw the
             //    through-hole circle in the face's world-aligned plane.
             guard let top = committed.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) else {
@@ -3533,6 +3620,15 @@ struct ContentView: View {
             }
             guard edgeIDs.count == 4 else { throw fail("expected four outer vertical edges, got \(edgeIDs.count)") }
             selection.kind = .edge
+            selection.ids = [PickID(body,edgeIDs.min()!)]
+            begin(.rotateEdge)
+            guard var turn = edit, turn.op == .rotateEdge else { throw fail("edge rotation selection") }
+            turn.amount = 90
+            let turned = try await session.apply(turn,revision:committed.revision,preview:true)
+            guard abs(turned.volume-expectedHole) < 0.05,
+                  turned.items.contains(where: { $0.operation == .rotateEdge && abs($0.amount-90)<1e-6 })
+            else { throw fail("edge rotation preview") }
+            cancelEditCommand()
             selection.ids = edgeIDs.sorted().map { PickID(body, $0) }
             begin(.fillet)
             guard var fillet = edit, fillet.data.count == 4 else {
@@ -3648,7 +3744,7 @@ struct ContentView: View {
             }
 
             writeGeneralModelingReport(
-                "PASS generalModeling freeBlank=1 extrude=1 liveExtrude=1 signedExtrude=1 cancelPreview=1 fixedCamera=1 faceSketch=1 through=1 fillet=1 " +
+                "PASS generalModeling freeBlank=1 extrude=1 liveExtrude=1 signedExtrude=1 pointMove=1 axisMove=1 rotateEdge=1 cancelPreview=1 fixedCamera=1 faceSketch=1 through=1 fillet=1 " +
                 "measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 " +
                 "invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 " +
                 "autoSaveSeconds=\(String(format: "%.3f", autoSaveSeconds)) volume=\(expected)", run: run)

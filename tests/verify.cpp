@@ -116,6 +116,9 @@ int main(int argc, char** argv) try {
         expect(fused,750);
         expect(edit(fused,{.operation=R3_THROUGH,.body=1,.profile=1,.amount=-1},{5,5,2}),750-5*std::numbers::pi);
         expect(edit(fused,{.operation=R3_UNDO}),1000);
+        auto swung=edit(base,{.operation=R3_ROTATE_EDGE,.body=1,.amount=90},{1});
+        expect(swung,500);
+        expect(edit(swung,{.operation=R3_UNDO}),500);
         auto ring=edit(base,{.operation=R3_CIRCULAR,.body=1,.axis=2,.copies=4,.amount=90,.x=-10});
         expect(ring,2000);
         if (rad3d_body_count(ring.get())!=4) throw std::runtime_error("Circular count");

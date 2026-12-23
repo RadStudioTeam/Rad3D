@@ -2,6 +2,7 @@
 #include "occt_display.hpp"
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -195,6 +196,23 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
             case ToolKind::Move: case ToolKind::Copy: case ToolKind::Linear:
                 tr.SetTranslation(gp_Vec(pivot.XYZ()*i));
                 break;
+            case ToolKind::RotateEdge: {
+                if (p.elements.size()!=1 || std::abs(std::remainder(p.value,2*std::numbers::pi))<1e-9)
+                    throw std::invalid_argument("请选择一条直边并输入非整圈角度");
+                NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
+                TopExp::MapShapes(s,TopAbs_EDGE,edges);
+                const int index=p.elements.front();
+                if (index<1 || index>edges.Extent()) throw std::invalid_argument("旋转轴已失效");
+                BRepAdaptor_Curve curve(TopoDS::Edge(edges(index)));
+                if (curve.GetType()!=GeomAbs_Line) throw std::invalid_argument("旋转轴必须是直边");
+                auto axis=curve.Line().Position();
+                // Canonical direction independent of edge winding after reload.
+                const auto d=axis.Direction();
+                const double sign=std::abs(d.X())>1e-8 ? d.X() : (std::abs(d.Y())>1e-8 ? d.Y() : d.Z());
+                if (sign<0) axis.Reverse();
+                tr.SetRotation(axis,p.value);
+                break;
+            }
             case ToolKind::Rotate: case ToolKind::Circular:
                 if (array && std::abs(std::remainder(i*p.value,2*std::numbers::pi))<1e-9)
                     throw std::invalid_argument("Duplicate circular instance");

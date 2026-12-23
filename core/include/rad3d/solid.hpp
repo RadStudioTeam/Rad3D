@@ -20,7 +20,7 @@ struct MeshTopology {
     std::vector<float> normals; // shaded views only, xyz per triangle corner
 };
 enum class BooleanOp { Fuse, Cut, Common };
-enum class ToolKind { Move, Rotate, Copy, Mirror, Linear, Circular, Fillet, Chamfer, Shell, PushPull };
+enum class ToolKind { Move, Rotate, Copy, Mirror, Linear, Circular, Fillet, Chamfer, Shell, PushPull, RotateEdge };
 struct ToolParams {
     ToolKind kind=ToolKind::Move;
     Point vector{}; // displacement, array step, point on axis/plane in mm, or PushPull outward normal

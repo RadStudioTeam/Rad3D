@@ -281,6 +281,48 @@ struct FaceDrag {
     }
 }
 
+struct MoveHandles {
+    struct Knob {
+        let index: Int
+        let point: CGPoint
+        let drag: FaceDrag
+    }
+    let center: CGPoint
+    let knobs: [Knob]
+
+    init(center: CGPoint, camera: Camera, size: CGSize, radius: Double) {
+        self.center = center
+        knobs = (0..<3).compactMap { i -> Knob? in
+            var direction = SIMD3<Double>.zero
+            direction[i] = 1
+            let drag = FaceDrag(id:.zero, origin:center, normal:direction, camera:camera,
+                                viewport:size, radius:Float(radius))
+            guard !drag.frontFacing else { return nil }
+            let point = CGPoint(x:center.x + 78 * drag.axis.x, y:center.y + 78 * drag.axis.y)
+            return Knob(index:i, point:point, drag:drag)
+        }
+    }
+
+    func hit(_ p: CGPoint) -> Knob? {
+        func distance(_ k: Knob) -> CGFloat { hypot(p.x-k.point.x,p.y-k.point.y) }
+        guard let k = knobs.min(by: { distance($0) < distance($1) }), distance(k) <= 22 else { return nil }
+        return k
+    }
+
+    var overlay: some View {
+        Canvas { ctx, _ in
+            for k in knobs {
+                let color = [Color.red, .green, .blue][k.index]
+                var path = Path()
+                path.move(to:center); path.addLine(to:k.point)
+                ctx.stroke(path, with:.color(color), lineWidth:3)
+                ctx.fill(Path(ellipseIn:CGRect(x:k.point.x-16,y:k.point.y-16,width:32,height:32)), with:.color(color))
+                ctx.draw(Text(["X","Y","Z"][k.index]).bold().foregroundColor(.white), at:k.point)
+            }
+        }.allowsHitTesting(false)
+    }
+}
+
 struct Viewport: UIViewRepresentable {
     let mesh: SceneMesh
     let identity: UUID
@@ -302,6 +344,9 @@ struct Viewport: UIViewRepresentable {
     var pickSketchPlanes = false
     var onSketchPlane: ((Int) -> Void)?
     var onSketchFace: ((PickID) -> Void)?
+    var moveHandles: MoveHandles?
+    var onMoveAxis: ((Int, Double?) -> Void)?
+    var onMovePoint: ((PickID) -> Void)?
     var extrudeDragEnabled = false
     var extrudeNormal: SIMD3<Double>?
     var onExtrudeCancel: (() -> Void)?
@@ -334,6 +379,9 @@ struct Viewport: UIViewRepresentable {
         view.pickSketchPlanes = pickSketchPlanes
         view.onSketchPlane = onSketchPlane
         view.onSketchFace = onSketchFace
+        view.moveHandles = moveHandles
+        view.onMoveAxis = onMoveAxis
+        view.onMovePoint = onMovePoint
         view.extrudeDragEnabled = extrudeDragEnabled
         view.extrudeNormal = extrudeNormal
         view.onExtrudeCancel = onExtrudeCancel
@@ -357,6 +405,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var pickSketchPlanes = false
     var onSketchPlane: ((Int) -> Void)?
     var onSketchFace: ((PickID) -> Void)?
+    var moveHandles: MoveHandles?
+    var onMoveAxis: ((Int, Double?) -> Void)?
+    var onMovePoint: ((PickID) -> Void)?
     var extrudeDragEnabled = false
     var extrudeNormal: SIMD3<Double>?
     var onExtrudeCancel: (() -> Void)?
@@ -364,6 +415,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var onExtrudeDrag: ((Double) -> Void)?
     private weak var facePan: UIPanGestureRecognizer?
     private weak var blankPen: UIPanGestureRecognizer?
+    private var activeKnob: MoveHandles.Knob?
     private weak var extrudePan: UIPanGestureRecognizer?
     private var extrudeDragStart: CGPoint = .zero
     private var extrudeDragActive = false
@@ -397,9 +449,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer === extrudePan {
-            guard extrudeDragEnabled else { return false }
             extrudeDragStart = touch.preciseLocation(in: self)
-            return true
+            activeKnob = moveHandles?.hit(extrudeDragStart)
+            return activeKnob != nil || extrudeDragEnabled
         }
         guard gestureRecognizer === facePan else { return true }
         guard allowPull, touch.type == .pencil, selection?.wrappedValue.kind == .face,
@@ -801,6 +853,21 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
 
     @objc private func dragExtrude(_ gesture: UIPanGestureRecognizer) {
+        if let knob = activeKnob {
+            let offset = gesture.translation(in:self)
+            let p = CGPoint(x:knob.drag.origin.x+offset.x, y:knob.drag.origin.y+offset.y)
+            switch gesture.state {
+            case .began:
+                onMoveAxis?(knob.index, nil)
+                fallthrough
+            case .changed, .ended:
+                onMoveAxis?(knob.index, knob.drag.distance(to:p))
+            case .cancelled, .failed:
+                onMoveAxis?(knob.index, 0)
+            default: break
+            }
+            return
+        }
         guard extrudeDragEnabled, let normal = extrudeNormal,
               let camera = camera?.wrappedValue else { return }
         switch gesture.state {
@@ -889,6 +956,11 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     @objc private func selectAtTap(_ tap: UITapGestureRecognizer) {
         guard dragging == nil, previewBuffers == nil else { return }
         if pencilOnly && !tap.allowedTouchTypes.contains(NSNumber(value: UITouch.TouchType.pencil.rawValue)) { return }
+        if let onMovePoint {
+            onMovePoint(pick(tap.location(in:self),edge:false,vertex:true,radiusPixels:12))
+            return
+        }
+        guard moveHandles == nil else { return }
         hoverID = .zero
         guard selection != nil else { return }
         if pickSketchPlanes {
@@ -928,12 +1000,12 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
 
     @objc private func selectBodyAtLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard dragging == nil, previewBuffers == nil, gesture.state == .began else { return }
+        guard moveHandles == nil, onMovePoint == nil, dragging == nil, previewBuffers == nil, gesture.state == .began else { return }
         selectWholeBody(at: gesture.location(in: self))
     }
 
     @objc private func selectBodyAtDoubleTap(_ gesture: UITapGestureRecognizer) {
-        guard dragging == nil, previewBuffers == nil, gesture.state == .ended else { return }
+        guard moveHandles == nil, onMovePoint == nil, dragging == nil, previewBuffers == nil, gesture.state == .ended else { return }
         selectWholeBody(at: gesture.location(in: self))
     }
 
@@ -1101,13 +1173,16 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let hp2 = hitConstructionPlane(at: projectWorld(SIMD3(0, pe * 0.8, pe * 0.8)))
         let planeOK = hp0 == 0 && hp1 == 1 && hp2 == 2
         let planeDebug = "\(hp0 ?? -1),\(hp1 ?? -1),\(hp2 ?? -1) e=\(pe)"
-        let valid = navigationOK && projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
+        let handles = MoveHandles(center:CGPoint(x:bounds.midX,y:bounds.midY), camera:top, size:bounds.size, radius:Double(radius))
+        let axisOK = handles.knobs.count == 2 && handles.knobs.allSatisfy { handles.hit($0.point)?.index == $0.index }
+            && handles.hit(handles.center) == nil
+        let valid = axisOK && navigationOK && projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
             diameter.hasPrefix("直径 Ø" + mm(10)) && !directions.contains(0) && Set(directions).count == 6 &&
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
             edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK && planeOK
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) smartPick=\(smartOK) smartKinds=\(smartDebug) region3d=\(regionOK) planeHit=\(planeOK) planeKinds=\(planeDebug) bodyMeasure=\(bodyMeasure)"
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) smartPick=\(smartOK) smartKinds=\(smartDebug) region3d=\(regionOK) planeHit=\(planeOK) planeKinds=\(planeDebug) bodyMeasure=\(bodyMeasure)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {

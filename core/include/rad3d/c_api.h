@@ -86,7 +86,8 @@ enum rad3d_edit_operation {
     R3_WIDTH, R3_HEIGHT, R3_DIAMETER,
     R3_PUSH_PULL, // body + planar face, signed amount in mm (+out, -in)
     R3_CIRCULAR, // axis through (x,y,z), signed step in degrees, copies includes source
-    R3_MIRROR_COPY // same plane as R3_MIRROR, retain source
+    R3_MIRROR_COPY, // same plane as R3_MIRROR, retain source
+    R3_ROTATE_EDGE // body + one edge index in data, signed degrees
 };
 RAD3D_C_API rad3d_session* rad3d_edit_next(const rad3d_session*, uint64_t revision,
     rad3d_edit edit, const double* data, size_t count);

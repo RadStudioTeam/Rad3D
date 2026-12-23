@@ -288,6 +288,7 @@ const char* toolKindName(ToolKind kind) {
     switch (kind) {
     case ToolKind::Move: return "move";
     case ToolKind::Rotate: return "rotate";
+    case ToolKind::RotateEdge: return "rotateEdge";
     case ToolKind::Copy: return "copy";
     case ToolKind::Mirror: return "mirror";
     case ToolKind::Linear: return "linear";
@@ -304,6 +305,7 @@ ToolKind parseToolKind(const rapidjson::Value& value) {
     const std::string_view text(value.GetString(),value.GetStringLength());
     if (text=="move") return ToolKind::Move;
     if (text=="rotate") return ToolKind::Rotate;
+    if (text=="rotateEdge") return ToolKind::RotateEdge;
     if (text=="copy") return ToolKind::Copy;
     if (text=="mirror") return ToolKind::Mirror;
     if (text=="linear") return ToolKind::Linear;

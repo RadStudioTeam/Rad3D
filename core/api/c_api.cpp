@@ -281,7 +281,8 @@ extern "C" int rad3d_items(const rad3d_session* s, rad3d_item_sink sink, void* c
                     if (editorTools[i-R3_FILLET]==f.tool.kind) op=i;
                 if (f.tool.kind==rad3d::ToolKind::Circular) op=R3_CIRCULAR;
                 if (op==R3_MIRROR && f.tool.keep) op=R3_MIRROR_COPY;
-                amount=op==R3_CIRCULAR ? f.tool.value*180/std::numbers::pi : f.tool.value;
+                if (f.tool.kind==rad3d::ToolKind::RotateEdge) op=R3_ROTATE_EDGE;
+                amount=(op==R3_CIRCULAR || op==R3_ROTATE_EDGE) ? f.tool.value*180/std::numbers::pi : f.tool.value;
             }
             sink(context,f.id,f.resultBodyId,op,amount);
             if (f.kind==rad3d::FeatureKind::SketchForm && !s->document.featureHistory().detached) {
@@ -360,12 +361,13 @@ extern "C" rad3d_session* rad3d_edit_next(const rad3d_session* source,uint64_t r
             t.vector=doc.get(e.body).solid.facePlane(e.face).normal;
             t.value=e.amount;
             doc.applyToolFeature(e.body,t);
-        } else if ((op>=R3_FILLET && op<=R3_ARRAY) || op==R3_CIRCULAR || op==R3_MIRROR_COPY) {
+        } else if ((op>=R3_FILLET && op<=R3_ARRAY) || op==R3_CIRCULAR || op==R3_MIRROR_COPY || op==R3_ROTATE_EDGE) {
             ToolParams t;
             if (op==R3_CIRCULAR) t.kind=ToolKind::Circular;
+            else if (op==R3_ROTATE_EDGE) t.kind=ToolKind::RotateEdge;
             else if (op==R3_MIRROR_COPY) { t.kind=ToolKind::Mirror; t.keep=true; }
             else t.kind=editorTools[op-R3_FILLET];
-            t.value=(op==R3_ROTATE || op==R3_CIRCULAR) ? e.amount*std::numbers::pi/180 : e.amount;
+            t.value=(op==R3_ROTATE || op==R3_CIRCULAR || op==R3_ROTATE_EDGE) ? e.amount*std::numbers::pi/180 : e.amount;
             t.vector={e.x,e.y,e.z};
             t.axis=e.axis;
             t.count=e.copies;

@@ -76,6 +76,7 @@ std::wstring toolBaseName(ToolKind kind) {
     switch (kind) {
     case ToolKind::Move: return L"移动";
     case ToolKind::Rotate: return L"旋转";
+    case ToolKind::RotateEdge: return L"绕边旋转";
     case ToolKind::Copy: return L"复制";
     case ToolKind::Mirror: return L"镜像";
     case ToolKind::Linear: return L"线性阵列";
@@ -637,7 +638,7 @@ int Document::applyToolFeature(int target,const ToolParams& tool) {
     const auto& body=get(target);
     if (!body.visible || body.solid.isMesh()) throw std::invalid_argument("Select a visible solid");
     std::vector<EdgeReference> edgeRefs;
-    if (tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer)
+    if (tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer || tool.kind==ToolKind::RotateEdge)
         edgeRefs=captureEdgeReferences(target,tool.elements);
     Document staged=restore(current,nextId,drawings,serial,identity,rev);
     const int result=staged.apply(target,tool);
@@ -847,7 +848,7 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                 if (targetBody.solid.isMesh())
                     throw std::runtime_error("Target body #"+std::to_string(target)+" is a mesh");
                 ToolParams tool=f.tool;
-                const bool remap=(tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer) && !f.edgeRefs.empty();
+                const bool remap=(tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer || tool.kind==ToolKind::RotateEdge) && !f.edgeRefs.empty();
                 if (remap) tool.elements=mapEdgeReferences(targetBody.solid,f.edgeRefs);
                 const int result=scratch.apply(target,tool);
                 if (result!=f.resultBodyId) {

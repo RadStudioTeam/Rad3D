@@ -1547,6 +1547,26 @@ void verifyFeaturesIO() {
     {
         TempDir temp;
         tempPath=temp.path;
+        Document rotor;
+        const int id=rotor.add(L"绕边",Solid::box(20,10,5));
+        ToolParams turn;
+        turn.kind=ToolKind::RotateEdge;
+        turn.elements={1};
+        turn.value=std::numbers::pi/2;
+        auto axis=rotor.get(id).solid.edgeFingerprint(1);
+        rotor.applyToolFeature(id,turn);
+        const auto path=temp.path/"axis.rad3d";
+        files::save(rotor,path);
+        auto reopened=files::open(path);
+        check(reopened.feature(1).tool.kind==ToolKind::RotateEdge &&
+              reopened.feature(1).edgeRefs.size()==1,"edge rotation persists reference");
+        auto changed=reopened.feature(1);
+        changed.tool.value=-std::numbers::pi/2;
+        std::string reason;
+        check(reopened.updateFeature(1,changed,reason),"edge rotation rebuilds");
+        const auto fixed=reopened.get(id).solid.edgeFingerprint(1);
+        check(std::hypot(fixed.midpoint.x-axis.midpoint.x,fixed.midpoint.y-axis.midpoint.y,
+                         fixed.midpoint.z-axis.midpoint.z)<1e-6,"rotation preserves axis midpoint");
         auto scenario=buildScenario();
         verifyV5Fixtures(temp);
         verifyV6Fixtures(temp);

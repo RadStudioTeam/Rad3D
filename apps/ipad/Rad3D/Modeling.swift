@@ -3,10 +3,10 @@ import simd
 
 enum Operation: Int32, CaseIterable {
     case extrude, join, cut, through, revolve, fillet, chamfer, shell, move, copy, rotate, mirror, array
-    case update, visibility, undo, redo, union, subtract, intersect, width, height, diameter, pushPull, circular, mirrorCopy
+    case update, visibility, undo, redo, union, subtract, intersect, width, height, diameter, pushPull, circular, mirrorCopy, rotateEdge
     var label: String {
         ["拉伸","合并拉伸","定深切除","贯穿切除","旋转成型","圆角","倒角","抽壳","移动","复制","旋转","镜像","直线阵列",
-         "修改特征","显隐","撤销","重做","并集","差集","交集","草图宽度","草图高度","草图直径","推拉面","圆周阵列","镜像副本"][Int(rawValue)]
+         "修改特征","显隐","撤销","重做","并集","差集","交集","草图宽度","草图高度","草图直径","推拉面","圆周阵列","镜像副本","绕边旋转"][Int(rawValue)]
     }
     var boolean: Bool { rawValue >= 17 && rawValue <= 19 }
     var sketch: Bool { rawValue < 5 }
@@ -143,12 +143,12 @@ struct EditFields: View {
         } else if cmd.op == .through {
             Button(cmd.amount > 0 ? "向内" : "反向") { cmd.amount.negate() }
         } else if cmd.op != .mirror && cmd.op != .mirrorCopy {
-            let angle = cmd.op == .rotate || cmd.op == .revolve
+            let angle = [.rotate,.revolve,.rotateEdge].contains(cmd.op)
             number(angle ? "°" : "mm",$cmd.amount)
             Slider(value:Binding(get:{ min(angle ? 360 : 100,max(0.1,abs(cmd.amount))) },
                                  set:{ cmd.amount = cmd.amount < 0 ? -$0 : $0 }),
                    in:0.1...(angle ? 360 : 100),step:0.1).frame(width:145)
-            if [.extrude,.join,.pushPull].contains(cmd.op) { Button("反向") { cmd.amount.negate() } }
+            if [.extrude,.join,.pushPull,.rotateEdge,.rotate].contains(cmd.op) { Button("反向") { cmd.amount.negate() } }
         }
         if cmd.op == .mirror || cmd.op == .mirrorCopy {
             Toggle("保留原件", isOn: Binding(get: { cmd.op == .mirrorCopy },
