@@ -145,6 +145,15 @@ static NSError *Rad3DError(void) {
     if (error) *error = Rad3DError();
     return nil;
 }
+- (Rad3DCoreBridge *)loftFromSketch:(NSInteger)sketchA profile:(NSInteger)profileA
+                               sketch:(NSInteger)sketchB profile:(NSInteger)profileB
+                             revision:(uint64_t)revision error:(NSError **)error {
+    auto next = rad3d_loft_next(_session,revision,(int)sketchA,(int)profileA,
+                                (int)sketchB,(int)profileB);
+    if (next) return [[Rad3DCoreBridge alloc] initWithSession:next];
+    if (error) *error = Rad3DError();
+    return nil;
+}
 - (unsigned long long)revision { return rad3d_revision(_session); }
 - (NSInteger)historySteps {
     int steps = 0;

@@ -87,7 +87,8 @@ enum rad3d_edit_operation {
     R3_PUSH_PULL, // body + planar face, signed amount in mm (+out, -in)
     R3_CIRCULAR, // axis through (x,y,z), signed step in degrees, copies includes source
     R3_MIRROR_COPY, // same plane as R3_MIRROR, retain source
-    R3_ROTATE_EDGE // body + one edge index in data, signed degrees
+    R3_ROTATE_EDGE, // body + one edge index in data, signed degrees
+    R3_LOFT // feature-history item only: two-section loft
 };
 RAD3D_C_API rad3d_session* rad3d_edit_next(const rad3d_session*, uint64_t revision,
     rad3d_edit edit, const double* data, size_t count);
@@ -142,6 +143,11 @@ RAD3D_C_API rad3d_session* rad3d_sketch_form_region(const rad3d_session* source,
 RAD3D_C_API rad3d_session* rad3d_sketch_form(const rad3d_session* source,
     uint64_t revision, int sketch, int operation, int form, double amount,
     int reverse, int target_body);
+// Two-section loft between one closed region (zero-based contour index) from
+// each sketch. Adds a parametric feature and one new body; revision guards the
+// source session. Returns null and sets rad3d_last_error on failure.
+RAD3D_C_API rad3d_session* rad3d_loft_next(const rad3d_session* source,
+    uint64_t revision, int sketch_a, int profile_a, int sketch_b, int profile_b);
 
 #ifdef __cplusplus
 }

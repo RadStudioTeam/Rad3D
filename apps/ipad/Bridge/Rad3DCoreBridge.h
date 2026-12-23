@@ -45,6 +45,9 @@ typedef struct {
                                     form:(NSInteger)form amount:(double)amount
                                  reverse:(BOOL)reverse body:(NSInteger)body
                                 revision:(uint64_t)revision error:(NSError **)error;
+- (nullable Rad3DCoreBridge *)loftFromSketch:(NSInteger)sketchA profile:(NSInteger)profileA
+                                       sketch:(NSInteger)sketchB profile:(NSInteger)profileB
+                                     revision:(uint64_t)revision error:(NSError **)error;
 - (nullable NSNumber *)volumeWithError:(NSError **)error;
 - (unsigned long long)revision;
 - (BOOL)undo:(NSError * _Nullable * _Nullable)error;

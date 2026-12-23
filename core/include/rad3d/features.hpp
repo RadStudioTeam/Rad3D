@@ -7,7 +7,7 @@
 
 namespace rad3d {
 
-enum class FeatureKind : unsigned char { SketchForm=0, ToolApply=1 };
+enum class FeatureKind : unsigned char { SketchForm=0, ToolApply=1, Loft=2 };
 enum class FeatureOp : unsigned char { NewBody=0, Merge=1, CutDepth=2, ThroughCut=3 };
 
 // Stable reference for a fillet/chamfer/shell edge. originalIndex is the
@@ -49,6 +49,11 @@ struct Feature {
     bool broken=false;
     std::string error;
     std::vector<int> cell; // explicit outer profile followed by its direct holes
+    // Loft: two single-region sections. profileA/profileB are zero-based
+    // contour indices in sketchId/sketchIdB; the loft creates resultBodyId.
+    int sketchIdB=0;
+    int profileA=0;
+    int profileB=0;
 };
 
 struct SketchFeatureRequest {

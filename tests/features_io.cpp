@@ -1803,6 +1803,120 @@ void verifySketchSupports() {
               "top-face push-pull slides the bound sketch");
     }
 }
+
+void verifyLoftFeature() {
+    constexpr double pi=std::numbers::pi;
+    auto volumeOf=[](const Document& current) {
+        double total=0;
+        for (const auto& body:current.bodies()) total+=body.solid.metrics().volume_mm3;
+        return total;
+    };
+    auto near=[](double a,double b,double eps=1e-4) { return std::abs(a-b)<=eps; };
+    auto planeAt=[](double z) { return Plane{Point{0,0,z},Point{0,0,1},Point{1,0,0}}; };
+
+    Document doc;
+    Sketch a;
+    a.name=L"截面 A";
+    a.plane=Plane::base(0);
+    a.support.datum=0;
+    a.profiles={Profile::rectangle({0,0},{10,10})};
+    const int aid=doc.putSketch(a,true);
+    Sketch b;
+    b.name=L"截面 B";
+    b.plane=planeAt(10);
+    b.profiles={Profile::rectangle({0,0},{10,10})};
+    const int bid=doc.putSketch(b,true);
+    const int body=doc.applyLoftFeature(aid,0,bid,0);
+    check(body==1 && near(volumeOf(doc),1000),"two aligned 10x10 squares loft to 1000 mm3");
+    check(doc.feature(1).kind==FeatureKind::Loft && doc.feature(1).sketchId==aid &&
+          doc.feature(1).sketchIdB==bid && doc.feature(1).profileA==0 &&
+          doc.feature(1).profileB==0 && doc.feature(1).resultBodyId==body,
+          "loft feature records both sections and the result body");
+    const auto metrics=doc.get(body).solid.metrics();
+    check(near(metrics.size_mm[0],10) && near(metrics.size_mm[1],10) &&
+          near(metrics.size_mm[2],10),"loft spans both section planes");
+
+    Sketch wider=doc.sketch(aid);
+    wider.profiles[0]=Profile::rectangle({0,0},{20,10});
+    std::string error;
+    check(doc.updateFeatureSketch(wider,error) && error.empty() && near(volumeOf(doc),1500),
+          "editing loft section A rebuilds the tapered solid");
+    Sketch taller=doc.sketch(bid);
+    taller.plane=planeAt(20);
+    check(doc.updateFeatureSketch(taller,error) && error.empty() && near(volumeOf(doc),3000),
+          "moving loft section B rebuilds over the new distance");
+    doc.undo();
+    check(near(volumeOf(doc),1500),"loft section edit is one undo step");
+    doc.redo();
+    check(near(volumeOf(doc),3000),"loft section edit redo restores the rebuilt solid");
+
+    TempDir temp;
+    const auto path=temp.path/"loft.rad3d";
+    files::save(doc,path);
+    int version=0;
+    auto reopened=files::open(path,&version);
+    check(version==11 && reopened.feature(1).kind==FeatureKind::Loft &&
+          reopened.feature(1).sketchId==aid && reopened.feature(1).sketchIdB==bid &&
+          near(volumeOf(reopened),3000),
+          "schema 11 persists the parametric loft feature");
+    Sketch back=reopened.sketch(bid);
+    back.plane=planeAt(10);
+    check(reopened.updateFeatureSketch(back,error) && error.empty() && near(volumeOf(reopened),1500),
+          "reopened loft rebuilds after its section plane is edited");
+    Sketch holed=reopened.sketch(aid);
+    holed.profiles.push_back(Profile::circle({5,5},2));
+    const double guardedVolume=volumeOf(reopened);
+    const uint64_t guardedRevision=reopened.revision();
+    const size_t guardedFeatures=reopened.featureHistory().list.size();
+    const bool rebuilt=reopened.updateFeatureSketch(holed,error);
+    check(!rebuilt && contains(error,"without holes") &&
+          near(volumeOf(reopened),guardedVolume) && reopened.revision()==guardedRevision &&
+          reopened.featureHistory().list.size()==guardedFeatures,
+          "a hole added to a loft section is rejected without modifying the document");
+
+    Document bad;
+    Sketch square;
+    square.name=L"方形";
+    square.plane=Plane::base(0);
+    square.profiles={Profile::rectangle({0,0},{10,10})};
+    const int sid=bad.putSketch(square,true);
+    Sketch circle;
+    circle.name=L"圆形";
+    circle.plane=planeAt(10);
+    circle.profiles={Profile::circle({5,5},4)};
+    const int cid=bad.putSketch(circle,true);
+    Sketch holedSection;
+    holedSection.name=L"带孔";
+    holedSection.plane=planeAt(10);
+    holedSection.profiles={Profile::rectangle({0,0},{10,10}),Profile::circle({5,5},2)};
+    const int hid=bad.putSketch(holedSection,true);
+    Sketch triangle;
+    triangle.name=L"三角";
+    triangle.plane=planeAt(10);
+    triangle.profiles={Profile{{0,0},{{{10,0}},{{0,10}},{{0,0}}}}};
+    const int tid=bad.putSketch(triangle,true);
+    Sketch samePlane;
+    samePlane.name=L"同面";
+    samePlane.plane=Plane::base(0);
+    samePlane.profiles={Profile::rectangle({0,0},{8,8})};
+    const int qid=bad.putSketch(samePlane,true);
+    auto rejectsLoft=[&](int sa,int pa,int sb,int pb,const char* needle,const char* what) {
+        const uint64_t before=bad.revision();
+        try {
+            bad.applyLoftFeature(sa,pa,sb,pb);
+            check(false,what);
+        } catch (const std::exception& e) {
+            check(contains(e.what(),needle) && bad.revision()==before &&
+                  bad.featureHistory().list.empty() && bad.bodies().empty(),what);
+        }
+    };
+    rejectsLoft(sid,0,cid,0,"incompatible section kinds","mixed circle and chain sections are rejected");
+    rejectsLoft(sid,0,hid,0,"without holes","loft rejects a section with an inner hole");
+    rejectsLoft(sid,0,tid,0,"edge count","loft rejects sections with different edge counts");
+    rejectsLoft(sid,0,qid,0,"same plane","loft rejects coplanar sections");
+    rejectsLoft(sid,0,cid,7,"out of range","loft rejects an out-of-range section contour");
+    check(near(volumeOf(bad),0),"failed loft attempts leave the document empty");
+}
 } // namespace
 
 void verifyFeaturesIO() {
@@ -1839,6 +1953,7 @@ void verifyFeaturesIO() {
         verifySyntheticHistories(temp,scenario);
         verifyRejections(temp,scenario);
         verifySketchSupports();
+        verifyLoftFeature();
     }
     check(!std::filesystem::exists(tempPath),"temporary features IO directory is removed");
     std::cout<<"Features IO checks: PASS ("<<passed<<")"<<std::endl;

@@ -1,4 +1,5 @@
 #include <rad3d/document.hpp>
+#include <rad3d/advanced.hpp>
 #include <rad3d/regions.hpp>
 #include <algorithm>
 #include <cctype>
@@ -248,6 +249,45 @@ Solid buildSketchTool(const Document& scratch,const Sketch& s,FeatureOp op,int f
         return Solid::formThrough(s.plane,profiles,reverse?1:-1,body.solid,regions);
     }
     return Solid::form(s.plane,profiles,formFromIndex(form),extent,regions);
+}
+
+Sketch loftSection(const Sketch& source,int profile,const char* label) {
+    if (profile<0 || profile>=int(source.profiles.size()))
+        throw std::invalid_argument(std::string(label)+" contour index is out of range");
+    const auto analysis=regions::analyze(source.profiles);
+    if (!analysis.ok())
+        throw std::invalid_argument(std::string(label)+" sketch regions are invalid");
+    const auto cell=analysis.cell(profile);
+    if (cell.empty())
+        throw std::invalid_argument(std::string(label)+" is not a closed region");
+    if (cell.size()!=1)
+        throw std::invalid_argument(std::string(label)+" must be a single closed contour without holes");
+    Sketch section;
+    section.name=source.name;
+    section.plane=source.plane;
+    section.profiles={source.profiles[size_t(profile)]};
+    return section;
+}
+
+Solid buildLoftTool(const Sketch& a,int profileA,const Sketch& b,int profileB) {
+    const Sketch sectionA=loftSection(a,profileA,"Section A");
+    const Sketch sectionB=loftSection(b,profileB,"Section B");
+    const AdvancedOutcome outcome=loft(sectionA,sectionB);
+    if (!outcome.ok || !outcome.solid) {
+        std::string detail=outcome.message;
+        if (detail.empty()) detail="loft failed";
+        throw std::invalid_argument(detail);
+    }
+    return *outcome.solid;
+}
+
+// True when a recorded feature depends on the sketch id (either as a sketch
+// form source or as a loft section).
+bool featureUsesSketch(const Feature& feature,int sketchId) {
+    if (feature.kind==FeatureKind::SketchForm) return feature.sketchId==sketchId;
+    if (feature.kind==FeatureKind::Loft)
+        return feature.sketchId==sketchId || feature.sketchIdB==sketchId;
+    return false;
 }
 
 // Matches one captured edge reference against a candidate fingerprint on the
@@ -588,7 +628,7 @@ int Document::putSketch(Sketch s,bool independent) {
     commit(current,std::move(next));
     if (create) ++serial;
     const bool referenced=std::ranges::any_of(features.list,[&](const Feature& f){
-        return f.kind==FeatureKind::SketchForm && f.sketchId==s.id;
+        return featureUsesSketch(f,s.id);
     });
     if (referenced) {
         if (!features.detached) features.needsRebuild=true;
@@ -608,7 +648,7 @@ void Document::removeSketch(int id,bool independent) {
     if (!std::erase_if(next,[&](const Sketch& s){return s.id==id;}))
         throw std::invalid_argument("Unknown sketch");
     const bool referenced=std::ranges::any_of(features.list,[&](const Feature& f){
-        return f.kind==FeatureKind::SketchForm && f.sketchId==id;
+        return featureUsesSketch(f,id);
     });
     commit(current,std::move(next));
     if (!independent || referenced) markDetachedIfActive("Sketch removed");
@@ -772,6 +812,47 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
     recorded.regions=request.regions;
     recorded.cell=request.cell;
     recorded.targetBodyId=target;
+    recorded.resultBodyId=result;
+    next.list.push_back(std::move(recorded));
+    next.nextFeatureId=featureId+1;
+    next.detached=false;
+    next.detachReason.clear();
+    next.needsRebuild=false;
+    auto nextBodies=std::move(staged.current);
+    auto nextSketches=std::move(staged.drawings);
+    const int newNextId=staged.nextId;
+    const int newSerial=staged.serial;
+    commit(std::move(nextBodies),std::move(nextSketches));
+    nextId=newNextId;
+    serial=newSerial;
+    features=std::move(next);
+    return result;
+}
+
+int Document::applyLoftFeature(int sketchA,int profileA,int sketchB,int profileB) {
+    if (features.detached)
+        throw std::runtime_error("Feature history is detached: direct edits prevent parametric rebuild");
+    Solid solid=buildLoftTool(sketch(sketchA),profileA,sketch(sketchB),profileB);
+    Document staged=restore(current,nextId,drawings,serial,identity,rev);
+    const std::wstring name=L"放样 "+std::to_wstring(staged.nextBodyId());
+    const int result=staged.add(name,std::move(solid));
+    FeatureHistory next=features;
+    if (next.list.empty()) {
+        next.baseBodies=current;
+        next.baseSketches=drawings;
+        next.baseNextId=nextId;
+        next.baseNextSketchId=serial;
+        if (next.nextFeatureId<1) next.nextFeatureId=1;
+    }
+    const int featureId=next.nextFeatureId;
+    Feature recorded;
+    recorded.id=featureId;
+    recorded.kind=FeatureKind::Loft;
+    recorded.name=name;
+    recorded.sketchId=sketchA;
+    recorded.sketchIdB=sketchB;
+    recorded.profileA=profileA;
+    recorded.profileB=profileB;
     recorded.resultBodyId=result;
     next.list.push_back(std::move(recorded));
     next.nextFeatureId=featureId+1;
@@ -1013,7 +1094,7 @@ bool Document::rebuildFeatureHistory(std::string& error) {
 bool Document::updateFeatureSketch(const Sketch& replacement,std::string& error) {
     replacement.validate();
     if (!std::ranges::any_of(features.list,[&](const Feature& f){
-        return f.kind==FeatureKind::SketchForm && f.sketchId==replacement.id;
+        return featureUsesSketch(f,replacement.id);
     })) throw std::invalid_argument("Sketch has no feature");
     return rebuildFeatureRecipe(features.list,false,error,&replacement);
 }
@@ -1022,10 +1103,15 @@ bool Document::replaceSketch(const Sketch& replacement,bool rebuildIfReferenced,
     error.clear();
     replacement.validate();
     const bool referenced=std::ranges::any_of(features.list,[&](const Feature& f) {
-        return f.kind==FeatureKind::SketchForm && f.sketchId==replacement.id;
+        return featureUsesSketch(f,replacement.id);
     });
     if (referenced && !features.detached) {
         for (const auto& f:features.list) {
+            if (f.kind==FeatureKind::Loft &&
+                (f.sketchId==replacement.id || f.sketchIdB==replacement.id)) {
+                rebuildIfReferenced=true;
+                continue;
+            }
             if (f.sketchId!=replacement.id || f.cell.empty()) continue;
             rebuildIfReferenced=true;
             const auto& old=sketch(replacement.id).profiles;
@@ -1157,6 +1243,33 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                            <<" but replay produced #"<<result;
                     throw std::runtime_error(message.str());
                 }
+            } else if (f.kind==FeatureKind::Loft) {
+                if (f.sketchId<=0 || f.sketchIdB<=0)
+                    throw std::runtime_error("Missing loft section sketch");
+                auto section=[&](int id)->Sketch {
+                    if (replacement && replacement->id==id) return *replacement;
+                    for (const auto& candidate:drawings)
+                        if (candidate.id==id) return candidate;
+                    throw std::runtime_error("Missing sketch #"+std::to_string(id));
+                };
+                Sketch a=section(f.sketchId), b=section(f.sketchIdB);
+                std::string supportError;
+                if (a.support.bound() && !scratch.resolveSketchSupport(scratch.current,a,supportError))
+                    throw std::runtime_error(supportError);
+                if (b.support.bound() && !scratch.resolveSketchSupport(scratch.current,b,supportError))
+                    throw std::runtime_error(supportError);
+                // Store the resolved live sections so a rebuild never leaves
+                // the historical base copy in the document after section edits.
+                scratch.putSketch(a,true);
+                if (f.sketchIdB!=f.sketchId) scratch.putSketch(b,true);
+                Solid solid=buildLoftTool(a,f.profileA,b,f.profileB);
+                const int result=scratch.add(f.name,std::move(solid));
+                if (result!=f.resultBodyId) {
+                    std::ostringstream message;
+                    message<<"Result body id mismatch: expected #"<<f.resultBodyId
+                           <<" but replay produced #"<<result;
+                    throw std::runtime_error(message.str());
+                }
             } else if (f.kind==FeatureKind::ToolApply) {
                 const int target=f.targetBodyId;
                 const bool exists=std::ranges::any_of(scratch.bodies(),[target](const Body& b){ return b.id==target; });
@@ -1192,7 +1305,7 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
     // replay must copy their latest geometry and keep them in the document.
     for (const auto& live:drawings) {
         const bool referenced=std::ranges::any_of(recipe,[&](const Feature& f){
-            return f.kind==FeatureKind::SketchForm && f.sketchId==live.id;
+            return featureUsesSketch(f,live.id);
         });
         if (referenced) continue;
         auto it=std::ranges::find(scratch.drawings,live.id,&Sketch::id);

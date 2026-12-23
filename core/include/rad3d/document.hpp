@@ -84,6 +84,11 @@ public:
     // Apply and record a sketch-based feature. Throws without changing the
     // document on geometry/reference failure. Returns the result body id.
     int applySketchFeature(const SketchFeatureRequest& request);
+    // Adds a parametric two-section loft between one closed region of each
+    // sketch and returns the new body id. Each region must be a single closed
+    // contour without holes; the two sections must be compatible (two circles
+    // or two closed chains with the same edge count).
+    int applyLoftFeature(int sketchA,int profileA,int sketchB,int profileB);
     // Apply a tool operation and record it (fillet/chamfer/shell use stable
     // edge references; copy/array/move/rotate/mirror are replayed as-is).
     int applyToolFeature(int target,const ToolParams& tool);

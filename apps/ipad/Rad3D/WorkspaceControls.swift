@@ -452,6 +452,7 @@ struct SketchOverlay: View {
     var extrudeArrowOrigin: SIMD3<Double>?
     var extrudeArrowNormal: SIMD3<Double>?
     var extrudeArrowAmount = 0.0
+    var loftPicks: [LoftPick] = []
 
     private func project(_ world: SIMD3<Double>, viewport: CGSize) -> CGPoint {
         camera.project(world, mesh: mesh, viewport: viewport)
@@ -508,13 +509,17 @@ struct SketchOverlay: View {
                     var area = Path()
                     for (pi, profile) in sketch.profiles.enumerated() {
                         let parent = sketch.parents.flatMap { $0.indices.contains(pi) ? $0[pi] : nil }
-                        let selected = sketch.id == selectedSketchID && selectedProfile != nil &&
+                        let primary = sketch.id == selectedSketchID && selectedProfile != nil &&
                             (pi == selectedProfile || parent == selectedProfile)
+                        let loftIndex = loftPicks.firstIndex {
+                            $0.sketchID == sketch.id && $0.profile == pi
+                        }
+                        let selected = primary || loftIndex != nil
                         let fit = 0.415 * Double(min(size.width, size.height)) * Double(camera.scale)
                         let samples = profile.displayPoints(pointsPerMM: fit / mesh.radius)
                         guard samples.count > 1 else { continue }
                         var path = Path()
-                        let lift = selected ? (extrudeArrowNormal ?? .zero) * extrudeArrowAmount : .zero
+                        let lift = primary ? (extrudeArrowNormal ?? .zero) * extrudeArrowAmount : .zero
                         let points = samples.map { project(sketch.plane.world($0) + lift, viewport: size) }
                         path.move(to: points[0])
                         for point in points.dropFirst() { path.addLine(to: point) }
@@ -528,6 +533,17 @@ struct SketchOverlay: View {
                                        style: StrokeStyle(lineWidth: selected ? 3.0 : 1.7, lineCap: .round, lineJoin: .round))
                     }
                     context.fill(area,with:.color(.orange.opacity(0.28)),style:FillStyle(eoFill:true))
+                }
+                for (order, pick) in loftPicks.enumerated() {
+                    let point = project(pick.anchor, viewport: size)
+                    let rect = CGRect(x: point.x - 14, y: point.y - 14, width: 28, height: 28)
+                    context.fill(Path(ellipseIn: rect),
+                                 with: .color(order == 0
+                                    ? Color(red: 0.13, green: 0.45, blue: 1.0)
+                                    : Color(red: 0.95, green: 0.52, blue: 0.10)))
+                    context.stroke(Path(ellipseIn: rect), with: .color(.white), lineWidth: 2)
+                    context.draw(Text("\(order + 1)").font(.system(size: 15, weight: .bold))
+                        .foregroundColor(.white), at: point)
                 }
                 if let origin = extrudeArrowOrigin, let normal = extrudeArrowNormal {
                     let center = project(origin + normal * extrudeArrowAmount, viewport: size)
