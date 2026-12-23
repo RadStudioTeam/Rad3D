@@ -2507,6 +2507,17 @@ struct ContentView: View {
         failure = nil
     }
 
+    @ViewBuilder private func splineModeButtons() -> some View {
+        ForEach([SketchSplineMode.fit, .control], id: \.rawValue) { mode in
+            Button {
+                activateSpline(mode)
+            } label: {
+                Label(splineModeKind == mode ? "\(mode.title)样条（当前）" : "\(mode.title)样条",
+                      systemImage: mode.symbol)
+            }
+        }
+    }
+
     private func splineStroke(_ points: [SketchUV], target: SketchPick?, atEnd: Bool) {
         guard splineTool, !busy, let active = draft, points.count >= 2 else { return }
         var next = active
@@ -3383,20 +3394,35 @@ struct ContentView: View {
             dismissCanvasTools()
             draft?.picks.removeAll()
         }.accessibilityLabel("直线、圆弧和圆").disabled(busy)
-        Menu {
-            ForEach([SketchSplineMode.fit, .control], id: \.rawValue) { mode in
-                Button {
-                    activateSpline(mode)
-                } label: {
-                    Label(splineModeKind == mode ? "\(mode.title)样条（当前）" : "\(mode.title)样条",
-                          systemImage: mode.symbol)
+        Group {
+            if active.selectedSplineEdges.isEmpty {
+                // Single tap uses the remembered fit/control default. The
+                // triangle area opens the mode menu for choosing another mode.
+                ZStack(alignment: .bottomTrailing) {
+                    Button {
+                        activateSpline(splineModeKind)
+                    } label: {
+                        ToolRailItem(title:"样条",systemImage:"point.topleft.down.curvedto.point.bottomright.up",
+                                     active:splineTool,more:true)
+                    }.buttonStyle(.plain)
+                    Menu {
+                        splineModeButtons()
+                    } label: {
+                        Color.clear.frame(width: 28, height: 28)
+                    }.buttonStyle(.plain).menuIndicator(.hidden)
+                        .accessibilityLabel("选择样条模式")
                 }
+            } else {
+                // With a spline selected, tapping the tool asks which mode the
+                // next spline should use; the selected spline keeps its mode.
+                Menu {
+                    splineModeButtons()
+                } label: {
+                    ToolRailItem(title:"样条",systemImage:"point.topleft.down.curvedto.point.bottomright.up",
+                                 active:splineTool,more:true)
+                }.buttonStyle(.plain).menuIndicator(.hidden)
             }
-        } label: {
-            ToolRailItem(title:"样条",systemImage:"point.topleft.down.curvedto.point.bottomright.up",
-                         active:splineTool,more:true)
         }
-        .buttonStyle(.plain).menuIndicator(.hidden)
         .accessibilityLabel("样条曲线：选择拟合或控制")
         .disabled(busy || active.paused)
         SketchToolRow(title:"矩形",systemImage:"rectangle",active:numericShapePrompt) {
