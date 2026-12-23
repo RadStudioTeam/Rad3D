@@ -109,28 +109,19 @@ func resampleSplineStroke(_ points: [SketchUV], spans: Int) -> [SketchUV] {
     return result
 }
 
-func fitStrokeGeometry(_ stroke: [SketchUV], maxSpans: Int)
+// A freehand stroke contributes exactly its two endpoints as fit knots. The
+// interior of the stroke is represented by the endpoint tangent handles, not
+// by a cloud of sampled points; continuing from an endpoint only adds the new
+// endpoint. Control mode uses the same two points for its preliminary curve
+// and then turns all stroke endpoints into Bezier control points.
+func fitStrokeGeometry(_ stroke: [SketchUV])
     -> (knots: [SketchUV], tangents: [SketchUV])? {
     guard stroke.count >= 2 else { return nil }
     var length = 0.0
     for i in 1..<stroke.count { length += stroke[i].distance(to: stroke[i - 1]) }
-    guard length > 1e-5, maxSpans >= 1 else { return nil }
-    let spans = min(maxSpans, max(1, min(8, Int((length / 8.0).rounded()))))
-    let knots = resampleSplineStroke(stroke, spans: spans)
-    guard knots.count >= 2 else { return nil }
-    var tangents: [SketchUV] = []
-    for i in knots.indices {
-        if i == 0 {
-            tangents.append(splineTangent(stroke, atStart: true))
-        } else if i == knots.count - 1 {
-            tangents.append(splineTangent(stroke, atStart: false))
-        } else {
-            tangents.append(splineUnitVector(
-                SketchUV(u: knots[i + 1].u - knots[i - 1].u,
-                         v: knots[i + 1].v - knots[i - 1].v)))
-        }
-    }
-    return (knots, tangents)
+    guard length > 1e-5 else { return nil }
+    return ([stroke.first!, stroke.last!],
+            [splineTangent(stroke, atStart: true), splineTangent(stroke, atStart: false)])
 }
 
 func fitHandles(knots: [SketchUV], tangents: [SketchUV]) -> [SketchUV] {
@@ -152,8 +143,7 @@ func fitHandles(knots: [SketchUV], tangents: [SketchUV]) -> [SketchUV] {
 func extendFitSpline(existing: [SketchUV], handles: [SketchUV], stroke: [SketchUV])
     -> (full: [SketchUV], handles: [SketchUV])? {
     guard existing.count >= 2, handles.count == existing.count * 2,
-          existing.count < 65, let geometry = fitStrokeGeometry(
-            stroke, maxSpans: max(1, min(8, 66 - existing.count))) else { return nil }
+          existing.count < 65, let geometry = fitStrokeGeometry(stroke) else { return nil }
     let knots = geometry.knots
     let tangents = geometry.tangents
     guard knots.count >= 2 else { return nil }
@@ -254,7 +244,7 @@ extension Draft {
             profiles[target.contour] = profile
             return target
         }
-        guard let geometry = fitStrokeGeometry(stroke, maxSpans: 8),
+        guard let geometry = fitStrokeGeometry(stroke),
               geometry.knots.count >= 2 else { return nil }
         let handles = fitHandles(knots: geometry.knots, tangents: geometry.tangents)
         var profile = SketchProfile(start: geometry.knots.first!)
