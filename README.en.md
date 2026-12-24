@@ -18,13 +18,13 @@
 
 Rad3D keeps a practical part-design workflow on a tablet: sketch with a stylus, orbit the view with your fingers, tap a dimension to refine the model, then export STEP or STL for the next step or for printing. **Core modeling in the Community edition is free forever and may be used commercially; your models and project files belong to you.**
 
-> **Current status: Beta 0.0.1 is coming soon.** There is no public download yet. Rad3D targets iPad and Android tablets only. See the [progress page](website/roadmap.html), [STATUS.md](STATUS.md), and [CHANGELOG.md](CHANGELOG.md) for current scope, verified work, and remaining tasks.
+> **Current status: Beta 0.0.1 is coming soon.** There is no public download yet. Rad3D targets iPad and Android tablets only. See the [progress page](https://3d.radstudio.app/roadmap.html), [STATUS.md](STATUS.md), and [CHANGELOG.md](CHANGELOG.md) for current scope, verified work, and remaining tasks.
 
 | Sketch and dimension | Edit a solid | Inspect objects and history |
 | :---: | :---: | :---: |
 | ![Sketch constraints and dimensions on iPad](docs/references/device-constraints.png) | ![3D workspace on iPad](docs/references/device-workspace.png) | ![Objects and feature history on iPad](docs/references/device-library.png) |
 
-**Quick links:** [Current progress](#current-progress) · [Getting started](#getting-started) · [Community](#community) · [Copyright and credits](THIRD_PARTY_NOTICES.md)
+**Quick links:** [Website](https://3d.radstudio.app/) · [Current progress](#current-progress) · [Getting started](#getting-started) · [Community](#community) · [Copyright and credits](THIRD_PARTY_NOTICES.md)
 
 ## Current progress
 
@@ -33,7 +33,7 @@ Rad3D keeps a practical part-design workflow on a tablet: sketch with a stylus, 
 | iPad | Sketches, dimensions and constraints, extrude/cut/fillet/chamfer/shell, push-pull, booleans, local save and recovery, STEP import/export, STL export | Hands-on Apple Pencil feel, system file picker, full manual acceptance |
 | Android | Shared kernel and C ABI, line sketch, navigation, and project read/write in the emulator | Complete interaction canvas, multi-select/arcs/3D editing UI, physical stylus, device validation |
 
-Both platforms share the C++ geometry and interaction layer through a C ABI. See [product capabilities](website/features.html) and [development progress](website/roadmap.html) for details. Emulator results, automated device checks, and hands-on stylus acceptance are recorded separately and are not interchangeable. Historical development records in the repository are kept for traceability and are not part of the current product release.
+Both platforms share the C++ geometry and interaction layer through a C ABI. See [product capabilities](https://3d.radstudio.app/features.html) and [development progress](https://3d.radstudio.app/roadmap.html) for details. Emulator results, automated device checks, and hands-on stylus acceptance are recorded separately and are not interchangeable. Historical development records in the repository are kept for traceability and are not part of the current product release.
 
 ## Getting started
 
@@ -72,7 +72,7 @@ Rad3D is still early. Feedback from real use, documentation fixes, and reproduci
 
 In a pull request, describe what changed and why, which platforms are affected, which checks you actually ran and their results, and what remains untested. Keep each PR focused on one topic. Search existing [issues](https://github.com/RadStudioTeam/Rad3D/issues) first to avoid duplicates. Do not post private projects, device identifiers, signing material, or raw pen traces in public issues, pull requests, or chat groups.
 
-**Where to talk:** [GitHub Issues](https://github.com/RadStudioTeam/Rad3D/issues) · [QQ channel rad3dgroup](https://pd.qq.com/s/0k5005fia4?b=5) · [Telegram @RAD3DGROUP](https://t.me/rad3dgroup) · [WeCom group](https://work.weixin.qq.com/gm/3d7c26c04bb66306178bfe063ab42572). QR codes for all groups are on the [open source and community page](website/open-source.html#join).
+**Where to talk:** [GitHub Issues](https://github.com/RadStudioTeam/Rad3D/issues) · [QQ channel rad3dgroup](https://pd.qq.com/s/0k5005fia4?b=5) · [Telegram @RAD3DGROUP](https://t.me/rad3dgroup) · [WeCom group](https://work.weixin.qq.com/gm/3d7c26c04bb66306178bfe063ab42572). QR codes for all groups are on the [open source and community page](https://3d.radstudio.app/open-source.html#join).
 
 ## Inspiration, technology, and license
 
@@ -93,7 +93,7 @@ License and copyright for the main open-source components:
 - **Lucide 1.96.0** — website icon data, ISC; some Feather-derived icons are MIT; © Lucide Icons and Contributors / Cole Bemis.
 - **esbuild 0.28.2** — website bundle build, MIT; © 2020 Evan Wallace.
 
-Build and validation also use CMake, CTest, Gradle 8.9, Gmsh 4.15.2, and Bambu Studio; see each project for its exact version and license. Per-component notices, redistribution notes, and full license texts are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [website/licenses/](website/licenses/), and the [website credits](website/open-source.html). Third-party names, logos, and product names are trademarks of their respective owners.
+Build and validation also use CMake, CTest, Gradle 8.9, Gmsh 4.15.2, and Bambu Studio; see each project for its exact version and license. Per-component notices, redistribution notes, and full license texts are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [website/licenses/](website/licenses/), and the [website credits](https://3d.radstudio.app/open-source.html). Third-party names, logos, and product names are trademarks of their respective owners.
 
 Unless otherwise noted, Rad3D-owned source code is licensed under the [Mozilla Public License 2.0](LICENSE). For modifications to MPL-licensed files that you distribute, provide the corresponding source as required by the license. Brand usage rules are in [docs/brand/README.md](docs/brand/README.md). Models and project files you create with Rad3D belong to you. The free scope, future commercial plans, and continued access after a subscription ends are described in the [vision and free commitment](docs/vision.md).
 

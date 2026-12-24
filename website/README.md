@@ -12,6 +12,8 @@
 当前对外版本：**Beta 0.0.1，即将上线**。
 本站工具包版本为 `0.0.1-beta`，对外展示名称统一写作 `Beta 0.0.1`。
 
+在线地址：<https://3d.radstudio.app/>。
+
 ![Rad3D 官网首页桌面预览](preview/desktop.jpg)
 
 ## 本地预览
@@ -114,11 +116,18 @@ npm run build
 
 ## 部署
 
-将 `website/` 作为站点根目录发布即可。所有资源与页面链接均为相对路径，可部署在根域名或子路径下。
+生产站点部署在 **Cloudflare Pages** 项目 `rad3d`，自定义域名为 `https://3d.radstudio.app/`。Cloudflare Pages 的根目录为 `website`，不需要构建命令。
 
-- **GitHub Pages：** 在 Pages 工作流中用 `actions/upload-pages-artifact` 将 `path` 设为 `website`，或把 `website/` 的内容发布到 `gh-pages` 分支根目录（经典 Pages 的“分支文件夹”选项只支持 `/` 或 `/docs`，不能直接选 `/website`）。
-- **其他静态托管：** 上传 `website/` 的内容，无需 Node、Python 运行时或构建命令。
-- `robots.txt` 允许搜索引擎抓取。正式域名确定后，再补充 canonical、`og:image` 的绝对地址与 sitemap；当前没有写入未经确认的域名。
+当前从 `main` 分支的 `website/` 直接上传。在仓库根目录执行：
+
+```bash
+npx wrangler@latest login
+npx wrangler@latest pages deploy website --project-name rad3d --branch main
+```
+
+发布前确认 `website/` 来自 `main` 最新提交，不要把 `node_modules` 或其他开发文件一起上传。当前没有配置 Git push 自动部署。若 DNS 或自定义域名设置被修改，需要确认 `3d` 的 CNAME 指向 `rad3d.pages.dev`，并由 Cloudflare 握手 HTTPS。
+
+页面已声明正式域名的 `canonical`、`og:url` 和绝对地址 `og:image`；社交预览图为 `assets/social/rad3d-og.jpg`（1200 × 630）。`robots.txt` 指向 `sitemap.xml`，其中列出 4 个页面。若站点正式迁移域名，要同步更新这些元数据与 sitemap。
 
 ## 已做的浏览器检查
 

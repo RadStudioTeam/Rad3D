@@ -1,2 +1,4 @@
 User-agent: *
 Allow: /
+
+Sitemap: https://3d.radstudio.app/sitemap.xml
