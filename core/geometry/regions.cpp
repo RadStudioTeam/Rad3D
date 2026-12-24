@@ -1,5 +1,6 @@
 #include <rad3d/regions.hpp>
 #include "spline_curve.hpp"
+#include "ellipse.hpp"
 
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -223,6 +224,24 @@ Issue invalid(int contour, int edge) {
 bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
     const bool hasChain = !p.chain.empty();
 
+    if (p.ellipse) {
+        if (!finite(p.start) || !validEllipse(p)) { out=degenerate(ci,-1); return false; }
+        try {
+            const auto curve=ellipseGeometry(gp_Ax2(gp::Origin(),gp::DZ(),gp::DX()),p);
+            BRepBuilderAPI_MakeEdge edge(curve);
+            if (!edge.IsDone()) { out=degenerate(ci,-1); return false; }
+            const auto& e=*p.ellipse;
+            const double x=std::cos(e.angle), y=std::sin(e.angle);
+            const double du=std::hypot(e.x*x,e.y*y), dv=std::hypot(e.x*y,e.y*x);
+            c.area=kPi*e.x*e.y;
+            c.sample={p.start.u+e.x*x,p.start.v+e.x*y};
+            include(c.box,p.start.u-du,p.start.v-dv);
+            include(c.box,p.start.u+du,p.start.v+dv);
+            c.edges.push_back(edge.Edge());
+            c.boxes.push_back(c.box);
+            return true;
+        } catch (const Standard_Failure&) { out=degenerate(ci,-1); return false; }
+    }
     // A circle is stored as radius != 0; radius == 0 with no chain is empty.
     if (p.radius != 0.0 || !hasChain) {
         c.circle = true;
@@ -564,15 +583,23 @@ TopAbs_State classify(const TopoDS_Face& face, const UV& point, double tolerance
 
 Result analyze(const std::vector<Profile>& profiles) {
     Result result;
-    if (profiles.empty()) {
+    const auto referenceOnly = [&](int i) {
+        return profiles[i].standalonePoint || profiles[i].construction;
+    };
+    if (profiles.empty() || std::ranges::all_of(profiles, [&](const Profile& p) {
+            return p.standalonePoint || p.construction;
+        })) {
         result.issues.push_back(makeIssue(IssueKind::Empty, -1, -1, -1, -1, "no profiles"));
         return result;
     }
     const int count = static_cast<int>(profiles.size());
     std::vector<Contour> contours(count);
 
-    // 1. Validate every contour and build its curve edges.
+    // 1. Validate every contour and build its curve edges. Construction
+    // geometry is reference-only: it keeps its profile index for citations,
+    // but never becomes a region, hole or containment parent.
     for (int i = 0; i < count; ++i) {
+        if (referenceOnly(i)) continue;
         Issue problem;
         if (!parseContour(profiles[i], i, contours[i], problem)) result.issues.push_back(std::move(problem));
     }
@@ -580,6 +607,7 @@ Result analyze(const std::vector<Profile>& profiles) {
 
     // 2. Self-intersections inside each contour, in contour order.
     for (int i = 0; i < count; ++i) {
+        if (referenceOnly(i)) continue;
         Issue problem;
         if (selfIntersects(contours[i], i, problem)) {
             result.issues.push_back(std::move(problem));
@@ -591,6 +619,7 @@ Result analyze(const std::vector<Profile>& profiles) {
     for (int i = 0; i < count; ++i)
         for (int j = i + 1; j < count; ++j) {
             Issue problem;
+            if (referenceOnly(i) || referenceOnly(j)) continue;
             if (overlaps(contours[i], i, contours[j], j, problem)) {
                 result.issues.push_back(std::move(problem));
                 return result;
@@ -600,6 +629,7 @@ Result analyze(const std::vector<Profile>& profiles) {
     // 4. Containment hierarchy. With pairwise-disjoint boundaries, a boundary
     //    point of contour i is inside contour j iff the whole contour is.
     for (int i = 0; i < count; ++i) {
+        if (referenceOnly(i)) continue;
         Issue problem;
         if (!buildFace(contours[i], i, problem)) {
             result.issues.push_back(std::move(problem));
@@ -610,7 +640,7 @@ Result analyze(const std::vector<Profile>& profiles) {
     std::vector<char> inside(static_cast<size_t>(count) * count, 0); // [j][i]: i inside j
     for (int i = 0; i < count; ++i) {
         for (int j = 0; j < count; ++j) {
-            if (i == j || !pointInBox(contours[i].sample, contours[j].box, kContactTol)) continue;
+            if (i == j || referenceOnly(i) || referenceOnly(j) || !pointInBox(contours[i].sample, contours[j].box, kContactTol)) continue;
             TopAbs_State state = classify(contours[j].face, contours[i].sample, kCloseTol);
             if (state != TopAbs_IN && state != TopAbs_OUT)
                 state = classify(contours[j].face, contours[i].sample, 0.0);
@@ -630,6 +660,8 @@ Result analyze(const std::vector<Profile>& profiles) {
     auto& parent = result.parents;
     parent.assign(count,-1);
     for (int i = 0; i < count; ++i) {
+        if (profiles[i].construction) { parent[i] = -3; continue; }
+        if (profiles[i].standalonePoint) { parent[i] = -2; continue; }
         if (depth[i] == 0) continue;
         int best = -1;
         for (int j = 0; j < count; ++j) {
@@ -647,7 +679,7 @@ Result analyze(const std::vector<Profile>& profiles) {
     //    are holes, and the region's net area removes each hole's full area.
     std::vector<int> regionOf(count, -1);
     for (int i = 0; i < count; ++i) {
-        if (depth[i] % 2 != 0) continue;
+        if (referenceOnly(i) || depth[i] % 2 != 0) continue;
         Region region;
         region.outer = i;
         region.area = contours[i].area;
@@ -664,7 +696,7 @@ Result analyze(const std::vector<Profile>& profiles) {
 }
 
 std::vector<int> Result::cell(int outer) const {
-    if (!ok() || outer<0 || outer>=int(parents.size())) return {};
+    if (!ok() || outer<0 || outer>=int(parents.size()) || parents[outer]<-1) return {};
     std::vector<int> ids{outer};
     for (int i=0;i<int(parents.size());++i)
         if (parents[i]==outer) ids.push_back(i);

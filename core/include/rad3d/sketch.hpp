@@ -15,7 +15,7 @@ struct Plane {
 //  Fit:          cubic Hermite chain through on-curve knots (start/spline/end).
 //  Control:      single N-degree Bezier (start/spline/end form the control polygon);
 //                with only two points and handles it is a preliminary Hermite curve.
-enum class SplineKind : int { Interpolating=0, Fit=1, Control=2 };
+enum class SplineKind : int { Interpolating=0, Fit=1, Control=2, ControlBSpline=3 };
 struct Segment {
     UV end;
     std::optional<UV> through;
@@ -34,10 +34,19 @@ struct Segment {
                (splineKind==SplineKind::Control && !splineHandles.empty());
     }
 };
+// Perpendicular semiaxes in the sketch plane, rotated by angle radians.
+struct Ellipse { double x=0,y=0,angle=0; };
 struct Profile {
     UV start;
     std::vector<Segment> chain;
     double radius=0;
+    bool standalonePoint=false;
+    std::optional<Ellipse> ellipse;
+    // Display metadata for regular polygons. Never contributes an edge.
+    std::optional<bool> guideIsIncircle;
+    // Reference-only geometry. It still participates in snapping and
+    // constraints, but never bounds a region or forms a solid.
+    bool construction=false;
     static Profile rectangle(UV a, UV b);
     static Profile circle(UV center,double radius);
     bool closed() const;
@@ -57,7 +66,7 @@ struct Profile {
 };
 enum class ConstraintKind {
     Coincident, Horizontal, Vertical, Length,
-    Parallel, Perpendicular, EqualLength, Concentric, Tangent, Angle, Radius
+    Parallel, Perpendicular, EqualLength, Concentric, Tangent, Angle, Radius, Midpoint, Symmetry
 };
 struct PointRef { int contour=0; int vertex=0; };
 struct Constraint {

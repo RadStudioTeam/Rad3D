@@ -10,3 +10,4 @@
 /apps/android/local.properties
 /apps/android/app/.cxx/
 /apps/android/app/build/
+.DS_Store

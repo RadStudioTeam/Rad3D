@@ -19,6 +19,7 @@ void verifyFiles();
 void verifyTools();
 void verifySketch();
 void verifySketchObjects();
+void verifySketchStyle();
 void verifyConstraints();
 void verifyRegions();
 void verifyS3();
@@ -282,6 +283,8 @@ int main(int argc, char** argv) try {
         verifyS3();
     } else if (mode == "sketch_objects") {
         verifySketchObjects();
+    } else if (mode == "sketch_style") {
+        verifySketchStyle();
     } else if (mode == "sketch") {
         verifySketch();
     } else if (mode == "tools") {

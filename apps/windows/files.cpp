@@ -308,7 +308,7 @@ void Panel::fileMenu() {
     AppendMenuW(menu,!doc.bodies().empty() ? MF_STRING : MF_GRAYED,ThreeMf,ui::tr(L"导出 3MF…"));
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     AppendMenuW(menu,MF_STRING,Language,ui::tr(L"界面语言（中文 / English，重启生效）…"));
-    POINT p{117,48};
+    POINT p{132,48};
     ClientToScreen(parent,&p);
     int cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,parent,nullptr);
     DestroyMenu(menu);

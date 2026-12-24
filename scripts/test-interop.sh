@@ -19,14 +19,14 @@ export ANDROID_SDK_ROOT="$sdk"
 export PATH="$sdk/platform-tools:$sdk/emulator:$PATH"
 
 sim="${IPAD_SIMULATOR:-booted}"
-app="$root/build/iphonesimulator/apps/ipad/Release-iphonesimulator/Rad3DiPad.app"
+app="$root/build/iphonesimulator/apps/ipad/Release-iphonesimulator/Rad3D.app"
 bundle=org.rad3d.ipad
 if ! xcrun simctl list devices booted | grep -q Booted; then
     echo "No booted iPad simulator; boot one and rerun." >&2
     exit 1
 fi
 if [[ ! -d "$app" ]]; then
-    echo "Missing $app; build the iphonesimulator Rad3DiPad target first." >&2
+    echo "Missing $app; build the iphonesimulator Rad3D target first." >&2
     exit 1
 fi
 xcrun simctl install "$sim" "$app"
@@ -79,7 +79,7 @@ if [[ -z "$serial" ]]; then
     fi
 fi
 echo "Using Android device $serial"
-"$adb" -s "$serial" install -r "$root/build/android/Rad3DAndroid-debug.apk" > "$out/adb-install.log"
+"$adb" -s "$serial" install -r "$root/build/android/Rad3D-debug.apk" > "$out/adb-install.log"
 
 ipad_run() {
     local action="$1" input="$2" output="$3" name="$4"

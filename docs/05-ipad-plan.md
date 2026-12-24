@@ -6,7 +6,7 @@
 
 本轮优先用 iPad 验证移动建模链路，调整原路线图中 Android 先行的顺序。0.1 允许固定模板。0.5 仍需双端完成 P0 和工程互读。下列目录、接口、时间和设备范围均为提案。
 
-模拟器和真机验证结果见 [STATUS](../STATUS.md)。独立界面预览模式不包含内核，体验建模请打开 build/iphonesimulator/Rad3D.xcodeproj 中的 Rad3DiPad。
+模拟器和真机验证结果见 [STATUS](../STATUS.md)。独立界面预览模式不包含内核，体验建模请打开 build/iphonesimulator/Rad3D.xcodeproj 中的 Rad3D。
 
 ### 真机调试
 
@@ -105,13 +105,13 @@ Q03 以 A、B 双向回读为准。Q05 增测飞行模式、默认无上传、�
 
 ## I0 / I1 构建清单
 
-本机验证详情见 [STATUS](../STATUS.md)。可先单独生成界面预览工程，临时部署目标为 iPadOS 16。预览使用独立包名，未编入建模功能。完整构建使用下方独立目录，关闭 RAD3D_UI_PREVIEW，构建 Rad3DiPad 目标。
+本机验证详情见 [STATUS](../STATUS.md)。可先单独生成界面预览工程，临时部署目标为 iPadOS 16。预览使用独立包名，未编入建模功能。完整构建使用下方独立目录，关闭 RAD3D_UI_PREVIEW，构建 Rad3D 目标。
 
 ```sh
 cmake -S . -B build/ipad-simulator -G Xcode -DCMAKE_SYSTEM_NAME=iOS \
   -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DBUILD_TESTING=OFF -DRAD3D_UI_PREVIEW=ON
-cmake --build build/ipad-simulator --target Rad3DiPad --config Debug
+cmake --build build/ipad-simulator --target Rad3D --config Debug
 ```
 
 1. 在仓库根运行 `./scripts/check-ipad.sh`。非零退出表示主机工具不齐。安装并选定完整 Xcode，准备 iPad 模拟器运行时、CMake ≥ 3.25 和签名设备。最低 iPadOS 版本暂不锁定，先登记基础款及高刷新率带笔设备的系统、内存和型号。

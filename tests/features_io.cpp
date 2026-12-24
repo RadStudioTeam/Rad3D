@@ -2376,7 +2376,7 @@ void verifyEraseSelection() {
     rad3d_session* vertex=rad3d_sketch_next(raw,rad3d_revision(raw),
         R"({"action":"erase","id":1,"picks":[{"kind":"vertex","contour":0,"index":0}]})");
     check(vertex==nullptr &&
-          std::string(rad3d_last_error()).find("删除仅支持边和圆")!=std::string::npos,
+          std::string(rad3d_last_error()).find("请选择独立点、边或圆")!=std::string::npos,
           "vertex-only delete is rejected without changing the source");
     if (vertex) rad3d_session_destroy(vertex);
     rad3d_session_destroy(raw);
@@ -2426,6 +2426,53 @@ void verifyHandledSplines() {
         for (int i=0;i<wrote;++i) points.push_back({out[2*i],out[2*i+1]});
         return points;
     };
+    {
+        double points[]={0,0, 3,4, 12,-2, 20,3};
+        double arms[16]{};
+        unsigned char pins[4]{};
+        check(rad3d_spline_fit_v1(points,4,arms,pins,0)==1,"centripetal natural fit");
+        for (int i=1;i<3;++i) {
+            auto chord=[&](int j){return std::hypot(points[2*j]-points[2*j-2],points[2*j+1]-points[2*j-1]);};
+            for (int axis=0;axis<2;++axis) {
+                const int k=4*i+axis;
+                const double p=points[2*i+axis];
+                check(nearValue((p-arms[k])/std::sqrt(chord(i)),(arms[k+2]-p)/std::sqrt(chord(i+1)),1e-8),
+                      "first derivatives match");
+                check(nearValue((p-2*arms[k]+arms[k-2])/chord(i),(p-2*arms[k+2]+arms[k+4])/chord(i+1),1e-8),
+                      "second derivatives match");
+            }
+        }
+        pins[1]=1;
+        arms[4]=2; arms[5]=4; arms[6]=5; arms[7]=4;
+        check(rad3d_spline_fit_v1(points,4,arms,pins,0) && arms[4]==2 && arms[6]==5 &&
+              rad3d_spline_fit_v1(points,4,arms,pins,1) && !pins[0] && pins[1] && !pins[2] && !pins[3],
+              "manual tangent is preserved and recovered");
+        points[2]=points[3]=0;
+        check(!rad3d_spline_fit_v1(points,4,arms,pins,0),"reject coincident fit points");
+    }
+    {
+        auto local=makeControl({{0,0},{5,4},{10,6},{15,1},{20,7},{25,6},{30,1},{35,0}});
+        local.chain[0].splineKind=SplineKind::ControlBSpline;
+        const auto before=profileSamples(local,80);
+        local.chain[0].spline[0].v+=5;
+        const auto after=profileSamples(local,80);
+        check(before.size()==81 && after.size()==81 && !nearValue(before[10].v,after[10].v) &&
+              nearValue(before[60].v,after[60].v,1e-9),"bounded control spline has local support");
+        Sketch sketch;
+        sketch.name=L"控制曲线";
+        sketch.plane=Plane::base(0);
+        sketch.profiles={local};
+        Document doc;
+        std::string why;
+        check(doc.replaceSketch(sketch,false,why),"control B-spline accepted");
+        TempDir dir;
+        const auto file=dir.path/"control4.rad3d";
+        files::save(doc,file);
+        int schema=0;
+        auto opened=files::open(file,&schema);
+        check(schema==17 && opened.sketches().at(0).profiles.at(0).chain.at(0).splineKind==SplineKind::ControlBSpline,
+              "control B-spline schema 17 roundtrip");
+    }
     const std::vector<UV> fitKnots={{0,0},{10,10},{20,0}};
     const std::vector<UV> fitHandles={{0,0},{4,0},{6,10},{14,10},{16,0},{20,0}};
     Profile fit=makeFit(fitKnots,fitHandles);

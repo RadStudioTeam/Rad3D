@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 seconds=${1:-1800}
 bundle=org.rad3d.ipad
-app=build/iphonesimulator/apps/ipad/Release-iphonesimulator/Rad3DiPad.app
+app=build/iphonesimulator/apps/ipad/Release-iphonesimulator/Rad3D.app
 run=$(uuidgen)
 out="build/ipad-simulator-soak/$run"
 mkdir -p "$out"

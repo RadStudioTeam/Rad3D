@@ -54,5 +54,5 @@ for sdk in "${platforms[@]}"; do
         -DOpenCASCADE_DIR="$kernel" -DRAPIDJSON_INCLUDE_DIR="$rapid"
     flags=(-quiet)
     if [[ "$sdk" == iphoneos ]]; then flags+=(CODE_SIGNING_ALLOWED=NO); fi
-    cmake --build "build/$sdk" --config Release --target Rad3DiPad -- "${flags[@]}"
+    cmake --build "build/$sdk" --config Release --target Rad3D -- "${flags[@]}"
 done

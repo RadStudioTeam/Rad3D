@@ -11,7 +11,7 @@ mkdir -p "$out"
 xcrun simctl terminate booted "$bundle" >/dev/null 2>&1 || true
 xcrun simctl launch booted "$bundle" >/dev/null
 sleep 4
-pid=$(pgrep -f 'Rad3DiPad.app/Rad3DiPad' | head -1 || true)
+pid=$(pgrep -f 'Rad3D.app/Rad3D' | head -1 || true)
 if [[ -z "$pid" ]]; then
     echo "FAIL q05 runtime: simulator app process not found" >&2
     exit 1

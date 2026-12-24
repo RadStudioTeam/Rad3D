@@ -114,14 +114,19 @@ if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
 endif()
 
 if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
-  add_executable(rad3d_viewer WIN32 apps/windows/main.cpp apps/windows/viewport.cpp apps/windows/panel.cpp apps/windows/files.cpp)
+  enable_language(RC)
+  set(RAD3D_WINDOWS_RESOURCE_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/apps/windows/resource.h")
+  set(RAD3D_WINDOWS_RESOURCES "${CMAKE_CURRENT_SOURCE_DIR}/apps/windows/resources")
+  configure_file(apps/windows/rad3d.rc.in "${CMAKE_CURRENT_BINARY_DIR}/rad3d.rc" @ONLY)
+  add_executable(rad3d_viewer WIN32 apps/windows/main.cpp apps/windows/viewport.cpp apps/windows/panel.cpp apps/windows/files.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/rad3d.rc")
   set_target_properties(rad3d_viewer PROPERTIES OUTPUT_NAME Rad3D
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app/${PROJECT_VERSION}")
   target_sources(rad3d_viewer PRIVATE apps/windows/tools.cpp apps/windows/sketch.cpp apps/windows/projects.cpp apps/windows/measure.cpp apps/windows/features.cpp apps/windows/appearance.cpp apps/windows/advanced.cpp apps/windows/i18n_check.cpp)
   target_include_directories(rad3d_viewer PRIVATE core/geometry)
   target_include_directories(rad3d_viewer SYSTEM PRIVATE "${OpenCASCADE_INCLUDE_DIR}")
   target_compile_definitions(rad3d_viewer PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(rad3d_viewer PRIVATE Rad3D::Core TKV3d TKOpenGl comdlg32)
+  target_link_libraries(rad3d_viewer PRIVATE Rad3D::Core TKV3d TKOpenGl comdlg32 gdiplus shlwapi)
   if(MSVC)
     target_compile_options(rad3d_viewer PRIVATE /W4 /utf-8 /permissive-)
     set_property(TARGET rad3d_viewer PROPERTY VS_DEBUGGER_ENVIRONMENT
@@ -140,7 +145,7 @@ set_tests_properties(viewer.windows PROPERTIES TIMEOUT 120
       ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${OpenCASCADE_BINARY_DIR}")
   endif()
   add_executable(rad3d_verify tests/verify.cpp tests/files.cpp tests/tools.cpp tests/sketch.cpp tests/s3.cpp tests/s4.cpp tests/s5.cpp)
-  target_sources(rad3d_verify PRIVATE tests/sketch_objects.cpp tests/constraints.cpp tests/constraints_r17.cpp tests/constraints_io.cpp tests/features.cpp tests/features_io.cpp tests/features_projects.cpp tests/advanced.cpp tests/threemf.cpp tests/appearance_io.cpp tests/regions.cpp
+  target_sources(rad3d_verify PRIVATE tests/sketch_objects.cpp tests/sketch_style.cpp tests/constraints.cpp tests/constraints_r17.cpp tests/constraints_io.cpp tests/features.cpp tests/features_io.cpp tests/features_projects.cpp tests/advanced.cpp tests/threemf.cpp tests/appearance_io.cpp tests/regions.cpp
     tests/projects.cpp tests/recovery.cpp tests/preview.cpp tests/i18n.cpp)
   target_compile_definitions(rad3d_verify PRIVATE RAD3D_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
   if(TARGET rad3d_example_plugin)
@@ -154,7 +159,7 @@ set_tests_properties(viewer.windows PROPERTIES TIMEOUT 120
     target_compile_options(rad3d_verify PRIVATE /utf-8)
   endif()
   target_link_libraries(rad3d_verify PRIVATE Rad3D::Core)
-  foreach(scenario IN ITEMS mobile sketch_api plate step invalid modeling files tools sketch sketch_objects constraints constraints_r17 constraints_io features features_io features_projects advanced threemf appearance_io regions s3 s4 s5 projects recovery preview ${plugin_scenario} i18n)
+  foreach(scenario IN ITEMS mobile sketch_api plate step invalid modeling files tools sketch sketch_objects sketch_style constraints constraints_r17 constraints_io features features_io features_projects advanced threemf appearance_io regions s3 s4 s5 projects recovery preview ${plugin_scenario} i18n)
     add_test(NAME geometry.${scenario} COMMAND rad3d_verify ${scenario})
     if(WIN32)
       set_tests_properties(geometry.${scenario} PROPERTIES ENVIRONMENT_MODIFICATION

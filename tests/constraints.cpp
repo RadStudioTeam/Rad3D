@@ -162,6 +162,14 @@ void testMetadata() {
 // all accepted constraints while following preferred geometry as closely as
 // possible.
 void testRectangleAndEdits() {
+    for (const auto kind:{ConstraintKind::Midpoint,ConstraintKind::Symmetry}) {
+        Sketch pair=makeSketch({segment({-5,0},{6,1}),segment({1,2},{2,10})});
+        Constraint c;
+        c.kind=kind;
+        c.b.contour=1;
+        check(constraints::add(pair,c).ok() && constraints::check(pair).ok(),"rail constraint solved");
+        check(constraints::add(pair,c).code==Code::Duplicate,"duplicate rail constraint rejected");
+    }
     Sketch s = makeSketch({Profile::rectangle({0, 0}, {40, 30}), segment({100, 0}, {110, 0})});
 
     auto r1 = constraints::add(s, horizontal(0, 0));

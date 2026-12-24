@@ -29,7 +29,7 @@ struct Region {
 struct Result {
     std::vector<Region> regions;
     std::vector<Issue> issues;
-    std::vector<int> parents; // direct container for every contour, -1 at root
+    std::vector<int> parents; // direct container for every contour, -1 at root, -2 standalone point, -3 construction
     std::vector<int> cell(int outer) const;
     bool ok() const { return issues.empty(); }
 };

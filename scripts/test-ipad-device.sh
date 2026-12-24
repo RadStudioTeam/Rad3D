@@ -2,6 +2,7 @@
 # This replaces the development build and restarts it. Save open work first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 scripts/check-sketch-style.py
 if [[ $# != 2 || -z "$1" || -z "$2" ]]; then
     echo 'Usage: test-ipad-device.sh DEVICE_UDID DEVELOPMENT_TEAM' >&2
     exit 2
@@ -9,11 +10,11 @@ fi
 device=$1
 team=$2
 bundle=org.rad3d.ipad
-app=build/iphoneos/apps/ipad/Debug-iphoneos/Rad3DiPad.app
+app=build/iphoneos/apps/ipad/Debug-iphoneos/Rad3D.app
 run=$(uuidgen)
 out="build/ipad-device/$run"
 mkdir -p "$out"
-xcodebuild -project build/iphoneos/Rad3D.xcodeproj -scheme Rad3DiPad \
+xcodebuild -project build/iphoneos/Rad3D.xcodeproj -scheme Rad3D \
     -configuration Debug -destination "platform=iOS,id=$device" \
     -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
     DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic \

@@ -28,7 +28,7 @@
 
 namespace rad3d::files {
 namespace {
-constexpr int kSchema=16;
+constexpr int kSchema=21;
 bool extendedTool(const ToolParams& t) {
     return ((t.kind==ToolKind::Scale || t.kind==ToolKind::Split) &&
             (t.vector.x || t.vector.y || t.vector.z)) ||
@@ -378,6 +378,14 @@ std::string encodeSketch(const Sketch& s) {
         w.StartObject();
         w.Key("start"); uv(p.start);
         w.Key("radius"); w.Double(p.radius);
+        if (p.guideIsIncircle) { w.Key("guideIsIncircle"); w.Bool(*p.guideIsIncircle); }
+        if (p.construction) { w.Key("construction"); w.Bool(true); }
+        if (p.ellipse) {
+            w.Key("ellipse"); w.StartArray();
+            w.Double(p.ellipse->x); w.Double(p.ellipse->y); w.Double(p.ellipse->angle);
+            w.EndArray();
+        }
+        if (p.standalonePoint) { w.Key("standalonePoint"); w.Bool(true); }
         w.Key("segments"); w.StartArray();
         for (auto& e:p.chain) {
             w.StartObject();
@@ -390,7 +398,7 @@ std::string encodeSketch(const Sketch& s) {
             }
             if (e.splineKind != SplineKind::Interpolating) {
                 w.Key("splineKind");
-                w.String(e.splineKind == SplineKind::Fit ? "fit" : "control");
+                w.String(e.splineKind == SplineKind::Fit ? "fit" : e.splineKind == SplineKind::ControlBSpline ? "control4" : "control");
             }
             if (!e.splineHandles.empty()) {
                 w.Key("splineHandles"); w.StartArray();
@@ -413,6 +421,8 @@ std::string encodeSketch(const Sketch& s) {
     w.Key("constraints"); w.StartArray();
     auto kindName=[](ConstraintKind k) -> const char* {
         switch (k) {
+        case ConstraintKind::Midpoint: return "midpoint";
+        case ConstraintKind::Symmetry: return "symmetry";
         case ConstraintKind::Coincident: return "coincident";
         case ConstraintKind::Horizontal: return "horizontal";
         case ConstraintKind::Vertical: return "vertical";
@@ -432,6 +442,11 @@ std::string encodeSketch(const Sketch& s) {
         w.Key("id"); w.Int(c.id);
         w.Key("kind"); w.String(kindName(c.kind));
         switch (c.kind) {
+        case ConstraintKind::Midpoint:
+        case ConstraintKind::Symmetry:
+            w.Key("edge"); w.Int(c.edge);
+            w.Key("edgeB"); w.Int(c.edgeB);
+            [[fallthrough]];
         case ConstraintKind::Coincident:
             w.Key("a"); point(c.a);
             w.Key("b"); point(c.b);
@@ -521,9 +536,17 @@ Header header(const rapidjson::Document& json) {
     if (h.schema>=11) {
         const auto& flags=member(json,"requiredFeatures");
         check(flags.IsArray() && flags.Size()>=1 && flags.Size()<=rapidjson::SizeType(h.schema-7) &&
-              flags[0]==(h.schema>=15 ? "sketch-spline-v1" : h.schema==14 ? "advanced-solid-edits-v1" : h.schema==13 ? "solid-edits-v1" : h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
+              flags[0]==(h.schema==21 ? "sketch-construction-v1" : h.schema==20 ? "sketch-ellipse-v1" : h.schema==19 ? "sketch-point-v1" : h.schema==18 ? "sketch-relations-v1" : h.schema>=15 ? "sketch-spline-v1" : h.schema==14 ? "advanced-solid-edits-v1" : h.schema==13 ? "solid-edits-v1" : h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
         rapidjson::SizeType at=1;
+        if (h.schema>=21 && at<flags.Size() && flags[at]=="sketch-ellipse-v1") ++at;
+        if (h.schema>=20 && at<flags.Size() && flags[at]=="sketch-point-v1") ++at;
+        if (h.schema>=19 && at<flags.Size() && flags[at]=="sketch-relations-v1") ++at;
+        if (h.schema>=18 && at<flags.Size() && flags[at]=="sketch-spline-v1") ++at;
         if (h.schema>=16 && at<flags.Size() && flags[at]=="sketch-spline-modes-v1") ++at;
+        if (h.schema==17 || (h.schema>=18 && at<flags.Size() && flags[at]=="control-bspline-v1")) {
+            check(at<flags.Size() && flags[at]=="control-bspline-v1","missing control B-spline feature");
+            ++at;
+        }
         if (h.schema>=15 && at<flags.Size() && flags[at]=="advanced-solid-edits-v1") ++at;
         if (h.schema>=15 && at<flags.Size() && flags[at]=="solid-edits-v1") ++at;
         if (h.schema>=13 && at<flags.Size() && flags[at]=="sweep-feature-v1") ++at;
@@ -702,6 +725,23 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
     auto parseProfile=[&](const rapidjson::Value& profile) {
         checkFeatures(profile);
         Profile p{uv(member(profile,"start")),{},number(member(profile,"radius"))};
+        if (profile.HasMember("guideIsIncircle")) {
+            check(profile["guideIsIncircle"].IsBool());
+            p.guideIsIncircle=profile["guideIsIncircle"].GetBool();
+        }
+        if (profile.HasMember("construction")) {
+            check(schema>=21 && profile["construction"].IsBool(),"construction before schema 21");
+            p.construction=profile["construction"].GetBool();
+        }
+        if (profile.HasMember("ellipse")) {
+            const auto& e=profile["ellipse"];
+            check(schema>=20 && e.IsArray() && e.Size()==3);
+            p.ellipse=Ellipse{number(e[0]),number(e[1]),number(e[2])};
+        }
+        if (profile.HasMember("standalonePoint")) {
+            check(schema>=19 && profile["standalonePoint"].IsTrue());
+            p.standalonePoint=true;
+        }
         auto& segments=member(profile,"segments");
         check(segments.IsArray() && segments.Size()<=10000);
         for (auto& e:segments.GetArray()) {
@@ -719,6 +759,7 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
                 const std::string_view kind(e["splineKind"].GetString(),e["splineKind"].GetStringLength());
                 if (kind=="fit") seg.splineKind=SplineKind::Fit;
                 else if (kind=="control") seg.splineKind=SplineKind::Control;
+                else if (kind=="control4") seg.splineKind=SplineKind::ControlBSpline;
                 else check(false,"invalid spline kind");
             }
             if (e.HasMember("splineHandles")) {
@@ -746,7 +787,9 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
             auto& kind=member(record,"kind");
             check(kind.IsString());
             auto text=std::string(kind.GetString(),kind.GetStringLength());
-            if (text=="coincident") c.kind=ConstraintKind::Coincident;
+            if (schema>=18 && text=="midpoint") c.kind=ConstraintKind::Midpoint;
+            else if (schema>=18 && text=="symmetry") c.kind=ConstraintKind::Symmetry;
+            else if (text=="coincident") c.kind=ConstraintKind::Coincident;
             else if (text=="horizontal") c.kind=ConstraintKind::Horizontal;
             else if (text=="vertical") c.kind=ConstraintKind::Vertical;
             else if (text=="length") c.kind=ConstraintKind::Length;
@@ -763,7 +806,10 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
                 check(value.IsArray() && value.Size()==2 && value[0].IsInt() && value[1].IsInt());
                 return PointRef{value[0].GetInt(),value[1].GetInt()};
             };
-            if (c.kind==ConstraintKind::Coincident) {
+            if (c.kind==ConstraintKind::Midpoint || c.kind==ConstraintKind::Symmetry) {
+                c.a=ref("a"); c.b=ref("b");
+                c.edge=integer(record,"edge"); c.edgeB=integer(record,"edgeB");
+            } else if (c.kind==ConstraintKind::Coincident) {
                 c.a=ref("a");
                 c.b=ref("b");
             } else {
@@ -1097,10 +1143,42 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     };
     const bool splineModes=std::ranges::any_of(doc.sketches(),hasSplineModes) ||
                            std::ranges::any_of(doc.featureHistory().baseSketches,hasSplineModes);
-    json.Key("schemaVersion"); json.Int(splineModes ? kSchema : splines ? 15 : advanced ? 14 : edits ? 13 : sweeps ? 12 : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
+    auto hasControlBSpline=[](const Sketch& s) {
+        return std::ranges::any_of(s.profiles,[](const Profile& p) {
+            return std::ranges::any_of(p.chain,[](const Segment& e){return e.splineKind==SplineKind::ControlBSpline;});
+        });
+    };
+    const bool control4=std::ranges::any_of(doc.sketches(),hasControlBSpline) ||
+                         std::ranges::any_of(doc.featureHistory().baseSketches,hasControlBSpline);
+    auto hasRelations=[](const Sketch& s) {
+        return std::ranges::any_of(s.constraints,[](const Constraint& c) {
+            return c.kind==ConstraintKind::Midpoint || c.kind==ConstraintKind::Symmetry;
+        });
+    };
+    const bool relations=std::ranges::any_of(doc.sketches(),hasRelations) ||
+                         std::ranges::any_of(doc.featureHistory().baseSketches,hasRelations);
+    auto hasPoints=[](const Sketch& s) { return std::ranges::any_of(s.profiles,&Profile::standalonePoint); };
+    const bool points=std::ranges::any_of(doc.sketches(),hasPoints) ||
+                      std::ranges::any_of(doc.featureHistory().baseSketches,hasPoints);
+    auto hasEllipse=[](const Sketch& s) {
+        return std::ranges::any_of(s.profiles,[](const Profile& p){ return p.ellipse.has_value(); });
+    };
+    const bool ellipses=std::ranges::any_of(doc.sketches(),hasEllipse) ||
+                        std::ranges::any_of(doc.featureHistory().baseSketches,hasEllipse);
+    auto hasConstruction=[](const Sketch& s) {
+        return std::ranges::any_of(s.profiles,[](const Profile& p){ return p.construction; });
+    };
+    const bool construction=std::ranges::any_of(doc.sketches(),hasConstruction) ||
+                            std::ranges::any_of(doc.featureHistory().baseSketches,hasConstruction);
+    json.Key("schemaVersion"); json.Int(construction ? kSchema : ellipses ? 20 : points ? 19 : relations ? 18 : control4 ? 17 : splineModes ? 16 : splines ? 15 : advanced ? 14 : edits ? 13 : sweeps ? 12 : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
     json.Key("requiredFeatures"); json.StartArray();
+    if (construction) json.String("sketch-construction-v1");
+    if (ellipses) json.String("sketch-ellipse-v1");
+    if (points) json.String("sketch-point-v1");
+    if (relations) json.String("sketch-relations-v1");
     if (splines) json.String("sketch-spline-v1");
     if (splineModes) json.String("sketch-spline-modes-v1");
+    if (control4) json.String("control-bspline-v1");
     if (advanced) json.String("advanced-solid-edits-v1");
     else if (edits) json.String("solid-edits-v1");
     if (sweeps) json.String("sweep-feature-v1");

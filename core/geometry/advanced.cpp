@@ -111,7 +111,7 @@ gp_Pnt worldPoint(const Plane& plane, UV p) {
 // sections, so an approximate centroid is sufficient.
 gp_Vec worldCentre(const Sketch& sketch) {
     const Profile& profile = sketch.profiles.front();
-    if (profile.radius != 0) return vec(worldPoint(sketch.plane, profile.start));
+    if (profile.ellipse || profile.radius != 0) return vec(worldPoint(sketch.plane, profile.start));
     const std::size_t n = profile.chain.size();
     if (n == 0) return vec(worldPoint(sketch.plane, profile.start));
     if (std::any_of(profile.chain.begin(), profile.chain.end(),
@@ -144,6 +144,7 @@ gp_Vec worldCentre(const Sketch& sketch) {
 // contour is traversed counter-clockwise in (u, v), i.e. its right-hand loop
 // normal in world space equals the sketch plane normal.
 double signedArea(const Profile& profile) {
+    if (profile.ellipse) return kPi*profile.ellipse->x*profile.ellipse->y;
     if (profile.radius > 0) return kPi * profile.radius * profile.radius;
     double area = 0;
     for (std::size_t i = 0; i < profile.chain.size(); ++i) {
@@ -326,7 +327,7 @@ std::optional<Failure> checkSection(const Sketch& sketch, const std::string& lab
         return Failure{AdvancedIssue::InvalidSection, contour, -1, std::move(message)};
     }
     const Profile& profile = sketch.profiles.front();
-    if (profile.radius == 0 && profile.chain.empty())
+    if (!profile.ellipse && profile.radius == 0 && profile.chain.empty())
         return Failure{AdvancedIssue::InvalidSection, 1, -1,
                        label + ": profile 1 is empty (neither a circle nor a chain)"};
     if (profile.radius != 0 && (!std::isfinite(profile.radius) || !(profile.radius > Precision::Confusion())))
@@ -397,11 +398,11 @@ std::optional<Failure> checkPath(const Sketch& sketch) {
                                + "; the path must be one continuous chain without restarts"};
         }
     }
-    if (profile.radius == 0 && profile.chain.empty())
+    if (!profile.ellipse && profile.radius == 0 && profile.chain.empty())
         return Failure{AdvancedIssue::InvalidPath, 1, -1,
                        "path profile 1 is empty (neither a circle nor a chain)"};
-    if (profile.radius != 0) {
-        if (!std::isfinite(profile.radius) || !(profile.radius > Precision::Confusion()))
+    if (profile.ellipse || profile.radius != 0) {
+        if (!profile.ellipse && (!std::isfinite(profile.radius) || !(profile.radius > Precision::Confusion())))
             return Failure{AdvancedIssue::InvalidPath, 1, -1,
                            "path profile 1 is a circle with an invalid radius (it must be finite and positive)"};
         // Structural validation checks the finite centre and positive radius.
@@ -602,7 +603,7 @@ AdvancedOutcome loft(const Sketch& sectionA, const Sketch& sectionB) {
         return failed(std::move(*problem));
     const Profile& a = sectionA.profiles.front();
     const Profile& b = sectionB.profiles.front();
-    const bool circleA = a.radius != 0, circleB = b.radius != 0;
+    const bool circleA = a.ellipse || a.radius != 0, circleB = b.ellipse || b.radius != 0;
     if (circleA != circleB) {
         const std::string kindA = circleA ? "a circle" : "a closed chain";
         const std::string kindB = circleB ? "a circle" : "a closed chain";

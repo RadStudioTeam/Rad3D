@@ -1,4 +1,5 @@
 #include "occt_display.hpp"
+#include "ellipse.hpp"
 #include "spline_curve.hpp"
 #include <rad3d/regions.hpp>
 #include <BRepAdaptor_Surface.hxx>
@@ -179,6 +180,22 @@ occ::handle<Geom_BezierCurve> bezierCurve(const Definition& def,Map map) {
     for (size_t i=0;i<def.points.size();++i) poles.SetValue(int(i)+1,map(def.points[i]));
     return new Geom_BezierCurve(poles);
 }
+// Uniform open knot vector, clamped to both ends. The first five poles
+// reproduce the degree 1..4 Bezier cases; further poles add local spans.
+template<class Map>
+occ::handle<Geom_BSplineCurve> controlCurve(const Definition& def, Map map) {
+    const int n=int(def.points.size()), degree=std::min(n-1,4), spans=n-degree;
+    if (n<2 || n>65 || !def.handles.empty()) throw std::invalid_argument("Invalid control B-spline");
+    NCollection_Array1<gp_Pnt> poles(1,n);
+    for (int i=0;i<n;++i) poles.SetValue(i+1,map(def.points[i]));
+    NCollection_Array1<double> knots(1,spans+1);
+    NCollection_Array1<int> mult(1,spans+1);
+    for (int i=0;i<=spans;++i) {
+        knots.SetValue(i+1,double(i)/spans);
+        mult.SetValue(i+1,i==0 || i==spans ? degree+1 : 1);
+    }
+    return new Geom_BSplineCurve(poles,knots,mult,degree,false);
+}
 gp_Pnt identityPoint(UV p) { return gp_Pnt(p.u,p.v,0.0); }
 } // namespace
 
@@ -195,6 +212,17 @@ std::vector<UV> samples(const Definition& def,int perSpan) {
             out.reserve(size_t(total+1));
             for (int i=0;i<=total;++i) {
                 const gp_Pnt p=curve->Value(double(i)/double(perSpan));
+                out.push_back({p.X(),p.Y()});
+            }
+            return out;
+        }
+        if (def.kind==SplineKind::ControlBSpline) {
+            const auto curve=controlCurve(def,identityPoint);
+            const int total=std::max(perSpan,8*(int(def.points.size())-1));
+            std::vector<UV> out;
+            out.reserve(total+1);
+            for (int i=0;i<=total;++i) {
+                const auto p=curve->Value(double(i)/total);
                 out.push_back({p.X(),p.Y()});
             }
             return out;
@@ -234,6 +262,9 @@ TopoDS_Edge edge3d(const Definition& def,const gp_Ax2& axes) {
     if (fitGeometry(def)) {
         const auto built=fitCurve(def,[&](UV p){ return point(axes,p); });
         curve=occ::handle<Geom_Curve>(built);
+    } else if (def.kind==SplineKind::ControlBSpline) {
+        const auto built=controlCurve(def,[&](UV p){ return point(axes,p); });
+        curve=occ::handle<Geom_Curve>(built);
     } else {
         const auto built=bezierCurve(def,[&](UV p){ return point(axes,p); });
         curve=occ::handle<Geom_Curve>(built);
@@ -250,7 +281,9 @@ namespace {
 TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
     auto last=point(a,profile.start);
     BRepBuilderAPI_MakeWire build;
-    if (profile.radius!=0) {
+    if (profile.ellipse) {
+        build.Add(BRepBuilderAPI_MakeEdge(ellipseGeometry(a,profile)).Edge());
+    } else if (profile.radius!=0) {
         if (!profile.chain.empty() || !std::isfinite(profile.radius) || profile.radius<=Precision::Confusion())
             throw std::invalid_argument("Invalid circle");
         auto center=a;
@@ -278,6 +311,7 @@ TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
 
 double signedArea(const Profile& profile) {
     constexpr double pi=std::numbers::pi;
+    if (profile.ellipse) return pi*profile.ellipse->x*profile.ellipse->y;
     if (profile.radius>0) return pi*profile.radius*profile.radius;
     double area=0;
     for (size_t i=0;i<profile.chain.size();++i) {
@@ -455,7 +489,7 @@ Profile Profile::circle(UV center,double r) {
     return {center,{},r};
 }
 bool Profile::closed() const {
-    if (radius>0) return true;
+    if (radius>0 || ellipse) return true;
     if (chain.empty()) return false;
     if (chain.size()<2 && !chain.front().splineLike()) return false;
     for (const auto& e:chain) if (e.restart) return false;
@@ -464,13 +498,13 @@ bool Profile::closed() const {
 }
 
 size_t Profile::vertexCount() const {
-    if (radius>0) return 1;
-    if (chain.empty()) return 0;
+    if (radius>0 || ellipse) return 1;
+    if (chain.empty()) return standalonePoint ? 1 : 0;
     return closed() ? chain.size() : chain.size()+1;
 }
 
 UV Profile::vertex(size_t index) const {
-    if (radius>0) {
+    if (radius>0 || ellipse) {
         if (index) throw std::out_of_range("Vertex index");
         return start;
     }
@@ -481,7 +515,7 @@ UV Profile::vertex(size_t index) const {
 void Profile::setVertex(size_t index,UV position) {
     if (!std::isfinite(position.u) || !std::isfinite(position.v))
         throw std::invalid_argument("Nonfinite point");
-    if (radius>0) {
+    if (radius>0 || ellipse) {
         if (index) throw std::out_of_range("Vertex index");
         start=position;
         return;
@@ -528,17 +562,22 @@ void Sketch::validate() const {
     for (const auto& profile:profiles) {
         if (!finite(profile.start) || !std::isfinite(profile.radius) || profile.chain.size()>10000)
             throw std::invalid_argument("Invalid profile");
+        if (profile.ellipse && !validEllipse(profile)) throw std::invalid_argument("Invalid ellipse");
+        if (profile.standalonePoint) {
+            if (profile.radius!=0 || !profile.chain.empty()) throw std::invalid_argument("Invalid standalone point");
+            continue;
+        }
         if (profile.radius!=0) {
             if (!profile.chain.empty() || !(profile.radius>Precision::Confusion()))
                 throw std::invalid_argument("Invalid circle");
         } else {
-            if (profile.chain.empty() || profile.chain.front().restart)
+            if (!profile.ellipse && (profile.chain.empty() || profile.chain.front().restart))
                 throw std::invalid_argument("Invalid profile");
             for (const auto& segment:profile.chain) {
                 if (!finite(segment.end)) throw std::invalid_argument("Invalid point");
                 if (segment.through && !finite(*segment.through)) throw std::invalid_argument("Invalid arc point");
                 if (segment.restart && !finite(*segment.restart)) throw std::invalid_argument("Invalid restart");
-                if (segment.splineKind<SplineKind::Interpolating || segment.splineKind>SplineKind::Control)
+                if (segment.splineKind<SplineKind::Interpolating || segment.splineKind>SplineKind::ControlBSpline)
                     throw std::invalid_argument("Invalid spline kind");
                 if (segment.splineLike()) {
                     if (segment.through) throw std::invalid_argument("Invalid spline");
@@ -598,6 +637,10 @@ void Sketch::validate() const {
             return contour>=0 && contour<int(profiles.size()) && profiles[size_t(contour)].radius>0;
         };
         switch (constraint.kind) {
+        case ConstraintKind::Midpoint:
+            if (!straight(constraint.a.contour,constraint.edge) || !ref(constraint.b))
+                throw std::invalid_argument("Midpoint requires line and point");
+            break;
         case ConstraintKind::Coincident:
             break;
         case ConstraintKind::Horizontal:
@@ -613,6 +656,7 @@ void Sketch::validate() const {
             break;
         case ConstraintKind::Parallel:
         case ConstraintKind::Perpendicular:
+        case ConstraintKind::Symmetry:
         case ConstraintKind::EqualLength:
             if (!straight(constraint.a.contour,constraint.edge) ||
                 !straight(constraint.b.contour,constraint.edgeB))
@@ -692,7 +736,7 @@ void Profile::erase(size_t i) {
 }
 
 void Profile::movePoint(size_t vertex,UV pos) {
-    bool seam=closed() && !radius && (vertex==0 || vertex==chain.size());
+    bool seam=closed() && !ellipse && !radius && (vertex==0 || vertex==chain.size());
     if (vertex==0 || seam) start=pos;
     if (seam) chain.back().end=pos;
     else if (vertex) chain.at(vertex-1).end=pos;
@@ -707,6 +751,7 @@ bool Profile::rectangleShape() const {
 }
 
 double Profile::dimension(size_t i) const {
+    if (ellipse) throw std::invalid_argument("Use ellipse axes");
     if (radius) return radius;
     auto a=from(i),b=chain.at(i).end;
     if (chain[i].splineLike()) return spline::length(spline::definition(

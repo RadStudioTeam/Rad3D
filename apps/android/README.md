@@ -1,4 +1,4 @@
-# Rad3D Android M2
+# Rad3D
 
 最小 Android 15 arm64 交互验证客户端：原生 `SketchView` 画布 + JNI 批次 + 共享 C++20 `rad3d_interaction` + 现有 `rad3d_core`/OCCT 的 C ABI。完整范围、实测和未验证项见 [M2 报告](../../docs/reports/m2-android.md)。M3 在 APK 的原生库中加入共享选择/测量/motion/edit/recognition/slot C ABI 探针并全部通过；M4 增加共享 3D 选择/面推拉探针 `PASS m4 solid3d=1`，并通过 `mode=interop` 的 C ABI 路径与 iPad 验证 `.rad3d` 新建、板件编辑、回存与互读。**Android 画布仍固定选中第一条直线，没有 UI 选择、多选、弧/笔迹/数值/三维编辑**，这些 Android 验证是原生探针/文件测试而非 UI 操作，见 [M3 完成报告](../../docs/reports/m3-shared-interaction.md) 与 [M4 报告](../../docs/reports/m4-shared-picking-interop.md)。
 
@@ -41,7 +41,7 @@ Gradle 8.9（SHA-256 `d725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef1
 ./scripts/test-android.sh                # 无设备时冷启动 rad3d-m2-api35，完成后关闭模拟器
 ```
 
-主要输出（均被 `.gitignore` 忽略）：`build/android-interaction/librad3d_interaction.a`、`build/occt-android-arm64`、`build/android/Rad3DAndroid-debug.apk`、`build/android/m2-report.txt`、`build/android/ui-report.txt`、`build/android/m2-ui.png`。
+主要输出（均被 `.gitignore` 忽略）：`build/android-interaction/librad3d_interaction.a`、`build/occt-android-arm64`、`build/android/Rad3D-debug.apk`、`build/android/m2-report.txt`、`build/android/ui-report.txt`、`build/android/m2-ui.png`。
 
 `test-android.sh` 也可在已运行的设备/模拟器上运行；`ANDROID_SERIAL` 可指定目标。它会用仅 Debug 可用的 `run-as` 读取报告，并在模拟器上关闭动画以稳定启动。它不会修改非模拟器设备的全局动画设置。
 

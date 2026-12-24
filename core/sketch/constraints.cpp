@@ -64,6 +64,8 @@ bool sameVertex(const PointRef& a, const PointRef& b) {
 
 const char* kindLabel(ConstraintKind kind) {
     switch (kind) {
+    case ConstraintKind::Midpoint: return "Midpoint";
+    case ConstraintKind::Symmetry: return "Symmetry";
     case ConstraintKind::Coincident: return "Coincident";
     case ConstraintKind::Horizontal: return "Horizontal";
     case ConstraintKind::Vertical: return "Vertical";
@@ -98,6 +100,8 @@ void addUnique(std::vector<T>& values, const T& value) {
 bool usesSecondContour(ConstraintKind kind) {
     switch (kind) {
     case ConstraintKind::Coincident:
+    case ConstraintKind::Midpoint:
+    case ConstraintKind::Symmetry:
     case ConstraintKind::Parallel:
     case ConstraintKind::Perpendicular:
     case ConstraintKind::EqualLength:
@@ -269,6 +273,11 @@ RefCheck checkCircleRef(const Sketch& sketch, const PointRef& point, const char*
 // straight edge followed by a circle or two circles (external tangency).
 RefCheck validateConstraint(const Sketch& sketch, const Constraint& constraint) {
     switch (constraint.kind) {
+    case ConstraintKind::Midpoint: {
+        const auto line=checkLinearRef(sketch,constraint.a,constraint.edge,"Midpoint","first","edge",true);
+        if (!line.ok()) return line;
+        return checkPoint(sketch,constraint.b,"midpoint");
+    }
     case ConstraintKind::Coincident: {
         const RefCheck a = checkPoint(sketch, constraint.a, "first");
         if (!a.ok()) return a;
@@ -286,6 +295,7 @@ RefCheck validateConstraint(const Sketch& sketch, const Constraint& constraint) 
                     "Length constraint requires a finite positive value larger than 1e-7 mm"};
         return {};
     }
+    case ConstraintKind::Symmetry:
     case ConstraintKind::Parallel:
     case ConstraintKind::Perpendicular:
     case ConstraintKind::EqualLength:
@@ -361,6 +371,12 @@ double constraintResidual(const Sketch& sketch, const Constraint& constraint) {
     if (!validateConstraint(sketch, constraint).ok())
         return std::numeric_limits<double>::infinity();
     try {
+        if (constraint.kind == ConstraintKind::Midpoint) {
+            const auto& line=sketch.profiles[constraint.a.contour];
+            const UV a=line.from(constraint.edge), b=line.chain[constraint.edge].end;
+            const UV q=sketch.profiles[constraint.b.contour].vertex(constraint.b.vertex);
+            return std::hypot(q.u-(a.u+b.u)/2,q.v-(a.v+b.v)/2);
+        }
         if (constraint.kind == ConstraintKind::Coincident) {
             const UV a = sketch.profiles[static_cast<size_t>(constraint.a.contour)]
                              .vertex(static_cast<size_t>(constraint.a.vertex));
@@ -394,7 +410,7 @@ double constraintResidual(const Sketch& sketch, const Constraint& constraint) {
             return std::abs(std::abs(distance) - second.radius);
         }
         if (constraint.kind == ConstraintKind::Parallel || constraint.kind == ConstraintKind::Perpendicular ||
-            constraint.kind == ConstraintKind::EqualLength || constraint.kind == ConstraintKind::Angle) {
+            constraint.kind == ConstraintKind::EqualLength || constraint.kind == ConstraintKind::Symmetry || constraint.kind == ConstraintKind::Angle) {
             auto endpoints = [&](const PointRef& point, int edgeIndex) {
                 const Profile& profile = sketch.profiles[static_cast<size_t>(point.contour)];
                 const size_t edge = static_cast<size_t>(edgeIndex);
@@ -406,6 +422,10 @@ double constraintResidual(const Sketch& sketch, const Constraint& constraint) {
             const auto [q0, q1] = endpoints(constraint.b, constraint.edgeB);
             const double d1x = p1.u - p0.u, d1y = p1.v - p0.v;
             const double d2x = q1.u - q0.u, d2y = q1.v - q0.v;
+            if (constraint.kind == ConstraintKind::Symmetry) {
+                const double dist=signedLineDistance(q0.u,q0.v,q1.u,q1.v,(p0.u+p1.u)/2,(p0.v+p1.v)/2);
+                return std::hypot(dist,directionResidual(false,true,0,d1x,d1y,d2x,d2y));
+            }
             if (constraint.kind == ConstraintKind::EqualLength) {
                 const double length1 = std::hypot(d1x, d1y);
                 const double length2 = std::hypot(d2x, d2y);
@@ -524,7 +544,7 @@ bool writeGeometry(Sketch& sketch, const Vars& vars, const std::vector<double>& 
 // ---------------------------------------------------------------------------
 
 enum class EqKind : unsigned char {
-    CoincidentU, CoincidentV, Horizontal, Vertical, Length,
+    MidU, MidV, Bisector, CoincidentU, CoincidentV, Horizontal, Vertical, Length,
     Parallel, Perpendicular, EqualLength, Angle, Radius,
     TangentLineCircle, TangentCircleCircle
 };
@@ -559,6 +579,20 @@ bool appendEquations(const Sketch& sketch, const Vars& vars, const Constraint& c
     }
     auto push = [&](const Equation& equation) { equations.push_back(equation); };
     switch (constraint.kind) {
+    case ConstraintKind::Midpoint: {
+        const auto& line=sketch.profiles[constraint.a.contour];
+        Equation e;
+        e.cid=constraint.id;
+        e.kind=EqKind::MidU;
+        e.a=vars.var(constraint.a.contour,line.vertexFromPoint(constraint.edge,false));
+        e.b=vars.var(constraint.a.contour,line.vertexFromPoint(constraint.edge,true));
+        if (!vars.valid(constraint.b.contour,constraint.b.vertex)) {error="Unavailable midpoint";return false;}
+        e.c=vars.var(constraint.b.contour,constraint.b.vertex);
+        push(e);
+        e.kind=EqKind::MidV;
+        push(e);
+        return true;
+    }
     case ConstraintKind::Coincident: {
         if (!vars.valid(constraint.a.contour, constraint.a.vertex) ||
             !vars.valid(constraint.b.contour, constraint.b.vertex)) {
@@ -599,6 +633,7 @@ bool appendEquations(const Sketch& sketch, const Vars& vars, const Constraint& c
         push(e);
         return true;
     }
+    case ConstraintKind::Symmetry:
     case ConstraintKind::Parallel:
     case ConstraintKind::Perpendicular:
     case ConstraintKind::EqualLength:
@@ -627,6 +662,12 @@ bool appendEquations(const Sketch& sketch, const Vars& vars, const Constraint& c
         e.b = vars.var(constraint.a.contour, a1);
         e.c = vars.var(constraint.b.contour, b0);
         e.d = vars.var(constraint.b.contour, b1);
+        if (constraint.kind==ConstraintKind::Symmetry) {
+            e.cid=constraint.id;
+            e.kind=EqKind::Bisector;
+            push(e);
+            e.kind=EqKind::Perpendicular;
+        }
         e.target = constraint.kind == ConstraintKind::Angle ? constraint.value * kDegToRad : 0.0;
         e.cid = constraint.id;
         push(e);
@@ -731,6 +772,14 @@ double evalEquation(const Equation& equation, const double* x) {
         dy = x[static_cast<size_t>(q) + 1] - x[static_cast<size_t>(p) + 1];
     };
     switch (equation.kind) {
+    case EqKind::MidU:
+    case EqKind::MidV: {
+        int k=equation.kind==EqKind::MidV;
+        return (x[equation.a+k]+x[equation.b+k])/2-x[equation.c+k];
+    }
+    case EqKind::Bisector:
+        return signedLineDistance(x[equation.c],x[equation.c+1],x[equation.d],x[equation.d+1],
+            (x[equation.a]+x[equation.b])/2,(x[equation.a+1]+x[equation.b+1])/2);
     case EqKind::CoincidentU: return x[equation.a] - x[equation.b];
     case EqKind::CoincidentV: return x[equation.a + 1] - x[equation.b + 1];
     case EqKind::Horizontal: return x[equation.b + 1] - x[equation.a + 1];
@@ -886,6 +935,23 @@ SolveOutcome solveEquations(const std::vector<Equation>& eqs, int n, const std::
                 if (k >= 0) J[row + static_cast<size_t>(k)] += value;
             };
             switch (eq.kind) {
+            case EqKind::MidU:
+            case EqKind::MidV: {
+                int k=eq.kind==EqKind::MidV;
+                addColumn(eq.a+k,0.5); addColumn(eq.b+k,0.5); addColumn(eq.c+k,-1);
+                break;
+            }
+            case EqKind::Bisector: {
+                const double dx=x[eq.d]-x[eq.c], dy=x[eq.d+1]-x[eq.c+1];
+                const double len=std::max(1e-14,std::hypot(dx,dy));
+                const double t=(((x[eq.a]+x[eq.b])/2-x[eq.c])*dx+((x[eq.a+1]+x[eq.b+1])/2-x[eq.c+1])*dy)/(len*len);
+                for (int k=0;k<2;++k) {
+                    double normal=(k ? dx : -dy)/len;
+                    addColumn(eq.a+k,normal/2); addColumn(eq.b+k,normal/2);
+                    addColumn(eq.c+k,(t-1)*normal); addColumn(eq.d+k,-t*normal);
+                }
+                break;
+            }
             case EqKind::CoincidentU: addColumn(eq.a, 1.0); addColumn(eq.b, -1.0); break;
             case EqKind::CoincidentV: addColumn(eq.a + 1, 1.0); addColumn(eq.b + 1, -1.0); break;
             case EqKind::Horizontal: addColumn(eq.b + 1, 1.0); addColumn(eq.a + 1, -1.0); break;
@@ -1239,7 +1305,7 @@ std::vector<int> constraintsTouchingVertex(const Sketch& sketch, int contour, in
             };
             hit = touchesOn(constraint.a, constraint.edge, constraintUsesEdge(sketch, constraint));
             if (!hit && usesSecondContour(constraint.kind)) {
-                const bool secondUsesEdge = constraint.kind != ConstraintKind::Concentric &&
+                const bool secondUsesEdge = constraint.kind != ConstraintKind::Midpoint && constraint.kind != ConstraintKind::Concentric &&
                                             constraint.kind != ConstraintKind::Radius &&
                                             constraint.kind != ConstraintKind::Tangent;
                 hit = touchesOn(constraint.b, constraint.edgeB, secondUsesEdge);
@@ -1348,6 +1414,12 @@ void classifyAgainstExisting(const Sketch& sketch, const Constraint& added, std:
     for (const auto& constraint : sketch.constraints) {
         if (constraint.kind != added.kind) continue;
         switch (added.kind) {
+        case ConstraintKind::Midpoint:
+        case ConstraintKind::Symmetry:
+            if (constraint.a.contour==added.a.contour && constraint.edge==added.edge &&
+                constraint.b.contour==added.b.contour && (added.kind==ConstraintKind::Midpoint ?
+                constraint.b.vertex==added.b.vertex : constraint.edgeB==added.edgeB)) duplicateIds.push_back(constraint.id);
+            break;
         case ConstraintKind::Coincident: {
             const bool same = (sameVertex(constraint.a, added.a) && sameVertex(constraint.b, added.b)) ||
                               (sameVertex(constraint.a, added.b) && sameVertex(constraint.b, added.a));
@@ -1907,7 +1979,7 @@ void eraseElement(Sketch& sketch, int contour, int edge) {
     if (contour < 0 || contour >= static_cast<int>(sketch.profiles.size())) return;
     Profile& profile = sketch.profiles[static_cast<size_t>(contour)];
     bool removeProfile = false;
-    if (profile.radius > 0.0) {
+    if (profile.radius > 0.0 || profile.ellipse || profile.standalonePoint) {
         // A circle is a single element: erasing it removes the whole contour.
         removeProfile = true;
     } else {
@@ -1959,7 +2031,7 @@ void eraseSelection(Sketch& sketch, const std::vector<std::pair<int, int>>& elem
         Profile& profile = sketch.profiles[static_cast<size_t>(contour)];
         bool removeProfile = false;
         std::set<int> erased;
-        if (profile.radius > 0.0) {
+        if (profile.radius > 0.0 || profile.ellipse || profile.standalonePoint) {
             removeProfile = true;
         } else {
             for (int edge : group->second)
@@ -2077,6 +2149,8 @@ Result check(const Sketch& sketch) {
 
 const wchar_t* kindName(ConstraintKind kind) {
     switch (kind) {
+    case ConstraintKind::Midpoint: return L"中点";
+    case ConstraintKind::Symmetry: return L"对称";
     case ConstraintKind::Coincident: return L"重合";
     case ConstraintKind::Horizontal: return L"水平";
     case ConstraintKind::Vertical: return L"竖直";
@@ -2096,6 +2170,9 @@ std::string describe(const Sketch& sketch, const Constraint& constraint) {
     try {
         const std::string head = "#" + std::to_string(constraint.id) + " " + kindLabel(constraint.kind);
         switch (constraint.kind) {
+        case ConstraintKind::Midpoint:
+        case ConstraintKind::Symmetry:
+            return head + " (contours " + std::to_string(constraint.a.contour) + ", " + std::to_string(constraint.b.contour) + ")";
         case ConstraintKind::Coincident:
             return head + " (contour " + std::to_string(constraint.a.contour) + " vertex " +
                    std::to_string(constraint.a.vertex) + " - contour " +

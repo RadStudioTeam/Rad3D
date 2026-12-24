@@ -155,6 +155,7 @@ private actor PlateSession {
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         let process = ProcessInfo.processInfo
         if process.arguments.contains("--verify-kernel") || process.arguments.contains("--verify-reopen") ||
+            process.arguments.contains("--verify-ui-flow") ||
             process.arguments.contains("--verify-file-delivery") ||
             process.arguments.contains("--verify-general-modeling") ||
             process.arguments.contains("--verify-step-import") ||
@@ -194,8 +195,18 @@ private actor PlateSession {
         }
     }
     func checkpoint(_ title: String) throws -> [URL] {
+        if let previous = recovery {
+            if !FileManager.default.fileExists(atPath:previous.url.path) { recovery = nil }
+            else if previous.revision == core.revision() { return try snapshots() }
+        }
         let containsSketch = try !sketchSnapshots(core).isEmpty
-        if core.bodyCount() > 0 || containsSketch {
+        if core.bodyCount() == 0 && !containsSketch {
+            if let previous = recovery {
+                do { try FileManager.default.removeItem(at:previous.url) }
+                catch CocoaError.fileNoSuchFile { }
+                recovery = nil
+            }
+        } else {
             let stem = String(title.prefix(28)) + " · " + Date().formatted(.dateTime.month().day().hour().minute().second())
                 .replacingOccurrences(of:"/",with:"-").replacingOccurrences(of:":",with:"-")
                 + " " + String(UUID().uuidString.prefix(6))
@@ -318,7 +329,6 @@ private actor PlateSession {
         let next = try core.importSTEP(source.path, revision: core.revision())
         let state = try snapshot(next)
         core = next
-        recovery = nil
         discard()
         return state
     }
@@ -698,6 +708,52 @@ private actor PlateSession {
         let changed = try await trial.applySketch(cmd, baseRevision:base.revision)
         let restored = try await trial.apply(ModelEdit(op:.undo), revision:changed.revision)
         return restored.sketches.first == snapshot
+    }
+
+    /// Sketch style token contract: the derived DOF fields decode into the
+    /// definition-state cue, and a construction flag round-trips as data while
+    /// keeping the contour unformable. This is a state-level check, not a
+    /// screenshot/colour comparison.
+    private func verifySketchStyleRules() async throws -> Bool {
+        let probe = PlateSession()
+        var rect = Draft()
+        rect.name = "样式规则验证"
+        let points = [SketchUV(u: 0, v: 0), SketchUV(u: 30, v: 0),
+                      SketchUV(u: 30, v: 20), SketchUV(u: 0, v: 20),
+                      SketchUV(u: 0, v: 0)]
+        for (a, b) in zip(points, points.dropFirst()) {
+            rect.addSegment(from: a, to: b, through: nil)
+        }
+        guard rect.ready, rect.constraints.isEmpty else { return false }
+        var state = try await probe.applySketch(.put(rect))
+        let snapshot = state.sketches.first(where: { $0.name == rect.name })
+        guard let snapshot, snapshot.remainingDof == 8, snapshot.overConstrained == false,
+              snapshot.definitionState == .underDefined else { return false }
+        var marked = Draft(snapshot: snapshot)
+        marked.profiles[0].construction = true
+        var command = SketchCommand.put(marked)
+        command.action = "reshape"
+        state = try await probe.applySketch(command, baseRevision: state.revision)
+        guard let constructed = state.sketches.first(where: { $0.id == snapshot.id }),
+              constructed.profiles.first?.isConstruction == true else { return false }
+        var refused = false
+        do {
+            _ = try await probe.apply(ModelEdit(op: .extrude, sketchId: snapshot.id, amount: 2),
+                                      revision: state.revision)
+        } catch { refused = true }
+        guard refused else { return false }
+        let undone = try await probe.apply(ModelEdit(op: .undo), revision: state.revision)
+        guard undone.sketches.first(where: { $0.id == snapshot.id })?.profiles.first?.isConstruction != true else {
+            return false
+        }
+        var synthetic = snapshot
+        synthetic.remainingDof = 2
+        synthetic.overConstrained = false
+        guard synthetic.definitionState == .fullyDefined else { return false }
+        synthetic.overConstrained = true
+        guard synthetic.definitionState == .error else { return false }
+        await probe.discard()
+        return true
     }
 
     private func verifySketchSupportPlane() async throws -> Bool {
@@ -1190,6 +1246,7 @@ private actor PlateSession {
         if let reason = try await verifySharedReplay() { return "FAIL M1 replay " + reason }
         guard try await verifyEndpointDrags() else { return "FAIL endpoint snap" }
         guard try await verifyProfileTools() else { return "FAIL profile tools" }
+        guard try await verifySketchStyleRules() else { return "FAIL sketch style rules" }
         guard try await verifySketchSupportPlane() else { return "FAIL sketch support plane" }
         guard try await verifyAdvancedSolids() else { return "FAIL advancedSolids" }
         guard try await verifyDirectSolids() else { return "FAIL directSolids" }
@@ -1247,6 +1304,8 @@ private actor PlateSession {
             SketchSurface(frame:CGRect(x:0,y:0,width:960,height:720)).verifySharedSlot()
         }
         if let issue = sharedSlot { return "FAIL shared slot " + issue }
+        let sketchEntryView = await MainActor.run { SketchSurface.verifySketchEntryView() }
+        guard sketchEntryView else { return "FAIL sketch entry view" }
         for mode in 0...3 {
             var tracker = PencilArcTracker()
             var path = [CGPoint]()
@@ -1657,13 +1716,16 @@ struct ContentView: View {
     @State private var selection = Selection()
     @State private var digits = 3
     @State private var grid = true
+    @State private var snapDefault = true
+    @State private var surfaceStyle = SurfaceStyle.shaded
+    @State private var visibleEdges = true
+    @State private var hiddenEdges = false
     @State private var failure: String?
     @State private var camera = Camera()
     @State private var inputs = ["80", "50", "6"]
     @State private var recipes = [["80","50","6"], ["40","25","10"], ["3"]]
     @State private var busy = false
     @State private var previewTask: Task<Void, Never>?
-    @State private var request = UUID()
     @FocusState private var field: Int?
     @State private var file: URL?
     @State private var diskRevision: UInt64?
@@ -1705,6 +1767,7 @@ struct ContentView: View {
     @State private var pendingEdgeTool: Operation?
     @State private var sketchPlaneMode = false
     @State private var hoveredSketchPlane: Int?
+    @State private var planeEntry: SketchPlaneEntryAnimation?
     @State private var pointMove = false
     @State private var moveStart: SIMD3<Double>?
     @State private var solidBounds: (center: SIMD3<Double>, half: SIMD3<Double>)?
@@ -1714,11 +1777,22 @@ struct ContentView: View {
     @State private var canvasSize: CGSize = .zero
     @State private var extrudeDragBase: Double = 6
     @State private var profileEdit: ProfileEdit?
+    @State private var primitive: SketchPrimitive?
+    @State private var projectionEdges = [SketchProfile]()
+    @State private var polygonSides = 6
+    @State private var polygonInner = false
+    @State private var rectangleMode: SketchPrimitive = .rectangle
+    @State private var circleMode: SketchPrimitive = .circle
+    @State private var ellipseMode: SketchPrimitive = .ellipse
+    @State private var slotMode: SketchPrimitive = .slot
+    @State private var patternMode: ProfileTool = .linearPattern
+    @State private var shapeField: ShapeField?
     @State private var splineTool = false
     @AppStorage("splineMode") private var splineModeRaw = SketchSplineMode.fit.rawValue
     @State private var profilePreview: SketchSnapshot?
     @State private var validatedEdit: ProfileEdit?
     @State private var profileError: String?
+    @State private var numericCircle = false
     @State private var enteringHeight = false
     @State private var numericShapePrompt = false
     @State private var numericShapeX = "80"
@@ -1762,6 +1836,12 @@ struct ContentView: View {
         if points.count > 1, points.first == points.last { points.removeLast() }
         guard !points.isEmpty else { return nil }
         return points.reduce(SIMD3<Double>.zero, +) / Double(points.count)
+    }
+
+    private var pickableSketches: [SketchSnapshot] {
+        guard free, !busy, draft == nil, edit == nil, !sketchPlaneMode,
+              pairMode || (pendingEdgeTool == nil && !selection.multiple) else { return [] }
+        return committed.sketches.filter { $0.visible }
     }
 
     private var showExtrudeArrow: Bool {
@@ -1812,6 +1892,7 @@ struct ContentView: View {
     private func makeDraft(plane: Int32, support: PickID = .zero,
                            sketches: [SketchSnapshot]? = nil) -> Draft {
         var d = Draft(plane: plane, support: support, scene: committed.mesh)
+        d.snap = snapDefault
         d.name = Self.sketchName(sketches ?? committed.sketches)
         return d
     }
@@ -1876,6 +1957,7 @@ struct ContentView: View {
         regionProfile = 0
         pendingEdgeTool = nil
         sketchPlaneMode = false
+        cancelSketchPlaneEntry()
         regionSupport = .zero
         // A saved project that contains only sketches should still expose its
         // closed profiles for selection in the 3D world.
@@ -1993,6 +2075,7 @@ struct ContentView: View {
     }
 
     private func requestSwitch(_ url: URL?) {
+        guard !busy else { return }
         if dirty { destination = url; discardWarning = true }
         else { switchProject(url) }
     }
@@ -2286,25 +2369,17 @@ struct ContentView: View {
         }
     }
 
-    private func cancelPreview() {
-        request = UUID()
+    private func cancelEditCommand() {
+        // Only the task that acquired busy may release it.
+        guard !busy else { return }
         previewTask?.cancel()
         previewTask = nil
-        busy = false
+        validatedSolid = nil
         preview = nil
         failure = nil
         selection.ids.removeAll()
-        Task { await session.discard() }
-    }
-
-    private func cancelEditCommand() {
-        if edit?.op == .pushPull {
-            pullFace(nil, finished: true)
-        } else {
-            cancelPreview()
-            Task { await session.discard() }
-        }
         edit = nil
+        Task { await session.discard() }
     }
 
     private var currentBody: Int32 {
@@ -2317,11 +2392,11 @@ struct ContentView: View {
 
     private func newSketch(plane: Int32, support: PickID = .zero) {
         guard free, !busy, !pulling, edit == nil else { return }
+        cancelSketchPlaneEntry()
         if pairMode { stopProfilePair(clearFailure: false) }
         splineTool = false
-        let fresh = makeDraft(plane: plane, support: support)
-        draft = fresh
-        lastStableDraft = fresh
+        var fresh = makeDraft(plane: plane, support: support)
+        fresh.centerOnSketchOrigin()
         selectedRegion = nil
         regionSketch = nil
         regionSketchID = nil
@@ -2329,6 +2404,99 @@ struct ContentView: View {
         selection.ids.removeAll()
         failure = nil
         field = nil
+        draft = fresh
+        lastStableDraft = fresh
+    }
+
+    /// Fold the selected 3D plane onto the screen, then zoom through and fade
+    /// out to reveal the origin-centred sketch. The selected plane stays the
+    /// same visual object through the whole move; there is no cross-fade.
+    private func beginSketchEntry(plane: Int32, support: PickID = .zero) {
+        guard free, !busy, !pulling, edit == nil else { return }
+        guard !UIAccessibility.isReduceMotionEnabled,
+              let shape = sketchPlaneEntryShape(plane: plane, support: support),
+              canvasSize.width > 1, canvasSize.height > 1 else {
+            newSketch(plane: plane, support: support)
+            return
+        }
+        let corners = shape.corners
+        let aspect = shape.aspect
+        cancelSketchPlaneEntry()
+        let entry = SketchPlaneEntryAnimation(from: corners, aspect: aspect)
+        planeEntry = entry
+        DispatchQueue.main.asyncAfter(deadline: .now() + SketchPlaneEntryAnimation.flipDuration) {
+            guard planeEntry?.id == entry.id, free, !busy, !pulling, edit == nil else {
+                if planeEntry?.id == entry.id { cancelSketchPlaneEntry() }
+                return
+            }
+            newSketch(plane: plane, support: support)
+            // newSketch cancels the flip entry; restore it so the appearing
+            // sketch surface can start the reveal at the right moment.
+            planeEntry = entry
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                if planeEntry?.id == entry.id { planeEntry = nil }
+            }
+        }
+    }
+
+    private func beginFaceSketchEntry(_ id: PickID) {
+        guard free, !busy, !pulling, edit == nil else { return }
+        guard let m = committed.mesh?.metrics.first(where: { $0.kind == 0 && $0.body == id.x && $0.element == id.y }),
+              m.nx*m.nx + m.ny*m.ny + m.nz*m.nz > 0.99 else { failure = "请选取一个平面"; return }
+        target = Int32(id.x)
+        beginSketchEntry(plane: 3, support: id)
+    }
+
+    private func cancelSketchPlaneEntry() {
+        planeEntry = nil
+    }
+
+    /// The zoom/fade starts only once the sketch surface has actually
+    /// appeared, so a delayed SwiftUI commit cannot leave the reveal running
+    /// behind the 3D view where nobody can see it.
+    private func startSketchEntryReveal() {
+        guard let entry = planeEntry, entry.phase == .flip else { return }
+        let reveal = SketchPlaneEntryAnimation(from: entry.from, aspect: entry.aspect, phase: .reveal)
+        planeEntry = reveal
+        DispatchQueue.main.asyncAfter(deadline: .now() + SketchPlaneEntryAnimation.revealDuration) {
+            if planeEntry?.id == reveal.id { planeEntry = nil }
+        }
+    }
+
+    /// Screen-space quad of the plane the user tapped: the exact datum
+    /// rectangle drawn by `SketchOverlay`, or the planar face's bounding quad
+    /// measured in its sketch basis.
+    private func sketchPlaneEntryShape(plane: Int32, support: PickID) -> (corners: [CGPoint], aspect: CGFloat)? {
+        guard canvasSize.width > 1, canvasSize.height > 1 else { return nil }
+        let mesh = viewportState.mesh ?? worldMesh
+        let e = max(24.0, min(60.0, mesh.radius * 0.75))
+        var corners: [SIMD3<Double>]
+        var aspect: CGFloat = 1
+        switch plane {
+        case 0:
+            corners = [SIMD3(-e, -e, 0), SIMD3(e, -e, 0), SIMD3(e, e, 0), SIMD3(-e, e, 0)]
+        case 1:
+            corners = [SIMD3(-e, 0, -e), SIMD3(e, 0, -e), SIMD3(e, 0, e), SIMD3(-e, 0, e)]
+        case 2:
+            corners = [SIMD3(0, -e, -e), SIMD3(0, e, -e), SIMD3(0, e, e), SIMD3(0, -e, e)]
+        default:
+            guard support.x != 0, support.y != 0 else { return nil }
+            let basis = makeDraft(plane: 3, support: support).plane
+            if let face = mesh.faceQuadCorners(body: support.x, face: support.y, plane: basis) {
+                corners = face
+                let us = corners.map { simd_dot($0 - basis.originSIMD, basis.rightSIMD) }
+                let vs = corners.map { simd_dot($0 - basis.originSIMD, basis.upSIMD) }
+                let du = (us.max() ?? 0) - (us.min() ?? 0)
+                let dv = (vs.max() ?? 0) - (vs.min() ?? 0)
+                if du > 1e-6, dv > 1e-6 { aspect = CGFloat(du / dv) }
+            } else {
+                let o = basis.originSIMD, r = basis.rightSIMD * e, u = basis.upSIMD * e
+                corners = [o - r - u, o + r - u, o + r + u, o - r + u]
+            }
+        }
+        let projected = corners.map { camera.project($0, mesh: mesh, viewport: canvasSize) }
+        return projected.allSatisfy { $0.x.isFinite && $0.y.isFinite }
+            ? (projected, aspect) : nil
     }
 
     private func startFace(_ id: PickID) {
@@ -2342,7 +2510,9 @@ struct ContentView: View {
     private func editSketch(_ snapshot: SketchSnapshot) {
         guard !busy, !pulling, edit == nil else { return }
         draft = Draft(snapshot: snapshot, scene: committed.mesh)
+        draft?.snap = snapDefault
         lastStableDraft = draft
+        cancelSketchPlaneEntry()
         selectedRegion = nil
         regionSketch = nil
         regionSketchID = nil
@@ -2421,69 +2591,46 @@ struct ContentView: View {
         editActiveSketch(.addConstraint(d.id, constraint), hint: "已添加\(kind.label)约束")
     }
 
-    // MARK: Inline sketch delete
+    // MARK: Left toolbar deletion
 
     private func sketchDeletablePicks(_ d: Draft) -> [SketchPick] {
         d.picks.filter {
-            ($0.kind == .edge || $0.kind == .circle) && d.profiles.indices.contains($0.contour)
+            d.profiles.indices.contains($0.contour) && ($0.kind == .edge || $0.kind == .circle ||
+                ($0.kind == .vertex && d.profiles[$0.contour].standalonePoint == true))
         }
     }
 
-    private func sketchCanvasPoint(_ p: SketchUV, _ d: Draft, _ size: CGSize) -> CGPoint {
-        guard size.width > 0, size.height > 0 else { return .zero }
-        let k = max(0.001, min(size.width, size.height) / 120 * d.scale)
-        let pivot = CGPoint(x: size.width / 2 + d.offset.width, y: size.height / 2 + d.offset.height)
-        let local = CGPoint(x: pivot.x + (p.u - d.center.x) * k,
-                            y: pivot.y - (p.v - d.center.y) * k)
-        let dx = local.x - pivot.x, dy = local.y - pivot.y
-        return CGPoint(x: pivot.x + dx * cos(d.rotation) - dy * sin(d.rotation),
-                       y: pivot.y + dx * sin(d.rotation) + dy * cos(d.rotation))
+    private func canEraseSelection(_ active: Draft) -> Bool {
+        !active.paused && active.id != 0 && !sketchDeletablePicks(active).isEmpty
     }
 
-    private func sketchDeleteAnchor(_ d: Draft) -> CGPoint? {
-        let picks = sketchDeletablePicks(d)
-        guard !picks.isEmpty, canvasSize.width > 80, canvasSize.height > 80 else { return nil }
-        var points: [CGPoint] = []
-        for pick in picks {
-            let p = d.profiles[pick.contour]
-            let uv: SketchUV
-            if pick.kind == .edge, p.chain.indices.contains(pick.index) {
-                uv = p.midpoint(pick.index)
-            } else {
-                uv = p.start
-            }
-            points.append(sketchCanvasPoint(uv, d, canvasSize))
-        }
-        let average = CGPoint(x: points.map(\.x).reduce(0, +) / CGFloat(points.count),
-                              y: points.map(\.y).reduce(0, +) / CGFloat(points.count))
-        // Keep the inline icon clear of both tool rails and the bottom status.
-        let inset: CGFloat = 122
-        return CGPoint(x: min(max(average.x, inset), max(inset, canvasSize.width - inset)),
-                       y: min(max(average.y - 48, 44), max(44, canvasSize.height - 92)))
-    }
-
-    @ViewBuilder private func sketchDeleteControl(_ d: Draft) -> some View {
-        if let anchor = sketchDeleteAnchor(d), !sketchDeletablePicks(d).isEmpty {
-            Button {
-                deleteSketchSelection(d)
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(Color.red.opacity(0.92), in: Circle())
-                    .overlay(Circle().stroke(.white.opacity(0.85), lineWidth: 1.2))
-                    .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
-            }
-            .buttonStyle(.plain)
-            .position(anchor)
-            .accessibilityLabel("删除所选草图图元")
-            .disabled(busy)
+    private func deleteTool(_ active: Draft?) -> some View {
+        let canErase = active.map(canEraseSelection) ?? false
+        // A picked region represents a whole sketch only for a single profile.
+        let target = active == nil && !pairMode && !sketchPlaneMode && regionSketch?.profiles.count == 1
+            && regionSketch?.feature == 0 ? regionSketch : nil
+        let title = target != nil ? "删除草图" : (active?.splinePoint != nil ? "删除样条点" : "删除")
+        return railGroup(alignment: .leading) {
+            SketchToolRow(title: title, systemImage: "trash") {
+                if let active, canErase { deleteSketchSelection(active) }
+                else if let target { deleteSketch(target) }
+            }.disabled(busy || sketchOverlayOpen || (!canErase && target == nil))
         }
     }
 
     private func deleteSketchSelection(_ d: Draft) {
         guard !busy else { return }
+        if let index = d.splinePoint {
+            var next = d
+            guard next.removeSplinePoint(index) else {
+                failure = "无法移除此样条点"
+                return
+            }
+            var command = SketchCommand.put(next)
+            command.action = "reshape"
+            editActiveSketch(command, hint: "已删除样条点")
+            return
+        }
         let picks = sketchDeletablePicks(d)
         guard !picks.isEmpty else {
             failure = "请先用 Apple Pencil 选择要删除的边或圆"
@@ -2521,31 +2668,20 @@ struct ContentView: View {
     private func splineStroke(_ points: [SketchUV], target: SketchPick?, atEnd: Bool) {
         guard splineTool, !busy, let active = draft, points.count >= 2 else { return }
         var next = active
-        guard let pick = next.applySplineStroke(mode: splineModeKind, stroke: points,
-                                                 target: target, atEnd: atEnd) else {
+        guard next.applySplineStroke(mode: splineModeKind, stroke: points,
+                                     target: target, atEnd: atEnd) != nil else {
             failure = "样条轨迹无效，请重新绘制"
             return
         }
-        let mode = next.profiles[pick.contour].splineMode(edge: pick.index) ?? splineModeKind
-        let hint: String
-        if target == nil {
-            hint = mode == .fit ? "拟合样条 · 拖动插值点或手柄；从端点续画可延长；点空白结束"
-                                : "控制样条 · 拖动控制点；从端点续画可延长；点空白结束"
-        } else {
-            hint = mode == .fit ? "拟合样条已延长 · 拖动插值点或手柄调整"
-                                : "控制样条已延长 · 拖动控制点调整"
-        }
+        next.picks.removeAll()
+        next.hint = ""
         failure = nil
         message = ""
-        commitSplineProposal(next, pick: pick, hint: hint)
+        commitSplineProposal(next)
     }
 
-    // Spline strokes may create an empty sketch (put, id 0) or edit an existing
-    // one (reshape so dependent features rebuild in the same undo step). The
-    // edited spline becomes the selection so its knots/handles are immediately
-    // visible for the next gesture.
-    private func commitSplineProposal(_ proposed: Draft, pick: SketchPick, hint: String) {
-        guard !busy, let before = draft else { return }
+    private func commitSplineProposal(_ proposed: Draft) {
+        guard !busy, draft != nil else { return }
         let revision = committed.revision
         busy = true
         failure = nil
@@ -2567,8 +2703,7 @@ struct ContentView: View {
                 if let snapshot {
                     var updated = proposed
                     updated.apply(snapshot)
-                    updated.picks = [pick]
-                    updated.hint = hint
+                    updated.picks.removeAll()
                     draft = updated
                     lastStableDraft = updated
                 } else if let stable = lastStableDraft {
@@ -2597,6 +2732,16 @@ struct ContentView: View {
     private func presentDimension(contour: Int, edge: Int) {
         guard let d = draft, d.profiles.indices.contains(contour) else { return }
         let profile = d.profiles[contour]
+        if let slot = SlotGuide(profile) {
+            let target = SketchPick(kind:.edge,contour:contour,index:edge)
+            if d.picks == [target] {
+                shapeField = edge % 2 == 1 ? .width : slot.curved ? .slotRadius : .length
+            } else {
+                draft?.picks = [target]
+                draft?.hint = "点按槽的尺寸调整整个轮廓"
+            }
+            return
+        }
         if !profile.isCircle, profile.chain.indices.contains(edge), profile.isSpline(edge) {
             failure = "样条不支持数值尺寸，可拖动端点或控制点调整"
             return
@@ -2652,11 +2797,31 @@ struct ContentView: View {
         editActiveSketch(command,hint:"参数已更新",clearPicks:false)
     }
 
+    @ScaledMetric(relativeTo:.body) private var dimensionFont = SketchStyle.Dimension.fontSize
+    private func saveLabel(_ key:DimensionKey, _ vector:SketchUV) {
+        draft?.labelOffsets[key] = vector
+        lastStableDraft?.labelOffsets[key] = vector
+    }
+
     private func measureOverlay(_ active: Draft) -> some View {
         GeometryReader { geo in
-            if dimensionPrompt, let t = pendingDimension, let original = EdgeMeasurements(active) {
+            if active.picks.count == 1, let pick = active.picks.first, !active.paused,
+               active.profiles.indices.contains(pick.contour),
+               !dimensionPrompt, active.profiles[pick.contour].ellipse != nil ||
+               active.profiles[pick.contour].polygonGuide != nil || RectangleGuide(active.profiles[pick.contour]) != nil ||
+               SlotGuide(active.profiles[pick.contour]) != nil {
+                ShapeInspector(draft:active,contour:pick.contour,save:saveLabel,profile:active.profiles[pick.contour],field:$shapeField) { result in
+                    var changed = active
+                    changed.profiles[pick.contour] = result
+                    var command = SketchCommand.put(changed)
+                    command.action = "reshape"
+                    let hint = result.ellipse != nil ? "已更新椭圆" : result.polygonGuide != nil ? "已更新多边形" :
+                        SlotGuide(result) != nil ? "已更新槽" : "已更新长方形"
+                    editActiveSketch(command,hint:hint,clearPicks:false)
+                }.id(pick).disabled(busy)
+            } else if dimensionPrompt, let t = pendingDimension, let original = EdgeMeasurements(active) {
                 let size = geo.size
-                let inspector = SketchInspector(draft:active,edge:original,open:openMeasure)
+                let inspector = SketchInspector(draft:active,edge:original,scaled:dimensionFont,save:saveLabel,open:openMeasure)
                 let anchor = inspector.location(t.field,size)
                 let keypad = inspector.keypad(anchor,size)
                 let preview: Draft = {
@@ -2665,17 +2830,18 @@ struct ContentView: View {
                     return copy
                 }()
                 if let edge = EdgeMeasurements(preview) {
-                    SketchInspector(draft:preview,edge:edge,open:openMeasure).allowsHitTesting(false)
+                    SketchInspector(draft:preview,edge:edge,scaled:dimensionFont,save:saveLabel,open:openMeasure).allowsHitTesting(false)
                 }
                 DimensionPad(title:t.title,unit:t.field.degrees ? "°" : "mm",text:$dimensionText,
                              error:dimensionError,cancel:closeDimension,accept:applyDimension)
                     .position(keypad)
                     .task(id:dimensionText) { await previewMeasure() }
             } else if active.picks.count == 1, let edge = EdgeMeasurements(active), !active.paused {
-                SketchInspector(draft:active,edge:edge,open:openMeasure).id(edge.pick)
+                SketchInspector(draft:active,edge:edge,scaled:dimensionFont,save:saveLabel,open:openMeasure).id(edge.pick)
             }
         }
         .onChange(of:active.picks) { picks in
+            shapeField = nil
             if let t = pendingDimension, picks.last?.index != t.edge || picks.last?.contour != t.contour {
                 closeDimension()
             }
@@ -2683,7 +2849,7 @@ struct ContentView: View {
         .onChange(of:active.paused) { _ in closeDimension() }
         .onChange(of:active.id) { _ in closeDimension() }
         .onChange(of:committed.id) { _ in closeDimension() }
-        .onDisappear { movingSketch = nil; closeDimension() }
+        .onDisappear { shapeField = nil; movingSketch = nil; closeDimension() }
     }
 
     private static func numberText(_ value: Double) -> String {
@@ -2707,6 +2873,11 @@ struct ContentView: View {
                 let state = try await session.applySketch(command)
                 committed = state
                 preview = nil
+                if command.action == "delete", regionSketchID == command.id || regionSketch?.id == command.id {
+                    regionSketch = nil
+                    regionSketchID = nil
+                    regionProfile = 0
+                }
                 if command.action == "delete", draft?.id == command.id {
                     draft = nil
                     lastStableDraft = nil
@@ -2754,11 +2925,8 @@ struct ContentView: View {
 
     private func undoSketch(redo: Bool = false) {
         guard !busy, let active = draft else { return }
-        guard active.id != 0 else {
-            failure = "当前草图还没有可撤销的操作"
-            return
-        }
-        guard redo ? committed.canRedo : committed.canUndo else { return }
+        let sketchID = redo ? (active.firstStrokeRedoID ?? active.id) : active.id
+        guard sketchID != 0, redo ? committed.canRedo : (committed.canUndo && !active.profiles.isEmpty) else { return }
         busy = true
         failure = nil
         Task { @MainActor in
@@ -2767,16 +2935,16 @@ struct ContentView: View {
                 let state = try await session.apply(ModelEdit(op: redo ? .redo : .undo), revision: committed.revision)
                 committed = state
                 preview = nil
-                if let current = draft, let snapshot = state.sketches.first(where: { $0.id == current.id }) {
-                    var updated = current
+                var updated = active
+                if let snapshot = state.sketches.first(where: { $0.id == sketchID }) {
                     updated.apply(snapshot)
                     updated.picks.removeAll()
-                    draft = updated
-                    lastStableDraft = updated
-                } else {
-                    draft = nil
-                    lastStableDraft = nil
+                } else if !redo {
+                    updated.clearFirstStroke()
                 }
+                draft = updated
+                lastStableDraft = updated
+                selectedRegion = nil
                 selection.ids.removeAll()
                 await checkpoint()
             } catch { failure = error.localizedDescription }
@@ -2805,6 +2973,7 @@ struct ContentView: View {
 
     private func completeSketch() {
         draft = nil
+        cancelSketchPlaneEntry()
         splineTool = false
         lastStableDraft = nil
         selectedRegion = nil
@@ -2818,7 +2987,7 @@ struct ContentView: View {
     }
 
     private func shortcut(_ squeeze: Bool) {
-        guard profileEdit == nil, !canvasToolsOpen, !dimensionPrompt else { return }
+        guard !sketchOverlayOpen else { return }
         guard !busy, !pulling, edit == nil else { return }
         if squeeze && free { palette = true }
         else if draft != nil { undoSketch() }
@@ -2830,11 +2999,14 @@ struct ContentView: View {
     private func runModel(_ command: ModelEdit) {
         guard !busy else { return }
         if pairMode { stopProfilePair(clearFailure: false) }
+        let revision = committed.revision
+        previewTask?.cancel()
+        previewTask = nil
         busy = true; failure = nil; message = ""
         Task { @MainActor in
             defer { busy = false }
             do {
-                let state = try await session.apply(command, revision: committed.revision)
+                let state = try await session.apply(command, revision: revision)
                 if draft == nil, let next = state.mesh {
                     camera.reframe(from: committed.mesh ?? worldMesh, to: next, viewport: canvasSize)
                 }
@@ -2875,11 +3047,11 @@ struct ContentView: View {
     }
 
     private func insertNumericShape() {
-        guard var d = draft else { return }
+        guard !busy, var d = draft else { return }
         guard let x = Double(numericShapeX), x.isFinite, x > 0.001 else { failure = "请输入有效的宽（mm）"; return }
         let y = Double(numericShapeY) ?? 0
-        guard y.isFinite && y > 0.001 else { failure = "请输入有效的高度（mm）"; return }
-        guard let shaped = Self.numericShape(d, isCircle: false, x: x, y: y) else {
+        guard numericCircle || (y.isFinite && y > 0.001) else { failure = "请输入有效的高度（mm）"; return }
+        guard let shaped = Self.numericShape(d, isCircle: numericCircle, x: x, y: y) else {
             failure = "无法生成数值图形"; return
         }
         d = shaped
@@ -2892,13 +3064,15 @@ struct ContentView: View {
 
     private func beginRegion(_ op: Operation, sketch explicitSketch: SketchSnapshot? = nil,
                              profile explicitProfile: Int? = nil, point: SketchUV? = nil) {
+        guard !busy else { return }
         if pairMode { stopProfilePair(clearFailure: false) }
         guard let sketch = explicitSketch ?? regionSketch else {
             failure = "请先点选一个封闭草图区域"
             return
         }
         let profile = explicitProfile ?? regionProfile
-        guard sketch.profiles.indices.contains(profile), sketch.profiles[profile].closed else {
+        guard sketch.profiles.indices.contains(profile), sketch.profiles[profile].closed,
+              !sketch.profiles[profile].isConstruction else {
             failure = "该区域未闭合，无法成型"
             return
         }
@@ -2929,15 +3103,15 @@ struct ContentView: View {
     private var sweepAvailable: Bool {
         let visible = committed.sketches.filter { $0.visible }
         return visible.contains { section in
-            section.profiles.contains { $0.closed } && visible.contains { path in
-                path.id != section.id && path.profiles.contains { !$0.isEmpty }
+            section.profiles.contains { $0.closed && !$0.isConstruction } && visible.contains { path in
+                path.id != section.id && path.profiles.contains { !$0.isEmpty && !$0.isConstruction }
             }
         }
     }
 
     private var loftCandidateCount: Int {
         committed.sketches.filter { $0.visible }.reduce(0) { total, sketch in
-            total + sketch.profiles.filter { $0.closed }.count
+            total + sketch.profiles.filter { $0.closed && !$0.isConstruction }.count
         }
     }
 
@@ -3011,7 +3185,8 @@ struct ContentView: View {
     }
 
     private func pairTap(_ sketch: SketchSnapshot, _ index: Int, _ point: SketchUV) {
-        guard pairMode, !busy, sketch.profiles.indices.contains(index) else { return }
+        guard pairMode, !busy, sketch.profiles.indices.contains(index),
+              !sketch.profiles[index].isConstruction else { return }
         if pairTool == .sweep {
             if let section = pairPicks.first {
                 if section.sketchID == sketch.id { clearProfilePairPicks(); return }
@@ -3196,6 +3371,7 @@ struct ContentView: View {
     }
 
     private func begin(_ op: Operation) {
+        guard !busy else { return }
         if pairMode { stopProfilePair(clearFailure: false) }
         pointMove = false
         moveStart = nil
@@ -3205,17 +3381,22 @@ struct ContentView: View {
         if let d = draft {
             guard d.id != 0 else { failure = "请先用 Apple Pencil 绘制草图"; return }
             guard d.ready else { failure = "请先闭合全部草图轮廓"; return }
+            let formable = d.profiles.indices.filter {
+                d.profiles[$0].closed && !d.profiles[$0].isConstruction
+            }
             if d.paused {
-                guard let region = selectedRegion, d.profiles.indices.contains(region),
-                      d.profiles[region].closed else {
+                guard let region = selectedRegion, formable.contains(region) else {
                     failure = "请先点选一个封闭区域，再选择拉伸/切除"
                     return
                 }
                 cmd.contour = region
-            } else if d.profiles.count > 1 {
+            } else if formable.isEmpty {
+                failure = "没有可成型的普通封闭轮廓"
+                return
+            } else if formable.count > 1 {
                 failure = "请退出草图后点选要成型的区域"
                 return
-            } else { cmd.contour = 0 }
+            } else { cmd.contour = formable[0] }
             cmd.sketchId = d.id
             if d.planeIndex == 3, d.support.x != 0 {
                 cmd.body = Int32(d.support.x)
@@ -3374,13 +3555,14 @@ struct ContentView: View {
     }
 
     private func sketchAction(_ tool:ProfileTool, _ symbol:String, _ active:Draft) -> some View {
-        SketchToolRow(title:tool.title,systemImage:symbol,active:profileEdit?.tool == tool) {
+        SketchToolRow(title:tool == .offset ? "偏移边" : tool.title,systemImage:symbol,active:profileEdit?.tool == tool) {
             activateSketchTool(ProfileEdit(tool))
         }.disabled(busy || dimensionPrompt || active.id == 0 || active.isEmpty ||
                    (tool != .trim && active.picks.isEmpty))
     }
 
-    private func startRectangle() {
+    private func startNumericShape(circle:Bool) {
+        numericCircle = circle
         dismissCanvasTools()
         enteringHeight = false
         numericShapeX = "80"
@@ -3388,309 +3570,574 @@ struct ContentView: View {
         numericShapePrompt = true
     }
 
+    private func activatePrimitive(_ tool: SketchPrimitive) {
+        switch tool {
+        case .rectangle, .centerRectangle, .threeRectangle: rectangleMode = tool
+        case .circle, .threeCircle: circleMode = tool
+        case .ellipse, .threeEllipse: ellipseMode = tool
+        case .slot, .arcSlot: slotMode = tool
+        case .polygon(let sides,let inner): polygonSides = sides; polygonInner = inner
+        default: break
+        }
+        dismissCanvasTools()
+        draft?.picks.removeAll()
+        draft?.splinePoint = nil
+        failure = nil
+        message = ""
+        if tool == .project {
+            guard let active = draft, let mesh = committed.mesh else { return }
+            projectionEdges = active.projectedEdges(mesh)
+            guard !projectionEdges.isEmpty else { failure = "当前平面没有可投影的实体边"; return }
+        }
+        primitive = tool
+        draft?.hint = tool.hint
+    }
+
+    private func primitiveButton(_ tool: SketchPrimitive, _ title: String, _ icon: String) -> some View {
+        SketchToolRow(title:title, systemImage:icon, active:primitive == tool) {
+            activatePrimitive(tool)
+        }.disabled(busy)
+    }
+
+    @ViewBuilder private func variant<Options: View>(_ title:String, _ icon:String, _ detail:String,
+        active:Bool, activate:@escaping () -> Void, @ViewBuilder options:() -> Options) -> some View {
+        let row = ToolRailItem(title:title,systemImage:icon,active:active,more:true,detail:detail)
+        if active {
+            Menu { options() } label: { row }
+        } else {
+            Button(action:activate) { row }
+        }
+    }
+
     @ViewBuilder private func sketchActions(_ active:Draft) -> some View {
-        Divider().frame(width:52)
-        SketchToolRow(title:"线弧",systemImage:"scribble.variable",active:!sketchOverlayOpen && !splineTool) {
+        Button {
             dismissCanvasTools()
             draft?.picks.removeAll()
+        } label: {
+            ToolRailItem(title: "直线 / 弧", systemImage: "scribble.variable",
+                         active: !sketchOverlayOpen && !splineTool && primitive == nil, detail: "自动识别")
         }.accessibilityLabel("直线、圆弧和圆").disabled(busy)
-        Group {
-            if active.selectedSplineEdges.isEmpty {
-                // Single tap uses the remembered fit/control default. The
-                // triangle area opens the mode menu for choosing another mode.
-                ZStack(alignment: .bottomTrailing) {
-                    Button {
-                        activateSpline(splineModeKind)
-                    } label: {
-                        ToolRailItem(title:"样条",systemImage:"point.topleft.down.curvedto.point.bottomright.up",
-                                     active:splineTool,more:true)
-                    }.buttonStyle(.plain)
-                    Menu {
-                        splineModeButtons()
-                    } label: {
-                        Color.clear.frame(width: 28, height: 28)
-                    }.buttonStyle(.plain).menuIndicator(.hidden)
-                        .accessibilityLabel("选择样条模式")
+        variant("样条曲线",splineModeKind.symbol,splineModeKind.title,active:splineTool,
+                activate:{ activateSpline(splineModeKind) }) { splineModeButtons() }.disabled(busy)
+        primitiveButton(.point, "点", "smallcircle.filled.circle")
+        variant("长方形","rectangle",numericShapePrompt && !numericCircle ? "输入宽高" : rectangleMode == .centerRectangle ? "中心" :
+                rectangleMode == .threeRectangle ? "三点" : "对角线",active:primitive == rectangleMode || (numericShapePrompt && !numericCircle),
+                activate:{ activatePrimitive(rectangleMode) }) {
+            Button("对角线") { activatePrimitive(.rectangle) }
+            Button("中心") { activatePrimitive(.centerRectangle) }
+            Button("三点") { activatePrimitive(.threeRectangle) }
+            Button("输入宽高") { startNumericShape(circle:false) }
+        }.disabled(busy)
+        variant("圆","circle.circle",numericShapePrompt && numericCircle ? "输入直径" : circleMode == .threeCircle ? "三点" : "圆心",
+                active:primitive == circleMode || (numericShapePrompt && numericCircle),
+                activate:{ activatePrimitive(circleMode) }) {
+            Button("圆心和半径") { activatePrimitive(.circle) }
+            Button("三点圆") { activatePrimitive(.threeCircle) }
+            Button("输入直径") { startNumericShape(circle:true) }
+        }.disabled(busy)
+        variant("椭圆","oval",ellipseMode == .threeEllipse ? "三点" : "中心",active:primitive == ellipseMode,
+                activate:{ activatePrimitive(ellipseMode) }) {
+            Button("中心和包围框") { activatePrimitive(.ellipse) }
+            Button("三点 · 中心、长轴、短轴") { activatePrimitive(.threeEllipse) }
+        }.disabled(busy)
+        let polygon = SketchPrimitive.polygon(polygonSides,incircle:polygonInner)
+        variant("多边形","pentagon",(polygonInner ? "内切圆" : "外接圆")+" · \(polygonSides) 边",active:primitive == polygon,
+                activate:{ activatePrimitive(polygon) }) {
+            ForEach([false,true],id:\.self) { inner in
+                Section(inner ? "内切圆" : "外接圆") {
+                    ForEach(SketchPrimitive.polygonCounts,id:\.self) { n in
+                        Button("正\(n)边形") { activatePrimitive(.polygon(n,incircle:inner)) }
+                    }
                 }
-            } else {
-                // With a spline selected, tapping the tool asks which mode the
-                // next spline should use; the selected spline keeps its mode.
-                Menu {
-                    splineModeButtons()
-                } label: {
-                    ToolRailItem(title:"样条",systemImage:"point.topleft.down.curvedto.point.bottomright.up",
-                                 active:splineTool,more:true)
-                }.buttonStyle(.plain).menuIndicator(.hidden)
             }
-        }
-        .accessibilityLabel("样条曲线：选择拟合或控制")
-        .disabled(busy || active.paused)
-        SketchToolRow(title:"矩形",systemImage:"rectangle",active:numericShapePrompt) {
-            startRectangle()
-        }.disabled(busy || numericShapePrompt)
-        Divider().frame(width:52)
+        }.disabled(busy)
+        variant("槽","capsule",slotMode == .arcSlot ? "圆弧槽" : "中心到中心",active:primitive == slotMode,
+                activate:{ activatePrimitive(slotMode) }) {
+            Button("直槽 · 中心到中心") { activatePrimitive(.slot) }
+            Button("圆弧槽") { activatePrimitive(.arcSlot) }
+        }.disabled(busy)
+        primitiveButton(.project, "投影", ToolIcon.project.rawValue).disabled(committed.mesh == nil)
+    }
+
+    @ViewBuilder private func sketchEdits(_ active: Draft) -> some View {
         sketchAction(.trim,"scissors",active)
-        sketchAction(.offset,"square.on.square",active)
-        Divider().frame(width:52)
+        sketchAction(.offset,ToolIcon.offset.rawValue,active)
+        primitiveButton(.extend, "延伸", "arrow.right.to.line").disabled(active.isEmpty)
+        primitiveButton(.fillet, "圆角", ToolIcon.fillet.rawValue).disabled(active.isEmpty)
         sketchAction(.translate,"arrow.up.and.down.and.arrow.left.and.right",active)
         sketchAction(.rotate,"rotate.right",active)
         sketchAction(.mirror,"arrow.left.and.right",active)
-        Divider().frame(width:52)
-        let label = ToolRailItem(title:"阵列",systemImage:"square.grid.3x2",
-                                 active:profileEdit?.tool == .linearPattern || profileEdit?.tool == .circularPattern,
-                                 more:true)
-        if active.canStartPattern && !busy && !dimensionPrompt {
-            Menu {
-                ForEach([ProfileTool.linearPattern,.circularPattern],id:\.rawValue) { tool in
-                    Button {
-                        activateSketchTool(ProfileEdit(tool))
-                    } label: {
-                        Label(tool.title,systemImage:tool == .linearPattern ? "square.grid.3x2" : "circle.hexagongrid")
-                    }.disabled(active.picks.isEmpty)
-                }
-                if !active.selectedPatterns.isEmpty {
-                    Section("重编辑") {
-                        ForEach(active.selectedPatterns) { pattern in
-                            Button("阵列 #\(pattern.id)") {
-                                activateSketchTool(ProfileEdit(pattern:pattern))
-                            }
-                        }
-                    }
-                }
-            } label: { label }
-            .buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel("阵列")
-        } else {
-            label.opacity(0.45).disabled(true)
-                .accessibilityElement(children:.ignore).accessibilityLabel("阵列").accessibilityAddTraits(.isButton)
+        variant("阵列", (patternMode == .circularPattern ? ToolIcon.arrayCircular : .arrayLinear).rawValue,
+                patternMode.title,
+                active:profileEdit?.tool == .linearPattern || profileEdit?.tool == .circularPattern,
+                activate:{ activateSketchTool(ProfileEdit(patternMode)) }) {
+            patternChoices(active)
+        }.disabled(!active.canStartPattern || busy || dimensionPrompt)
+        constructionToggle(active)
+    }
+
+    private func constructionContours(_ d: Draft) -> Set<Int> {
+        Set(d.picks.compactMap { pick in
+            guard d.profiles.indices.contains(pick.contour), pick.kind == .edge || pick.kind == .circle else { return nil }
+            return pick.contour
+        })
+    }
+
+    /// Construction is a profile-level data flag. Selecting any edge of a
+    /// contour toggles that whole contour, matching how the data model stores
+    /// regions; construction stays pickable, snappable and constrained but is
+    /// excluded from region fills and forming.
+    private func constructionToggle(_ active: Draft) -> some View {
+        let targets = constructionContours(active)
+        let on = !targets.isEmpty && targets.allSatisfy { active.profiles[$0].isConstruction }
+        return SketchToolRow(title: on ? "普通线" : "构造线", systemImage: "square.dashed", active: on) {
+            toggleConstruction(active)
+        }.disabled(busy || dimensionPrompt || active.id == 0 || targets.isEmpty)
+    }
+
+    private func toggleConstruction(_ d: Draft) {
+        guard !busy else { return }
+        let targets = constructionContours(d)
+        guard !targets.isEmpty else { return }
+        let makeConstruction = !targets.allSatisfy { d.profiles[$0].isConstruction }
+        var next = d
+        for ci in targets {
+            next.profiles[ci].construction = makeConstruction ? true : nil
+        }
+        var command = SketchCommand.put(next)
+        command.action = "reshape"
+        editActiveSketch(command, hint: makeConstruction ? "已设为构造线 · 仅作参考，不参与成型" : "已设为普通几何", clearPicks: false)
+    }
+
+    @ViewBuilder private func patternChoices(_ active: Draft) -> some View {
+        ForEach([ProfileTool.linearPattern,.circularPattern],id:\.rawValue) { tool in
+            Button(tool.title) {
+                patternMode = tool
+                activateSketchTool(ProfileEdit(tool))
+            }
+        }
+        ForEach(active.selectedPatterns) { pattern in
+            Button("重编辑阵列 #\(pattern.id)") {
+                let next = ProfileEdit(pattern:pattern)
+                patternMode = next.tool
+                activateSketchTool(next)
+            }
         }
     }
 
-    @ViewBuilder private func scrollableRail<Content:View>(width:CGFloat,@ViewBuilder content:()->Content) -> some View {
-        if showingSketch {
-            ScrollView(.vertical,showsIndicators:false) { content() }.frame(width:width)
-        } else { content() }
+    private func compactEdits(_ active: Draft) -> some View {
+        let detail = profileEdit?.tool.title ?? (primitive == .extend ? "延伸" : primitive == .fillet ? "圆角" : "")
+        return Menu {
+            ForEach([ProfileTool.trim,.offset,.translate,.rotate,.mirror],id:\.rawValue) { tool in
+                Button(tool.title) { activateSketchTool(ProfileEdit(tool)) }
+                    .disabled(dimensionPrompt || active.id == 0 || active.isEmpty || (tool != .trim && active.picks.isEmpty))
+            }
+            Button("延伸") { activatePrimitive(.extend) }.disabled(active.isEmpty)
+            Button("圆角") { activatePrimitive(.fillet) }.disabled(active.isEmpty)
+            Section("阵列") { patternChoices(active).disabled(!active.canStartPattern || dimensionPrompt) }
+            Button("标注尺寸") { dismissCanvasTools(); askDimension() }.disabled(active.dimensionTarget == nil)
+            let targets = constructionContours(active)
+            let on = !targets.isEmpty && targets.allSatisfy { active.profiles[$0].isConstruction }
+            Button(on ? "普通线" : "构造线") { toggleConstruction(active) }
+                .disabled(dimensionPrompt || active.id == 0 || targets.isEmpty)
+        } label: {
+            ToolRailItem(title:"更多",systemImage:"ellipsis",active:!detail.isEmpty,more:true,detail:detail)
+        }.disabled(busy)
+    }
+
+    private func railHistory(_ active: Draft?, height: CGFloat) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            railGroup(alignment:.leading) {
+                SketchToolRow(title:"对象列表",systemImage:"square.stack.3d.up") {
+                    dismissCanvasTools()
+                    showLibrary = true
+                }
+            }
+            HStack(spacing:6) {
+                ForEach([false,true],id:\.self) { redo in
+                    let available = redo ? committed.canRedo : committed.canUndo
+                    let allowed = active.map { d in
+                        !sketchOverlayOpen && (redo ? d.id != 0 || d.firstStrokeRedoID != nil : d.id != 0 && !d.profiles.isEmpty)
+                    } ?? true
+                    railGroup(alignment:.leading) {
+                        Button {
+                            if active != nil { undoSketch(redo:redo) }
+                            else { runModel(ModelEdit(op:redo ? .redo : .undo)) }
+                        } label: {
+                            Image(systemName:redo ? "arrow.uturn.forward.circle" : "arrow.uturn.backward.circle")
+                                .font(.system(size:23)).frame(width:44,height:height).contentShape(Rectangle())
+                        }.accessibilityLabel(redo ? "重做" : "撤销").disabled(busy || !available || !allowed)
+                    }
+                }
+            }
+        }
     }
 
     private var leftRail: some View {
-        RailPanel {
-            if showingSketch, let active = draft {
-                if active.paused {
-                    SketchToolRow(title: "继续", systemImage: "pencil.tip", active: true) { resumeSketch() }
-                    SketchToolRow(title: "完成", systemImage: "checkmark") { completeSketch() }
-                } else {
-                    SketchToolRow(title: "退出", systemImage: "checkmark") { dismissCanvasTools(); exitSketch() }
-                }
-                if active.isEmpty {
-                    Menu { sketchPlaneButtons } label: {
-                        ToolRailItem(title: "平面", systemImage: "square.on.square", more:true)
-                    }.disabled(sketchOverlayOpen)
-                }
-                if !active.paused {
-                    sketchActions(active)
-                }
-                SketchToolRow(title: "尺寸", systemImage: "ruler") { dismissCanvasTools(); askDimension() }
-                    .disabled(active.paused || active.dimensionTarget == nil)
-                if active.paused {
-                    if selectedRegion != nil, active.ready {
-                        SketchToolRow(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) { begin(.extrude) }
-                        Menu {
-                            Button("旋转成型") { begin(.revolve) }
-                            if currentBody > 0 {
-                                Divider()
-                                Button("合并拉伸") { begin(.join) }
-                                Button("定深切除") { begin(.cut) }
-                                Button("贯穿切除") { begin(.through) }
-                            }
-                        } label: {
-                            ToolRailItem(title: "成型", systemImage: "cube", more:true)
+        GeometryReader { geo in
+            let empty = draft?.isEmpty == true
+            let compact = showingSketch && draft?.paused == false && geo.size.height < (empty ? 24 : 23)*44+32
+            let rows: CGFloat = showingSketch ? (draft?.paused == true ? 9 : (compact ? 15 : 24) + (empty ? 1 : 0)) : 18
+            let height = min(44,max(28,(geo.size.height-32)/rows))
+            VStack(alignment: .leading, spacing: 6) {
+                if showingSketch, let active = draft {
+                    railHistory(active,height:height)
+                    railGroup(alignment: .leading) {
+                        if active.paused {
+                            SketchToolRow(title: "继续绘制", systemImage: "pencil.tip", active: true) { resumeSketch() }
+                            SketchToolRow(title: "完成草图", systemImage: "checkmark") { completeSketch() }
+                        } else {
+                            SketchToolRow(title: "退出草图", systemImage: "checkmark") { dismissCanvasTools(); exitSketch() }
                         }
-                    } else if active.ready {
-                        ToolRailItem(title: "选区", systemImage: "hand.tap")
-                    } else {
-                        ToolRailItem(title: "未闭", systemImage: "lock.open")
+                        if active.isEmpty {
+                            Menu { sketchPlaneButtons } label: {
+                                ToolRailItem(title: "草图平面", systemImage: "square.on.square", active:true, more:true, detail:active.planeLabel)
+                            }.disabled(sketchOverlayOpen)
+                        }
                     }
-                } else if active.ready {
-                    ToolRailItem(title: "闭合", systemImage: "cube")
-                } else {
-                    ToolRailItem(title: "未闭", systemImage: "lock.open")
-                }
-                Divider().frame(width: 38)
-                SketchToolRow(title: "撤销", systemImage: "arrow.uturn.backward") { undoSketch() }
-                    .disabled(sketchOverlayOpen || active.id == 0 || !committed.canUndo)
-                if committed.canRedo, active.id != 0 {
-                    SketchToolRow(title: "重做", systemImage: "arrow.uturn.forward") { undoSketch(redo: true) }.disabled(sketchOverlayOpen)
-                }
-                SketchToolRow(title: "对象", systemImage: "square.stack.3d.up") { dismissCanvasTools(); showLibrary = true }
-            } else if free && edit == nil {
-                if regionSketch != nil {
-                    SketchToolRow(title: "拉伸", systemImage: "arrow.up.to.line.compact", active: true) {
-                        beginRegion(.extrude)
+                    if !active.paused {
+                        railGroup(alignment: .leading) { sketchActions(active) }
                     }
-                    Menu {
-                        Button("旋转成型") { beginRegion(.revolve) }
+                    railGroup(alignment: .leading) {
+                        if compact {
+                            compactEdits(active)
+                        } else {
+                        if !active.paused { sketchEdits(active) }
+                        SketchToolRow(title: "标注尺寸", systemImage: "ruler") { dismissCanvasTools(); askDimension() }
+                            .disabled(active.paused || active.dimensionTarget == nil)
+                        if active.paused {
+                            if selectedRegion != nil, active.ready {
+                                SketchToolRow(title: "拉伸", systemImage: ToolIcon.extrude.rawValue, active: true) { begin(.extrude) }
+                                Menu {
+                                    Button("旋转成型") { begin(.revolve) }
+                                    if currentBody > 0 {
+                                        Divider()
+                                        Button("合并拉伸") { begin(.join) }
+                                        Button("定深切除") { begin(.cut) }
+                                        Button("贯穿切除") { begin(.through) }
+                                    }
+                                } label: {
+                                    ToolRailItem(title: "更多成型", systemImage: "cube", more:true)
+                                }
+                            } else if active.ready {
+                                ToolRailItem(title: "选择区域", systemImage: "hand.tap")
+                            } else {
+                                ToolRailItem(title: "未闭合", systemImage: "lock.open")
+                            }
+                        } else if active.ready {
+                            ToolRailItem(title: "轮廓闭合", systemImage: "cube")
+                        } else {
+                            ToolRailItem(title: "未闭合", systemImage: "lock.open")
+                        }
+                        }
+                    }
+                    deleteTool(active)
+
+                } else if free && edit == nil {
+                    railHistory(nil,height:height)
+                    railGroup(alignment: .leading) {
+                        if regionSketch != nil {
+                            SketchToolRow(title: "拉伸", systemImage: ToolIcon.extrude.rawValue, active: true) {
+                                beginRegion(.extrude)
+                            }
+                            Menu {
+                                Button("旋转成型") { beginRegion(.revolve) }
+                                if currentBody > 0 {
+                                    Divider()
+                                    Button("合并拉伸") { beginRegion(.join) }
+                                    Button("定深切除") { beginRegion(.cut) }
+                                    Button("贯穿切除") { beginRegion(.through) }
+                                }
+                            } label: {
+                                ToolRailItem(title: "更多成型", systemImage: "cube", more:true)
+                            }
+                            SketchToolRow(title: "清除选择", systemImage: "xmark") {
+                                regionSketch = nil
+                                regionSketchID = nil
+                                regionProfile = 0
+                            }
+                        }
+                        if pairMode {
+                            SketchToolRow(title: "取消", systemImage: "xmark") { stopProfilePair() }
+                        } else {
+                            SketchToolRow(title: "放样", systemImage: "rectangle.stack") { startProfilePair() }
+                                .disabled(loftCandidateCount < 2)
+                            SketchToolRow(title:"扫掠",systemImage:ToolIcon.sweep.rawValue) {
+                                startProfilePair(.sweep)
+                            }.disabled(!sweepAvailable)
+                            if !sketchPlaneMode && !selection.ids.isEmpty && currentBody > 0 {
+                                SketchToolRow(title:"分割",systemImage:"rectangle.split.2x1") { begin(.split) }
+                                SketchToolRow(title:"偏移面",systemImage:ToolIcon.offsetFace.rawValue) { begin(.offsetFaces) }
+                                    .disabled(selection.kind != .face)
+                                SketchToolRow(title:"缩放",systemImage:"arrow.up.left.and.arrow.down.right") { begin(.scale) }
+                                SketchToolRow(title:"对齐",systemImage:"align.horizontal.center") { begin(.align) }
+                                    .disabled(committed.bodies.filter { $0.amount != 0 }.count < 2)
+                            }
+                        }
+                        SketchToolRow(title: "绘制草图", systemImage: "square.and.pencil", active: sketchPlaneMode) {
+                            if pairMode { stopProfilePair() }
+                            if !sketchPlaneMode { hoveredSketchPlane = nil }
+                            sketchPlaneMode = true
+                            pendingEdgeTool = nil
+                            failure = nil
+                            message = ""
+                        }
+                        if sketchPlaneMode {
+                            SketchToolRow(title: "取消", systemImage: "xmark") { sketchPlaneMode = false }
+                        }
+                        if selection.kind == .face, selection.ids.count == 1, currentBody > 0 {
+                            SketchToolRow(title: "推拉", systemImage: ToolIcon.pushPull.rawValue) {
+                                if let id = selection.ids.first {
+                                    pullFace(ModelEdit(op: .pushPull, body: Int32(id.x), face: Int32(id.y), amount: 1), finished: true)
+                                }
+                            }
+                            SketchToolRow(title: "抽壳", systemImage: ToolIcon.shell.rawValue) { begin(.shell) }
+                        }
+                        if let pending = pendingEdgeTool {
+                            SketchToolRow(title: pending == .fillet ? "圆角" : "倒角",
+                                systemImage: "checkmark.circle", active: true) {
+                                begin(pending)
+                            }
+                                .disabled(selection.kind != .edge || selection.ids.isEmpty || currentBody <= 0)
+                            SketchToolRow(title: "取消", systemImage: "xmark") { pendingEdgeTool = nil }
+                        } else if selection.kind == .edge, !selection.ids.isEmpty, currentBody > 0 {
+                            SketchToolRow(title: "圆角", systemImage: ToolIcon.fillet.rawValue) { begin(.fillet) }
+                            SketchToolRow(title: "倒角", systemImage: ToolIcon.chamfer.rawValue) { begin(.chamfer) }
+                        } else if currentBody > 0 {
+                            Menu {
+                                Button("圆角…") { startEdgeTool(.fillet) }
+                                Button("倒角…") { startEdgeTool(.chamfer) }
+                            } label: { ToolRailItem(title: "圆角 / 倒角", systemImage: ToolIcon.fillet.rawValue, more:true) }
+                        }
                         if currentBody > 0 {
-                            Divider()
-                            Button("合并拉伸") { beginRegion(.join) }
-                            Button("定深切除") { beginRegion(.cut) }
-                            Button("贯穿切除") { beginRegion(.through) }
-                        }
-                    } label: {
-                        ToolRailItem(title: "成型", systemImage: "cube", more:true)
-                    }
-                    SketchToolRow(title: "清除", systemImage: "xmark") {
-                        regionSketch = nil
-                        regionSketchID = nil
-                        regionProfile = 0
-                    }
-                    Divider().frame(width: 38)
-                }
-                if pairMode {
-                    SketchToolRow(title: "取消", systemImage: "xmark") { stopProfilePair() }
-                } else {
-                    SketchToolRow(title: "放样", systemImage: "rectangle.stack") { startProfilePair() }
-                        .disabled(loftCandidateCount < 2)
-                    SketchToolRow(title:"扫掠",systemImage:"point.topleft.down.to.point.bottomright.curvepath") {
-                        startProfilePair(.sweep)
-                    }.disabled(!sweepAvailable)
-                    if !sketchPlaneMode && !selection.ids.isEmpty && currentBody > 0 {
-                        SketchToolRow(title:"分割",systemImage:"rectangle.split.2x1") { begin(.split) }
-                        SketchToolRow(title:"偏移",systemImage:"square.stack.3d.up") { begin(.offsetFaces) }
-                            .disabled(selection.kind != .face)
-                        SketchToolRow(title:"缩放",systemImage:"arrow.up.left.and.arrow.down.right") { begin(.scale) }
-                        SketchToolRow(title:"对齐",systemImage:"align.horizontal.center") { begin(.align) }
-                            .disabled(committed.bodies.filter { $0.amount != 0 }.count < 2)
-                    }
-                }
-                SketchToolRow(title: "草图", systemImage: "square.and.pencil", active: sketchPlaneMode) {
-                    if pairMode { stopProfilePair() }
-                    if !sketchPlaneMode { hoveredSketchPlane = nil }
-                    sketchPlaneMode = true
-                    pendingEdgeTool = nil
-                    failure = nil
-                    message = ""
-                }
-                if sketchPlaneMode {
-                    SketchToolRow(title: "取消", systemImage: "xmark") { sketchPlaneMode = false }
-                }
-                if selection.kind == .face, selection.ids.count == 1, currentBody > 0 {
-                    SketchToolRow(title: "推拉", systemImage: "arrow.up.and.down.and.arrow.left.and.right") {
-                        if let id = selection.ids.first {
-                            pullFace(ModelEdit(op: .pushPull, body: Int32(id.x), face: Int32(id.y), amount: 1), finished: true)
-                        }
-                    }
-                    SketchToolRow(title: "抽壳", systemImage: "cube.transparent") { begin(.shell) }
-                }
-                if let pending = pendingEdgeTool {
-                    SketchToolRow(title: pending == .fillet ? "圆角" : "倒角",
-                               systemImage: "checkmark.circle", active: true) {
-                        begin(pending)
-                    }
-                    .disabled(selection.kind != .edge || selection.ids.isEmpty || currentBody <= 0)
-                    SketchToolRow(title: "取消", systemImage: "xmark") { pendingEdgeTool = nil }
-                } else if selection.kind == .edge, !selection.ids.isEmpty, currentBody > 0 {
-                    SketchToolRow(title: "圆角", systemImage: "capsule") { begin(.fillet) }
-                    SketchToolRow(title: "倒角", systemImage: "square.bottomleft") { begin(.chamfer) }
-                } else if currentBody > 0 {
-                    Menu {
-                        Button("圆角…") { startEdgeTool(.fillet) }
-                        Button("倒角…") { startEdgeTool(.chamfer) }
-                    } label: { ToolRailItem(title: "修边", systemImage: "capsule", more:true) }
-                }
-                if currentBody > 0 {
-                    Menu {
-                        Button("绕所选直边旋转") { begin(.rotateEdge) }
-                            .disabled(selection.kind != .edge || selection.ids.count != 1)
-                        Button("双点平移") {
-                            begin(.move)
-                            pointMove = true
-                        }
-                        ForEach([Operation.move,.copy,.rotate,.mirror,.array,.circular], id: \.self) { op in
-                            Button(op.label) { begin(op) }
-                        }
-                    } label: { ToolRailItem(title: "变换", systemImage: "move.3d", more:true) }
-                    if committed.bodies.count > 1 {
-                        Menu {
-                            ForEach([Operation.union,.subtract,.intersect], id: \.self) { op in
-                                Button(op.label) { begin(op) }
+                            Menu {
+                                Button("绕所选直边旋转") { begin(.rotateEdge) }
+                                    .disabled(selection.kind != .edge || selection.ids.count != 1)
+                                Button("双点平移") {
+                                    begin(.move)
+                                    pointMove = true
+                                }
+                                ForEach([Operation.move,.copy,.rotate,.mirror,.array,.circular], id: \.self) { op in
+                                    Button(op.label) { begin(op) }
+                                }
+                            } label: { ToolRailItem(title: "变换", systemImage: "move.3d", more:true) }
+                            if committed.bodies.count > 1 {
+                                Menu {
+                                    ForEach([Operation.union,.subtract,.intersect], id: \.self) { op in
+                                        Button(op.label) { begin(op) }
+                                    }
+                                } label: { ToolRailItem(title: "布尔运算", systemImage: "circle.circle", more:true) }
                             }
-                        } label: { ToolRailItem(title: "布尔", systemImage: "circle.circle", more:true) }
+                        }
+                    }
+                    deleteTool(nil)
+
+                }
+            }.padding(1).environment(\.railHeight,height)
+        }
+            .frame(width: 128)
+            .buttonStyle(.plain).menuIndicator(.hidden)
+            .foregroundStyle(.white)
+    }
+
+    private var railGridText: String {
+        guard showingSketch, let draft else { return "10" }
+        let scale = min(canvasSize.width, canvasSize.height) / 120 * draft.scale
+        return Self.numberText(Double(Draft.gridInterval(scale)))
+    }
+
+    private func fitWorkspace() {
+        if showingSketch, var active = draft {
+            active.realignView()
+            active.offset = .zero
+            active.scale = 1
+            active.fitToContent(canvas: canvasSize)
+            draft = active
+            lastStableDraft = active
+        } else { camera = Camera() }
+    }
+
+    private func rotateWorkspace(_ sign: CGFloat) {
+        if showingSketch {
+            draft?.rotation += sign * .pi/2
+        } else {
+            camera.yaw -= Float(sign) * .pi/2
+        }
+    }
+
+    private var orientationControl: some View {
+        ZStack(alignment: .top) {
+            ViewCube(camera: showingSketch ? Camera(yaw: -Float(draft?.rotation ?? 0), tilt: 0) : camera) { direction in
+                if showingSketch { resetSketchViewRotation() }
+                else { selectView(direction) }
+            }
+            HStack(spacing: 54) {
+                ForEach([-1,1], id: \.self) { sign in
+                    Button { rotateWorkspace(CGFloat(sign)) } label: {
+                        Image(systemName: sign < 0 ? "rotate.left" : "rotate.right")
+                            .font(.system(size: 13, weight: .bold))
+                            .frame(width: 30,height: 30).background(.thinMaterial,in:Circle())
+                    }.accessibilityLabel(sign < 0 ? "左转九十度" : "右转九十度")
+                }
+            }
+        }.buttonStyle(.plain).disabled(busy || sketchOverlayOpen)
+    }
+
+    private func railLabel(_ title: String, symbol: String, detail: String = "", active: Bool = false) -> some View {
+        HStack(spacing: 7) {
+            VStack(alignment:.trailing, spacing:1) {
+                Text(title).font(.system(size:13, weight:.semibold))
+                if !detail.isEmpty { Text(detail).font(.system(size:10)).foregroundStyle(.secondary) }
+            }.lineLimit(1).minimumScaleFactor(0.8).shadow(color:.black,radius:3)
+            .frame(width:74,alignment:.trailing)
+            Group {
+                if let icon = ToolIcon(rawValue: symbol) {
+                    ToolIconView(icon: icon).frame(width: 20, height: 20)
+                } else if symbol == "magnet" {
+                    ZStack(alignment: .top) {
+                        Path { path in
+                            path.move(to: CGPoint(x: 4, y: 4))
+                            path.addLine(to: CGPoint(x: 4, y: 13))
+                            path.addArc(center: CGPoint(x: 11, y: 13), radius: 7,
+                                        startAngle: .degrees(180), endAngle: .zero, clockwise: true)
+                            path.addLine(to: CGPoint(x: 18, y: 4))
+                        }.stroke(lineWidth: 5).frame(width: 22, height: 23)
+                        Image(systemName: "bolt.fill").font(.system(size: 11)).foregroundStyle(.white)
+                    }
+                } else {
+                    Image(systemName:symbol).font(.system(size:18,weight:.medium))
+                }
+            }
+                .foregroundStyle(active ? Color.cyan : Color.white)
+                .frame(width:44,height:44)
+        }.contentShape(Rectangle())
+    }
+
+    // Bound SwiftUI metadata depth at the group boundary. Expanding both
+    // rails into the canvas type overflows the device stack in Debug builds.
+    private func railGroup<Rows: View>(alignment: Alignment = .trailing, @ViewBuilder rows: () -> Rows) -> AnyView {
+        AnyView(VStack(spacing:0, content:rows)
+            .background(alignment:alignment) {
+                RoundedRectangle(cornerRadius:12,style:.continuous)
+                    .fill(Color(white:0.17).opacity(0.97))
+                    .overlay(RoundedRectangle(cornerRadius:12).stroke(.white.opacity(0.13),lineWidth:0.8))
+                    .frame(width:44)
+            })
+    }
+
+    private var viewSettings: some View {
+        railGroup {
+            let snap = draft?.snap ?? snapDefault
+            Button {
+                snapDefault = !snap
+                draft?.snap = !snap
+            } label: {
+                railLabel("自动吸附", symbol:"magnet", detail:snap ? "开" : "关",active:snap)
+            }
+            Button { grid.toggle() } label: {
+                HStack(spacing:7) {
+                    Text("网格").font(.system(size:13,weight:.semibold)).frame(width:74,alignment:.trailing)
+                    VStack(spacing:0) {
+                        Text(railGridText).monospacedDigit().minimumScaleFactor(0.6).lineLimit(1)
+                        Text("毫米")
+                    }.font(.system(size:11,weight:.semibold)).frame(width:44,height:44)
+                    .foregroundStyle(grid ? Color.white : Color.gray)
+                }.contentShape(Rectangle())
+            }.accessibilityValue(grid ? "网格显示" : "网格隐藏")
+            Menu {
+                Button("适配全部") { fitWorkspace() }
+                if showingSketch {
+                    Button("回正草图") { resetSketchViewRotation() }
+                    Button("向左旋转 90°") { rotateWorkspace(-1) }
+                    Button("向右旋转 90°") { rotateWorkspace(1) }
+                } else {
+                    Button("放大") { camera.zoom(1.25) }
+                    Button("缩小") { camera.zoom(0.8) }
+                }
+                Section(showingSketch ? "退出草图并切换到三维视图" : "视图选择") {
+                    ForEach(Direction.allCases, id: \.self) { direction in
+                        Button(direction.rawValue) {
+                            if showingSketch { dismissCanvasTools(); exitSketch() }
+                            selectView(direction)
+                        }
                     }
                 }
-                Divider().frame(width: 38)
-                SketchToolRow(title: "撤销", systemImage: "arrow.uturn.backward") { runModel(ModelEdit(op: .undo)) }
-                    .disabled(!committed.canUndo)
-                SketchToolRow(title: "重做", systemImage: "arrow.uturn.forward") { runModel(ModelEdit(op: .redo)) }
-                    .disabled(!committed.canRedo)
-                SketchToolRow(title: "对象", systemImage: "square.stack.3d.up") { showLibrary = true }
+            } label: { railLabel("视图",symbol:"cube") }
+        }
+    }
+
+    private var displaySettings: some View {
+        railGroup {
+            Menu {
+                Toggle("显示网格",isOn:$grid)
+                if showingSketch {
+                    Toggle("显示尺寸标注",isOn:Binding(get:{ draft?.showDimensions ?? false },set:{ draft?.showDimensions = $0 }))
+                    Button("重置标注位置") {
+                        draft?.labelOffsets.removeAll()
+                        lastStableDraft?.labelOffsets.removeAll()
+                    }.disabled(draft?.labelOffsets.isEmpty != false)
+                    Toggle("显示全部测量",isOn:Binding(get:{ draft?.showAllMeasurements ?? false },set:{ draft?.showAllMeasurements = $0 }))
+                    Toggle("显示约束",isOn:Binding(get:{ draft?.showRelations ?? false },set:{ draft?.showRelations = $0 }))
+                }
+                Section("三维着色器") {
+                    Picker("着色器模式",selection:$surfaceStyle) {
+                        ForEach(SurfaceStyle.allCases,id:\.self) { style in Text(style.name).tag(style) }
+                    }.pickerStyle(.inline)
+                    Toggle("显示边线",isOn:$visibleEdges)
+                    Toggle("显示隐藏边",isOn:$hiddenEdges)
+                }
+            } label: {
+                railLabel("显示模式",symbol:"circle.lefthalf.filled",detail:surfaceStyle.name)
+            }
+            Button { fitWorkspace() } label: {
+                railLabel("适配",symbol:"arrow.up.left.and.arrow.down.right")
+            }
+        }
+    }
+
+    private func relationSettings(_ active: Draft) -> some View {
+        VStack(spacing:6) {
+            railGroup {
+                Button {
+                    if showConstraintList { showConstraintList = false }
+                    else { dismissCanvasTools(); showConstraintList = true }
+                } label: {
+                    railLabel("约束设置",symbol:ToolIcon.constraint.rawValue,detail:"已添加 \(active.constraints.count)",active:showConstraintList)
+                }
+            }
+            railGroup {
+                ForEach(SketchConstraintKind.panelKinds, id: \.self) { kind in
+                    let enabled = !sketchOverlayOpen && active.canAdd(kind)
+                    Button { addConstraint(kind) } label: {
+                        HStack(spacing:7) {
+                            Text(kind.label).font(.system(size:13,weight:.semibold))
+                                .frame(width:74,alignment:.trailing)
+                            RelationIcon(kind:kind).frame(width:44,height:42)
+                        }.contentShape(Rectangle())
+                    }.disabled(!enabled).opacity(enabled ? 1 : 0.46)
+                }
             }
         }
     }
 
     private var rightRail: some View {
-        RailPanel {
-            ViewCube(camera: camera) { direction in
-                selectView(direction)
-            }
-            Menu {
-                ForEach(Direction.allCases, id: \.self) { direction in
-                    Button(direction.rawValue) { selectView(direction) }
-                }
-            } label: {
-                Text("六个方向").font(.system(size: 10, weight: .semibold)).padding(.vertical, 3)
-            }
-            Divider().frame(width: 40)
-            if showingSketch, let active = draft {
-                RailToggle(title: "标注", systemImage: "ruler", isOn: active.showDimensions) {
-                    draft?.showDimensions.toggle()
-                }
-                RailToggle(title: "吸附", systemImage: "scope", isOn: active.snap) {
-                    draft?.snap.toggle()
-                }
-                Button {
-                    dismissCanvasTools()
-                    showConstraintList = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "gearshape.2")
-                        Text("约束 \(active.constraints.count)")
+        VStack(alignment:.trailing,spacing:5) {
+            orientationControl
+            ScrollView(.vertical,showsIndicators:false) {
+                VStack(alignment:.trailing,spacing:6) {
+                    viewSettings
+                    displaySettings
+                    if showingSketch, let active = draft, !active.paused {
+                        Divider().frame(width:44)
+                        relationSettings(active)
                     }
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 66, height: 24)
-                }
-                .buttonStyle(.plain)
-                .disabled(active.paused)
-                Text("约束").font(.caption2).foregroundStyle(.secondary)
-                ForEach(SketchConstraintKind.panelKinds, id: \.self) { kind in
-                    ConstraintRailButton(kind: kind,
-                                         enabled: !sketchOverlayOpen && !active.paused && active.canAdd(kind)) {
-                        addConstraint(kind)
-                    }
-                }
-                Divider().frame(width: 40)
-                RailButton(title: "适配", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    var updated = active
-                    updated.rotation = 0
-                    updated.offset = .zero
-                    updated.scale = 1
-                    updated.fitToContent()
-                    draft = updated
-                    lastStableDraft = updated
-                }
-            } else {
-                HStack(spacing: 4) {
-                    Button { camera.zoom(0.8) } label: { Image(systemName: "minus.magnifyingglass").frame(width: 28, height: 28) }
-                        .accessibilityLabel("缩小")
-                    Text(camera.scale, format: .percent.precision(.fractionLength(0)))
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit()).frame(width: 37)
-                    Button { camera.zoom(1.25) } label: { Image(systemName: "plus.magnifyingglass").frame(width: 28, height: 28) }
-                        .accessibilityLabel("放大")
-                }.buttonStyle(.plain)
-                RailToggle(title: "网格", systemImage: "grid", isOn: grid) { grid.toggle() }
-                RailButton(title: "适配", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    camera = Camera()
-                }
-            }
+                }.padding(1)
+            }.frame(maxHeight:showingSketch ? 730 : 232)
         }
+        .frame(width:128,alignment:.trailing)
+        .buttonStyle(.plain).menuIndicator(.hidden)
+        .foregroundStyle(.white)
+        .disabled(busy)
     }
 
     // MARK: Edit bar and canvas overlays
@@ -3905,7 +4352,7 @@ struct ContentView: View {
             if let index = hoveredSketchPlane {
                 return "点按在 " + ["XY", "XZ", "YZ"][index] + " 平面绘制草图"
             }
-            return "选择草图平面 · 用笔悬停预览，点按基准面或实体平面"
+            return "选择草图平面 · 悬停预览，手指或 Pencil 点按基准面或实体平面"
         }
         if pairMode {
             if let failure { return failure }
@@ -3934,14 +4381,16 @@ struct ContentView: View {
                 if selectedRegion != nil { return "已选封闭区域 · 选择拉伸/成型，或「继续编辑」返回草图" }
                 return "已退出草图 · 点选一个封闭区域，再选择拉伸/切除；「继续编辑」可返回"
             }
+            if let primitive { return active.hint.isEmpty ? primitive.hint : active.hint }
             if splineTool {
                 if let selected = active.selectedSplineEdges.first,
                    let mode = active.profiles[selected.contour].splineMode(edge: selected.edge) {
                     let name = mode == .fit ? "拟合样条" : "控制样条"
                     let editable = mode == .fit ? "插值点或手柄" : "控制点"
-                    return "已选\(name) · 拖动\(editable)调整 · 从端点续画可延长 · 点空白结束"
+                    return "已选\(name) · 拖动端点或\(editable)调整 · 长按曲线插点 · 点空白后续画"
                 }
-                return "样条（\(splineModeKind.title)）· 用 Pencil 画一条曲线；抬笔后从端点续画延长；点空白结束"
+                let action = splineModeKind == .fit ? "拟合 · 画过拟合点的曲线" : "控制 · 逐段画控制折线"
+                return action + " · 抬笔生效 · 从端点续画，空白起笔新建，点曲线编辑"
             }
             return active.hint.isEmpty
                 ? "Apple Pencil 绘制 · 点空白取消选择 · 「完成草图」进入 3D · 单指平移 · 双指旋转/缩放"
@@ -4047,9 +4496,8 @@ struct ContentView: View {
                                     Button(snapshot.visible ? "隐藏" : "显示") { toggleSketchVisibility(snapshot) }
                                     Button("复制为独立草图") { copySketch(snapshot) }
                                     Button("重命名…") { beginRename(snapshot) }
-                                    Divider()
-                                    Button("删除", role: .destructive) { deleteSketch(snapshot) }
-                                        .disabled(snapshot.feature > 0)
+                                    Button("删除草图", role: .destructive) { deleteSketch(snapshot) }
+                                        .disabled(snapshot.feature != 0)
                                 } label: {
                                     Image(systemName: "ellipsis.circle").font(.title3)
                                 }
@@ -4126,7 +4574,7 @@ struct ContentView: View {
     }
 
     private var sketchOverlayOpen: Bool {
-        profileEdit != nil || canvasToolsOpen || dimensionPrompt
+        profileEdit != nil || canvasToolsOpen || dimensionPrompt || shapeField != nil
     }
 
     private var canvasToolsOpen: Bool {
@@ -4134,6 +4582,10 @@ struct ContentView: View {
     }
 
     private func dismissCanvasTools() {
+        shapeField = nil
+        if primitive != nil { draft?.hint = "" }
+        primitive = nil
+        projectionEdges = []
         showConstraintList = false
         numericShapePrompt = false
         palette = false
@@ -4147,13 +4599,13 @@ struct ContentView: View {
             let origin = active.canvasAnchor(geo.size)
             let number = Double(enteringHeight ? numericShapeY : numericShapeX) ?? 0
             let valid = number.isFinite && number > 0.001
-            Circle().stroke(.blue,lineWidth:2).frame(width:12,height:12).position(origin).allowsHitTesting(false)
-            DimensionPad(title:enteringHeight ? "矩形高" : "矩形宽",
+            Circle().stroke(Color(uiColor:SketchStyle.Line.helper),lineWidth:SketchStyle.Point.activeRingWidth).frame(width:2*SketchStyle.Point.activeRadius,height:2*SketchStyle.Point.activeRadius).position(origin).allowsHitTesting(false)
+            DimensionPad(title:numericCircle ? "圆直径" : enteringHeight ? "矩形高" : "矩形宽",
                          unit:"mm",text:enteringHeight ? $numericShapeY : $numericShapeX,
                          error:valid ? nil : "尺寸须大于 0.001 mm",
                          cancel:{ numericShapePrompt = false }) {
                 guard valid else { return }
-                if enteringHeight { insertNumericShape() }
+                if numericCircle || enteringHeight { insertNumericShape() }
                 else { enteringHeight = true }
             }.id(enteringHeight).position(DimensionPad.position(origin,in:geo.size))
         }
@@ -4184,13 +4636,17 @@ struct ContentView: View {
     private var constraintTooltip: some View {
         VStack {
             HStack {
-                Text("草图约束").bold()
+                Text("约束设置").bold()
                 Spacer()
                 Button("完成") { showConstraintList = false }
             }
             ScrollView {
                 LazyVStack(spacing:12) {
                     if let active = draft {
+                        Toggle("自动添加水平与竖直约束", isOn:Binding(get:{ draft?.automaticRelations ?? true }, set:{ draft?.automaticRelations = $0 }))
+                        Toggle("显示约束标记",isOn:Binding(get:{ draft?.showRelations ?? true },set:{ draft?.showRelations = $0 }))
+                        Text("中点需选一点和一条直线。对称需先选线段，再选对称轴。").font(.caption).foregroundStyle(.secondary)
+                        Divider()
                         if active.constraints.isEmpty { Text("尚无约束").foregroundStyle(.secondary) }
                         ForEach(active.constraints) { constraint in
                             HStack {
@@ -4208,9 +4664,6 @@ struct ContentView: View {
                                     } label: { Image(systemName:"pencil") }
                                     .accessibilityLabel("编辑尺寸")
                                 }
-                                Button(role: .destructive) { removeConstraint(constraint) } label: {
-                                    Image(systemName: "trash")
-                                }.buttonStyle(.borderless)
                             }
                         }
                     } else {
@@ -4228,6 +4681,8 @@ struct ContentView: View {
         case .length, .radius: return "尺寸 \(value())"
         case .angle: return "角度 \(Self.numberText(c.value))°"
         case .horizontal, .vertical: return "轮廓 \(c.contour + 1) · 边 \(c.edge + 1)"
+        case .midpoint: return "直线中点与所选点重合"
+        case .symmetry: return "第一条线段的两端关于第二条直线对称"
         case .coincident: return "点(\(c.contour + 1),\(c.vertex + 1)) ↔ 点(\(c.contourB + 1),\(c.vertexB + 1))"
         case .concentric: return "轮廓 \(c.contour + 1) ↔ 轮廓 \(c.contourB + 1)"
         case .tangent: return "轮廓 \(c.contour + 1) ↔ 轮廓 \(c.contourB + 1)"
@@ -4242,6 +4697,36 @@ struct ContentView: View {
         camera.offset = .zero
     }
 
+    private func sketchViewRealignButton(_ active: Draft) -> some View {
+        let angle = Double(active.normalizedViewRotation) * 180 / .pi
+        return Button { resetSketchViewRotation() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.counterclockwise")
+                Text("回正")
+                Text(abs(angle).formatted(.number.precision(.fractionLength(0...1))) + "°")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 0.7))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("视图回正")
+        .accessibilityValue(abs(angle) < 1 ? "小于 1 度" : "\(Int(abs(angle).rounded())) 度")
+    }
+
+    private func resetSketchViewRotation() {
+        guard var updated = draft else { return }
+        updated.realignView()
+        draft = updated
+        if var stable = lastStableDraft {
+            stable.realignView()
+            lastStableDraft = stable
+        }
+    }
+
     private var canvas: some View {
         ZStack {
             if let active = draft, edit == nil {
@@ -4250,7 +4735,7 @@ struct ContentView: View {
                           onDimensionTap: dimensionTapped, preview:profileEdit != nil ? profilePreview : dimensionPreview, moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
                           editing:dimensionPrompt,revision:committed.revision,
-                          onBlank: dismissCanvasTools, onToolTap: { pick, point in
+                          onBlank: { if !splineTool { dismissCanvasTools() } }, onToolTap: { pick, point in
                               if profileEdit?.tool == .rotate || profileEdit?.tool == .circularPattern {
                                   profileEdit?.u = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.u)
                                   profileEdit?.v = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.v)
@@ -4280,26 +4765,23 @@ struct ContentView: View {
                               profileEdit?.trimPath = []
                               profileEdit?.trimPick = pick
                               profileEdit?.hit = point
-                          }, toolActive:profileEdit != nil || canvasToolsOpen || dimensionPrompt, toolInput:profileEdit,
+                          }, toolActive:profileEdit != nil || canvasToolsOpen || dimensionPrompt || shapeField != nil, toolInput:profileEdit,
                           onHandle: { next in
                               if profileEdit?.tool == next.tool { profileEdit = next }
-                          }, splineMode: splineTool, onSplineStroke: splineStroke)
+                          }, primitive: primitive, projectionEdges: projectionEdges, showGrid: grid, splineMode: splineTool, splineKind: splineModeKind, onSplineStroke: splineStroke)
                     .disabled(busy)
-                if !active.paused, !splineTool, profileEdit == nil, !canvasToolsOpen, !dimensionPrompt, !busy {
-                    sketchDeleteControl(active)
-                }
+                    .onAppear { startSketchEntryReveal() }
             } else {
                 let mesh = viewportState.mesh ?? worldMesh
                 let handles = moveAxes(mesh)
-                Viewport(mesh: mesh, identity: viewportState.id, grid: grid, selection: $selection,
+                Viewport(mesh: mesh, identity: viewportState.id, grid: grid, surfaceStyle: surfaceStyle,
+                         visibleEdges: visibleEdges, hiddenEdges: hiddenEdges, selection: $selection,
                          camera: $camera,
                          onShortcut: shortcut,
                          allowPull: !palette && !sketchPlaneMode && free && !busy && edit == nil && !pairMode, onPull: pullFace,
                          pullPreview: pullResult?.mesh, pullPreviewID: pullResult?.id,
                          onFailure: { failure = $0 },
-                         sketchRegions: pairMode
-                             ? committed.sketches.filter { $0.visible }
-                             : committed.sketches.filter { $0.id == regionSketchID },
+                         sketchRegions: pickableSketches,
                          sweepSection: pairTool == .sweep ? pairPicks.first : nil,
                          pickingPair: pairMode,
                          onRegionTap: { sketch, index, point in
@@ -4325,11 +4807,12 @@ struct ContentView: View {
                              }
                          },
                          onClearSelection: {
+                             guard !busy else { return }
                              if pairMode {
                                  clearProfilePairPicks()
                                  return
                              }
-                             if !busy && edit != nil { cancelEditCommand() }
+                             if edit != nil { cancelEditCommand() }
                              regionSketch = nil
                              regionProfile = 0
                              selectedRegion = nil
@@ -4342,11 +4825,11 @@ struct ContentView: View {
                          onPlaneHover: { hoveredSketchPlane = $0 },
                          onSketchPlane: { index in
                              sketchPlaneMode = false
-                             newSketch(plane: Int32(index))
+                             beginSketchEntry(plane: Int32(index))
                          },
                          onSketchFace: { id in
                              sketchPlaneMode = false
-                             startFace(id)
+                             beginFaceSketchEntry(id)
                          },
                          moveHandles: handles, onMoveAxis: moveAxis,
                          onMateFace: edit?.op == .align && edit?.data.isEmpty == true ? pickMateFace : nil,
@@ -4385,10 +4868,10 @@ struct ContentView: View {
             }
 
             if edit == nil && (showingSketch || !canvasToolsOpen) {
-                scrollableRail(width:98) { leftRail }
+                AnyView(leftRail)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topTrailing : .topLeading)
                     .padding(8)
-                scrollableRail(width:100) { rightRail }
+                AnyView(rightRail)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topLeading : .topTrailing)
                     .padding(8)
                 selectionToolsCard
@@ -4396,7 +4879,7 @@ struct ContentView: View {
                     .padding(.top, 8)
                     .padding(.horizontal, 130)
             } else if edit != nil && !canvasToolsOpen {
-                rightRail
+                AnyView(rightRail)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topLeading : .topTrailing)
                     .padding(8)
                 selectionToolsCard
@@ -4437,6 +4920,17 @@ struct ContentView: View {
                     .padding(.horizontal, 76).padding(.bottom, edit == nil ? 10 : 80)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .allowsHitTesting(false)
+            }
+        }
+        .overlay {
+            if let entry = planeEntry {
+                SketchPlaneEntryOverlay(entry: entry, size: canvasSize)
+                    .frame(width: canvasSize.width, height: canvasSize.height)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let active = draft, edit == nil, active.isViewRotated {
+                sketchViewRealignButton(active).padding(.top, 10)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4484,7 +4978,12 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showLibrary) { objectLibrary }
         .sheet(isPresented: $showProjects) { projectBrowser }
-        .onChange(of: draft?.id) { _ in dismissCanvasTools() }
+        .onChange(of: draft?.id) { [previousID = draft?.id] id in
+            // The first stroke persists this same draft. Keep the Pencil tool
+            // active when the temporary ID becomes a document ID.
+            if splineTool || primitive != nil, previousID == 0, let id, id > 0 { return }
+            dismissCanvasTools()
+        }
         .onChange(of: draft?.paused) { _ in dismissCanvasTools() }
         .onChange(of: edit) { modelNumber = nil; updateModelPreview($0) }
         .onChange(of: selection.kind) { kind in
@@ -4583,6 +5082,80 @@ struct ContentView: View {
     // object sheet: persist a Pencil-recognized contour, constrain it, drive a
     // dimension, form a solid, manage another sketch object, and edit the
     // referenced sketch back through the parametric rebuild.
+    private func verifySlotHistory(_ base: Draft) async throws -> Bool {
+        let probe = PlateSession()
+        var sample = base
+        let a = SketchUV(u:-30,v:0), b = SketchUV(u:30,v:0)
+        guard let line = SketchPrimitive.slot.profile(from:SketchUV(u:0,v:-90),to:SketchUV(u:50,v:-90),width:12),
+              let arc = SketchPrimitive.arcSlot.through(a,b,SketchUV(u:0,v:20),widthPoint:SketchUV(u:0,v:26))
+              else { return false }
+        sample.profiles = [line,arc]
+        let before = try await probe.applySketch(.put(sample))
+        guard let snapshot = before.sketches.first else { return false }
+        sample.apply(snapshot)
+        guard let straight = SlotGuide(line)?.adjusting(line,width:16,length:65,degrees:15),
+              let curved = SlotGuide(arc)?.adjusting(arc,width:8,degrees:72,radius:40,sweepDegrees:140) else { return false }
+        sample.profiles = [straight,curved]
+        var command = SketchCommand.put(sample)
+        command.action = "reshape"
+        let changed = try await probe.applySketch(command,baseRevision:before.revision)
+        let undo = try await probe.apply(ModelEdit(op:.undo),revision:changed.revision)
+        let redo = try await probe.apply(ModelEdit(op:.redo),revision:undo.revision)
+        guard undo.sketches.first?.profiles == snapshot.profiles,
+              redo.sketches.first?.profiles == changed.sketches.first?.profiles else { return false }
+        let url = try await probe.save("槽编辑验证",diskRevision:nil)
+        let restored = try await PlateSession().load(url).0
+        guard let profiles = restored.sketches.first?.profiles, profiles.count == 2,
+              let s = SlotGuide(profiles[0]), let c = SlotGuide(profiles[1]) else { return false }
+        return abs(s.length-65) < 1e-6 && abs(s.width-16) < 1e-6 && abs(s.degrees-15) < 1e-6 &&
+            abs(c.radius-40) < 1e-6 && abs(c.width-8) < 1e-6 && abs(c.sweepDegrees-140) < 1e-6 &&
+            abs(c.degrees-72) < 1e-6
+    }
+
+    private func verifyRectangleHistory(_ base: Draft) async throws -> Bool {
+        let probe = PlateSession()
+        guard var sample = Self.numericShape(base,isCircle:false,x:80,y:50) else { return false }
+        let before = try await probe.applySketch(.put(sample))
+        guard let snapshot = before.sketches.first, let p = snapshot.profiles.first,
+              let updated = RectangleGuide(p)?.adjusting(p,center:SketchUV(u:18,v:19),length:33,width:66,degrees:-25)
+              else { return false }
+        sample.apply(snapshot)
+        sample.profiles = [updated]
+        var command = SketchCommand.put(sample)
+        command.action = "reshape"
+        let changed = try await probe.applySketch(command,baseRevision:before.revision)
+        let undo = try await probe.apply(ModelEdit(op:.undo),revision:changed.revision)
+        let redo = try await probe.apply(ModelEdit(op:.redo),revision:undo.revision)
+        guard undo.sketches.first?.profiles == snapshot.profiles,
+              redo.sketches.first?.profiles == changed.sketches.first?.profiles,
+              let result = redo.sketches.first?.profiles.first, let g = RectangleGuide(result) else { return false }
+        return abs(g.degrees+25) < 1e-7 && abs(g.length-33) < 1e-7 && abs(g.width-66) < 1e-7 &&
+            g.center.distance(to:SketchUV(u:18,v:19)) < 1e-7
+    }
+
+    private func verifyPolygonHistory(_ base: Draft) async throws -> Bool {
+        let probe = PlateSession()
+        var sample = base
+        let origin = SketchUV(u:0,v:0), rim = SketchUV(u:10,v:0)
+        guard let poly = SketchPrimitive.polygon(6,incircle:true).profile(from:origin,to:rim) else { return false }
+        sample.profiles = [poly]
+        let before = try await probe.applySketch(.put(sample))
+        guard let snapshot = before.sketches.first else { return false }
+        sample.apply(snapshot)
+        guard let p = sample.profiles.first,
+              let updated = p.polygonGuide?.adjusting(p,center:rim,diameter:30,degrees:25) else { return false }
+        sample.profiles = [updated]
+        var command = SketchCommand.put(sample)
+        command.action = "reshape"
+        let changed = try await probe.applySketch(command,baseRevision:before.revision)
+        let undo = try await probe.apply(ModelEdit(op:.undo),revision:changed.revision)
+        let redo = try await probe.apply(ModelEdit(op:.redo),revision:undo.revision)
+        guard undo.sketches.first?.profiles == snapshot.profiles,
+              redo.sketches.first?.profiles == changed.sketches.first?.profiles,
+              let g = redo.sketches.first?.profiles.first?.polygonGuide else { return false }
+        return g.inner && abs(g.degrees-25) < 1e-7 && abs(g.radius-15) < 1e-7 && g.center.distance(to:rim) < 1e-7
+    }
+
     private func uiFlowSelfCheck(_ run: UUID) async {
         func fail(_ message: String) -> NSError {
             NSError(domain: "Rad3D.UIFlow", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
@@ -4600,6 +5173,32 @@ struct ContentView: View {
             target = 0
             selection = Selection()
 
+            for circle in [true,false] {
+                let blank = makeDraft(plane:0)
+                draft = blank
+                lastStableDraft = blank
+                startNumericShape(circle:circle)
+                numericShapeX = "20"
+                numericShapeY = "12"
+                insertNumericShape()
+                guard lastStableDraft?.id == 0, await waitForIdle(), failure == nil,
+                      let saved = draft, saved.id != 0, saved.ready,
+                      saved.profiles.first?.isCircle == circle, let url = recoveries.first else {
+                    throw fail("numeric first shape or recovery missing")
+                }
+                let (restored,_) = try await PlateSession().load(url)
+                guard restored.bodies.isEmpty, restored.sketches == committed.sketches else {
+                    throw fail("sketch-only recovery changed the sketch")
+                }
+                undoSketch()
+                guard await waitForIdle(), failure == nil, committed.sketches.isEmpty,
+                      !FileManager.default.fileExists(atPath:url.path) else {
+                    throw fail("empty undo kept stale recovery")
+                }
+            }
+            session = PlateSession()
+            committed = PlateState()
+            numericCircle = false
             var rectangle = makeDraft(plane: 0)
             let points = [SketchUV(u: 0, v: 0), SketchUV(u: 80, v: 0),
                           SketchUV(u: 80, v: 50), SketchUV(u: 0, v: 50),
@@ -4618,6 +5217,39 @@ struct ContentView: View {
             }
 
             let firstID = stored.id
+            newSketch(plane:1)
+            guard let centered = draft, centered.center == .zero, centered.offset == .zero,
+                  centered.rotation == 0 else { throw fail("new sketch origin was not centred") }
+            draft?.rotation = .pi / 2
+            guard draft?.isViewRotated == true else { throw fail("rotated view did not ask for realign") }
+            resetSketchViewRotation()
+            guard draft?.rotation == 0, draft?.center == .zero, draft?.offset == .zero,
+                  draft?.profiles.isEmpty == true else { throw fail("view realign changed the sketch view") }
+            let beforeBlank = committed.revision
+            shortcut(false)
+            guard !busy, failure == nil, committed.revision == beforeBlank, var line = draft,
+                  line.id == 0 else { throw fail("blank Pencil undo crossed sketch boundary") }
+            line.scale = 2
+            line.offset = CGSize(width:12,height:34)
+            line.addSegment(from:SketchUV(u:0,v:0),to:SketchUV(u:10,v:0),through:nil)
+            draft = line
+            persistStroke(line)
+            guard await waitForIdle(), let lineID = draft?.id, lineID != 0 else { throw fail("first stroke") }
+            shortcut(false)
+            guard await waitForIdle(), failure == nil, let blank = draft, blank.id == 0,
+                  blank.firstStrokeRedoID == lineID, blank.profiles.isEmpty, blank.planeIndex == 1,
+                  blank.scale == line.scale, blank.offset == line.offset, committed.canRedo,
+                  committed.sketches.map({ $0.id }) == [firstID] else { throw fail("first stroke undo exited sketch") }
+            let boundary = committed.revision
+            shortcut(false)
+            guard !busy, committed.revision == boundary, draft == blank else { throw fail("repeated blank undo") }
+            undoSketch(redo:true)
+            guard await waitForIdle(), draft?.id == lineID, draft?.profiles.count == 1 else { throw fail("first stroke redo") }
+            shortcut(false)
+            guard await waitForIdle(), let original = committed.sketches.first(where:{$0.id == firstID}) else {
+                throw fail("lost earlier sketch")
+            }
+            editSketch(original)
             for (edge, kind) in [(0, SketchConstraintKind.horizontal), (1, .vertical),
                                  (2, .horizontal), (3, .vertical)] {
                 draft?.picks = [SketchPick(kind: .edge, contour: 0, index: edge)]
@@ -4741,6 +5373,44 @@ struct ContentView: View {
             }
             guard failure != nil else { throw fail("referenced sketch delete must be refused") }
             let numericBase = makeDraft(plane: 0)
+            guard SketchSurface.verifyPrimitiveGestures() else { throw fail("primitive gestures") }
+            guard SketchSurface.verifySlotHandles() else { throw fail("slot handles") }
+            guard try await verifySlotHistory(numericBase) else { throw fail("slot history") }
+            guard SketchSurface.verifyLabels() else { throw fail("dimension labels") }
+            guard SketchSurface.verifyRectangleHandles() else { throw fail("rectangle handles") }
+            guard try await verifyRectangleHistory(numericBase) else { throw fail("rectangle history") }
+            guard try await verifyPolygonHistory(numericBase) else { throw fail("polygon history") }
+            var primitives = numericBase
+            let zero = SketchUV(u:0,v:0), far = SketchUV(u:20,v:10)
+            for tool in [SketchPrimitive.point,.rectangle,.circle,.ellipse,.polygon(6),.slot] {
+                guard let shape = tool.profile(from:zero,to:far),
+                      tool == .point ? shape.standalonePoint == true : shape.closed else { throw fail(tool.hint) }
+                primitives.profiles.append(shape)
+            }
+            let corner = SketchPick(kind:.vertex,contour:1,index:0)
+            guard primitives.roundCorner(at:corner,drag:SketchUV(u:3,v:0)) != nil,
+                  primitives.profiles[1].closed, primitives.profiles[1].chain.count == 5,
+                  let mesh = committed.mesh, !primitives.projectedEdges(mesh).isEmpty else { throw fail("round or project") }
+            let chord = SketchUV(u:20,v:0), middle = SketchUV(u:10,v:10)
+            guard let arcSlot = SketchPrimitive.arcSlot.through(zero,chord,middle,widthPoint:SketchUV(u:10,v:13)),
+                  arcSlot.closed, arcSlot.chain.count == 4,
+                  arcSlot.chain.allSatisfy({ $0.through != nil }),
+                  let threeCircle = SketchPrimitive.threeCircle.through(zero,chord,middle),
+                  abs(threeCircle.radius-10) < 1e-9,
+                  let threeRect = SketchPrimitive.threeRectangle.through(zero,far,middle),
+                  threeRect.closed, abs(threeRect.to(1).u-18) < 1e-8,
+                  let centered = SketchPrimitive.centerRectangle.profile(from:zero,to:far),
+                  centered.start == SketchUV(u:-20,v:-10) else { throw fail("three-point geometry") }
+            primitives.profiles += [arcSlot,threeCircle,threeRect,centered]
+            let probe = try await session.applySketch(.put(primitives),previewOnly:true)
+            guard let saved = probe.sketches.first(where: { $0.name == primitives.name }),
+                  saved.profiles.count == 10, saved.profiles[0].standalonePoint == true,
+                  saved.profiles[4].guideIsIncircle == false, saved.profiles[3].ellipse == SketchEllipse(x:20,y:10), saved.profiles[3].chain.isEmpty else { throw fail("primitive preview") }
+            var extensionTest = Draft()
+            extensionTest.addSegment(from:zero,to:SketchUV(u:5,v:0),through:nil)
+            extensionTest.addSegment(from:SketchUV(u:20,v:-10),to:far,through:nil)
+            guard extensionTest.extendLine(at:SketchPick(kind:.vertex,contour:0,index:1)),
+                  extensionTest.profiles[0].end == SketchUV(u:20,v:0) else { throw fail("extend line") }
             guard let numericRect = Self.numericShape(numericBase, isCircle: false, x: 80, y: 50),
                   numericRect.ready, numericRect.profiles.count == 1,
                   numericRect.profiles[0].edgeCount == 4,
@@ -4870,7 +5540,7 @@ struct ContentView: View {
                   fitSpline.splineMode(edge: 0) == .fit, fitSpline.usesSplineHandles(0),
                   let fitHandles = fitSpline.chain[0].splineHandles,
                   fitHandles.count == fitSpline.splineFullPoints(0).count * 2,
-                  fitDraft.picks.contains(SketchPick(kind: .edge, contour: 1, index: 0)) else {
+                  fitDraft.picks.isEmpty else {
                 throw fail("fit freehand stroke " + (failure ?? "state"))
             }
             let fitStart = fitSpline.start
@@ -4882,7 +5552,7 @@ struct ContentView: View {
             }
             splineStroke(fitBC, target: SketchPick(kind: .edge, contour: 1, index: 0), atEnd: true)
             guard await waitForIdle(), failure == nil, let extendedFit = draft,
-                  extendedFit.profiles.count == 2, let extended = extendedFit.profiles.last,
+                  extendedFit.picks.isEmpty, extendedFit.profiles.count == 2, let extended = extendedFit.profiles.last,
                   extended.splineMode(edge: 0) == .fit, extended.usesSplineHandles(0),
                   let extendedHandles = extended.chain[0].splineHandles,
                   extendedHandles.count == extended.splineFullPoints(0).count * 2,
@@ -4896,30 +5566,51 @@ struct ContentView: View {
                   extendedHandles[2 * junction + 1].distance(to: fitEnd) > 0.05 else {
                 throw fail("fit junction handles")
             }
+            let fitC = extended.end
+            let fitD = SketchUV(u: fitC.u + 12, v: fitC.v - 9)
+            splineStroke([fitC, fitD], target: SketchPick(kind: .edge, contour: 1, index: 0), atEnd: true)
+            guard await waitForIdle(), failure == nil, let fourFit = draft else {
+                throw fail("fit ABCD state " + (failure ?? "no draft"))
+            }
+            let abcd = fourFit.profiles.count > 1 ? fourFit.profiles[1].splineFullPoints(0) : []
+            let abcdHandles = fourFit.profiles.count > 1 ? fourFit.profiles[1].chain.first?.splineHandles?.count ?? -1 : -1
+            let abcdVerify = fourFit.profiles.count > 1 && SketchSurface.verifySplineTargets(fourFit, contour: 1)
+            guard fourFit.profiles.count == 2, abcd == [fitStart, fitEnd, fitC, fitD], abcdHandles == 8, abcdVerify else {
+                throw fail("fit ABCD targets count=\(fourFit.profiles.count) points=\(abcd) handles=\(abcdHandles) verify=\(abcdVerify) failure=\(failure ?? "nil")")
+            }
+            shortcut(false)
+            guard await waitForIdle(), draft?.profiles.last?.chain[0].splineHandles == extendedHandles else {
+                throw fail("fit CD undo")
+            }
             var selectedForDelete = extendedFit
+            selectedForDelete.picks = []
+            guard !canEraseSelection(selectedForDelete) else { throw fail("empty delete enabled") }
             selectedForDelete.picks = [SketchPick(kind: .edge, contour: 1, index: 0)]
+            guard canEraseSelection(selectedForDelete) else { throw fail("selected delete disabled") }
             deleteSketchSelection(selectedForDelete)
             guard await waitForIdle(), failure == nil, draft?.profiles.count == 1,
-                  draft?.profiles.first?.isCircle == true else { throw fail("spline inline delete") }
+                  draft?.profiles.first?.isCircle == true else { throw fail("spline toolbar delete") }
             shortcut(false)
             guard await waitForIdle(), draft?.profiles.count == 2,
                   draft?.profiles.last?.splineMode(edge: 0) == .fit else { throw fail("spline delete undo") }
             guard var movedFit = draft, movedFit.profiles.count == 2,
                   var movedHandles = movedFit.profiles[1].chain[0].splineHandles,
                   movedHandles.count > 2 * junction + 1 else { throw fail("fit handles missing") }
-            movedHandles[2 * junction + 1] = SketchUV(u: movedHandles[2 * junction + 1].u + 3,
-                                                      v: movedHandles[2 * junction + 1].v + 4)
+            let tip = SketchUV(u: fitEnd.u + 3, v: fitEnd.v + 4)
+            guard moveFitArm(&movedHandles, slot: 2 * junction + 1, knot: fitEnd, to: tip) else {
+                throw fail("linked fit handles")
+            }
             movedFit.profiles[1].chain[0].splineHandles = movedHandles
             var handleCommand = SketchCommand.put(movedFit)
             handleCommand.action = "reshape"
             editActiveSketch(handleCommand, hint: "样条手柄已调整", clearPicks: false)
             guard await waitForIdle(), failure == nil,
-                  draft?.profiles.last?.chain[0].splineHandles?[2 * junction + 1] == movedHandles[2 * junction + 1] else {
+                  draft?.profiles.last?.chain[0].splineHandles == movedHandles else {
                 throw fail("fit handle reshape")
             }
             shortcut(false)
             guard await waitForIdle(),
-                  draft?.profiles.last?.chain[0].splineHandles?[2 * junction + 1] == extendedHandles[2 * junction + 1] else {
+                  draft?.profiles.last?.chain[0].splineHandles == extendedHandles else {
                 throw fail("fit handle undo")
             }
             shortcut(false)
@@ -4932,8 +5623,8 @@ struct ContentView: View {
                 throw fail("fit stroke undo")
             }
 
-            // Control mode: the first stroke is preliminary; the first extension
-            // discards its fit shape and regenerates A-B-C as a quadratic Bezier.
+            // Control mode: the first stroke is a line. The first extension
+            // generates A-B-C as a quadratic Bezier.
             splineModeRaw = SketchSplineMode.control.rawValue
             let controlAB: [SketchUV] = (0...10).map { i in
                 let t = Double(i) / 10
@@ -4942,7 +5633,7 @@ struct ContentView: View {
             splineStroke(controlAB, target: nil, atEnd: true)
             guard await waitForIdle(), failure == nil, let preliminary = draft,
                   preliminary.profiles.count == 2, let preSpline = preliminary.profiles.last,
-                  preSpline.splineMode(edge: 0) == .control, preSpline.usesSplineHandles(0) else {
+                  preliminary.picks.isEmpty, preSpline.splineMode(edge: 0) == .control, !preSpline.usesSplineHandles(0) else {
                 throw fail("control preliminary stroke " + (failure ?? "state"))
             }
             let controlA = preSpline.start
@@ -4978,7 +5669,8 @@ struct ContentView: View {
                   let cubic = cubicDraft.profiles.last,
                   cubic.splineMode(edge: 0) == .control, !cubic.usesSplineHandles(0),
                   cubic.splineFullPoints(0).count == 4,
-                  cubic.splineFullPoints(0).last == controlD else {
+                  cubic.splineFullPoints(0).last == controlD,
+                  SketchSurface.verifySplineTargets(cubicDraft, contour: 1) else {
                 throw fail("control cubic extension " + (failure ?? "state"))
             }
             let controlDE: [SketchUV] = (0...8).map { i in
@@ -4995,6 +5687,14 @@ struct ContentView: View {
                   quartic.splineSamples(edge: 0, steps: 16).count > 30 else {
                 throw fail("control quartic extension " + (failure ?? "state"))
             }
+            let controlF = SketchUV(u: controlE.u - 8, v: controlE.v + 12)
+            splineStroke([controlE, controlF], target: SketchPick(kind: .edge, contour: 1, index: 0), atEnd: true)
+            guard await waitForIdle(), failure == nil, let multi = draft?.profiles.last,
+                  multi.chain.first?.splineKind == "control4", multi.splineFullPoints(0).count == 6,
+                  multi.splineSamples(edge: 0).count > 6 else { throw fail("control multi-span") }
+            shortcut(false)
+            guard await waitForIdle(), draft?.profiles.last?.splineFullPoints(0) == quartic.splineFullPoints(0)
+            else { throw fail("control multi-span undo") }
             shortcut(false)
             guard await waitForIdle(), draft?.profiles.last?.splineFullPoints(0).count == 4 else {
                 throw fail("control extension undo")
@@ -5005,16 +5705,38 @@ struct ContentView: View {
             }
             shortcut(false)
             guard await waitForIdle(), draft?.profiles.last?.splineFullPoints(0).count == preliminaryCount,
-                  draft?.profiles.last?.usesSplineHandles(0) == true else {
+                  draft?.profiles.last?.usesSplineHandles(0) == false else {
                 throw fail("control quadratic undo")
             }
             shortcut(false)
             guard await waitForIdle(), draft?.profiles.count == 1, draft?.profiles.first?.isCircle == true else {
                 throw fail("control stroke undo")
             }
+            // Unlike the existing-sketch checks above, start with no stored ID.
+            for mode in [SketchSplineMode.fit, .control] {
+                draft = makeDraft(plane: 0)
+                lastStableDraft = draft
+                try await Task.sleep(nanoseconds: 100_000_000)
+                activateSpline(mode)
+                let points = [SketchUV(u: -24, v: 0), SketchUV(u: -8, v: 12),
+                              SketchUV(u: 8, v: -6), SketchUV(u: 24, v: 4)]
+                let edge = SketchPick(kind: .edge, contour: 0, index: 0)
+                for i in 1...3 {
+                    splineStroke([points[i-1], points[i]], target: i == 1 ? nil : edge, atEnd: true)
+                    guard await waitForIdle() else { throw fail("spline commit timeout") }
+                    // Let SwiftUI deliver the draft ID change before the next stroke.
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    guard failure == nil, splineTool, splineModeKind == mode,
+                          let saved = draft, saved.id > 0, saved.picks.isEmpty,
+                          saved.profiles.count == 1, saved.profiles[0].splineMode(edge: 0) == mode,
+                          saved.profiles[0].splineFullPoints(0) == Array(points.prefix(i+1)) else {
+                        throw fail("new sketch \(mode.rawValue) stroke \(i) " + (failure ?? "tool or geometry"))
+                    }
+                }
+            }
             splineTool = false
             writeUIFlowReport("PASS ui-flow sketches=\(committed.sketches.count) objects=copy/rename/visibility/delete " +
-                              "constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok loft=ok sweep=ok spline=ok delete=ok", run: run)
+                              "numericFirst=ok emptyRecovery=ok firstStrokeUndo=ok entryOriginCentre=ok viewRealign=ok constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok primitives=ok polygonEdit=ok rectangleEdit=ok slotEdit=ok labelDrag=ok threePoint=ok ellipse=ok arcSlot=ok loft=ok sweep=ok spline=ok controlMultiSpan=ok newSplineContinuation=ok delete=ok", run: run)
         } catch {
             writeUIFlowReport("FAIL ui-flow \(error.localizedDescription)", run: run)
         }
@@ -5064,7 +5786,7 @@ struct ContentView: View {
             //    pick the projected closed region, then extrude. This is the
             //    Shapr3D-style route: no paused "continue editing" screen.
             exitSketch()
-            guard draft == nil, regionSketchID == stored.id else {
+            guard draft == nil, regionSketchID == stored.id, pickableSketches.contains(where:{ $0.id == stored.id }) else {
                 throw fail("finish sketch did not return to the 3D world")
             }
             guard let pickedRectangle = committed.sketches.first(where: { $0.id == stored.id }),
@@ -5092,6 +5814,8 @@ struct ContentView: View {
             guard preview == nil, committed.revision == frozenRevision else { throw fail("cancel preview") }
             beginRegion(.extrude)
             runModel(extrude)
+            cancelEditCommand()
+            guard busy, edit != nil else { throw fail("cancel unlocked a model commit") }
             guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
                   abs(committed.volume - 80 * 50 * 6) < 0.05 else {
                 throw fail("blank sketch extrude failed: \(failure ?? "\(committed.volume)")")
@@ -6175,6 +6899,16 @@ struct ContentView: View {
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         let process = ProcessInfo.processInfo
         if process.arguments.contains("--show-planes") { sketchPlaneMode = true }
+        if process.arguments.contains("--show-plane-entry") {
+            sketchPlaneMode = true
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                guard sketchPlaneMode else { return }
+                sketchPlaneMode = false
+                beginSketchEntry(plane: 0)
+            }
+            return
+        }
         if process.arguments.contains("--show-live-arc") {
             draft = Draft(plane:0)
             lastStableDraft = draft
@@ -6183,11 +6917,17 @@ struct ContentView: View {
         if process.arguments.contains("--show-inspector") {
             var d = Draft(plane:0)
             d.name = "草图 01"
-            d.addSegment(from:SketchUV(u:15,v:9),to:SketchUV(u:45,v:9),through:SketchUV(u:30,v:39))
+            let moved = process.arguments.contains("--moved-length")
+            if moved {
+                d.addSegment(from:SketchUV(u:-26,v:0),to:SketchUV(u:26,v:0),through:nil)
+            } else {
+                d.addSegment(from:SketchUV(u:15,v:9),to:SketchUV(u:45,v:9),through:SketchUV(u:30,v:39))
+            }
             do {
                 let state = try await session.applySketch(.put(d))
                 if let sketch = state.sketches.first { d.apply(sketch) }
                 d.picks = [SketchPick(kind:.edge,contour:0,index:0)]
+                if moved { d.labelOffsets[.edge(0,0,.length)] = SketchUV(u:6,v:18) }
                 committed = state
                 draft = d
                 lastStableDraft = d
@@ -6230,6 +6970,96 @@ struct ContentView: View {
             lastStableDraft = slot
             return
         }
+        if process.arguments.contains("--show-slot-handles") {
+            var d = makeDraft(plane:0)
+            let curved = process.arguments.contains("--arc")
+            let a = SketchUV(u:0,v:0), b = SketchUV(u:60,v:0)
+            let p = curved ? SketchPrimitive.arcSlot.through(a,b,SketchUV(u:30,v:20),widthPoint:SketchUV(u:30,v:26)) :
+                SketchPrimitive.slot.profile(from:a,to:SketchUV(u:60,v:20),width:16)
+            if let p {
+                d.profiles = [p]
+                d.picks = [SketchPick(kind:.edge,contour:0,index:0)]
+                d.fitToContent(canvas:canvasSize)
+                d.scale *= 0.74
+                draft = d
+                lastStableDraft = d
+            }
+            return
+        }
+        if process.arguments.contains("--show-rectangle") {
+            var d = makeDraft(plane:0)
+            if let p = SketchPrimitive.threeRectangle.through(SketchUV(u:0,v:0),SketchUV(u:60,v:25),SketchUV(u:-12,v:30)) {
+                d.profiles = [p]
+                d.picks = [SketchPick(kind:.edge,contour:0,index:0)]
+                d.fitToContent(canvas:canvasSize)
+                d.scale *= 0.72
+                draft = d
+                lastStableDraft = d
+            }
+            return
+        }
+        if process.arguments.contains("--show-polygon") {
+            var d = makeDraft(plane:0)
+            d.profiles = [
+                SketchPrimitive.polygon(5).profile(from:SketchUV(u:0,v:0),to:SketchUV(u:19,v:12)),
+                SketchPrimitive.polygon(6,incircle:true).profile(from:SketchUV(u:0,v:65),to:SketchUV(u:18,v:72))
+            ].compactMap { $0 }
+            d.picks = [SketchPick(kind:.edge,contour:1,index:0)]
+            d.fitToContent(canvas:canvasSize)
+            d.showDimensions = true
+            draft = d
+            lastStableDraft = d
+            return
+        }
+        if process.arguments.contains("--show-analytic") {
+            var d = makeDraft(plane:0)
+            let a = SketchUV(u:0,v:0), b = SketchUV(u:60,v:0)
+            d.profiles = [
+                SketchPrimitive.polygon(5).profile(from:SketchUV(u:5,v:80),to:SketchUV(u:25,v:80)),
+                SketchPrimitive.polygon(6,incircle:true).profile(from:SketchUV(u:59,v:80),to:SketchUV(u:75,v:80)),
+                SketchPrimitive.threeEllipse.through(SketchUV(u:5,v:38),SketchUV(u:25,v:48),SketchUV(u:0,v:48)),
+                SketchPrimitive.threeCircle.through(SketchUV(u:44,v:38),SketchUV(u:74,v:38),SketchUV(u:59,v:53)),
+                SketchPrimitive.arcSlot.through(a,b,SketchUV(u:30,v:-12),widthPoint:SketchUV(u:30,v:-18))
+            ].compactMap { $0 }
+            d.picks = [SketchPick(kind:.circle,contour:2,index:0)]
+            d.fitToContent(canvas:canvasSize)
+            d.showDimensions = false
+            draft = d
+            lastStableDraft = d
+            return
+        }
+        if process.arguments.contains("--show-primitives") {
+            var d = makeDraft(plane:0)
+            let examples: [(SketchPrimitive, Double, Double, Double, Double)] = [
+                (.rectangle, 8,58,48,86), (.circle,79,72,92,72),
+                (.ellipse,28,32,49,44), (.polygon(6),79,32,96,32),
+                (.slot,21,0,79,0), (.point,55,51,55,51)]
+            for (tool,x,y,u,v) in examples {
+                if let profile = tool.profile(from:SketchUV(u:x,v:y),to:SketchUV(u:u,v:v)) {
+                    d.profiles.append(profile)
+                }
+            }
+            _ = d.roundCorner(at:SketchPick(kind:.vertex,contour:0,index:2),drag:SketchUV(u:40,v:86))
+            d.fitToContent(canvas:canvasSize)
+            d.showDimensions = false
+            draft = d
+            lastStableDraft = d
+            return
+        }
+        if process.arguments.contains("--show-axis") {
+            var d = Draft(plane: 0)
+            d.name = "草图 01"
+            let points = [SketchUV(u: 0, v: 0), SketchUV(u: 60, v: 0),
+                          SketchUV(u: 60, v: 34), SketchUV(u: 0, v: 34)]
+            for i in points.indices {
+                d.addSegment(from: points[i], to: points[(i + 1) % 4], through: nil)
+            }
+            d.addCircle(center: SketchUV(u: 30, v: 17), radius: 9)
+            d.fitToContent(canvas: canvasSize)
+            draft = d
+            lastStableDraft = d
+            return
+        }
         if process.arguments.contains("--show-constraints") {
             var d = Draft(plane: 0)
             d.name = "草图 01"
@@ -6241,11 +7071,26 @@ struct ContentView: View {
             d.constraints.append(SketchConstraint(id: d.nextConstraintID, kind: .length,
                                                    contour: 0, edge: 0, value: 60))
             d.picks = [SketchPick(kind: .edge, contour: 0, index: 2)]
-            d.fitToContent()
+            d.fitToContent(canvas: canvasSize)
             d.hint = "直线 / 弧自动识别"
             draft = d
             lastStableDraft = d
             if process.arguments.contains("--show-constraint-list") { showConstraintList = true }
+            return
+        }
+        if process.arguments.contains("--show-sketch-rotated") {
+            var d = Draft(plane: 0)
+            d.name = "草图 01"
+            let corners = [SketchUV(u: -30, v: -15), SketchUV(u: 30, v: -15),
+                           SketchUV(u: 30, v: 15), SketchUV(u: -30, v: 15),
+                           SketchUV(u: -30, v: -15)]
+            for (a, b) in zip(corners, corners.dropFirst()) {
+                d.addSegment(from: a, to: b, through: nil)
+            }
+            d.centerOnSketchOrigin()
+            d.rotation = .pi / 6
+            draft = d
+            lastStableDraft = d
             return
         }
         if process.arguments.contains("--show-cylinder") {
@@ -6285,6 +7130,11 @@ struct ContentView: View {
                 camera = Camera()
             } catch { failure = error.localizedDescription }
             return
+        }
+        if process.arguments.contains("--show-hidden-edges") {
+            hiddenEdges = true
+            visibleEdges = false
+            surfaceStyle = .matte
         }
         if process.arguments.contains("--show-free") {
             do {

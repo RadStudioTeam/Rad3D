@@ -450,7 +450,8 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
         std::vector<double> p;
         int schema=0;
         auto doc=rad3d::files::open(projectPath(path),&schema,&p);
-        if ((schema==7 || schema==8 || schema==9 || schema==10 || schema==11 || schema==12 || schema==13 || schema==14 || schema==15 || schema==16) && p.empty() &&
+        // files::open already validates the upper schema bound and required features.
+        if (schema>=7 && p.empty() &&
             (!doc.bodies().empty() || !doc.sketches().empty()) &&
             std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
             result=std::make_unique<rad3d_session>();
@@ -573,6 +574,8 @@ std::wstring sketchWide(const rapidjson::Value& value) {
 const char* constraintKindText(rad3d::ConstraintKind kind) {
     using rad3d::ConstraintKind;
     switch (kind) {
+    case ConstraintKind::Midpoint: return "midpoint";
+    case ConstraintKind::Symmetry: return "symmetry";
     case ConstraintKind::Coincident: return "coincident";
     case ConstraintKind::Horizontal: return "horizontal";
     case ConstraintKind::Vertical: return "vertical";
@@ -591,6 +594,8 @@ rad3d::ConstraintKind parseConstraintKind(const rapidjson::Value& value) {
     using rad3d::ConstraintKind;
     if (!value.IsString()) throw std::invalid_argument("Constraint kind must be a string");
     const std::string text(value.GetString(),value.GetStringLength());
+    if (text=="midpoint") return ConstraintKind::Midpoint;
+    if (text=="symmetry") return ConstraintKind::Symmetry;
     if (text=="coincident") return ConstraintKind::Coincident;
     if (text=="horizontal") return ConstraintKind::Horizontal;
     if (text=="vertical") return ConstraintKind::Vertical;
@@ -695,6 +700,14 @@ rad3d::Sketch readSketchJSON(const rapidjson::Value& record) {
         Profile p;
         p.start=jsonUV(item["start"]);
         p.radius=jsonDouble(item,"radius");
+        if (item.HasMember("guideIsIncircle")) p.guideIsIncircle=jsonBool(item,"guideIsIncircle");
+        p.construction=jsonBool(item,"construction");
+        p.standalonePoint=jsonBool(item,"standalonePoint");
+        if (item.HasMember("ellipse")) {
+            const auto& e=item["ellipse"];
+            if (!e.IsObject()) throw std::invalid_argument("Invalid ellipse");
+            p.ellipse=rad3d::Ellipse{jsonDouble(e,"x"),jsonDouble(e,"y"),jsonDouble(e,"angle")};
+        }
         if (!item["chain"].IsArray()) throw std::invalid_argument("Invalid sketch chain");
         for (const auto& raw:item["chain"].GetArray()) {
             if (!raw.IsObject() || !raw.HasMember("end")) throw std::invalid_argument("Invalid segment");
@@ -710,6 +723,7 @@ rad3d::Sketch readSketchJSON(const rapidjson::Value& record) {
                 const std::string kind=jsonString(raw,"splineKind");
                 if (kind=="fit") segment.splineKind=SplineKind::Fit;
                 else if (kind=="control") segment.splineKind=SplineKind::Control;
+                else if (kind=="control4") segment.splineKind=SplineKind::ControlBSpline;
                 else throw std::invalid_argument("Invalid spline kind");
             }
             if (raw.HasMember("splineHandles") && !raw["splineHandles"].IsNull()) {
@@ -793,11 +807,71 @@ extern "C" int rad3d_spline_samples_v1(const double* uv,int count,int closed,int
     } catch (...) { return 0; }
 }
 
+// In the centripetal parameter, each unpinned row equates the two
+// second derivatives. End rows impose zero curvature. Recover overrides
+// from the stored cubic poles, so existing files need no extra pin flags.
+extern "C" int rad3d_spline_fit_v1(const double* uv,int n,double* arms,
+                                    unsigned char* pinned,int classify) {
+    if (!uv || !arms || !pinned || n<2 || n>65) return 0;
+    double h[66]{}, result[260]{};
+    unsigned char constraints[65]{};
+    for (int i=0;i<n;++i) {
+        if (!std::isfinite(uv[2*i]) || !std::isfinite(uv[2*i+1])) return 0;
+        if (i) {
+            h[i]=std::sqrt(std::hypot(uv[2*i]-uv[2*i-2],uv[2*i+1]-uv[2*i-1]));
+            if (!std::isfinite(h[i]) || h[i]<1e-5) return 0;
+        }
+    }
+    for (int axis=0;axis<2;++axis) {
+        auto p=[&](int i){return uv[2*i+axis];};
+        auto arm=[&](int i,int side){return arms[4*i+2*side+axis];};
+        double l[65]{},d[65]{},r[65]{},b[65]{},in[65]{},out[65]{};
+        for (int i=0;i<n;++i) {
+            if (classify || pinned[i]) {
+                if (!std::isfinite(arm(i,0)) || !std::isfinite(arm(i,1))) return 0;
+                if (i) in[i]=3*(p(i)-arm(i,0))/h[i];
+                if (i+1<n) out[i]=3*(arm(i,1)-p(i))/h[i+1];
+            }
+            if (i) { l[i]=1/h[i]; b[i]+=3*(p(i)-p(i-1))*l[i]*l[i]; }
+            if (i+1<n) { r[i]=1/h[i+1]; b[i]+=3*(p(i+1)-p(i))*r[i]*r[i]; }
+            d[i]=2*(l[i]+r[i]);
+        }
+        for (int i=0;i<n;++i) {
+            if (classify) {
+                double residual=-b[i];
+                if (i) residual+=l[i]*(out[i-1]+2*in[i]);
+                if (i+1<n) residual+=r[i]*(2*out[i]+in[i+1]);
+                if (std::abs(residual)>1e-6 || (i && i+1<n && std::abs(in[i]-out[i])>1e-6))
+                    constraints[i]=1;
+                continue;
+            }
+            if (pinned[i]) { l[i]=r[i]=b[i]=0; d[i]=1; continue; }
+            if (i && pinned[i-1]) { b[i]-=l[i]*out[i-1]; l[i]=0; }
+            if (i+1<n && pinned[i+1]) { b[i]-=r[i]*in[i+1]; r[i]=0; }
+            if (i) {
+                const double f=l[i]/d[i-1];
+                d[i]-=f*r[i-1]; b[i]-=f*b[i-1];
+            }
+        }
+        if (classify) continue;
+        double derivative=0;
+        for (int i=n-1;i>=0;--i) {
+            derivative=(b[i]-r[i]*derivative)/d[i];
+            result[4*i+axis]=pinned[i]?arm(i,0):p(i)-derivative*h[i]/3;
+            result[4*i+2+axis]=pinned[i]?arm(i,1):p(i)+derivative*h[i+1]/3;
+            if (!std::isfinite(result[4*i+axis]) || !std::isfinite(result[4*i+2+axis])) return 0;
+        }
+    }
+    if (classify) std::copy_n(constraints,n,pinned);
+    else std::copy_n(result,4*n,arms);
+    return 1;
+}
+
 extern "C" int rad3d_spline_samples_v2(const double* uv,int count,const double* handles,int handleCount,
                                        int kind,int perSpan,double* out,int capacity) {
     using namespace rad3d;
     if (!uv || !out || count<2 || count>65 || perSpan<2 || perSpan>256) return 0;
-    if (kind<0 || kind>2 || handleCount<0 || handleCount>130) return 0;
+    if (kind<0 || kind>3 || (kind==3 && handleCount!=0) || handleCount<0 || handleCount>130) return 0;
     if (handleCount>0 && !handles) return 0;
     try {
         std::vector<UV> pts;
@@ -853,6 +927,16 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
                 w.StartObject();
                 w.Key("start"); writeUV(w,profile.start);
                 w.Key("radius"); w.Double(profile.radius);
+                if (profile.guideIsIncircle) { w.Key("guideIsIncircle"); w.Bool(*profile.guideIsIncircle); }
+                if (profile.construction) { w.Key("construction"); w.Bool(true); }
+                if (profile.ellipse) {
+                    w.Key("ellipse"); w.StartObject();
+                    w.Key("x"); w.Double(profile.ellipse->x);
+                    w.Key("y"); w.Double(profile.ellipse->y);
+                    w.Key("angle"); w.Double(profile.ellipse->angle);
+                    w.EndObject();
+                }
+                if (profile.standalonePoint) { w.Key("standalonePoint"); w.Bool(true); }
                 w.Key("chain"); w.StartArray();
                 for (const auto& segment:profile.chain) {
                     w.StartObject();
@@ -866,7 +950,7 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
                     }
                     if (segment.splineKind != rad3d::SplineKind::Interpolating) {
                         w.Key("splineKind");
-                        w.String(segment.splineKind == rad3d::SplineKind::Fit ? "fit" : "control");
+                        w.String(segment.splineKind == rad3d::SplineKind::Fit ? "fit" : segment.splineKind == rad3d::SplineKind::ControlBSpline ? "control4" : "control");
                     }
                     if (!segment.splineHandles.empty()) {
                         w.Key("splineHandles"); w.StartArray();
@@ -891,6 +975,13 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
                 }
             }
             rad3d::sketch_tools::writePatterns(w,sketch);
+            {
+                // Editor state cues. These are derived read-only diagnostics,
+                // not document fields: the core analyzer stays authoritative.
+                const auto analysis=rad3d::constraints::analyze(sketch);
+                w.Key("remainingDof"); w.Int(analysis.remainingDof);
+                w.Key("overConstrained"); w.Bool(analysis.overConstrained);
+            }
             if (sketch.support.bound()) {
                 w.Key("support"); w.StartObject();
                 if (sketch.support.datumBound()) {
@@ -1055,7 +1146,9 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
                             const int index=jsonInt(item,"index",-1);
                             if (kind=="circle") elements.push_back({contour,0});
                             else if (kind=="edge") elements.push_back({contour,index});
-                            else throw std::invalid_argument("删除仅支持边和圆");
+                            else if (kind=="vertex" && index==0 && contour>=0 && contour<int(sketch.profiles.size()) &&
+                                     sketch.profiles[contour].standalonePoint) elements.push_back({contour,0});
+                            else throw std::invalid_argument("请选择独立点、边或圆");
                         }
                         constraints::eraseSelection(sketch,elements);
                     } else {

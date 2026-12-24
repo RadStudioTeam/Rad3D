@@ -1,0 +1,90 @@
+﻿序号,类别,计入76,中文名,代码标识,来源,当前用途,状态
+1,自绘工具图标,是,拉伸,rad3d.icon.extrude,SwiftUI Canvas,草图 / 3D「拉伸」,已重绘 P0
+2,自绘工具图标,是,推拉,rad3d.icon.pushPull,SwiftUI Canvas,所选面的「推拉」,已重绘 P0
+3,自绘工具图标,是,投影,rad3d.icon.project,SwiftUI Canvas,草图「投影」,已重绘 P0
+4,自绘工具图标,是,抽壳,rad3d.icon.shell,SwiftUI Canvas,3D「抽壳」,已重绘 P0
+5,自绘工具图标,是,偏移,rad3d.icon.offset,SwiftUI Canvas,草图「偏移边」,已重绘 P0
+6,自绘工具图标,是,圆角,rad3d.icon.fillet,SwiftUI Canvas,草图圆角 / 3D 圆角 / 圆角·倒角分组,已重绘 P0
+7,自绘工具图标,是,倒角,rad3d.icon.chamfer,SwiftUI Canvas,3D「倒角」,已重绘 P0
+8,自绘工具图标,是,扫掠,rad3d.icon.sweep,SwiftUI Canvas,3D「扫掠」,已重绘 P0
+9,自绘工具图标,是,约束,rad3d.icon.constraint,SwiftUI Canvas,「约束设置」,已重绘 P0
+10,自绘工具图标,是,线性阵列,rad3d.icon.arrayLinear,SwiftUI Canvas,「阵列」入口（线性模式）,已重绘 P0
+11,自绘工具图标,是,环形阵列,rad3d.icon.arrayCircular,SwiftUI Canvas,「阵列」入口（环形模式）,已重绘 P0
+12,自绘工具图标,是,偏移面,rad3d.icon.offsetFace,SwiftUI Canvas,3D「偏移面」,已重绘 P0
+13,约束关系图标,是,平行,RelationIcon(parallel),SwiftUI Canvas,约束按钮,其它自绘
+14,约束关系图标,是,垂直,RelationIcon(perpendicular),SwiftUI Canvas,约束按钮,其它自绘
+15,约束关系图标,是,相切,RelationIcon(tangent),SwiftUI Canvas,约束按钮,其它自绘
+16,约束关系图标,是,重合,RelationIcon(coincident),SwiftUI Canvas,约束按钮,其它自绘
+17,约束关系图标,是,中点,RelationIcon(midpoint),SwiftUI Canvas,约束按钮,其它自绘
+18,约束关系图标,是,同心,RelationIcon(concentric),SwiftUI Canvas,约束按钮,其它自绘
+19,约束关系图标,是,水平,RelationIcon(horizontal),SwiftUI Canvas,约束按钮,其它自绘
+20,约束关系图标,是,竖直,RelationIcon(vertical),SwiftUI Canvas,约束按钮,其它自绘
+21,约束关系图标,是,等长,RelationIcon(equalLength),SwiftUI Canvas,约束按钮,其它自绘
+22,约束关系图标,是,对称,RelationIcon(symmetry),SwiftUI Canvas,约束按钮,其它自绘
+23,吸附图标,是,自动吸附,自绘磁铁（含 SF bolt.fill）,SwiftUI Canvas,右侧「自动吸附」,其它自绘
+24,SF Symbol,是,对齐,align.horizontal.center,SF Symbols,对齐,未重绘
+25,SF Symbol,是,任意角度,angle,SF Symbols,任意角度,未重绘
+26,SF Symbol,是,视图回正,arrow.counterclockwise,SF Symbols,视图回正,未重绘
+27,SF Symbol,是,镜像 / 阵列总角度,arrow.left.and.right,SF Symbols,镜像 / 阵列总角度,未重绘
+28,SF Symbol,是,阵列总位移,arrow.right,SF Symbols,阵列总位移,未重绘
+29,SF Symbol,是,延伸,arrow.right.to.line,SF Symbols,延伸,未重绘
+30,SF Symbol,是,平移,arrow.up.and.down.and.arrow.left.and.right,SF Symbols,平移,未重绘
+31,SF Symbol,是,缩放 / 适配,arrow.up.left.and.arrow.down.right,SF Symbols,缩放 / 适配,未重绘
+32,SF Symbol,是,分轴缩放,arrow.up.left.and.down.right.and.arrow.up.right.and.down.left,SF Symbols,分轴缩放,未重绘
+33,SF Symbol,是,撤销,arrow.uturn.backward.circle,SF Symbols,撤销,未重绘
+34,SF Symbol,是,重做,arrow.uturn.forward.circle,SF Symbols,重做,未重绘
+35,SF Symbol,是,吸附磁铁内部装饰,bolt.fill,SF Symbols,吸附磁铁内部装饰,未重绘
+36,SF Symbol,是,槽,capsule,SF Symbols,槽,未重绘
+37,SF Symbol,是,完成 / 退出 / 确认,checkmark,SF Symbols,完成 / 退出 / 确认,未重绘
+38,SF Symbol,是,待确认圆角或倒角,checkmark.circle,SF Symbols,待确认圆角或倒角,未重绘
+39,SF Symbol,是,可编辑行指示,chevron.right,SF Symbols,可编辑行指示,未重绘
+40,SF Symbol,是,圆 / 布尔运算,circle.circle,SF Symbols,圆 / 布尔运算,未重绘
+41,SF Symbol,是,显示模式,circle.lefthalf.filled,SF Symbols,显示模式,未重绘
+42,SF Symbol,是,更多成型 / 轮廓闭合,cube,SF Symbols,更多成型 / 轮廓闭合,未重绘
+43,SF Symbol,是,更多,ellipsis,SF Symbols,更多,未重绘
+44,SF Symbol,是,对象 / 草图菜单,ellipsis.circle,SF Symbols,对象 / 草图菜单,未重绘
+45,SF Symbol,是,隐藏,eye.slash,SF Symbols,隐藏,未重绘
+46,SF Symbol,是,文件菜单,folder,SF Symbols,文件菜单,未重绘
+47,SF Symbol,是,选择区域,hand.tap,SF Symbols,选择区域,未重绘
+48,SF Symbol,是,偏移范围·单边,line.diagonal,SF Symbols,偏移范围·单边,未重绘
+49,SF Symbol,是,整链 / 等比 / 关联,link,SF Symbols,整链 / 等比 / 关联,未重绘
+50,SF Symbol,是,未闭合,lock.open,SF Symbols,未闭合,未重绘
+51,SF Symbol,是,变换,move.3d,SF Symbols,变换,未重绘
+52,SF Symbol,是,椭圆,oval,SF Symbols,椭圆,未重绘
+53,SF Symbol,是,编辑,pencil,SF Symbols,编辑,未重绘
+54,SF Symbol,是,继续绘制,pencil.tip,SF Symbols,继续绘制,未重绘
+55,SF Symbol,是,输入,pencil.tip.crop.circle,SF Symbols,输入,未重绘
+56,SF Symbol,是,多边形 / 控制样条,pentagon,SF Symbols,多边形 / 控制样条,未重绘
+57,SF Symbol,是,新建草图,plus,SF Symbols,新建草图,未重绘
+58,SF Symbol,是,新建 XY 草图 / 复制,plus.square.on.square,SF Symbols,新建 XY 草图 / 复制,未重绘
+59,SF Symbol,是,矩形,rectangle,SF Symbols,矩形,未重绘
+60,SF Symbol,是,对齐·重选贴合面,rectangle.on.rectangle,SF Symbols,对齐·重选贴合面,未重绘
+61,SF Symbol,是,分割,rectangle.split.2x1,SF Symbols,分割,未重绘
+62,SF Symbol,是,放样,rectangle.stack,SF Symbols,放样,未重绘
+63,SF Symbol,是,向左旋转 90°,rotate.left,SF Symbols,向左旋转 90°,未重绘
+64,SF Symbol,是,旋转草图 / 向右旋转 90°,rotate.right,SF Symbols,旋转草图 / 向右旋转 90°,未重绘
+65,SF Symbol,是,标注尺寸,ruler,SF Symbols,标注尺寸,未重绘
+66,SF Symbol,是,修剪,scissors,SF Symbols,修剪,未重绘
+67,SF Symbol,是,直线 / 弧,scribble.variable,SF Symbols,直线 / 弧,未重绘
+68,SF Symbol,是,点,smallcircle.filled.circle,SF Symbols,点,未重绘
+69,SF Symbol,是,绘制草图,square.and.pencil,SF Symbols,绘制草图,未重绘
+70,SF Symbol,是,草图可见,square.dashed,SF Symbols,草图可见,未重绘
+71,SF Symbol,是,草图平面,square.on.square,SF Symbols,草图平面,未重绘
+72,SF Symbol,是,对象列表,square.stack.3d.up,SF Symbols,对象列表,未重绘
+73,SF Symbol,是,删除,trash,SF Symbols,删除,未重绘
+74,SF Symbol,是,样条·拟合,waveform.path.ecg,SF Symbols,样条·拟合,未重绘
+75,SF Symbol,是,取消 / 清除选择,xmark,SF Symbols,取消 / 清除选择,未重绘
+76,SF Symbol,是,数字键盘取消,xmark.circle.fill,SF Symbols,数字键盘取消,未重绘
+77,约束字符（另计）,否,中点约束符号,⊙,Unicode 字符,约束列表 / 约束提示,字符
+78,约束字符（另计）,否,对称约束符号,◁┊▷,Unicode 字符,约束列表 / 约束提示,字符
+79,约束字符（另计）,否,水平约束符号,H,Unicode 字符,约束列表 / 约束提示,字符
+80,约束字符（另计）,否,竖直约束符号,V,Unicode 字符,约束列表 / 约束提示,字符
+81,约束字符（另计）,否,长度约束符号,↔,Unicode 字符,约束列表 / 约束提示,字符
+82,约束字符（另计）,否,平行约束符号,∥,Unicode 字符,约束列表 / 约束提示,字符
+83,约束字符（另计）,否,垂直约束符号,⊥,Unicode 字符,约束列表 / 约束提示,字符
+84,约束字符（另计）,否,等长约束符号,＝,Unicode 字符,约束列表 / 约束提示,字符
+85,约束字符（另计）,否,同心约束符号,◎,Unicode 字符,约束列表 / 约束提示,字符
+86,约束字符（另计）,否,相切约束符号,◠,Unicode 字符,约束列表 / 约束提示,字符
+87,约束字符（另计）,否,角度约束符号,∠,Unicode 字符,约束列表 / 约束提示,字符
+88,约束字符（另计）,否,半径约束符号,R,Unicode 字符,约束列表 / 约束提示,字符
+89,约束字符（另计）,否,重合约束符号,●,Unicode 字符,约束列表 / 约束提示,字符

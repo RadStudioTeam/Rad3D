@@ -141,7 +141,12 @@ RAD3D_C_API rad3d_session* rad3d_sketch_next(const rad3d_session* source,
 // returns the number of points written, or 0 for invalid input/capacity.
 RAD3D_C_API int rad3d_spline_samples_v1(const double* uv, int count, int closed,
     int per_span, double* out_uv, int capacity_points);
-// Mode-aware spline sampling. `kind` is 0 = interpolating, 1 = fit (cubic
+// Solve a centripetal natural cubic. uv has count pairs, arms has 2*count
+// pairs (incoming, outgoing), pinned has count bytes. Pinned arms are
+// inputs. Returns 1 on success. classify only reads arms and writes pinned.
+RAD3D_C_API int rad3d_spline_fit_v1(const double* uv, int count, double* arms,
+    unsigned char* pinned, int classify);
+// Mode-aware spline sampling. Kind 3 selects a clamped degree <=4 B-spline. `kind` is 0 = interpolating, 1 = fit (cubic
 // Hermite chain), 2 = control (N-degree Bezier; a two-point control spline
 // with handles is preliminary Hermite). `uv` contains the full point list,
 // `handles` contains two [in, out] control points per point for fit/handle mode.

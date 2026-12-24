@@ -30,7 +30,7 @@ public final class MainActivity extends Activity implements SketchView.Listener 
         try (FileOutputStream out = new FileOutputStream(file)) {
             out.write(text.getBytes(StandardCharsets.UTF_8));
         } catch (Exception error) {
-            android.util.Log.e("Rad3DAndroid", "Report write failed", error);
+            android.util.Log.e("Rad3D", "Report write failed", error);
             if (status != null) status.setText("报告写入失败: " + error);
         }
     }
@@ -89,7 +89,7 @@ public final class MainActivity extends Activity implements SketchView.Listener 
         });
 
         TextView heading = new TextView(this);
-        heading.setText("Rad3D · Android M2 共享直线拖动");
+        heading.setText("Rad3D");
         heading.setTextColor(Color.rgb(232, 236, 242));
         heading.setTextSize(18f);
         root.addView(heading);

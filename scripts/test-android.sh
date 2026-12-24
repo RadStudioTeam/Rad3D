@@ -10,7 +10,7 @@ jdk="${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 adb="${ADB:-$sdk/platform-tools/adb}"
 emulator="${ANDROID_EMULATOR:-$sdk/emulator/emulator}"
 avd="${RAD3D_AVD:-rad3d-m2-api35}"
-apk="${1:-$root/build/android/Rad3DAndroid-debug.apk}"
+apk="${1:-$root/build/android/Rad3D-debug.apk}"
 out="$root/build/android"
 package="org.rad3d.android"
 activity="$package/.MainActivity"
@@ -114,7 +114,7 @@ done
 printf '%s\n' "$report" > "$report_path"
 cat "$report_path"
 if [[ -z "$report" || "$report" == FAIL* ]]; then
-    "$adb" -s "$serial" logcat -d -s AndroidRuntime:E Rad3DAndroid:E | tail -80 >&2 || true
+    "$adb" -s "$serial" logcat -d -s AndroidRuntime:E Rad3D:E | tail -80 >&2 || true
     exit 1
 fi
 for expected in \
@@ -139,7 +139,7 @@ done
 printf '%s\n' "$ui_report" > "$out/ui-report.txt"
 cat "$out/ui-report.txt"
 if [[ "$ui_report" != 'PASS ui stylus=1'* ]]; then
-    "$adb" -s "$serial" logcat -d -s AndroidRuntime:E Rad3DAndroid:E | tail -120 >&2 || true
+    "$adb" -s "$serial" logcat -d -s AndroidRuntime:E Rad3D:E | tail -120 >&2 || true
     exit 1
 fi
 sleep 1

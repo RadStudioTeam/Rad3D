@@ -4,8 +4,11 @@ import simd
 struct SketchInspector: View {
     let draft: Draft
     let edge: EdgeMeasurements
+    let scaled: CGFloat
+    let save: (DimensionKey,SketchUV) -> Void
     let open: (MeasureField,Bool,CGPoint) -> Void
     @State private var point: MeasureField?
+    @State private var drag: (field:MeasureField, delta:CGSize)?
 
     private func project(_ p: SketchUV, _ size: CGSize) -> CGPoint {
         let k = max(0.001,min(size.width,size.height)/120*draft.scale)
@@ -17,41 +20,41 @@ struct SketchInspector: View {
     private func text(_ value: Double) -> String {
         value.formatted(.number.grouping(.never).precision(.fractionLength(0...4)))
     }
-    func markers(_ size: CGSize) -> some View {
+    private func markers(_ size: CGSize, _ boxes:[MeasureField:CGRect]) -> some View {
         Canvas { ctx,_ in
-            if edge.arc, let c = edge.center {
-                let center = project(c,size)
-                var rays = Path()
-                for endpoint in [edge.a,edge.b] {
-                    let p = project(endpoint,size)
-                    let d = max(1,hypot(p.x-center.x,p.y-center.y))
-                    rays.move(to:center)
-                    rays.addLine(to:CGPoint(x:p.x+32*(p.x-center.x)/d,y:p.y+32*(p.y-center.y)/d))
-                }
-                let r = edge.radius*min(size.width,size.height)/120*draft.scale+32
-                var ring = Path()
-                let start = atan2(edge.a.v-c.v,edge.a.u-c.u)
-                for i in 0...96 {
-                    let t = draft.rotation-start-edge.sweep*Double(i)/96
-                    let p = CGPoint(x:center.x+r*cos(t),y:center.y+r*sin(t))
-                    if i == 0 { ring.move(to:p) } else { ring.addLine(to:p) }
-                }
-                ctx.stroke(rays,with:.color(.white.opacity(0.65)),style:StrokeStyle(lineWidth:1,dash:[4,3]))
-                ctx.stroke(ring,with:.color(.white.opacity(0.85)),lineWidth:1)
-            }
+            let drawing = DimensionDrawing()
+            let a = project(edge.a,size), b = project(edge.b,size)
             for f in edge.fields {
-                let line = guide(f,size)
-                var path = Path()
-                path.move(to:line.0)
-                path.addLine(to:line.1)
-                path.addLine(to:location(f,size))
-                ctx.stroke(path,with:.color(.white.opacity(0.72)),lineWidth:1)
+                guard let box = boxes[f] else { continue }
+                let label = CGPoint(x:box.midX,y:box.midY)
+                if let c = edge.center {
+                    let center = project(c,size)
+                    let start = atan2(a.y-center.y,a.x-center.x)
+                    if f == .sweep {
+                        drawing.angular(center,from:a,to:b,sweep:-edge.sweep,label:label)
+                    } else if f == .radius {
+                        let radius = edge.radius*min(size.width,size.height)/120*draft.scale
+                        drawing.radial(center,radius:radius,label:box,start:start,
+                                       sweep:edge.circle ? 2 * .pi : -edge.sweep)
+                    } else {
+                        drawing.leader(to:guide(f,size).0,from:label)
+                    }
+                } else if f == .length {
+                    drawing.linear(a,b,label:box)
+                } else {
+                    drawing.leader(to:a,from:label)
+                }
             }
+            ctx.withCGContext { drawing.draw(in:$0) }
             for field in edge.points {
                 let p = project(edge.point(field),size)
-                let dot = Path(ellipseIn:CGRect(x:p.x-4,y:p.y-4,width:8,height:8))
-                ctx.fill(dot,with:.color(field == .middle ? .purple : field == .center ? .orange : .blue))
-                ctx.stroke(dot,with:.color(.white),lineWidth:1)
+                let r = SketchStyle.Point.vertexRadius
+                let dot = Path(ellipseIn:CGRect(x:p.x-r,y:p.y-r,width:2*r,height:2*r))
+                let color: Color = Color(uiColor: field == .middle ? SketchStyle.Line.helper
+                                         : field == .center ? SketchStyle.Geometry.selected
+                                         : SketchStyle.Geometry.underDefined)
+                ctx.fill(dot, with: .color(color))
+                ctx.stroke(dot,with:.color(Color(uiColor:SketchStyle.Point.ring)),lineWidth: SketchStyle.Point.vertexRingWidth)
             }
         }.allowsHitTesting(false)
     }
@@ -77,25 +80,65 @@ struct SketchInspector: View {
         return (base,CGPoint(x:base.x+dx*offset,y:base.y+dy*offset))
     }
 
-    // Keep each target off the handles and previously placed dimensions.
-    func location(_ field: MeasureField,_ size: CGSize) -> CGPoint {
+    private func key(_ f:MeasureField) -> DimensionKey {
+        .edge(edge.pick.contour,edge.pick.index,f)
+    }
+
+    private func reference(_ f:MeasureField,_ size:CGSize) -> CGPoint {
+        if f == .radius, let c = edge.center { return project(c,size) }
+        return guide(f,size).0
+    }
+
+    private func layout(_ size: CGSize) -> [MeasureField:CGRect] {
+        let m = SketchStyle.Dimension.Metrics(size,scaled:scaled)
+        let inset = m.railInset(size)
         let handles = edge.points.map { project(edge.point($0),size) }
-        var used = handles.map { CGRect(x:$0.x-15,y:$0.y-16,width:30,height:50) }
-        for f in edge.fields {
-            let base = guide(f,size).1
-            var candidate = base
-            for delta in [0,-42,42,-84,84,-126,126,-168,168] {
-                let inset = min(size.width/2,135)
-                candidate = CGPoint(x:min(size.width-inset,max(inset,base.x)),
-                                    y:min(size.height-45,max(45,base.y+CGFloat(delta))))
-                let box = CGRect(x:candidate.x-62,y:candidate.y-19,width:124,height:38)
-                if !used.contains(where:{ $0.intersects(box) }) {
-                    used.append(box)
-                    break
+        var used = handles.map { CGRect(x:$0.x-15,y:$0.y-15,width:30,height:30) }
+        var boxes = [MeasureField:CGRect]()
+        // Reserve moved labels before placing automatic ones.
+        let fields = edge.fields.filter { draft.labelOffsets[key($0)] != nil } + edge.points +
+            edge.fields.filter { draft.labelOffsets[key($0)] == nil }
+        for f in fields {
+            let isPoint = f.coordinate
+            let w = min(max(80,size.width-2*inset),m.width(isPoint ? f.rawValue : label(f),minimum:isPoint ? 54 : 78))
+            let h = isPoint ? max(44,m.height-6) : m.height
+            let extent = CGSize(width:w,height:h)
+            let p = project(edge.point(f),size)
+            let base = isPoint ? CGPoint(x:p.x,y:p.y+h/2+21) : guide(f,size).1
+            let moved = draft.labelPoint(key(f),from:reference(f,size),canvas:size)
+            var best = CGRect.zero
+            var score = CGFloat.infinity
+            for y in [0,-1,1,-2,2,-3,3,-4,4] {
+                for x in [0,-1,1,-2,2] {
+                    let dx = CGFloat(x)*(w+SketchStyle.Dimension.spacing)
+                    let dy = CGFloat(y)*(h+SketchStyle.Dimension.spacing)
+                    let cx = min(size.width-inset-w/2,max(inset+w/2,base.x+dx))
+                    let pos = SketchStyle.Dimension.clamp(moved ?? CGPoint(x:cx,y:base.y+dy),extent:extent,canvas:size)
+                    let rect = CGRect(x:pos.x-w/2,y:pos.y-h/2,width:w,height:h)
+                    let distance = hypot(base.x-pos.x,base.y-pos.y)
+                    if distance >= score { continue }
+                    let penalty = used.contains { $0.intersects(rect.insetBy(dx:-5,dy:-5)) } ? CGFloat(10000) : 0
+                    if distance+penalty < score { score = distance+penalty; best = rect }
+                    if moved != nil || score == 0 { break }
                 }
+                if moved != nil || score == 0 { break }
             }
-            if f == field { return candidate }
+            boxes[f] = best
+            used.append(best)
         }
+        return boxes
+    }
+
+    private func preview(_ boxes:[MeasureField:CGRect],_ size:CGSize) -> [MeasureField:CGRect] {
+        guard let drag, let box = boxes[drag.field] else { return boxes }
+        var result = boxes
+        let p = translatedLabel(CGPoint(x:box.midX,y:box.midY),drag.delta,box.size,size)
+        result[drag.field] = box.offsetBy(dx:p.x-box.midX,dy:p.y-box.midY)
+        return result
+    }
+
+    func location(_ field: MeasureField,_ size: CGSize) -> CGPoint {
+        if let box = layout(size)[field] { return CGPoint(x:box.midX,y:box.midY) }
         return project(edge.point(field),size)
     }
 
@@ -105,28 +148,42 @@ struct SketchInspector: View {
 
     private func label(_ f: MeasureField) -> String {
         let prefix = f == .radius ? "R " : f == .arcLength ? "弧长 " : f == .direction ? "∠ " : ""
-        return prefix+text(edge.value(f))+(f.degrees ? "°" : " mm")
+        return prefix+text(edge.value(f))+SketchStyle.canvasSuffix(f.degrees ? "°" : "mm")
     }
 
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
-            markers(size)
+            let m = SketchStyle.Dimension.Metrics(size,scaled:scaled)
+            let boxes = layout(size)
+            markers(size,preview(boxes,size))
             ForEach(edge.fields,id:\.self) { f in
-                let anchor = location(f,size)
-                Button { open(f,false,anchor) } label: {
-                    Text(label(f)).font(.system(size:15,weight:.medium).monospacedDigit())
-                        .lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,5).padding(.vertical,3)
-                        .background(Color(white:0.085),in:RoundedRectangle(cornerRadius:5))
-                        .frame(width:124,height:38).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(.white).position(anchor)
+                if let box = boxes[f] {
+                    let base = CGPoint(x:box.midX,y:box.midY)
+                    let delta = drag?.field == f ? drag?.delta : nil
+                    MovableDimension(extent:box.size,point:translatedLabel(base,delta,box.size,size),
+                        open:{ open(f,false,$0) },move:{ delta,finished in
+                            drag = finished ? nil : delta.map { (f,$0) }
+                            guard finished, let delta else { return }
+                            let end = translatedLabel(base,delta,box.size,size)
+                            let anchor = reference(f,size)
+                            save(key(f),draft.labelVector(CGPoint(x:end.x-anchor.x,y:end.y-anchor.y),canvas:size))
+                        }) {
+                        Text(label(f)).font(.system(size:m.value,weight:.semibold).monospacedDigit())
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                    }
+                }
             }
             ForEach(edge.points,id:\.self) { f in
-                let p = project(edge.point(f),size)
-                Button(f.rawValue) { point = point == f ? nil : f }
-                    .font(.caption2.bold()).buttonStyle(.plain).foregroundStyle(.white)
-                    .padding(4).background(Color.black.opacity(0.45),in:Capsule())
-                    .position(x:p.x,y:p.y+24)
+                if let box = boxes[f] {
+                    Button { point = point == f ? nil : f } label: {
+                        Text(f.rawValue).font(.system(size:m.caption,weight:.medium))
+                            .frame(width:box.width,height:box.height)
+                            .foregroundStyle(Color(uiColor:SketchStyle.Badge.foreground))
+                            .background(Color(uiColor:SketchStyle.Badge.background),in:RoundedRectangle(cornerRadius:SketchStyle.Dimension.cornerRadius))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).position(x:box.midX,y:box.midY)
+                }
             }
             if let point {
                 let p = project(edge.point(point),size)
@@ -134,10 +191,11 @@ struct SketchInspector: View {
                 HStack(spacing:8) {
                     ForEach([false,true],id:\.self) { y in
                         Button((y ? "Y " : "X ")+text(edge.value(point,y:y))) { open(point,y,anchor) }
-                            .frame(minHeight:36)
+                            .frame(minHeight:m.height)
                     }
-                }.font(.callout.monospacedDigit()).buttonStyle(.plain).padding(.horizontal,8)
-                    .background(.ultraThickMaterial,in:RoundedRectangle(cornerRadius:8)).position(anchor)
+                }.font(.system(size:m.value).monospacedDigit()).buttonStyle(.plain).padding(.horizontal,8)
+                    .foregroundStyle(Color(uiColor:SketchStyle.Dimension.color))
+                    .background(Color(uiColor:SketchStyle.Dimension.backdrop),in:RoundedRectangle(cornerRadius:SketchStyle.Dimension.cornerRadius)).position(anchor)
             }
         }
     }
@@ -238,9 +296,13 @@ struct RailLabel: View {
         ZStack(alignment: .topTrailing) {
             VStack(spacing: 2) {
                 if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(height: 19)
+                    if let icon = ToolIcon(rawValue: systemImage) {
+                        ToolIconView(icon: icon).frame(width: 20, height: 20)
+                    } else {
+                        Image(systemName: systemImage)
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(height: 19)
+                    }
                 }
                 Text(title)
                     .font(.system(size: 10, weight: .semibold))
@@ -282,41 +344,51 @@ struct RailButton: View {
     }
 }
 
-struct RailPanel<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-    var body: some View {
-        VStack(spacing: 3, content: content)
-            .padding(5)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .stroke(.white.opacity(0.17), lineWidth: 0.8))
-            .shadow(color: .black.opacity(0.24), radius: 12, y: 5)
-    }
-}
-
-struct ConstraintRailButton: View {
+struct RelationIcon: View {
     let kind: SketchConstraintKind
-    let enabled: Bool
-    let action: () -> Void
-
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Text(kind.symbol)
-                    .font(.system(size: 16, weight: .bold))
-                    .frame(width: 22)
-                Text(kind.label)
-                    .font(.system(size: 11, weight: .semibold))
-                Spacer(minLength: 0)
+        Canvas { ctx, size in
+            ctx.translateBy(x: size.width/2-12, y: size.height/2-12)
+            func line(_ points: [CGPoint]) {
+                var path = Path()
+                path.addLines(points)
+                ctx.stroke(path,with:.foreground,style:StrokeStyle(lineWidth:1.7,lineCap:.round,lineJoin:.round))
             }
-            .padding(.horizontal, 7)
-            .frame(width: 70, height: 27)
-            .foregroundStyle(enabled ? Color.primary : Color.secondary.opacity(0.5))
-            .background(Color.white.opacity(enabled ? 0.07 : 0.025),
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) {
+                let path = Path(ellipseIn: CGRect(x:x-r,y:y-r,width:2*r,height:2*r))
+                if r <= 2 { ctx.fill(path,with:.foreground) }
+                else { ctx.stroke(path,with:.foreground,lineWidth:1.6) }
+            }
+            switch kind {
+            case .parallel:
+                line([.init(x:3,y:17),.init(x:17,y:3)])
+                line([.init(x:7,y:21),.init(x:21,y:7)])
+            case .perpendicular:
+                line([.init(x:4,y:3),.init(x:4,y:20),.init(x:21,y:20)])
+                line([.init(x:4,y:13),.init(x:11,y:13),.init(x:11,y:20)])
+            case .tangent:
+                circle(12,13,8); line([.init(x:2,y:5),.init(x:22,y:5)]); circle(12,5,2)
+            case .coincident:
+                line([.init(x:2,y:18),.init(x:10,y:10),.init(x:21,y:21)])
+                line([.init(x:14,y:6),.init(x:18,y:2)]); circle(10,10,2)
+            case .midpoint:
+                line([.init(x:2,y:12),.init(x:22,y:12)])
+                for x: CGFloat in [2,12,22] { circle(x,12,x == 12 ? 3 : 1.5) }
+            case .concentric: circle(12,12,10); circle(12,12,5); circle(12,12,1.5)
+            case .horizontal, .vertical:
+                if kind == .vertical { ctx.translateBy(x:24,y:0); ctx.rotate(by:.degrees(90)) }
+                line([.init(x:2,y:10),.init(x:22,y:10)])
+                for i in [3,9,15] { line([.init(x:i,y:15),.init(x:i+4,y:15)]) }
+            case .equalLength:
+                for y: CGFloat in [8,16] { line([.init(x:3,y:y),.init(x:21,y:y)]) }
+            case .symmetry:
+                line([.init(x:12,y:2),.init(x:12,y:22)])
+                for x: CGFloat in [2,22] {
+                    line([.init(x:x,y:4),.init(x:(x+12)/2,y:12),.init(x:x,y:20),.init(x:x,y:4)])
+                }
+            default: break
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
     }
 }
 
@@ -374,8 +446,8 @@ struct ViewCube: View {
     private func project(_ p: SIMD3<Float>, in size: CGSize) -> CGPoint {
         let view = rotate(p)
         let extent = min(size.width, size.height)
-        return CGPoint(x: size.width / 2 + CGFloat(view.x) * extent * 0.33,
-                       y: size.height / 2 - CGFloat(view.y) * extent * 0.33)
+        return CGPoint(x: size.width / 2 + CGFloat(view.x) * extent * 0.285,
+                       y: size.height / 2 - CGFloat(view.y) * extent * 0.285)
     }
 
     private struct ProjectedFace {
@@ -395,7 +467,7 @@ struct ViewCube: View {
             let center = CGPoint(x: points.map(\.x).reduce(0, +) / CGFloat(points.count),
                                  y: points.map(\.y).reduce(0, +) / CGFloat(points.count))
             return ProjectedFace(direction: face.direction, label: face.label, points: points,
-                                 center: center, depth: normal.z, shade: 0.22 + Double(normal.z) * 0.20)
+                                 center: center, depth: normal.z, shade: 0.14 + Double(normal.z) * 0.15)
         }.sorted { $0.depth < $1.depth }
     }
 
@@ -404,15 +476,27 @@ struct ViewCube: View {
             let faces = visibleFaces(in: geometry.size)
             ZStack {
                 Canvas { context, _ in
+                    let axes: [(SIMD3<Float>, Color, String)] = [([1,0,0],.red,"X"),([0,1,0],.green,"Y"),([0,0,1],.blue,"Z")]
+                    for (axis, color, name) in axes {
+                        let v = rotate(axis)
+                        guard abs(v.z) < 0.98 else { continue }
+                        let origin = CGPoint(x: geometry.size.width/2, y: geometry.size.height/2)
+                        let end = CGPoint(x: origin.x + CGFloat(v.x)*38, y: origin.y - CGFloat(v.y)*38)
+                        var line = Path()
+                        line.move(to: origin); line.addLine(to: end)
+                        context.stroke(line, with: .color(color), lineWidth: 1.5)
+                        context.draw(Text(name).font(.system(size: 9, weight: .bold)).foregroundColor(color),
+                                     at: CGPoint(x: origin.x + CGFloat(v.x)*43, y: origin.y - CGFloat(v.y)*43))
+                    }
                     for face in faces {
                         var path = Path()
                         path.addLines(face.points)
                         path.closeSubpath()
                         context.fill(path, with: .color(Color(red: face.shade,
-                                                              green: face.shade + 0.09,
-                                                              blue: face.shade + 0.18)))
+                                                              green: face.shade,
+                                                              blue: face.shade + 0.02)))
                         context.stroke(path, with: .color(.white.opacity(0.35)), lineWidth: 0.8)
-                        context.draw(Text(face.label).font(.system(size: 11, weight: .bold)).foregroundColor(.white),
+                        context.draw(Text(face.label).font(.system(size: face.depth > 0.96 ? 22 : 12, weight: .bold)).foregroundColor(.white),
                                      at: face.center)
                     }
                 }
@@ -431,7 +515,7 @@ struct ViewCube: View {
                 }
             }
         }
-        .frame(width: 72, height: 72)
+        .frame(width: 94, height: 94)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("视角立方体")
     }
@@ -508,6 +592,7 @@ struct SketchOverlay: View {
                 }
                 for sketch in sketches where sketch.visible {
                     var area = Path()
+                    let definitionColor = Color(uiColor: SketchStyle.Geometry.color(for: sketch.definitionState))
                     for (pi, profile) in sketch.profiles.enumerated() {
                         let parent = sketch.parents.flatMap { $0.indices.contains(pi) ? $0[pi] : nil }
                         let primary = sketch.id == selectedSketchID && selectedProfile != nil &&
@@ -528,22 +613,25 @@ struct SketchOverlay: View {
                         if sweepMode && loftIndex == 1 {
                             if let end = points.dropFirst().first(where:{ hypot($0.x-points[0].x,$0.y-points[0].y)>2 }) {
                                 let angle = atan2(end.y-points[0].y,end.x-points[0].x)
-                                let arrow = Text("➤").font(.title2.bold()).foregroundColor(.orange)
+                                let arrow = Text("➤").font(.title2.bold()).foregroundColor(Color(uiColor:SketchStyle.Geometry.selected))
                                 context.drawLayer { layer in
                                     layer.translateBy(x:points[0].x,y:points[0].y)
                                     layer.rotate(by:.radians(Double(angle)))
                                     layer.draw(arrow,at:.zero,anchor:.leading)
                                 }
                             }
-                        } else if profile.closed {
+                        } else if profile.closed && !profile.isConstruction {
                             if selected { area.addPath(path) }
-                            else { context.fill(path,with:.color(Color(red:0.38,green:0.79,blue:1).opacity(0.11))) }
+                            else { context.fill(path, with: .color(Color(uiColor: SketchStyle.Geometry.fill).opacity(SketchStyle.Geometry.fillAlpha))) }
                         }
-                        context.stroke(path,
-                                       with: .color(selected ? Color.blue : Color(red: 0.38, green: 0.79, blue: 1.0).opacity(0.78)),
-                                       style: StrokeStyle(lineWidth: selected ? 3.0 : 1.7, lineCap: .round, lineJoin: .round))
+                        let baseColor = selected ? Color(uiColor:SketchStyle.Geometry.selected) : definitionColor
+                        let strokeColor = profile.isConstruction ? baseColor.opacity(SketchStyle.Geometry.constructionAlpha) : baseColor
+                        context.stroke(path, with: .color(strokeColor),
+                                       style: StrokeStyle(lineWidth: SketchStyle.Geometry.width,
+                                                          lineCap: .round, lineJoin: .round,
+                                                          dash: profile.isConstruction ? SketchStyle.Line.dashConstruction : []))
                     }
-                    context.fill(area,with:.color(.orange.opacity(0.28)),style:FillStyle(eoFill:true))
+                    context.fill(area,with:.color(Color(uiColor:SketchStyle.Geometry.selected).opacity(SketchStyle.Geometry.selectedFillAlpha)),style:FillStyle(eoFill:true))
                 }
                 for (order, pick) in pairPicks.enumerated() {
                     let point = project(pick.anchor, viewport: size)
@@ -583,6 +671,143 @@ struct SketchOverlay: View {
             }
             .allowsHitTesting(false)
         }
+    }
+}
+
+// MARK: - Plane-turn sketch entry
+
+/// One-shot transition state for entering a sketch from a picked plane. The
+/// source quad is the selected plane as projected in the 3D view; the overlay
+/// folds its corners onto the screen rectangle, then scales up and fades out
+/// to reveal the origin-centred sketch.
+struct SketchPlaneEntryAnimation {
+    enum Phase { case flip, reveal }
+    let id = UUID()
+    let from: [CGPoint]
+    let aspect: CGFloat
+    let startedAt: Date
+    let phase: Phase
+    static let flipDuration: Double = 0.36
+    static let revealDuration: Double = 0.32
+    static var totalDuration: Double { flipDuration + revealDuration }
+
+    init(from: [CGPoint], aspect: CGFloat = 1, phase: Phase = .flip, startedAt: Date = Date()) {
+        self.from = from
+        self.aspect = aspect
+        self.startedAt = startedAt
+        self.phase = phase
+    }
+
+    /// Match the four source corners to the screen rectangle with the least
+    /// travel. Trying both orientations avoids a spurious half-turn when the
+    /// projected plane's winding is opposite to the screen quad's winding.
+    static func screenTarget(from: [CGPoint], size: CGSize, aspect: CGFloat = 1) -> [CGPoint] {
+        let longest = min(size.width, size.height) * 0.66
+        let ratio = max(0.05, min(20, aspect))
+        let width = ratio >= 1 ? longest : longest * ratio
+        let height = ratio >= 1 ? longest / ratio : longest
+        let cx = size.width / 2, cy = size.height / 2
+        let rect = [CGPoint(x: cx - width / 2, y: cy - height / 2),
+                    CGPoint(x: cx + width / 2, y: cy - height / 2),
+                    CGPoint(x: cx + width / 2, y: cy + height / 2),
+                    CGPoint(x: cx - width / 2, y: cy + height / 2)]
+        guard from.count == 4 else { return rect }
+        var best = rect
+        var bestCost = CGFloat.greatestFiniteMagnitude
+        for flipped in [false, true] {
+            let base = flipped ? [rect[0], rect[3], rect[2], rect[1]] : rect
+            for shift in 0..<4 {
+                var candidate: [CGPoint] = []
+                var cost: CGFloat = 0
+                for i in 0..<4 {
+                    let point = base[(shift + i) % 4]
+                    candidate.append(point)
+                    cost += hypot(from[i].x - point.x, from[i].y - point.y)
+                }
+                if cost < bestCost { bestCost = cost; best = candidate }
+            }
+        }
+        return best
+    }
+}
+
+struct SketchPlaneEntryOverlay: View {
+    let entry: SketchPlaneEntryAnimation
+    let size: CGSize
+
+    private static func point(_ c: [CGPoint], _ u: CGFloat, _ v: CGFloat) -> CGPoint {
+        let top = CGPoint(x: c[0].x + (c[1].x - c[0].x) * u,
+                          y: c[0].y + (c[1].y - c[0].y) * u)
+        let bottom = CGPoint(x: c[3].x + (c[2].x - c[3].x) * u,
+                             y: c[3].y + (c[2].y - c[3].y) * u)
+        return CGPoint(x: top.x + (bottom.x - top.x) * v,
+                       y: top.y + (bottom.y - top.y) * v)
+    }
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            Canvas { context, _ in
+                let elapsed = timeline.date.timeIntervalSince(entry.startedAt)
+                let flip = SketchPlaneEntryAnimation.flipDuration
+                let reveal = SketchPlaneEntryAnimation.revealDuration
+                guard elapsed >= 0,
+                      entry.from.count == 4, size.width > 1, size.height > 1 else { return }
+                let target = SketchPlaneEntryAnimation.screenTarget(from: entry.from, size: size,
+                                                                    aspect: entry.aspect)
+                var corners = target
+                var fill = 0.0
+                var stroke = 0.0
+                var grid = 0.0
+                if entry.phase == .flip {
+                    let raw = min(1, elapsed / flip)
+                    let eased = raw * raw * (3 - 2 * raw)
+                    corners = zip(entry.from, target).map { from, to in
+                        CGPoint(x: from.x + (to.x - from.x) * eased,
+                                y: from.y + (to.y - from.y) * eased)
+                    }
+                    fill = 0.38 + 0.56 * eased
+                    stroke = 2.8 - 1.2 * eased
+                    grid = 0.34 * (1 - eased)
+                } else {
+                    let raw = min(1, elapsed / reveal)
+                    if raw >= 1 { return }
+                    let eased = 1 - (1 - raw) * (1 - raw)
+                    let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                    let scale = 1 + 0.9 * eased
+                    corners = target.map { p in
+                        CGPoint(x: center.x + (p.x - center.x) * scale,
+                                y: center.y + (p.y - center.y) * scale)
+                    }
+                    let fade = 1 - eased
+                    fill = 0.94 * fade
+                    stroke = 1.6 * fade
+                }
+                var quad = Path()
+                guard let first = corners.first else { return }
+                quad.move(to: first)
+                for point in corners.dropFirst() { quad.addLine(to: point) }
+                quad.closeSubpath()
+                context.fill(quad, with: .color(Color.blue.opacity(fill)))
+                if grid > 0.001 {
+                    var lines = Path()
+                    for i in 1..<6 {
+                        let t = CGFloat(i) / 6
+                        let a = Self.point(corners, t, 0), b = Self.point(corners, t, 1)
+                        lines.move(to: a); lines.addLine(to: b)
+                        let c = Self.point(corners, 0, t), d = Self.point(corners, 1, t)
+                        lines.move(to: c); lines.addLine(to: d)
+                    }
+                    context.stroke(lines, with: .color(.white.opacity(grid)),
+                                   style: StrokeStyle(lineWidth: 0.75, lineCap: .round))
+                }
+                if stroke > 0.01 {
+                    context.stroke(quad, with: .color(.cyan.opacity(min(1, stroke / 1.6))),
+                                   style: StrokeStyle(lineWidth: stroke, lineJoin: .round))
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {}
     }
 }
 
@@ -687,8 +912,8 @@ struct ProfileHandleControls: View {
         Image(systemName:name).font(.system(size:16,weight:.semibold))
             .foregroundStyle(active ? Color.white : Color.primary)
             .frame(width:34,height:34)
-            .background(active ? AnyShapeStyle(Color.blue) : AnyShapeStyle(.regularMaterial),in:RoundedRectangle(cornerRadius:10))
-            .overlay(RoundedRectangle(cornerRadius:10).stroke(active ? Color.blue : Color.secondary.opacity(0.3)))
+            .background(active ? AnyShapeStyle(Color(uiColor:SketchStyle.Geometry.selected)) : AnyShapeStyle(.regularMaterial),in:RoundedRectangle(cornerRadius:10))
+            .overlay(RoundedRectangle(cornerRadius:10).stroke(active ? Color(uiColor:SketchStyle.Geometry.selected) : Color.secondary.opacity(0.3)))
             .shadow(color:.black.opacity(0.12),radius:2,y:1)
             .frame(width:44,height:44).contentShape(Rectangle()).accessibilityLabel(title)
     }
@@ -746,17 +971,19 @@ struct ProfileHandleControls: View {
     private enum Field: String { case u = "U", v = "V", distance = "偏移", angle = "角度", count = "数量" }
     @State private var field: Field?
     @State private var buffer = ""
+    @ScaledMetric(relativeTo:.body) private var scaled = SketchStyle.Dimension.fontSize
     private func chip(_ item:Field, _ value:String) -> some View {
         Button {
             buffer = value
             field = item
         } label: {
             let number = Double(value)?.formatted(.number.grouping(.never).precision(.fractionLength(0...4))) ?? "—"
-            Text(item.rawValue+" "+number+(item == .angle ? "°" : item == .count ? "" : " mm"))
-                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                .padding(.horizontal,8).frame(minHeight:38)
-                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:9))
-                .overlay(RoundedRectangle(cornerRadius:9).stroke(Color.blue,lineWidth:2))
+            Text(item.rawValue+" "+number+SketchStyle.canvasSuffix(item == .angle ? "°" : item == .count ? "" : "mm"))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
+                .padding(.horizontal,10).frame(minWidth:68,minHeight:max(48,min(64,scaled*2.8)))
+                .font(.system(size:min(26,max(16,scaled)),weight:.semibold))
+                .foregroundStyle(Color(uiColor:SketchStyle.Dimension.color))
+                .background(Color(uiColor:SketchStyle.Dimension.backdrop),in:RoundedRectangle(cornerRadius:SketchStyle.Dimension.cornerRadius))
         }.buttonStyle(.plain)
     }
 
@@ -827,32 +1054,57 @@ struct ProfileHandleControls: View {
     }
 }
 
+private enum RailHeightKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 44
+}
+
+extension EnvironmentValues {
+    var railHeight: CGFloat {
+        get { self[RailHeightKey.self] }
+        set { self[RailHeightKey.self] = newValue }
+    }
+}
+
 struct ToolRailItem: View {
+    @Environment(\.railHeight) private var height
     let title:String
     let systemImage:String
     var active = false
     var more = false
 
+    var detail = ""
+
     var body: some View {
-        HStack(spacing:6) {
-            Image(systemName:systemImage)
-                .font(.system(size:18,weight:.medium))
-                .frame(width:36,height:36)
-                .foregroundStyle(active ? Color.white : Color.primary)
-                .background(active ? Color.accentColor : Color.secondary.opacity(0.10),in:RoundedRectangle(cornerRadius:9))
-                .overlay(alignment:.bottomTrailing) {
+        HStack(spacing: 7) {
+            Group {
+                if let icon = ToolIcon(rawValue: systemImage) {
+                    ToolIconView(icon: icon).frame(width: 21, height: 21)
+                } else { Image(systemName: systemImage).font(.system(size: 18, weight: .medium)) }
+            }
+                .frame(width: 36, height: min(36,height-4))
+                .foregroundStyle(active ? Color.black : .white)
+                .background(active ? Color.white : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .bottomTrailing) {
                     if more {
                         Path { path in
-                            path.move(to:CGPoint(x:0,y:7))
-                            path.addLine(to:CGPoint(x:7,y:0))
-                            path.addLine(to:CGPoint(x:7,y:7))
+                            path.move(to: CGPoint(x: 0, y: 7))
+                            path.addLine(to: CGPoint(x: 7, y: 0))
+                            path.addLine(to: CGPoint(x: 7, y: 7))
                             path.closeSubpath()
-                        }.fill(.secondary).frame(width:7,height:7).padding(3)
+                        }.fill(active ? Color.black.opacity(0.55) : .white.opacity(0.75))
+                            .frame(width: 7, height: 7).padding(3)
                     }
                 }
-            Text(title).font(.system(size:13,weight:.medium)).lineLimit(1)
-            Spacer(minLength:0)
-        }.frame(width:76,height:44).contentShape(Rectangle())
+                .frame(width: 44, height: height)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                if !detail.isEmpty {
+                    Text(detail).font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.8).shadow(color: .black, radius: 3)
+            .frame(width: 74, alignment: .leading)
+        }.contentShape(Rectangle())
     }
 }
 
@@ -866,5 +1118,274 @@ struct SketchToolRow: View {
         Button(action:action) {
             ToolRailItem(title:title,systemImage:systemImage,active:active)
         }.buttonStyle(.plain).accessibilityLabel(title)
+    }
+}
+
+enum ShapeField: Hashable {
+    case ellipse(EllipseField), diameter, angle, length, width, slotRadius, slotSweep
+
+    var unit: String {
+        switch self {
+        case .ellipse(let field): return field.unit
+        case .diameter, .length, .width, .slotRadius: return "mm"
+        case .angle, .slotSweep: return "°"
+        }
+    }
+}
+
+struct ShapeInspector: View {
+    @State private var drag: CGSize?
+
+    private func groupAnchor(_ size:CGSize) -> CGPoint {
+        let p = SlotGuide(profile)?.center ?? RectangleGuide(profile)?.center
+            ?? profile.polygonGuide?.center ?? profile.start
+        return draft.canvasAnchor(size,point:p)
+    }
+
+    private func groupLeader(_ size:CGSize,_ center:CGPoint) -> some View {
+        Canvas { ctx,_ in
+            let k = max(0.001,min(size.width,size.height)/120*draft.scale)
+            let points = profile.displayPoints(pointsPerMM:k).map { draft.canvasAnchor(size,point:$0) }
+            guard let first = points.first else { return }
+            var nearest = first
+            var distance = CGFloat.infinity
+            for (a,b) in zip(points,points.dropFirst()+[first]) {
+                let x = b.x-a.x, y = b.y-a.y
+                let t = min(1,max(0,((center.x-a.x)*x+(center.y-a.y)*y)/max(0.001,x*x+y*y)))
+                let p = CGPoint(x:a.x+t*x,y:a.y+t*y)
+                let d = hypot(center.x-p.x,center.y-p.y)
+                if d < distance { distance = d; nearest = p }
+            }
+            let drawing = DimensionDrawing()
+            drawing.leader(to:nearest,from:center)
+            ctx.withCGContext { drawing.draw(in:$0) }
+        }.allowsHitTesting(false)
+    }
+
+    let draft: Draft
+    let contour: Int
+    let save: (DimensionKey,SketchUV) -> Void
+    @ScaledMetric(relativeTo:.body) private var scaled = SketchStyle.Dimension.fontSize
+    let profile: SketchProfile
+    @Binding var field: ShapeField?
+    let commit: (SketchProfile) -> Void
+    @State private var text = ""
+
+    private struct Measure: Identifiable {
+        let id: ShapeField
+        let title: String
+        let value: Double
+    }
+
+    private var measures: [Measure] {
+        if let slot = SlotGuide(profile) {
+            var fields = [Measure(id:.width,title:"槽宽",value:slot.width),
+                          Measure(id:.length,title:slot.curved ? "中心弧长" : "中心距",value:slot.length),
+                          Measure(id:.angle,title:"旋转",value:slot.degrees)]
+            if slot.curved {
+                fields.append(Measure(id:.slotRadius,title:"中心半径",value:slot.radius))
+                fields.append(Measure(id:.slotSweep,title:"圆心角",value:slot.sweepDegrees))
+            }
+            return fields
+        }
+        if let g = profile.polygonGuide {
+            return [Measure(id:.diameter,title:g.diameterTitle,value:2*g.radius),
+                    Measure(id:.angle,title:"旋转",value:g.degrees)]
+        }
+        if let rect = RectangleGuide(profile) {
+            return [Measure(id:.length,title:"长度",value:rect.length),
+                    Measure(id:.width,title:"宽度",value:rect.width),
+                    Measure(id:.angle,title:"旋转",value:rect.degrees)]
+        }
+        guard let oval = profile.ellipse else { return [] }
+        return EllipseField.allCases.map { Measure(id:.ellipse($0),title:$0.rawValue,value:oval.value($0)) }
+    }
+
+    private func adjusted(_ field: ShapeField, _ value: Double) -> SketchProfile? {
+        switch field {
+        case .ellipse(let f):
+            guard let oval = profile.ellipse?.setting(f,to:value) else { return nil }
+            var result = profile
+            result.ellipse = oval
+            return result
+        case .diameter: return profile.polygonGuide?.adjusting(profile,diameter:value)
+        case .slotRadius: return SlotGuide(profile)?.adjusting(profile,radius:value)
+        case .slotSweep: return SlotGuide(profile)?.adjusting(profile,sweepDegrees:value)
+        case .length:
+            if let slot = SlotGuide(profile) { return slot.adjusting(profile,length:value) }
+            return RectangleGuide(profile)?.adjusting(profile,length:value)
+        case .width:
+            if let slot = SlotGuide(profile) { return slot.adjusting(profile,width:value) }
+            return RectangleGuide(profile)?.adjusting(profile,width:value)
+        case .angle:
+            if let slot = SlotGuide(profile) { return slot.adjusting(profile,degrees:value) }
+            if let rect = RectangleGuide(profile) { return rect.adjusting(profile,degrees:value) }
+            return profile.polygonGuide?.adjusting(profile,degrees:value)
+        }
+    }
+
+    private func reference(_ m:Measure, _ size:CGSize) -> CGPoint {
+        let k = max(0.001,min(size.width,size.height)/120*draft.scale)
+        let p: SketchUV
+        if let slot = SlotGuide(profile) {
+            let h: SlotGuide.Handle
+            switch m.id {
+            case .angle: h = .rotation
+            case .length: h = .end
+            case .slotRadius: h = .radius
+            case .slotSweep: h = .sweep
+            default: h = .width
+            }
+            p = slot.point(h,scale:k)
+        } else if let rect = RectangleGuide(profile) {
+            p = rect.point(m.id == .angle ? .rotation : .side(m.id == .length ? 1 : 2),scale:k)
+        } else if let g = profile.polygonGuide {
+            p = g.point(m.id == .angle ? .rotation : .diameter,scale:k)
+        } else if let oval = profile.ellipse {
+            let major = oval.x >= oval.y ? 0.0 : Double.pi/2
+            p = m.id == .ellipse(.rotation) ? oval.rotationHandle(center:profile.start,scale:k) :
+                oval.point(major+(m.id == .ellipse(.minor) ? .pi/2 : 0),center:profile.start)
+        } else { p = profile.start }
+        return draft.canvasAnchor(size,point:p)
+    }
+
+    private func location(_ size: CGSize, _ extent:CGSize, _ items:[Measure]) -> CGPoint {
+        let k = max(0.001,min(size.width,size.height)/120*draft.scale)
+        var points = profile.displayPoints(pointsPerMM:k).map { draft.canvasAnchor(size,point:$0) }
+        points += items.map { reference($0,size) }
+        if let slot = SlotGuide(profile) { points.append(draft.canvasAnchor(size,point:slot.center)) }
+        let box = points.reduce(CGRect.null) { $0.union(CGRect(origin:$1,size:.zero)) }
+        let gap = extent.height/2+22
+        let inset = min(size.width/2,extent.width/2+SketchStyle.Dimension.Metrics(size,scaled:scaled).railInset(size))
+        let x = min(size.width-inset,max(inset,box.midX))
+        let y = box.maxY+gap+extent.height/2 < size.height-44 || size.height-box.maxY >= box.minY
+            ? box.maxY+gap : box.minY-gap
+        return SketchStyle.Dimension.clamp(CGPoint(x:x,y:y),extent:extent,canvas:size)
+    }
+
+    private func number(_ m:Measure) -> String {
+        m.value.formatted(.number.grouping(.never).precision(.fractionLength(0...3)))+SketchStyle.canvasSuffix(m.id.unit)
+    }
+
+    private func cell(_ index:Int, _ count:Int, _ grid:SketchStyle.Dimension.Grid, _ origin:CGPoint) -> CGPoint {
+        let row = index/grid.columns
+        let inRow = min(grid.columns,count-row*grid.columns)
+        let dx = CGFloat(index%grid.columns)-CGFloat(inRow-1)/2
+        let dy = CGFloat(row)-CGFloat(grid.rows-1)/2
+        return CGPoint(x:origin.x+dx*(grid.cell.width+SketchStyle.Dimension.spacing),
+                       y:origin.y+dy*(grid.cell.height+SketchStyle.Dimension.spacing))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let items = measures
+            let metrics = SketchStyle.Dimension.Metrics(geo.size,scaled:scaled)
+            let widths = items.map { max(metrics.width(number($0)),metrics.width($0.title)) }
+            let grid = SketchStyle.Dimension.Grid(canvas:geo.size,metrics:metrics,widths:widths)
+            let key = DimensionKey.shape(contour)
+            let origin = groupAnchor(geo.size)
+            let saved = draft.labelPoint(key,from:origin,canvas:geo.size) ?? location(geo.size,grid.size,items)
+            let base = translatedLabel(saved,nil,grid.size,geo.size)
+            let center = translatedLabel(base,drag,grid.size,geo.size)
+            if let index = items.firstIndex(where:{ $0.id == field }) {
+                let m = items[index]
+                let anchor = cell(index,items.count,grid,center)
+                let result = Double(text).flatMap { adjusted(m.id,$0) }
+                let error = SlotGuide(profile)?.curved == true ? "槽宽须小于直径，圆心角在 0° 与 360° 之间，两端不能重叠" :
+                    m.id.unit == "°" ? "请输入有效角度" :
+                    profile.ellipse != nil ? "长轴 ≥ 短轴 > 0" : "请输入有效的正尺寸"
+                DimensionPad(title:m.title,unit:m.id.unit,text:$text,
+                             error:result == nil ? error : nil, cancel:{ field = nil }) {
+                    guard let result, let value = Double(text) else { return }
+                    field = nil
+                    if abs(value-m.value) > 1e-9 && result != profile { commit(result) }
+                }.id(m.id).onAppear { text = String(m.value) }
+                    .position(DimensionPad.position(anchor,in:geo.size,railInset:136))
+            } else {
+                groupLeader(geo.size,center)
+                ForEach(items.indices,id:\.self) { i in
+                    let m = items[i]
+                    MovableDimension(extent:grid.cell,point:cell(i,items.count,grid,center),
+                        open:{ _ in text = String(m.value); field = m.id },move:{ delta,finished in
+                            drag = finished ? nil : delta
+                            guard finished, let delta else { return }
+                            let end = translatedLabel(base,delta,grid.size,geo.size)
+                            save(key,draft.labelVector(CGPoint(x:end.x-origin.x,y:end.y-origin.y),canvas:geo.size))
+                        }) {
+                        VStack(spacing:3) {
+                            Text(m.title).font(.system(size:metrics.caption))
+                            Text(number(m)).font(.system(size:metrics.value,weight:.semibold).monospacedDigit())
+                        }.lineLimit(1).minimumScaleFactor(0.85)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Use window coordinates so moving the label under the Pencil cannot feed
+// back into the translation. A cancelled drag never changes the saved offset.
+private struct LabelInput: UIViewRepresentable {
+    let activate: () -> Void
+    let move: (CGSize?,Bool) -> Void
+
+    final class Target: UIView {
+        var input: LabelInput?
+        private var down: CGPoint?
+        private var dragging = false
+
+        override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
+            down = touches.first?.preciseLocation(in:window)
+            dragging = false
+        }
+        override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?) {
+            guard let touch = touches.first, let down else { return }
+            let point = touch.preciseLocation(in:window)
+            let delta = CGSize(width:point.x-down.x,height:point.y-down.y)
+            dragging = dragging || hypot(delta.width,delta.height) >= 5
+            if dragging && touch.type == .pencil { input?.move(delta,false) }
+        }
+        override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?) {
+            guard let touch = touches.first, let down else { return }
+            let point = touch.preciseLocation(in:window)
+            let delta = CGSize(width:point.x-down.x,height:point.y-down.y)
+            self.down = nil
+            if !dragging && hypot(delta.width,delta.height) < 5 { input?.activate() }
+            else if touch.type == .pencil { input?.move(delta,true) }
+        }
+        override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent?) {
+            down = nil
+            input?.move(nil,false)
+        }
+    }
+    func makeUIView(context:Context) -> Target { Target() }
+    func updateUIView(_ view:Target,context:Context) { view.input = self }
+}
+
+private func translatedLabel(_ base:CGPoint,_ delta:CGSize?,_ extent:CGSize,_ canvas:CGSize) -> CGPoint {
+    SketchStyle.Dimension.clamp(CGPoint(x:base.x+(delta?.width ?? 0),y:base.y+(delta?.height ?? 0)),
+                                extent:extent,canvas:canvas)
+}
+
+private struct MovableDimension<Content: View>: View {
+    let extent: CGSize
+    let point: CGPoint
+    let open: (CGPoint) -> Void
+    let move: (CGSize?,Bool) -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .frame(width:extent.width,height:extent.height)
+            .foregroundStyle(Color(uiColor:SketchStyle.Dimension.color))
+            .background(Color(uiColor:SketchStyle.Dimension.backdrop),in:RoundedRectangle(cornerRadius:SketchStyle.Dimension.cornerRadius))
+            .contentShape(Rectangle())
+            .overlay {
+                LabelInput(activate:{ open(point) },move:move)
+            }
+            .accessibilityElement(children:.combine).accessibilityAddTraits(.isButton)
+            .accessibilityAction { open(point) }
+            .position(point)
+            .zIndex(1)
     }
 }

@@ -7,6 +7,7 @@
 此规则适用于现有及新增的草图、实体与变换工具。旧报告描述的手指选取、长按选体、点空白结束草图和可选的仅笔模式已废止。
 
 - 画布几何选取、辅助拾取、绘制和拖动使用 Pencil。普通单点按顶点、边、面顺序择近命中。双击选整个实体，包括边缘命中，不串发单击或推拉。悬停只反馈。工具手柄和明确的选平面、选点等步骤先处理专用目标，未命中不得退回普通绘制。
+- 进入草图前的「选择草图平面」步骤允许手指与 Pencil 点按基准面或实体平面，命中与悬停预览共用同一射线求交；进入草图画布后，几何选取、绘制和拖动仍使用 Pencil，手指只负责导航与空白清除。
 - 手指负责导航。手指或笔单点空白均清除选择，包括多选和区域。已选草图从空白起笔时整次轻微抖动只清选择。空白不退出草图、不生成几何、不写历史。只有明确完成操作才离开草图。
 - 尺寸、坐标、角度、约束数值和阵列数量用 Pencil 拖动或点标注打开画布内浮动计算器，保留手指导航。iPad 统一复用 DimensionPad，支持四则运算、正负号、退格、取消和确认。计算器锚定手柄或标注，创建数值图形时锚定草图原点，随视图变换并避开屏幕边缘。禁止独立编辑页、侧栏数字表单、系统键盘、alert、sheet 和系统 popover。名称等文本不受此限。
 - 计算器按键先于画布命中，编辑时固定未选参数。取消不写入，切换目标不沿用临时值。无效输入不得提交，确认整个操作只产生一次撤销。回归用例包括矩形宽高分步输入后取消、偏移输入 12 ÷ 3、阵列拒绝小数数量、旋转视图和靠边标注定位。
@@ -14,6 +15,19 @@
 - 所有草图编辑工具必须把应用、取消、模式和辅助操作做成手柄旁的独立小图标，禁止屏幕角落、侧栏、底栏和独立面板的确认框。模式选项从对应图标就近展开，数值标注仍打开浮动计算器。偏移跟随双箭头，旋转避开整圈拖动区域，修剪跟随点选位置或笔迹末端。图标命中优先于画布，未命中仍允许手指导航。视图平移、旋转、缩放及手柄拖动时更新位置，靠边翻转或内移。
 - 验收时检查偏移整链与单边切换、复制、阵列两方向和解除关联、修剪末端定位。模式变化只更新预览，预览无效时禁用应用。取消不写入，一次有效应用只产生一次撤销。解除关联作为单独命令验收。
 - 回归至少覆盖两种输入点空白、手指触碰几何、单击点边面、双击实体、专用工具抢占和轻抖。记录实际验证层级，真人触笔单列。
+
+## 草图样式 token
+
+草图画布的元素样式只维护一份：实现 token 在 [`SketchStyle.swift`](../apps/ipad/Rad3D/SketchStyle.swift)，逐值说明与对标依据在 [`sketch-style-tokens.md`](sketch-style-tokens.md)。绘制代码不得在调用点另写颜色、线宽、虚线节距或点半径；新元素先归入已有角色，确实需要新角色时先补 token 和说明，再写绘制。
+
+- **颜色只表达定义状态**：欠定义蓝 `#57C2FF`、完全定义绿 `#40D685`、选中橙 `systemOrange`、错误红 `systemRed`。优先级为选中 > 错误 > 完全定义 > 欠定义。绿色不得再借给“落在坐标轴上”或吸附；轴上提示由 H/V 约束徽标表达。辅助手柄用辅助紫，吸附用独立青色。
+- **定义状态来自核心求解器**：`constraints::analyze()` 的 `remainingDof` / `overConstrained` 作为只读派生字段随草图快照给画布，不持久化。当前所有约束平移不变，非空草图至少保留 2 个整体平移自由度，所以“完全定义”暂按 `remainingDof == 2` 判定；新增固定原点、锁定或锚定约束后必须收紧到 `remainingDof == 0`。禁止平台端自行数自由度或改口径。
+- **线宽和线型**：机械制图式粗:细 = 2:1，普通几何 2.0pt、尺寸/辅助细线 1.0pt、实时预览 1.5pt、网格 0.6pt。实时预览不得比最终轮廓更粗。普通几何实线；构造几何必须用数据字段而不是紫色/虚线装饰表示。
+- **构造线**：`Profile.construction` / `SketchProfile.construction` 是持久数据。构造轮廓仍可吸附、选中和受约束，但不参与区域、孔岛、containment 或成型；区域分析保持原索引，构造父级为 -3。C ABI、`.rad3d` v21（`sketch-construction-v1`）、重开和撤销都必须保留该标记。构造样式采用几何状态色降透明度 0.64 + 虚线 `[6,4]`，不填充。当前粒度是整轮廓（选一条边切换所在 Profile）；不得在文档里宣称逐边构造。
+- **尺寸统一口径**：尺寸线和尺寸界线同为细实线，线宽、偏移、界线超出量、箭头、字体全部用 `SketchStyle.Dimension`。画布上的毫米数值省略 `mm`，保留 `R` 前缀和 `°`；左侧检查器/计算器可以保留单位提示。只有带驱动约束的尺寸默认常显；自由测读仅在选中图元或用户打开“显示全部测量”时出现。检查层与实测数字共用同一几何来源。
+- **点与辅助线做减法**：顶点、圆心、节点、中点、手柄、吸附环分别使用 `SketchStyle.Point` / `Snap`；中点等辅助点不得再用几何状态色。紫色只表示辅助，不得同时充当构造几何；构造几何与辅助都要用各自线型/颜色。
+- **尺寸结构对标 GB/T 4458.4、线宽对标 GB/T 4457.4 / GB/T 17450**：国标是成图规则，不是触控深色界面的配色表。GB/T 18229 的按线型屏幕色只借“同类型同色”的原则，不照搬。当前未实现的 φ、角度弧、小箭头外置等不得用假标注补齐。
+- **验收**：样式回归至少覆盖状态色映射（蓝/绿/橙/红）、完全尺寸矩形 `remainingDof == 2`、自由测量默认隐藏与“显示全部测量”、构造线区域排除与成型拒绝、C ABI 与 `.rad3d` v21 往返、切换构造一步撤销；iPad 自检还要跑既有 kernel、ui-flow 和建模套件。Android/Windows 草图 UI 和真人持笔手感不在本轮自动验证内，修改样式后明确登记未覆盖项。
 
 ## 1. 工程判断与决策
 
@@ -196,7 +210,7 @@ ctest --test-dir build/mac --output-on-failure
 
 iPad 自检的 `verifyKernel` 先运行 `verifySharedReplay`（含 `verifyAdapter` 专项），再运行原有 `verifySketchDrags`、`verifyEndpointDrags` 和 `verifyLinePlacement`，以及 `verifySharedSelection`/`verifySharedMeasure`/`verifySharedSlot` 与旧路径对拍。默认共享路径下：`SketchSurface` 的命中/选择用 `SharedSelection`，单选中直线拖动用 `SharedDrag`，其余端点传播、多选成组、弧/圆拖动用 `SharedSketchMotion`，弧变径和数值 inspector 用 `rad_measure_edit_v1`，墨迹识别/实时弧用 `recognition.cpp`。`--legacy-sketch-drag` 强制旧 Swift 拖动路径，`--legacy-sketch-hit` 可关闭共享命中/选择；`verifySharedReplay` 始终同时对照旧路径与共享路径；`--show-slot` 以共享腰形槽生成器显示普通草图。改笔事件时仍须另列真人持笔用例。Android M2 自检验证 JNI 加载、预览不写、C ABI 提交/保存重开、撤销、取消、旧 revision 和合成 `TOOL_TYPE_STYLUS` View 事件；M3 新增 `PASS m3 selection=1 measure=1` 与 `PASS m3 motion=1 edit=1 recognition=1 slot=1` 是共享 C ABI 的原生探针，不是 Android UI 选择/编辑或实体笔验收。
 
-M4 的 3D 验证：iPad `Viewport` 的 `Selection.tap`/`pick` 最近 ID/`FaceDrag` 投影调用 [solid_interaction.h](../core/include/rad3d/solid_interaction.h)，`verifyPicking` 继续检查六向命中、面/边/顶点和推拉投影；主机 `interaction.solid3d` 与 Android `PASS m4 solid3d=1` 覆盖同一数学。跨端文件验证用 `./scripts/test-interop.sh`（[M4 报告](reports/m4-shared-picking-interop.md)）：需要已启动的 iPad 模拟器、已构建的 `build/android/Rad3DAndroid-debug.apk`，Android 未运行时脚本冷启动 `rad3d-m2-api35` 并在退出时关闭。`--verify-interop` 和 Android `mode=interop` 是自动验证入口，不是产品 UI 的导入/导出按钮。
+M4 的 3D 验证：iPad `Viewport` 的 `Selection.tap`/`pick` 最近 ID/`FaceDrag` 投影调用 [solid_interaction.h](../core/include/rad3d/solid_interaction.h)，`verifyPicking` 继续检查六向命中、面/边/顶点和推拉投影；主机 `interaction.solid3d` 与 Android `PASS m4 solid3d=1` 覆盖同一数学。跨端文件验证用 `./scripts/test-interop.sh`（[M4 报告](reports/m4-shared-picking-interop.md)）：需要已启动的 iPad 模拟器、已构建的 `build/android/Rad3D-debug.apk`，Android 未运行时脚本冷启动 `rad3d-m2-api35` 并在退出时关闭。`--verify-interop` 和 Android `mode=interop` 是自动验证入口，不是产品 UI 的导入/导出按钮。
 
 文件交付验证（[文件交付首轮报告](reports/ipad-file-delivery.md)、[工程管理首轮](reports/ipad-project-management.md)）：`test-ipad.sh` 与 `test-ipad-device.sh` 在既有阶段之外运行 `--verify-file-delivery`，检查 `exportProjectCopy`/`importProject` 使用的外部副本、回读、同名导入、复制/重命名/回收站/恢复、长中文名、非法文件、覆盖保护、过期 revision、只读目标、恢复副本和 STEP/STL 文件生成；输出前缀 `PASS fileDelivery `。这是 picker/工程菜单背后逻辑的自动夹具，不是系统文件选择器或工程菜单 UI 的人工验收。
 

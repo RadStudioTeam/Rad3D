@@ -106,8 +106,8 @@ build_app() {
     )
     mkdir -p "$root/build/android"
     cp "$root/apps/android/app/build/outputs/apk/debug/app-debug.apk" \
-        "$root/build/android/Rad3DAndroid-debug.apk"
-    echo "Android APK: $root/build/android/Rad3DAndroid-debug.apk"
+        "$root/build/android/Rad3D-debug.apk"
+    echo "Android APK: $root/build/android/Rad3D-debug.apk"
 }
 
 case "${1:-all}" in

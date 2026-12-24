@@ -1,4 +1,4 @@
-# Rad3D M2：Android 最小交互验证
+# Rad3D：Android M2 最小交互验证
 
 2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [M0/M1 报告](m0-m1-interaction.md) · [iPad 计划](../05-ipad-plan.md) · [状态](../../STATUS.md)
 

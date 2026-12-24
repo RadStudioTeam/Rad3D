@@ -4,7 +4,7 @@
 
 ## 结论
 
-为继续解释 30 分钟长稳的 `resident_size` 慢增长（约 +36–37 MB），用 `xctrace` 的 **Allocations** 模板对模拟器中的 `Rad3DiPad` 做了 10.98 秒空闲附着采样。结果**不能**给出泄漏归因，只能确认一个边界：
+为继续解释 30 分钟长稳的 `resident_size` 慢增长（约 +36–37 MB），用 `xctrace` 的 **Allocations** 模板对模拟器中的 `Rad3D` 做了 10.98 秒空闲附着采样。结果**不能**给出泄漏归因，只能确认一个边界：
 
 - Allocations Statistics：`All Heap & Anonymous VM` persistent **13,529,792 字节（约 12.9 MiB）**，persistent allocations **81,211**；`All Heap Allocations` persistent 13,529,792 字节；`All Anonymous VM` persistent 0。
 - 同一时期同类探针里模拟器 `resident_size` 约 **272–303 MB**；因此模拟器 resident 的大部分不是这块 heap 对象（更可能是 Metal/CoreAnimation/VM/压缩/可回收缓存），**不能用 heap 13 MiB 解释或排除 resident 增长**。
@@ -15,7 +15,7 @@
 
 ```sh
 xcrun xctrace record --template 'Allocations' \
-  --device '<simulator UDID>' --attach 'Rad3DiPad' --time-limit 10s \
+  --device '<simulator UDID>' --attach 'Rad3D' --time-limit 10s \
   --output build/m32-alloc.trace
 xcrun xctrace export --input build/m32-alloc.trace --xpath \
   '/trace-toc/run[@number="1"]/tracks/track[@name="Allocations"]/details/detail[@name="Statistics"]'

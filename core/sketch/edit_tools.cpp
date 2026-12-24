@@ -212,6 +212,7 @@ void trimStroke(Sketch& s,const std::vector<UV>& path) {
 
 
 Profile offset(const Profile& p,double distance) {
+    require(!p.ellipse,"椭圆暂不支持偏移");
     require(std::abs(distance)>eps,"偏移距离不能为零");
     require(std::none_of(p.chain.begin(),p.chain.end(),[](const Segment& s){return s.splineLike();}),
             "样条暂不支持偏移");
@@ -270,6 +271,12 @@ int instanceSize(const SketchPattern& p) {
 }
 
 template<class Transform> Profile transformed(Profile copy,Transform transform) {
+    if (copy.ellipse) {
+        auto& e=*copy.ellipse;
+        auto x=transform({copy.start.u+std::cos(e.angle),copy.start.v+std::sin(e.angle)});
+        auto center=transform(copy.start);
+        e.angle=std::atan2(x.v-center.v,x.u-center.u);
+    }
     copy.start=transform(copy.start);
     for (auto& s:copy.chain) {
         s.end=transform(s.end);
@@ -326,6 +333,9 @@ std::vector<Profile> instances(const Sketch& sketch,const SketchPattern& p) {
 bool sameProfile(const Profile& a,const Profile& b) {
     auto same=[](UV x,UV y){return xy(x).Distance(xy(y))<=1e-8;};
     auto optional=[&](const auto& x,const auto& y){return (!x && !y) || (x && y && same(*x,*y));};
+    if (a.ellipse.has_value()!=b.ellipse.has_value() || a.standalonePoint!=b.standalonePoint) return false;
+    if (a.ellipse && (std::abs(a.ellipse->x-b.ellipse->x)>1e-8 || std::abs(a.ellipse->y-b.ellipse->y)>1e-8 ||
+        std::abs(std::sin(a.ellipse->angle-b.ellipse->angle))>1e-8)) return false;
     if (std::abs(a.radius-b.radius)>1e-8 || !same(a.start,b.start) || a.chain.size()!=b.chain.size()) return false;
     for (size_t i=0;i<a.chain.size();++i) {
         auto& x=a.chain[i]; auto& y=b.chain[i];
@@ -462,7 +472,7 @@ void apply(Sketch& sketch,const Request& req) {
                 auto start=transform(copy.start);
                 const bool shifted=xy(start).Distance(xy(copy.start))>eps;
                 if (!rotate && copy.radius>0) require(shifted,"副本与原圆重合");
-                moved=moved || shifted || !copy.chain.empty();
+                moved=moved || shifted || copy.ellipse || !copy.chain.empty();
                 copy=transformed(std::move(copy),transform);
             }
             if (rotate) sketch.profiles[index]=std::move(copy);

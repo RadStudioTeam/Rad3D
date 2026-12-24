@@ -2,8 +2,9 @@
 # Use a booted iPad simulator. Pass its UDID if more than one is running.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 scripts/check-sketch-style.py
 device="${1:-booted}"
-app="build/iphonesimulator/apps/ipad/Release-iphonesimulator/Rad3DiPad.app"
+app="build/iphonesimulator/apps/ipad/Release-iphonesimulator/Rad3D.app"
 bundle=org.rad3d.ipad
 run_id=$(uuidgen)
 xcrun simctl install "$device" "$app"

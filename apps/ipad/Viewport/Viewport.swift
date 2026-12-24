@@ -227,6 +227,38 @@ struct SceneMesh {
         return ((low+high)/2,(high-low)/2)
     }
 
+    /// Bounding quad (in the sketch plane's U/V basis) of one planar face's
+    /// triangles. Used only as the source shape for the plane-entry
+    /// transition; it never changes picking or the stored sketch geometry.
+    func faceQuadCorners(body: UInt32, face: UInt32, plane: SketchPlane) -> [SIMD3<Double>]? {
+        guard let vertices = buffers["vertices"], let faces = buffers["faces"],
+              vertices.count % 36 == 0, faces.count == vertices.count / 36 * 8 else { return nil }
+        let origin = plane.originSIMD, right = plane.rightSIMD, up = plane.upSIMD
+        var lowU = Double.infinity, highU = -Double.infinity
+        var lowV = Double.infinity, highV = -Double.infinity
+        var found = false
+        vertices.withUnsafeBytes { raw in
+            faces.withUnsafeBytes { ids in
+                let values = raw.bindMemory(to: Float.self)
+                let refs = ids.bindMemory(to: rad_ref3d.self)
+                for tri in refs.indices where refs[tri].body == body && refs[tri].element == face {
+                    found = true
+                    let base = tri * 9
+                    for k in stride(from: base, to: base + 9, by: 3) {
+                        let p = SIMD3(Double(values[k]), Double(values[k + 1]), Double(values[k + 2])) - origin
+                        let u = simd_dot(p, right), v = simd_dot(p, up)
+                        lowU = min(lowU, u); highU = max(highU, u)
+                        lowV = min(lowV, v); highV = max(highV, v)
+                    }
+                }
+            }
+        }
+        guard found, highU - lowU > 1e-6, highV - lowV > 1e-6 else { return nil }
+        return [SketchUV(u: lowU, v: lowV), SketchUV(u: highU, v: lowV),
+                SketchUV(u: highU, v: highV), SketchUV(u: lowU, v: highV)]
+            .map { plane.world($0) }
+    }
+
     func measurement(_ selection: Selection, digits: Int) -> String {
         let ids = Set(selection.ids)
         func number(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(digits))) }
@@ -355,10 +387,18 @@ struct MoveHandles {
     }
 }
 
+enum SurfaceStyle: Int, CaseIterable {
+    case shaded, matte, normals
+    var name: String { ["着色", "哑光", "法线"][rawValue] }
+}
+
 struct Viewport: UIViewRepresentable {
     let mesh: SceneMesh
     let identity: UUID
     let grid: Bool
+    var surfaceStyle: SurfaceStyle = .shaded
+    var visibleEdges = true
+    var hiddenEdges = false
     @Binding var selection: Selection
     @Binding var camera: Camera
     var onShortcut: ((Bool) -> Void)?
@@ -400,6 +440,9 @@ struct Viewport: UIViewRepresentable {
         view.camera = $camera
         view.selection = $selection
         view.grid = grid
+        view.surfaceStyle = surfaceStyle
+        view.visibleEdges = visibleEdges
+        view.hiddenEdges = hiddenEdges
         view.allowPull = allowPull
         view.onPull = onPull
         view.onInvalidFace = { onFailure("推拉只支持平面，请避开圆柱面或圆角") }
@@ -467,8 +510,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     private weak var blankPen: UIPanGestureRecognizer?
     private var activeKnob: MoveHandles.Knob?
     private weak var extrudePan: UIPanGestureRecognizer?
-    private var extrudeDragStart: CGPoint = .zero
-    private var extrudeDragActive = false
+    private var extrudeDrag: FaceDrag?
     private var penDown = CGPoint.zero
     private var dragging: FaceDrag?
     private var metrics: [Rad3DMetric] = []
@@ -498,9 +540,13 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer === extrudePan {
-            extrudeDragStart = touch.preciseLocation(in: self)
+            let extrudeDragStart = touch.preciseLocation(in: self)
             activeKnob = moveHandles?.hit(extrudeDragStart)
-            return activeKnob != nil || extrudeDragEnabled
+            extrudeDrag = nil
+            if activeKnob != nil { return true }
+            guard extrudeDragEnabled, let normal = extrudeNormal, let camera = camera?.wrappedValue else { return false }
+            prepareExtrusion(at:extrudeDragStart,normal:normal,camera:camera)
+            return true
         }
         guard gestureRecognizer === facePan else { return true }
         guard allowPull, touch.type == .pencil, selection?.wrappedValue.kind == .face,
@@ -583,6 +629,11 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var selection: Binding<Selection>?
     var edgeMode: Bool { selection?.wrappedValue.kind == .edge }
     var grid = true
+    var surfaceStyle = SurfaceStyle.shaded
+    var visibleEdges = true
+    var hiddenEdges = false
+    private var occludedDepth: MTLDepthStencilState?
+    private var currentScene: SceneMesh?
     private var gridPipeline: MTLRenderPipelineState?
     private var points: MTLBuffer?
     private var pointIDs: MTLBuffer?
@@ -613,7 +664,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             isMultipleTouchEnabled = true
             isAccessibilityElement = true
             accessibilityLabel = "三维建模视口"
-            accessibilityHint = "单指旋转，双指平移缩放；用笔点选面、边或顶点，双击选择整个实体，手指或笔点空白取消；Apple Pencil 按住平面拖动推拉；从草图菜单可在所选面上绘制。"
+            accessibilityHint = "单指旋转，双指平移缩放；用笔点选面、边或顶点，双击选择整个实体，手指或笔点空白取消；选草图平面时手指或笔都可点按；Apple Pencil 按住平面拖动推拉；从草图菜单可在所选面上绘制。"
             accessibilityTraits = .allowsDirectInteraction
             depthStencilPixelFormat = .depth32Float
             sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
@@ -643,6 +694,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             d.isDepthWriteEnabled = true
             guard let state = device.makeDepthStencilState(descriptor: d) else { throw failure }
             depth = state
+            d.depthCompareFunction = .greater
+            d.isDepthWriteEnabled = false
+            occludedDepth = device.makeDepthStencilState(descriptor: d)
             NotificationCenter.default.addObserver(self,selector:#selector(interruptPull),
                 name:UIApplication.willResignActiveNotification,object:nil)
             let pull = UIPanGestureRecognizer(target:self,action:#selector(pullFace))
@@ -920,6 +974,11 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         return hits.max(by: { $0.1 < $1.1 })?.0
     }
 
+    private func prepareExtrusion(at origin:CGPoint,normal:SIMD3<Double>,camera:Camera) {
+        extrudeDrag = FaceDrag(id:.zero,origin:origin,normal:normal,camera:camera,
+                               viewport:bounds.size,radius:centerRadius.w)
+    }
+
     @objc private func dragExtrude(_ gesture: UIPanGestureRecognizer) {
         if let knob = activeKnob {
             let offset = gesture.translation(in:self)
@@ -936,24 +995,19 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             }
             return
         }
-        guard extrudeDragEnabled, let normal = extrudeNormal,
-              let camera = camera?.wrappedValue else { return }
+        guard let drag = extrudeDrag else { return }
+        guard extrudeDragEnabled else { extrudeDrag = nil; return }
         switch gesture.state {
         case .began:
-            extrudeDragActive = true
             onExtrudeDragStart?()
             fallthrough
         case .changed, .ended:
-            defer { if gesture.state == .ended { extrudeDragActive = false } }
-            guard extrudeDragActive else { return }
-            let drag = FaceDrag(id: PickID(0, 0), origin: extrudeDragStart, normal: normal,
-                                camera: camera, viewport: bounds.size, radius: Float(centerRadius.w))
-            onExtrudeDrag?(drag.distance(to: gesture.location(in: self)))
+            onExtrudeDrag?(drag.distance(to:gesture.location(in:self)))
+            if gesture.state == .ended { extrudeDrag = nil }
         case .cancelled, .failed:
-            if extrudeDragActive { onExtrudeCancel?() }
-            extrudeDragActive = false
-        default:
-            break
+            extrudeDrag = nil
+            onExtrudeCancel?()
+        default: break
         }
     }
 
@@ -980,9 +1034,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             var nearest: (SketchSnapshot,Int,SketchUV)?
             let scale = 0.415 * Double(min(bounds.width,bounds.height)) * Double(camera.scale) / radius
             for sketch in sketchRegions where sketch.visible && sketch.id != section.sketchID {
-                for (index,profile) in sketch.profiles.enumerated() where !profile.isEmpty {
+                for (index,profile) in sketch.profiles.enumerated() where !profile.isEmpty && !profile.isConstruction {
                     var samples = profile.displayPoints(pointsPerMM:scale)
-                    if profile.isCircle, let first = samples.first { samples.append(first) }
+                    if profile.isCircle || profile.ellipse != nil, let first = samples.first { samples.append(first) }
                     for (a,b) in zip(samples,samples.dropFirst()) {
                         let p = project(sketch.plane.world(a)), q = project(sketch.plane.world(b))
                         let dx = q.x-p.x, dy = q.y-p.y
@@ -997,6 +1051,11 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             }
             if let nearest { return nearest }
         }
+        // Compare the actual intersections along the view ray, not plane origins.
+        let yaw = Double(camera.yaw), tilt = Double(camera.tilt)
+        let towardEye = SIMD3(sin(yaw)*sin(tilt),cos(yaw)*sin(tilt),cos(tilt))
+        var bestDepth = -Double.infinity
+        var bestArea = Double.infinity
         var hit: (SketchSnapshot,Int,SketchUV)?
         for sketch in sketchRegions where sketch.visible {
             let plane = sketch.plane
@@ -1011,6 +1070,21 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             let uv = SketchUV(u:(x*vy-y*vx)/det,v:(y*ux-x*uy)/det)
             if let index = regionContaining(uv,profiles:sketch.profiles,parents:sketch.parents) {
                 if let section = sweepSection, section.sketchID != sketch.id || section.profile != index { continue }
+                let depth = simd_dot(plane.world(uv)-center,towardEye)
+                guard depth >= bestDepth-1e-7 else { continue }
+                let vertices = sketch.profiles[index].samplePoints
+                guard var previous = vertices.last else { continue }
+                var twiceArea = 0.0
+                for vertex in vertices {
+                    twiceArea += previous.u*vertex.v-previous.v*vertex.u
+                    previous = vertex
+                }
+                let area = abs(twiceArea*det)
+                if abs(depth-bestDepth) <= 1e-7 {
+                    if area > bestArea || (area == bestArea && sketch.id < (hit?.0.id ?? 0)) { continue }
+                }
+                bestDepth = depth
+                bestArea = area
                 hit = (sketch,index,uv)
             }
         }
@@ -1044,11 +1118,33 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
 
     @objc private func clearIfBlank(_ tap: UITapGestureRecognizer) {
-        let point = tap.location(in:self)
-        guard dragging == nil, moveHandles?.hit(point) == nil, onMovePoint == nil,
-              !pickSketchPlanes || hitConstructionPlane(at:point) == nil,
+        handleDirectTap(at: tap.location(in:self))
+    }
+
+    /// Single-finger tap path. Choosing a sketch plane is the one entry step
+    /// where a finger may hit a dedicated target; once inside the sketch
+    /// canvas the finger still only navigates/clears. Pencil taps reach the
+    /// same `chooseSketchPlane` through `selectAtTap`.
+    private func handleDirectTap(at point: CGPoint) {
+        guard dragging == nil else { return }
+        if pickSketchPlanes {
+            chooseSketchPlane(at: point)
+            return
+        }
+        guard moveHandles?.hit(point) == nil, onMovePoint == nil,
               hitSketchRegion(at:point) == nil, smartPick(point).0 == .zero else { return }
         clearCanvasSelection()
+    }
+
+    private func chooseSketchPlane(at point: CGPoint) {
+        let target = planeTarget(at:point)
+        showPlaneHover(nil)
+        guard let target else { clearCanvasSelection(); return }
+        selection?.wrappedValue.ids.removeAll()
+        switch target {
+        case .base(let index): onSketchPlane?(index)
+        case .face(let id): onSketchFace?(id)
+        }
     }
 
     @objc private func selectAtTap(_ tap: UITapGestureRecognizer) {
@@ -1069,14 +1165,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         if !pickSketchPlanes { hoverID = .zero }
         guard selection != nil else { return }
         if pickSketchPlanes {
-            let target = planeTarget(at:tap.location(in:self))
-            showPlaneHover(nil)
-            guard let target else { clearCanvasSelection(); return }
-            selection?.wrappedValue.ids.removeAll()
-            switch target {
-            case .base(let index): onSketchPlane?(index)
-            case .face(let id): onSketchFace?(id)
-            }
+            chooseSketchPlane(at: tap.location(in:self))
             return
         }
         if let (sketch, profile, uv) = hitSketchRegion(at: tap.location(in: self)) {
@@ -1154,7 +1243,6 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
     private var testScene: SceneMesh?
-    private var currentScene: SceneMesh?
     private var checked = false
     private func verifyPicking() {
         let process = ProcessInfo.processInfo
@@ -1199,7 +1287,16 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
                             camera:top,viewport:bounds.size,radius:centerRadius.w)
         let sideDrag = FaceDrag(id:PickID(1,face),origin:.zero,normal:SIMD3(-1,0,0),
                                 camera:moved,viewport:bounds.size,radius:centerRadius.w)
-        let projectionOK = drag.distance(to:CGPoint(x:0,y:-unit*5)) == 5 &&
+        let savedRadius = centerRadius.w
+        centerRadius.w = 50
+        prepareExtrusion(at:.zero,normal:SIMD3(0,0,1),camera:top)
+        let displaced = CGPoint(x:0,y:-50)
+        let distanceBefore = extrudeDrag?.distance(to:displaced)
+        centerRadius.w = 100
+        let frozen = (distanceBefore ?? 0) > 0 && extrudeDrag?.distance(to:displaced) == distanceBefore
+        centerRadius.w = savedRadius
+        extrudeDrag = nil
+        let projectionOK = frozen && drag.distance(to:CGPoint(x:0,y:-unit*5)) == 5 &&
             drag.distance(to:CGPoint(x:0,y:unit*5)) == -5 &&
             sideDrag.distance(to:CGPoint(x:-unit*6,y:0)) == 4 &&
             sideDrag.distance(to:CGPoint(x:0,y:unit*10)) == 0
@@ -1239,6 +1336,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             guard taps.kind == hit.1, taps.ids == [hit.0] else { return false }
             taps.canvasTap(hit,pencil:false)
             guard taps.ids == [hit.0] else { return false }
+            taps.canvasTap(hit,pencil:false,twice:true)
+            guard taps.kind == hit.1, taps.ids == [hit.0] else { return false }
             taps.canvasTap(hit,pencil:true,twice:true)
             guard taps.kind == .body, taps.ids == [PickID(hit.0.x,0)] else { return false }
             taps.canvasTap((.zero,.face),pencil:false)
@@ -1272,6 +1371,17 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let regionPoint = CGPoint(x: bounds.width / 2 + rc.offset.width + CGFloat(px * regionFit),
                                   y: bounds.height / 2 + rc.offset.height - CGFloat(viewY * regionFit))
         let regionOK = hitSketchRegion(at: regionPoint)?.1 == 0 && hitSketchRegion(at: CGPoint(x: 3, y: 3)) == nil
+        var front = testRegion
+        front.id = 79
+        let yaw = Double(rc.yaw), tilt = Double(rc.tilt)
+        front.plane.origin = [sin(yaw)*sin(tilt),cos(yaw)*sin(tilt),cos(tilt)]
+        sketchRegions = [front,ring]
+        let nearestOK = hitSketchRegion(at:regionPoint)?.0.id == front.id
+        front.visible = false
+        var coplanar = testRegion
+        coplanar.id = 80
+        sketchRegions = [ring,coplanar,front]
+        let overlapOK = hitSketchRegion(at:regionPoint)?.0.id == ring.id
         var path = testRegion
         path.id = 78
         path.profiles = [SketchProfile(start:SketchUV(u:-10,v:0),chain:[SketchSegment(end:SketchUV(u:10,v:0))])]
@@ -1301,6 +1411,30 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         showPlaneHover(nil)
         let planeOK = hp0 == 0 && hp1 == 1 && hp2 == 2 && hoverOK && hoveredPlane == nil
         let planeDebug = "\(hp0 ?? -1),\(hp1 ?? -1),\(hp2 ?? -1) e=\(pe)"
+        // The finger tap path must reach the same plane selection as Pencil;
+        // this is the state method behind the direct-touch tap recognizer.
+        let savedPlane = onSketchPlane, savedFace = onSketchFace
+        let savedPickPlanes = pickSketchPlanes
+        var directPlaneIndex: Int?
+        onSketchPlane = { directPlaneIndex = $0 }
+        onSketchFace = { _ in }
+        pickSketchPlanes = true
+        handleDirectTap(at: projectWorld(SIMD3(pe * 0.8, pe * 0.8, 0)))
+        let directPlaneOK = directPlaneIndex == 0
+        pickSketchPlanes = savedPickPlanes
+        onSketchPlane = savedPlane
+        onSketchFace = savedFace
+        // The plane-turn transition uses the actual face rectangle as its
+        // source quad; the board's top face is 80 x 50 mm.
+        let topPlane = SketchPlane(origin: [0, 0, 6], normal: [0, 0, 1], right: [1, 0, 0])
+        var faceQuadOK = false
+        if let quad = testScene.faceQuadCorners(body: 1, face: face, plane: topPlane), quad.count == 4 {
+            let us = quad.map { simd_dot($0 - topPlane.originSIMD, topPlane.rightSIMD) }
+            let vs = quad.map { simd_dot($0 - topPlane.originSIMD, topPlane.upSIMD) }
+            let uSpan = (us.max() ?? 0) - (us.min() ?? 0)
+            let vSpan = (vs.max() ?? 0) - (vs.min() ?? 0)
+            faceQuadOK = abs(uSpan - 80) < 0.5 && abs(vSpan - 50) < 0.5
+        }
         let handles = MoveHandles(center:CGPoint(x:bounds.midX,y:bounds.midY), camera:top, size:bounds.size, radius:Double(radius))
         let tilted = MoveHandles(center:handles.center,camera:top,size:bounds.size,radius:Double(radius),
                                  normal:simd_normalize(SIMD3<Double>(1,2,3)))
@@ -1312,8 +1446,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
-            edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK && pathOK && planeOK
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) tapRules=\(tapRules) smartPick=\(smartOK) smartKinds=\(smartDebug) sweepPath=\(pathOK) region3d=\(regionOK) planeHover=\(hoverOK) planeHit=\(planeOK) planeKinds=\(planeDebug) bodyMeasure=\(bodyMeasure)"
+            edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK && nearestOK && overlapOK && pathOK && planeOK && directPlaneOK && faceQuadOK
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) frozen=\(frozen) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) tapRules=\(tapRules) smartPick=\(smartOK) smartKinds=\(smartDebug) sweepPath=\(pathOK) region3d=\(regionOK) depth=\(nearestOK) overlap=\(overlapOK) planeHover=\(hoverOK) planeHit=\(planeOK) planeKinds=\(planeDebug) directPlane=\(directPlaneOK) faceQuad=\(faceQuadOK) bodyMeasure=\(bodyMeasure)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {
@@ -1375,6 +1509,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         if live != nil { ids = [] }
         let selected = [PickID(UInt32(ids.count),0)] + ids
         encoder.setRenderPipelineState(fill)
+        var style = SIMD2<Int32>(Int32(surfaceStyle.rawValue),0)
+        if !picking { encoder.setFragmentBytes(&style, length: 8, index: 0) }
         encoder.setDepthStencilState(depth)
         encoder.setVertexBuffer(vertices, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
@@ -1388,12 +1524,37 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             }
         }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.length / 12)
-        if live == nil, edge || vertex, let segments = vertex ? points : segments,
-           let edges = vertex ? pointIDs : edges, let stroke = picking ? pickEdges : edgePipeline {
-            encoder.setRenderPipelineState(stroke)
-            encoder.setVertexBuffer(segments, offset: 0, index: 0)
-            encoder.setVertexBuffer(edges, offset: 0, index: 2)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: edges.length / 8 * 6)
+        // Visual overlay passes never change the integer ID pick pass.
+        guard live == nil, let stroke = picking ? pickEdges : edgePipeline else { return }
+        encoder.setRenderPipelineState(stroke)
+        func lines(_ positions: MTLBuffer?, _ ids: MTLBuffer?, hidden: Bool = false) {
+            guard let positions, let ids else { return }
+            encoder.setDepthStencilState(hidden ? occludedDepth : depth)
+            if !picking {
+                style.y = hidden ? 1 : (!visibleEdges && uniforms.3.z == 1 ? 2 : 0)
+                encoder.setFragmentBytes(&style, length: 8, index: 0)
+            }
+            encoder.setVertexBuffer(positions, offset: 0, index: 0)
+            encoder.setVertexBuffer(ids, offset: 0, index: 2)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: ids.length / 8 * 6)
+        }
+        if picking {
+            if vertex { lines(points, pointIDs) }
+            else if edge { lines(segments,edges) }
+            return
+        }
+        if visibleEdges || hiddenEdges || edge {
+            uniforms.3.z = edge ? 1 : 0
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
+            if hiddenEdges { lines(segments, edges, hidden: true) }
+            if visibleEdges || edge {
+                lines(segments,edges)
+            }
+        }
+        if vertex {
+            uniforms.3.z = 2
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
+            lines(points,pointIDs)
         }
     }
 
@@ -1434,6 +1595,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         float3 color;
         uint2 ref [[flat]];
         float3 normal;
+        float strokeDistance;
     };
     float3 rotatePoint(float3 p, float4 r) {
         float2 xy = float2(r.x*p.x-r.y*p.y, r.y*p.x+r.x*p.y);
@@ -1456,19 +1618,19 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         }
         uint2 ref = u[3].z > 0 ? uint2(0) : ids[i/3];
         float highlight = (ref.y && containsID(selected,ref)) ? 1.0 : 0.0;
-        return {project(v[i],u), float3(highlight), ref, rotatePoint(n,u[2])};
+        return {project(v[i],u), float3(highlight), ref, rotatePoint(n,u[2]),0};
     }
     vertex Out projectEdge(uint i [[vertex_id]], device const packed_float3 *v [[buffer(0)]],
                            constant float4 *u [[buffer(1)]], device const uint2 *ids [[buffer(2)]],
                            constant uint2 *selected [[buffer(3)]]) {
         uint s=i/6, k=i%6;
-        bool active=containsID(selected,ids[s]) && u[3].w==0;
+        bool active=u[3].z>0 && containsID(selected,ids[s]) && u[3].w==0;
         if (u[3].z==2) {
             float4 point=project(v[s],u);
             float2 corner=float2(k==0 || k==1 || k==3 ? -1 : 1,k==0 || k==2 || k==5 ? -1 : 1);
             point.xy += corner*(active ? 14 : 9)/u[3].xy;
             point.z -= .00015;
-            return {point,active ? float3(1,.47,.02) : float3(.06,.16,.26),ids[s],float3(0)};
+            return {point,active ? float3(1,.47,.02) : float3(.06,.16,.26),ids[s],float3(0),0};
         }
         float4 a=project(v[2*s],u), b=project(v[2*s+1],u);
         float2 delta=(b.xy-a.xy)*u[3].xy;
@@ -1477,12 +1639,19 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         float signValue=(k==0 || k==2 || k==5) ? -1 : 1;
         p.xy += signValue*normal*(active ? 4.5 : 1.6)/u[3].xy;
         p.z -= 0.00015;
-        return {p,active ? float3(1,.47,.02) : float3(.06,.16,.26),ids[s],float3(0)};
+        return {p,active ? float3(1,.47,.02) : float3(.06,.16,.26),ids[s],float3(0), (k==0 || k==1 || k==3) ? 0.0 : length(delta)*.5};
     }
-    fragment float4 shade(Out in [[stage_in]]) {
+    fragment float4 shade(Out in [[stage_in]], constant int2 &style [[buffer(0)]]) {
+        if (style.y==1) {
+            if (fract(in.strokeDistance/14.0) > .58) discard_fragment();
+            return float4(.42,.49,.58,1);
+        }
+        if (style.y==2 && in.color.x<.9) discard_fragment();
         if (dot(in.normal,in.normal) == 0) return float4(in.color,1);
         float light = saturate(dot(normalize(in.normal),normalize(float3(-0.4,0.7,0.65))));
         float3 color = mix(float3(0.09,0.23,0.38),float3(0.34,0.72,0.95),light);
+        if (style.x==1) color = mix(float3(.22,.23,.25),float3(.87,.88,.90),light);
+        if (style.x==2) color = .5+.5*normalize(in.normal);
         if (in.color.x > 0.5) color = mix(float3(.8,.27,.03),float3(1,.72,.18),light);
         return float4(color,1);
     }

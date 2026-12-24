@@ -12,11 +12,11 @@ device=$1
 team=$2
 seconds=${3:-1800}
 bundle=org.rad3d.ipad
-app=build/iphoneos/apps/ipad/Debug-iphoneos/Rad3DiPad.app
+app=build/iphoneos/apps/ipad/Debug-iphoneos/Rad3D.app
 run=$(uuidgen)
 out="build/ipad-soak/$run"
 mkdir -p "$out"
-xcodebuild -project build/iphoneos/Rad3D.xcodeproj -scheme Rad3DiPad \
+xcodebuild -project build/iphoneos/Rad3D.xcodeproj -scheme Rad3D \
     -configuration Debug -destination "platform=iOS,id=$device" \
     -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
     DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Automatic \
