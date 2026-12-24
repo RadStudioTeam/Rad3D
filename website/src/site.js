@@ -47,6 +47,9 @@ const header = document.querySelector(".site-header");
 const navToggle = document.querySelector("[data-nav-toggle]");
 const nav = document.getElementById("primary-nav");
 const navToggleIcon = navToggle?.querySelector("morph-icon");
+const navLabels = document.documentElement.lang.startsWith("en")
+  ? { open: "Open navigation menu", close: "Close navigation menu" }
+  : { open: "打开导航菜单", close: "关闭导航菜单" };
 
 const updateHeader = () => {
   if (header) header.classList.toggle("is-scrolled", window.scrollY > 8);
@@ -59,7 +62,7 @@ const setNavOpen = (open) => {
   if (!navToggle || !nav) return;
   nav.classList.toggle("is-open", open);
   navToggle.setAttribute("aria-expanded", String(open));
-  navToggle.setAttribute("aria-label", open ? "关闭导航菜单" : "打开导航菜单");
+  navToggle.setAttribute("aria-label", open ? navLabels.close : navLabels.open);
   document.body.classList.toggle("nav-open", open);
   if (navToggleIcon) navToggleIcon.icon = open ? ICONS.close : ICONS.menu;
 };

@@ -456,6 +456,28 @@ morph-icon > svg {
   white-space: nowrap;
 }
 
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--ink-soft);
+  background: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  transition: border-color 0.2s ease, color 0.2s ease;
+}
+
+.lang-switch:hover {
+  border-color: var(--ink-soft);
+  color: var(--ink);
+}
+
 .nav-toggle {
   display: none;
   width: 38px;

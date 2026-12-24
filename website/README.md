@@ -7,14 +7,18 @@
   </picture>
 </p>
 
-这是 Rad3D 的静态官网源码：4 个中文页面，站点运行时不需要构建环境，也没有外部字体或脚本请求。可以直接部署到任意静态托管服务。
+这是 Rad3D 的静态官网源码：中文与英语各 4 个页面，站点运行时不需要构建环境，也没有外部字体或脚本请求。可以直接部署到任意静态托管服务。
 
 当前对外版本：**Beta 0.0.1，即将上线**。
 本站工具包版本为 `0.0.1-beta`，对外展示名称统一写作 `Beta 0.0.1`。
 
-在线地址：<https://3d.radstudio.app/>。
+在线地址：中文 <https://3d.radstudio.app/>，英语 <https://3d.radstudio.app/en/>。
 
 ![Rad3D 官网首页桌面预览](preview/desktop.jpg)
+
+英语首页预览：
+
+![Rad3D English homepage preview](preview/en-desktop.jpg)
 
 ## 本地预览
 
@@ -30,21 +34,30 @@ python3 -m http.server 4173 --directory website
 
 ## 页面
 
-| 文件 | 内容 |
-| --- | --- |
-| [index.html](index.html) | 首页：产品定位、能力概览、建模流程、免费原则、开发状态与常见问题 |
-| [features.html](features.html) | 产品能力：草图与约束、实体与修改、工程与文件、平台范围 |
-| [roadmap.html](roadmap.html) | 开发进度：平台现状、能做与未做、阶段记录、验证方法和下一步 |
-| [open-source.html](open-source.html) | 开源与社区：免费范围、收费边界、MPL-2.0、参与方式、群组入口、GitHub 仓库、版权与致谢 |
+| 内容 | 中文 | English |
+| --- | --- | --- |
+| 首页：产品定位、能力概览、建模流程、免费原则、开发状态与常见问题 | [index.html](index.html) | [en/index.html](en/index.html) |
+| 产品能力：草图与约束、实体与修改、工程与文件、平台范围 | [features.html](features.html) | [en/features.html](en/features.html) |
+| 开发进度：平台现状、能做与未做、阶段记录、验证方法和下一步 | [roadmap.html](roadmap.html) | [en/roadmap.html](en/roadmap.html) |
+| 开源与社区：免费范围、收费边界、MPL-2.0、参与方式、群组入口、GitHub 仓库、版权与致谢 | [open-source.html](open-source.html) | [en/open-source.html](en/open-source.html) |
+
+## 多语言
+
+- 中文页面位于 `website/` 根目录，英语页面位于 `website/en/`；文件名和锚点保持一致。
+- 每个页面都声明自引用 `canonical`、`hreflang="zh-CN"`、`hreflang="en"` 与 `x-default`（指向中文版），并带有 `og:locale` 和 `og:locale:alternate`。
+- 页头的语言切换指向对应页面，不用浏览器设置自动判断或机器翻译。中文页面显示 `English`，英语页面显示 `中文`。
+- 英语社交预览图是 `assets/social/rad3d-og-en.jpg`，中文页面继续使用 `assets/social/rad3d-og.jpg`。
+- 英文页面必须与中文页面保持同一版本、平台范围、验证边界、品牌与许可证口径。只改一侧时，另一侧要同步检查链接与图片路径。
 
 资源：
 
 - `assets/brand/`：Rad3D 官方标志与应用图标，来自 `docs/brand/Rad3D/`，保持原比例与颜色。
 - `assets/screenshots/`：来自 `docs/references/` 的 iPad 真实界面截图，转为 WebP。
 - `assets/qrcodes/`：QQ 频道、企业微信群与 Telegram 群二维码，均转存为无损 WebP。
+- `assets/social/`：中文与英语的 1200 × 630 社交预览图。
 - `assets/css/site.css`：设计令牌、导航、按钮、首页与全站共用组件。
 - `assets/css/pages.css`：三个内页的版式、表格、时间线与文档样式。
-- `src/site.js`：JavaScript 源文件，包含图标注册、移动导航和常见问题展开状态。
+- `src/site.js`：JavaScript 源文件，包含图标注册、按页面语言更新的移动导航、常见问题展开状态。
 - `assets/js/site.js`：打包后的站点脚本，已经提交，不需要在部署时运行 npm。
 - `licenses/`：OCCT、RapidJSON、Morphicons、Lucide 与 esbuild 的许可证原文，以及目录说明。
 - `preview/`：当前官网页面的桌面与移动端预览图。
@@ -111,6 +124,7 @@ npm run build
 2. **不混用验证口径。** 真机自动检查、模拟器探针、独立软件回读与真人持笔是不同证据；“自动通过”不等于“发布通过”。
 3. **不把 Android 写成第二款完整产品。** 当前 Android 仍是最小直线草图原型，完整交互画布、实体触笔和真机验收仍待完成。
 4. **平台只写 iPad 与 Android。** 官网不增加其他桌面平台，也不把开发验证写成产品平台、下载版本或发布基线。
+5. **中英文同步。** 修改版本、平台、价格、验证结论、链接、许可证或社群信息时，同时更新 `/` 与 `/en/` 的对应页面，并检查 `hreflang`、canonical 与 sitemap。
 
 若仓库状态更新，请同步修改首页状态区、开发进度页、快照日期，以及各页中与平台状态相关的说明。
 
@@ -127,17 +141,17 @@ npx wrangler@latest pages deploy website --project-name rad3d --branch main
 
 发布前确认 `website/` 来自 `main` 最新提交，不要把 `node_modules` 或其他开发文件一起上传。当前没有配置 Git push 自动部署。若 DNS 或自定义域名设置被修改，需要确认 `3d` 的 CNAME 指向 `rad3d.pages.dev`，并由 Cloudflare 握手 HTTPS。
 
-页面已声明正式域名的 `canonical`、`og:url` 和绝对地址 `og:image`；社交预览图为 `assets/social/rad3d-og.jpg`（1200 × 630）。Cloudflare Pages 会将 `features.html` 等地址重定向到无后缀的 `/features`，因此 `canonical`、`og:url` 和 sitemap 使用无后缀的最终地址。`robots.txt` 指向 `sitemap.xml`，其中列出 4 个页面。若站点正式迁移域名，要同步更新这些元数据与 sitemap。
+页面已声明正式域名的 `canonical`、`og:url` 和绝对地址 `og:image`；中文社交预览图为 `assets/social/rad3d-og.jpg`，英语为 `assets/social/rad3d-og-en.jpg`（均为 1200 × 630）。Cloudflare Pages 会将 `features.html` 等地址重定向到无后缀的 `/features`，因此 `canonical`、`og:url` 和 sitemap 使用无后缀的最终地址。`robots.txt` 指向 `sitemap.xml`，其中列出 8 个页面，并带中英语 alternate 链接。若站点正式迁移域名，要同步更新这些元数据与 sitemap。
 
 ## 已做的浏览器检查
 
-2026-12-24 在本地预览完成：
+2026-12-25 在本地预览完成（中文 4 页、英语 4 页）：
 
-- Chromium（Edge 通道）1440 / 1024 / 768 / 390 / 320 像素宽度：4 页均无页面横向溢出与标题孤行。
-- 1440 / 390 视口检查了图片加载、重复 ID 与页内锚点，均无异常；Morphicons 元素均渲染出 SVG，没有尺寸异常的图标。
-- `html-validate` 4 页通过；`csstree-validator` 两份样式表通过。
-- axe-core WCAG 2 A / AA 检查：4 页在桌面与移动视口均 0 条违规。
-- 移动端菜单通过 Morphicons 从 Menu 变形为 X，按 Escape 可关闭；常见问题项的 Plus 与 Minus 能随展开状态变形。
+- Chromium（Edge 通道）1440 / 1024 / 768 / 390 / 320 像素宽度：8 页均无页面横向溢出与标题孤行；能力对比表按设计保留横向滚动容器。
+- 1440 / 390 视口检查了图片加载、重复 ID 与页内锚点；8 个页面的本地链接、图片、canonical、hreflang 与 sitemap 均通过检查。
+- `html-validate` 8 页通过；`csstree-validator` 两份样式表通过。
+- axe-core WCAG 2 A / AA 检查：8 页在桌面与移动视口、共 16 次运行，均为 0 条违规。
+- 8 个语言切换入口都能打开对应页面的另一语言；英语移动菜单使用 “Open navigation menu / Close navigation menu” 标签，按 Escape 可关闭；常见问题项可展开，Morphicons 图标正常渲染。
 - 页面中已扫描确认没有 emoji 或文本箭头字符，静态 HTML 中没有手写 `<svg>` 图标。
 
 改动布局、换行或图标后，建议重新检查 320 与 390 宽度的标题断行，以及 1440 宽度的能力区、平台对比表和时间线。

@@ -1218,6 +1218,21 @@
   .next-step__num {
     margin-bottom: 9px;
   }
+
+  .repo-panel {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 18px;
+    padding: 20px;
+  }
+
+  .repo-panel__actions {
+    width: 100%;
+  }
+
+  .repo-panel__actions .btn {
+    flex: 1 1 160px;
+  }
 }
 
 @media (max-width: 680px) {

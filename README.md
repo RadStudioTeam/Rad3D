@@ -52,11 +52,11 @@ cd Rad3D
 | 修改触控、草图或约束功能 | [跨平台交互与草图开发规则](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/docs/06-interaction-rules.md) |
 | 改进官网 | [官网源码说明](website/README.md) |
 
-官网是无需构建即可部署的静态站点，可在本地预览：
+官网是无需构建即可部署的中英双语静态站点，可在本地预览：
 
 ```sh
 python3 -m http.server 4173 --directory website
-# 打开 http://127.0.0.1:4173/
+# 中文 http://127.0.0.1:4173/ · English http://127.0.0.1:4173/en/
 ```
 
 ## 参与社区

@@ -1,19 +1,59 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://3d.radstudio.app/</loc>
     <lastmod>2026-12-25</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://3d.radstudio.app/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://3d.radstudio.app/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://3d.radstudio.app/"/>
+  </url>
+  <url>
+    <loc>https://3d.radstudio.app/en/</loc>
+    <lastmod>2026-12-25</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://3d.radstudio.app/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://3d.radstudio.app/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://3d.radstudio.app/"/>
   </url>
   <url>
     <loc>https://3d.radstudio.app/features</loc>
     <lastmod>2026-12-25</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://3d.radstudio.app/features"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://3d.radstudio.app/en/features"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://3d.radstudio.app/features"/>
+  </url>
+  <url>
+    <loc>https://3d.radstudio.app/en/features</loc>
+    <lastmod>2026-12-25</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://3d.radstudio.app/features"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://3d.radstudio.app/en/features"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://3d.radstudio.app/features"/>
   </url>
   <url>
     <loc>https://3d.radstudio.app/roadmap</loc>
     <lastmod>2026-12-25</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://3d.radstudio.app/roadmap"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://3d.radstudio.app/en/roadmap"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://3d.radstudio.app/roadmap"/>
+  </url>
+  <url>
+    <loc>https://3d.radstudio.app/en/roadmap</loc>
+    <lastmod>2026-12-25</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://3d.radstudio.app/roadmap"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://3d.radstudio.app/en/roadmap"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://3d.radstudio.app/roadmap"/>
   </url>
   <url>
     <loc>https://3d.radstudio.app/open-source</loc>
     <lastmod>2026-12-25</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://3d.radstudio.app/open-source"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://3d.radstudio.app/en/open-source"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://3d.radstudio.app/open-source"/>
+  </url>
+  <url>
+    <loc>https://3d.radstudio.app/en/open-source</loc>
+    <lastmod>2026-12-25</lastmod>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://3d.radstudio.app/open-source"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://3d.radstudio.app/en/open-source"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://3d.radstudio.app/open-source"/>
   </url>
 </urlset>
