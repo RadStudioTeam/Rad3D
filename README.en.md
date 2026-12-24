@@ -1,17 +1,18 @@
 [简体中文](README.md) · **English**
 
-<p align="center">
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/Rad3D/Rad3D-horizontal-dark.svg">
     <img src="docs/brand/Rad3D/Rad3D-horizontal-color.svg" alt="Rad3D" width="320">
   </picture>
-</p>
+</h1>
 
 <p align="center"><strong>Design freely. Create precisely.</strong><br>Open-source 3D modeling for iPad and Android tablets</p>
 
 <p align="center">
   <a href="CHANGELOG.md"><img alt="Version Beta 0.0.1 coming soon" src="https://img.shields.io/badge/version-Beta%200.0.1%20coming%20soon-234DE4"></a>
   <a href="LICENSE"><img alt="License MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-2364AA"></a>
+  <a href="#current-progress"><img alt="Platform iPad and Android" src="https://img.shields.io/badge/platform-iPad%20%7C%20Android-0C2043"></a>
   <a href="https://github.com/RadStudioTeam/Rad3D/issues"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-00A998"></a>
 </p>
 
@@ -95,5 +96,13 @@ License and copyright for the main open-source components:
 Build and validation also use CMake, CTest, Gradle 8.9, Gmsh 4.15.2, and Bambu Studio; see each project for its exact version and license. Per-component notices, redistribution notes, and full license texts are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [website/licenses/](website/licenses/), and the [website credits](website/open-source.html). Third-party names, logos, and product names are trademarks of their respective owners.
 
 Unless otherwise noted, Rad3D-owned source code is licensed under the [Mozilla Public License 2.0](LICENSE). For modifications to MPL-licensed files that you distribute, provide the corresponding source as required by the license. Brand usage rules are in [docs/brand/README.md](docs/brand/README.md). Models and project files you create with Rad3D belong to you. The free scope, future commercial plans, and continued access after a subscription ends are described in the [vision and free commitment](docs/vision.md).
+
+## Brand and mark
+
+<p align="center">
+  <img src="docs/brand/Rad3D/Rad3D-app-navy.png" alt="Rad3D app icon" width="96" height="96">
+</p>
+
+See [docs/brand/README.md](docs/brand/README.md) for the horizontal logo, symbol, app icons, color palette, and usage rules. Website copies of the brand assets live in [website/assets/brand/](website/assets/brand/). If you redistribute the logo or make derivative material, keep its colors, proportions, and clear space intact, and do not use third-party marks as Rad3D branding.
 
 **More:** [Requirements](docs/01-product.md) · [Architecture](docs/02-architecture.md) · [Status](STATUS.md) · [Changelog](CHANGELOG.md) · [Brand assets](docs/brand/README.md) · [Website source](website/README.md)

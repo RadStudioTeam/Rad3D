@@ -1,5 +1,12 @@
 # Rad3D 官网
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/Rad3D-horizontal-dark.svg">
+    <img src="assets/brand/Rad3D-horizontal-color.svg" alt="Rad3D" width="260">
+  </picture>
+</p>
+
 这是 Rad3D 的静态官网源码：4 个中文页面，站点运行时不需要构建环境，也没有外部字体或脚本请求。可以直接部署到任意静态托管服务。
 
 当前对外版本：**Beta 0.0.1，即将上线**。

@@ -1,17 +1,18 @@
 **简体中文** · [English](README.en.md)
 
-<p align="center">
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/Rad3D/Rad3D-horizontal-dark.svg">
     <img src="docs/brand/Rad3D/Rad3D-horizontal-color.svg" alt="Rad3D" width="320">
   </picture>
-</p>
+</h1>
 
 <p align="center"><strong>自由设计，精确创造。</strong><br>面向 iPad 与 Android 平板的开源三维建模工具</p>
 
 <p align="center">
   <a href="CHANGELOG.md"><img alt="版本 Beta 0.0.1 即将上线" src="https://img.shields.io/badge/version-Beta%200.0.1%20%E5%8D%B3%E5%B0%86%E4%B8%8A%E7%BA%BF-234DE4"></a>
   <a href="LICENSE"><img alt="许可证 MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-2364AA"></a>
+  <a href="#当前进展"><img alt="平台 iPad 与 Android" src="https://img.shields.io/badge/platform-iPad%20%7C%20Android-0C2043"></a>
   <a href="https://github.com/RadStudioTeam/Rad3D/issues"><img alt="欢迎提交 Pull Request" src="https://img.shields.io/badge/PRs-welcome-00A998"></a>
 </p>
 
@@ -95,5 +96,13 @@ Rad3D 的触控建模方向受到 **[Shapr3D](https://www.shapr3d.com/)** 的启
 构建与验证还使用 CMake、CTest、Gradle 8.9、Gmsh 4.15.2 与 Bambu Studio，具体版本与许可见各自项目。逐项版权声明、再分发注意事项和许可证原文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[website/licenses/](website/licenses/) 和[官网版权与致谢](website/open-source.html)。所有第三方名称、标志与产品名均为其各自权利人的商标或注册商标。
 
 除另有声明外，Rad3D 自有源代码采用 [Mozilla Public License 2.0](LICENSE)。这是文件级开源许可：修改受 MPL 许可的文件并分发时，请按要求提供对应源码。品牌名称与标志的使用约定见 [docs/brand/README.md](docs/brand/README.md)；使用者用 Rad3D 创作的模型与工程归创作者所有。免费范围、未来商业化方向与停止付费后的工程保障见[项目愿景与免费承诺](docs/vision.md)。
+
+## 品牌与标志
+
+<p align="center">
+  <img src="docs/brand/Rad3D/Rad3D-app-navy.png" alt="Rad3D 应用图标" width="96" height="96">
+</p>
+
+Rad3D 的横版标志、图形标志、应用图标与配色规范见 [docs/brand/README.md](docs/brand/README.md)；官网使用的品牌文件位于 [website/assets/brand/](website/assets/brand/)。再分发或制作衍生物料时，请保持原配色、比例与间距，不将第三方标志用作 Rad3D 品牌。
 
 **更多资料：** [产品需求](docs/01-product.md) · [技术架构](docs/02-architecture.md) · [当前状态](STATUS.md) · [更新日志](CHANGELOG.md) · [品牌资产](docs/brand/README.md) · [官网源码](website/README.md)
