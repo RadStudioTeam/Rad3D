@@ -4,5 +4,6 @@
 /out/
 /.vs/
 /website/node_modules/
+/.wrangler/
 /CMakeUserPresets.json
 *.user
