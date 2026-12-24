@@ -18,7 +18,7 @@
 
 Rad3D 把常用的零件设计流程留在平板上：用笔绘制轮廓，用手指转动视角，点按尺寸精确修改，再导出 STEP 或 STL 继续设计或打印。**社区版核心建模永久免费，允许商业使用；模型与工程文件归创作者所有。**
 
-> **当前状态：Beta 0.0.1，即将上线。** 公开下载尚未开放。Rad3D 仅面向 iPad 与 Android 平板；产品范围、已验证内容与尚待完成事项见[开发进度](https://3d.radstudio.app/roadmap.html)、[STATUS.md](STATUS.md) 和 [CHANGELOG.md](CHANGELOG.md)。
+> **当前状态：Beta 0.0.1，即将上线。** 公开下载尚未开放。Rad3D 仅面向 iPad 与 Android 平板；产品范围、已验证内容与尚待完成事项见[开发进度](https://3d.radstudio.app/roadmap)、[STATUS.md](STATUS.md) 和 [CHANGELOG.md](CHANGELOG.md)。
 
 | 绘制草图与标注尺寸 | 编辑三维模型 | 查看对象与历史 |
 | :---: | :---: | :---: |
@@ -33,7 +33,7 @@ Rad3D 把常用的零件设计流程留在平板上：用笔绘制轮廓，用�
 | iPad | 草图、尺寸与约束、拉伸/切除/圆角/倒角/抽壳、推拉、布尔、本地保存与恢复、STEP 导入导出、STL 导出 | 真人 Apple Pencil 手感、系统文件选择器、完整人工验收 |
 | Android | 共享内核与 C ABI、模拟器上的直线草图、导航与工程读写 | 完整交互画布、多选/圆弧/三维编辑 UI、实体触笔与真机验证 |
 
-两个平台共用 C++ 几何与交互逻辑，通过 C ABI 调用。完整功能说明见[产品能力](https://3d.radstudio.app/features.html)，未完成事项见[开发进度](https://3d.radstudio.app/roadmap.html)。模拟器结果、真机自动检查与真人持笔验收分别记录、不能互相替代；仓库中的历史开发记录仅用于工程溯源，不属于当前产品版本。
+两个平台共用 C++ 几何与交互逻辑，通过 C ABI 调用。完整功能说明见[产品能力](https://3d.radstudio.app/features)，未完成事项见[开发进度](https://3d.radstudio.app/roadmap)。模拟器结果、真机自动检查与真人持笔验收分别记录、不能互相替代；仓库中的历史开发记录仅用于工程溯源，不属于当前产品版本。
 
 ## 从源码开始
 
@@ -72,7 +72,7 @@ Rad3D 仍处于早期阶段，真实使用反馈、文档纠错和可复现问�
 
 提交 Pull Request 时，请说明改了什么、为什么这样改、影响哪些平台、实际运行了哪些检查及结果，并明确区分已验证和未验证的部分。一次 PR 尽量聚焦一个主题。请先搜索已有 [Issues](https://github.com/RadStudioTeam/Rad3D/issues)，避免重复；不要在公开 Issue、PR 或群组中上传私人工程、设备标识、签名材料或原始笔迹。
 
-**交流渠道：** [GitHub Issues](https://github.com/RadStudioTeam/Rad3D/issues) · [QQ 频道 rad3dgroup](https://pd.qq.com/s/0k5005fia4?b=5) · [Telegram @RAD3DGROUP](https://t.me/rad3dgroup) · [企业微信群](https://work.weixin.qq.com/gm/3d7c26c04bb66306178bfe063ab42572)。各群二维码也列在[开源与社区页](https://3d.radstudio.app/open-source.html#join)。
+**交流渠道：** [GitHub Issues](https://github.com/RadStudioTeam/Rad3D/issues) · [QQ 频道 rad3dgroup](https://pd.qq.com/s/0k5005fia4?b=5) · [Telegram @RAD3DGROUP](https://t.me/rad3dgroup) · [企业微信群](https://work.weixin.qq.com/gm/3d7c26c04bb66306178bfe063ab42572)。各群二维码也列在[开源与社区页](https://3d.radstudio.app/open-source#join)。
 
 ## 灵感、技术栈与许可
 
@@ -93,7 +93,7 @@ Rad3D 的触控建模方向受到 **[Shapr3D](https://www.shapr3d.com/)** 的启
 - **Lucide 1.96.0** — 官网图标数据，ISC；部分 Feather 衍生图标为 MIT；© Lucide Icons and Contributors / Cole Bemis。
 - **esbuild 0.28.2** — 官网脚本构建，MIT；© 2020 Evan Wallace。
 
-构建与验证还使用 CMake、CTest、Gradle 8.9、Gmsh 4.15.2 与 Bambu Studio，具体版本与许可见各自项目。逐项版权声明、再分发注意事项和许可证原文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[website/licenses/](website/licenses/) 和[官网版权与致谢](https://3d.radstudio.app/open-source.html)。所有第三方名称、标志与产品名均为其各自权利人的商标或注册商标。
+构建与验证还使用 CMake、CTest、Gradle 8.9、Gmsh 4.15.2 与 Bambu Studio，具体版本与许可见各自项目。逐项版权声明、再分发注意事项和许可证原文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[website/licenses/](website/licenses/) 和[官网版权与致谢](https://3d.radstudio.app/open-source)。所有第三方名称、标志与产品名均为其各自权利人的商标或注册商标。
 
 除另有声明外，Rad3D 自有源代码采用 [Mozilla Public License 2.0](LICENSE)。这是文件级开源许可：修改受 MPL 许可的文件并分发时，请按要求提供对应源码。品牌名称与标志的使用约定见 [docs/brand/README.md](docs/brand/README.md)；使用者用 Rad3D 创作的模型与工程归创作者所有。免费范围、未来商业化方向与停止付费后的工程保障见[项目愿景与免费承诺](docs/vision.md)。
 

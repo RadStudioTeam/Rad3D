@@ -127,7 +127,7 @@ npx wrangler@latest pages deploy website --project-name rad3d --branch main
 
 发布前确认 `website/` 来自 `main` 最新提交，不要把 `node_modules` 或其他开发文件一起上传。当前没有配置 Git push 自动部署。若 DNS 或自定义域名设置被修改，需要确认 `3d` 的 CNAME 指向 `rad3d.pages.dev`，并由 Cloudflare 握手 HTTPS。
 
-页面已声明正式域名的 `canonical`、`og:url` 和绝对地址 `og:image`；社交预览图为 `assets/social/rad3d-og.jpg`（1200 × 630）。`robots.txt` 指向 `sitemap.xml`，其中列出 4 个页面。若站点正式迁移域名，要同步更新这些元数据与 sitemap。
+页面已声明正式域名的 `canonical`、`og:url` 和绝对地址 `og:image`；社交预览图为 `assets/social/rad3d-og.jpg`（1200 × 630）。Cloudflare Pages 会将 `features.html` 等地址重定向到无后缀的 `/features`，因此 `canonical`、`og:url` 和 sitemap 使用无后缀的最终地址。`robots.txt` 指向 `sitemap.xml`，其中列出 4 个页面。若站点正式迁移域名，要同步更新这些元数据与 sitemap。
 
 ## 已做的浏览器检查
 
