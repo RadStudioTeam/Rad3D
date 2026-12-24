@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>开发进度 — Rad3D｜Beta 0.0.1 即将上线</title>
+  <meta name="description" content="Rad3D Beta 0.0.1 即将上线。iPad 真机自动检查通过，Android 仍是最小直线草图原型；这里记录上线准备与仍待完成的工作。">
+  <meta name="theme-color" content="#0c2043">
+  <meta property="og:title" content="开发进度 — Rad3D｜Beta 0.0.1 即将上线">
+  <meta property="og:description" content="Beta 0.0.1 即将上线。已验证的，与仍待完成的。">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <link rel="icon" href="assets/brand/Rad3D-app-32.png" sizes="32x32">
+  <link rel="apple-touch-icon" href="assets/brand/Rad3D-app-180.png">
+  <link rel="stylesheet" href="assets/css/site.css">
+  <link rel="stylesheet" href="assets/css/pages.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+
+  <header class="site-header">
+    <div class="container nav-shell">
+      <a class="brand" href="index.html" aria-label="Rad3D 首页">
+        <img src="assets/brand/Rad3D-horizontal-color.svg" alt="Rad3D" width="109" height="34">
+      </a>
+      <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+        <a href="index.html">首页</a>
+        <a href="features.html">产品能力</a>
+        <a href="roadmap.html" aria-current="page">开发进度</a>
+        <a href="open-source.html">开源与社区</a>
+      </nav>
+      <div class="nav-actions">
+        <span class="nav-version">Beta 0.0.1 即将上线</span>
+        <a class="btn btn--primary btn--small nav-cta" href="https://github.com/RadStudioTeam/Rad3D" target="_blank" rel="noopener noreferrer">GitHub <morph-icon data-icon="arrow-up-right" size="14" aria-hidden="true"></morph-icon></a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="打开导航菜单" data-nav-toggle>
+          <morph-icon data-icon="menu" size="20" aria-hidden="true"></morph-icon>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero" aria-labelledby="page-title">
+      <div class="container page-hero__inner">
+        <div>
+          <p class="kicker">开发进度</p>
+          <h1 id="page-title">开发进度</h1>
+          <p class="page-hero__lead">iPad 功能最完整，Android 仍在原型阶段。Beta 0.0.1 即将上线；以下内容按仓库里的状态记录整理：已完成的验证、仍待完成的工作，以及各平台之间的差距。</p>
+        </div>
+        <dl class="facts-list">
+          <div>
+            <dt>状态日期</dt>
+            <dd>2026-12-24</dd>
+          </div>
+          <div>
+            <dt>iPad 真机自动验收</dt>
+            <dd>通过</dd>
+          </div>
+          <div>
+            <dt>Android 实体触笔</dt>
+            <dd>待验证</dd>
+          </div>
+          <div>
+            <dt>版本</dt>
+            <dd>Beta 0.0.1</dd>
+          </div>
+          <div>
+            <dt>上线状态</dt>
+            <dd>即将上线</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="roadmap-block" aria-labelledby="today-title">
+      <div class="container">
+        <div class="notice">
+          <morph-icon data-icon="info" size="18" aria-hidden="true"></morph-icon>
+          <div><strong>Beta 0.0.1 即将上线。</strong>下载入口将随版本开放；平台范围和仍待完成的验证按实际进度记录。本页按仓库 <a href="https://github.com/RadStudioTeam/Rad3D/blob/main/STATUS.md" target="_blank" rel="noopener noreferrer">STATUS.md</a> 的 2026-12-24 版本整理。</div>
+        </div>
+
+        <div class="section-heading">
+          <p class="kicker">当前状态</p>
+          <h2 id="today-title">各平台当前范围</h2>
+          <p>iPad 是功能最完整的产品主线，Android 是正在开发的第二端。两个平台的完成度不同，需要分开记录，避免把“有代码”误读成“能交付”。</p>
+        </div>
+
+        <div class="status-columns">
+          <article class="status-col status-col--featured" id="ipad">
+            <div class="status-col__head">
+              <p class="status-col__name">iPad</p>
+              <span class="status-col__state">真机自动验证</span>
+            </div>
+            <h3>可独立完成真实建模与文件交付（自动验收）</h3>
+            <p>真实产品路径已经从空白草图走到文件导出，并在 iPad 真机上由自动输入验证。真人上手仍未验收。</p>
+            <ul class="status-col__list">
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>空白草图、实体操作、测量与导出</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>撤销与重做、保存与重开、恢复副本</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>STEP 由 Gmsh 回读，STL 由 Bambu Studio 回读并切片</li>
+            </ul>
+            <p class="status-col__note"><strong>仍待完成：</strong>真人 Apple Pencil 手感、实际系统文件选择器、完整产品级人工验收与长时间混合操作。</p>
+            <a class="status-col__link" href="https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/docs/reports/ipad-general-modeling-a.md" target="_blank" rel="noopener noreferrer">阅读通用建模 A 报告</a>
+          </article>
+
+          <article class="status-col" id="android">
+            <div class="status-col__head">
+              <p class="status-col__name">Android</p>
+              <span class="status-col__state">模拟器原型</span>
+            </div>
+            <h3>直线草图原型</h3>
+            <p>Android 15 模拟器已跑通共享内核上的直线拖动、吸附、提交、撤销与工程保存重开。交互画布仍是最小范围。</p>
+            <ul class="status-col__list">
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>共享 C ABI、原生探针与 .rad3d 跨端互读</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>限定两线草图的读取、修改与保存重开</li>
+              <li class="is-pending"><morph-icon data-icon="minus" size="16" aria-hidden="true"></morph-icon>多选、圆弧、尺寸与三维编辑尚未接入</li>
+              <li class="is-pending"><morph-icon data-icon="minus" size="16" aria-hidden="true"></morph-icon>实体触笔与真机验证仍待完成</li>
+            </ul>
+            <p class="status-col__note"><strong>不能这样理解：</strong>模拟器探针通过不等于 Android 真机 UI 通过，也不等于完整建模体验。<a href="https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/apps/android/README.md" target="_blank" rel="noopener noreferrer">Android 开发入口</a>写明了已验证范围和限制。</p>
+            <a class="status-col__link" href="https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/docs/reports/m2-android.md" target="_blank" rel="noopener noreferrer">阅读 Android M2 报告</a>
+          </article>
+
+        </div>
+      </div>
+    </section>
+
+    <section class="roadmap-block roadmap-block--paper" id="scope" aria-labelledby="scope-title">
+      <div class="container">
+        <div class="section-heading">
+          <p class="kicker">已验证与未完成</p>
+          <h2 id="scope-title">已经跑通的范围，和仍待完成的工作。</h2>
+          <p>这里说的是产品任务，不是测试数量。自动跑通一条路径很重要，但真人能否顺畅使用，还需要继续验证。</p>
+        </div>
+
+        <div class="scope-columns">
+          <article class="scope-panel">
+            <p class="scope-panel__label scope-panel__label--done"><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>已跑通 · 自动验收</p>
+            <h3>从空白草图，到文件交付。</h3>
+            <p>当前 iPad 自动路径覆盖；并不是每一次都有真人拿笔跟着走一遍。</p>
+            <ul class="scope-list">
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon><span><strong>完整建模：</strong>空白草图、矩形、拉伸、顶面圆、贯穿切除、四边圆角与测量。</span></li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon><span><strong>工程管理：</strong>撤销与重做、保存与重开、恢复副本、复制与回收站。</span></li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon><span><strong>文件交付：</strong>STEP 导入与导出、STL 导出，有独立工具回读记录。</span></li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon><span><strong>验证基础：</strong>iPad 真机自动检查、模拟器检查与跨端互读。</span></li>
+            </ul>
+          </article>
+
+          <article class="scope-panel">
+            <p class="scope-panel__label scope-panel__label--open"><morph-icon data-icon="minus" size="16" aria-hidden="true"></morph-icon>仍待完成</p>
+            <h3>发布之前，还差这些工作。</h3>
+            <p>功能清单上的勾还不等于可用产品。以下每一项，都还没有被视为已经完成。</p>
+            <ul class="scope-list scope-list--open">
+              <li><morph-icon data-icon="minus" size="16" aria-hidden="true"></morph-icon><span><strong>真人持笔：</strong>Apple Pencil 手感、左右手布局、误触与真实输入延迟仍待抽样。</span></li>
+              <li><morph-icon data-icon="minus" size="16" aria-hidden="true"></morph-icon><span><strong>Android 交互：</strong>多选、圆弧、笔迹数值、三维编辑尚未接入画布，实体触笔未验证。</span></li>
+              <li><morph-icon data-icon="minus" size="16" aria-hidden="true"></morph-icon><span><strong>复杂任务：</strong>复杂第三方装配 STEP、实际系统文件选择器、长时间混合操作仍待验收。</span></li>
+              <li><morph-icon data-icon="minus" size="16" aria-hidden="true"></morph-icon><span><strong>版本状态：</strong>Beta 0.0.1 即将上线；上线前仍需完成人工验收与发布检查。</span></li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="roadmap-block" id="milestones" aria-labelledby="milestones-title">
+      <div class="container">
+        <div class="timeline-layout">
+          <div class="timeline-intro">
+            <p class="kicker">阶段记录</p>
+            <h2 id="milestones-title">从共享交互，到通用建模。</h2>
+            <p>阶段编号来自内部工程验收，不是公开版本号。每个阶段只在通过自动检查后才写到这里；验证边界也同步保留。</p>
+          </div>
+
+          <ol class="timeline">
+            <li>
+              <p class="timeline__meta">M0—M1<span>共享交互</span></p>
+              <h3>共享 C++ 层接管单个选中直线的拖动与吸附。</h3>
+              <p>共享回放测试覆盖这一交互。iPad 开始默认使用共享路径，旧 Swift 实现只作兜底。</p>
+            </li>
+            <li>
+              <p class="timeline__meta">M2<span>Android 最小直线草图</span></p>
+              <h3>第二端先跑通一条线。</h3>
+              <p>Android 15 模拟器上验证直线端点拖动、吸附、提交、撤销、取消与工程保存重开。它仍是原型，不是完整 Android 画布。</p>
+            </li>
+            <li>
+              <p class="timeline__meta">M3<span>共享交互迁移</span></p>
+              <h3>多选、圆弧、笔迹识别与数值意图回到同一套实现。</h3>
+              <p>选择与多选、端点传播、弧变径、笔迹识别、数值意图、标注锚点与腰形槽生成进入共享交互层，iPad 与 Android 共用。</p>
+            </li>
+            <li>
+              <p class="timeline__meta">M4<span>三维拾取与跨端互读</span></p>
+              <h3>选面与推拉投影也跨过 C ABI。</h3>
+              <p>共享三维选择、最近 ID 与面推拉投影；iPad Air 11-inch (M4) 真机自动验收，以及 iPad 与 Android 的 .rad3d 样例互读通过。</p>
+            </li>
+            <li>
+              <p class="timeline__meta">现在<span>通用建模与本地交付</span></p>
+              <h3>从空白草图到文件，自动路径打通。</h3>
+              <p>拉伸、圆孔、圆角、测量、撤销与重做、保存重开、自动恢复与 STEP、STL 导出已在 iPad 自动路径通过。接下来仍是人工验收、长期稳定性和 Android 画布。</p>
+            </li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <section class="roadmap-block roadmap-block--paper" id="validation" aria-labelledby="validation-title">
+      <div class="container">
+        <div class="section-heading">
+          <p class="kicker">验证方式</p>
+          <h2 id="validation-title">四种证据，回答不同的问题。</h2>
+          <p>真机自动检查、模拟器探针、独立软件回读和真人持笔，各自回答不同的问题。只有把它们分开记录，才知道离真实使用还差什么。</p>
+        </div>
+
+        <div class="validation-grid">
+          <article class="validation-card">
+            <div class="validation-card__top">
+              <span class="validation-card__num">01 真机</span>
+              <span class="validation-state">已完成</span>
+            </div>
+            <h3>真机自动检查</h3>
+            <p>在 iPad Air 11-inch (M4) 上重建、安装并执行真实产品路径。它证明产品状态机、内核与真机渲染能一起工作，但输入是自动或合成事件。</p>
+          </article>
+          <article class="validation-card">
+            <div class="validation-card__top">
+              <span class="validation-card__num">02 回读</span>
+              <span class="validation-state">已完成</span>
+            </div>
+            <h3>独立软件回读</h3>
+            <p>STL 由 Bambu Studio 读回并成功切片；STEP 由 Gmsh 回读实体数、包围盒与体积。避免只相信自己写出的文件。</p>
+          </article>
+          <article class="validation-card">
+            <div class="validation-card__top">
+              <span class="validation-card__num">03 互读</span>
+              <span class="validation-state">已完成</span>
+            </div>
+            <h3>跨端互读</h3>
+            <p>iPad 与 Android 通过共享 C ABI 对 .rad3d 做互读样例往返：新建、打开、编辑、回存和重开。互读通过不等于 Android 界面完整。</p>
+          </article>
+          <article class="validation-card">
+            <div class="validation-card__top">
+              <span class="validation-card__num">04 人工</span>
+              <span class="validation-state validation-state--pending">仍待完成</span>
+            </div>
+            <h3>人工持笔验收</h3>
+            <p>Apple Pencil 手感、真实系统文件选择器、系统中断、长时间混合操作与双端可用性测试仍待执行。Beta 0.0.1 上线前，这部分仍需完成。</p>
+          </article>
+        </div>
+
+        <p class="note">
+          <morph-icon data-icon="info" size="16" aria-hidden="true"></morph-icon>
+          <span>“自动通过”不等于“发布通过”。更多原始输出、限制与未验证项，见仓库 <a href="https://github.com/RadStudioTeam/Rad3D/blob/main/STATUS.md" target="_blank" rel="noopener noreferrer">STATUS.md</a>。</span>
+        </p>
+      </div>
+    </section>
+
+    <section class="roadmap-block" id="next" aria-labelledby="next-title">
+      <div class="container">
+        <div class="section-heading">
+          <p class="kicker">下一步</p>
+          <h2 id="next-title">接下来三件事。</h2>
+          <p>Beta 0.0.1 即将上线。上线前只列必须做的事，顺序比口号重要。</p>
+        </div>
+
+        <ol class="next-steps">
+          <li class="next-step">
+            <span class="next-step__num">01</span>
+            <h3>把 iPad 的手感验完</h3>
+            <p>围绕真实 Apple Pencil 手感、左右手布局、系统文件选择器、长时间混合操作与持续内存表现补齐人工验收。</p>
+          </li>
+          <li class="next-step">
+            <span class="next-step__num">02</span>
+            <h3>把 Android 画布补齐</h3>
+            <p>让共享的选择、圆弧、数值输入与三维编辑真正进入 Android 界面，并在实体触笔设备上验证触摸、掌触与性能。</p>
+          </li>
+          <li class="next-step">
+            <span class="next-step__num">03</span>
+            <h3>准备 Beta 0.0.1 上线</h3>
+            <p>Beta 0.0.1 即将上线。下载入口开放前，仍需完成双端 P0、阻断问题、性能基线与首次使用测试的发布检查。</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer__lead">
+        <div>
+          <p class="footer__lead-label">进一步了解</p>
+          <p class="footer__lead-title">查看完整开发进度，或在 GitHub 阅读源码。</p>
+        </div>
+        <div class="footer__lead-actions">
+          <a class="btn btn--on-dark" href="roadmap.html">开发进度</a>
+          <a class="btn btn--outline-light" href="https://github.com/RadStudioTeam/Rad3D" target="_blank" rel="noopener noreferrer">GitHub <morph-icon data-icon="arrow-up-right" size="16" aria-hidden="true"></morph-icon></a>
+        </div>
+      </div>
+
+      <div class="footer__main">
+        <div class="footer__brand">
+          <a href="index.html" aria-label="Rad3D 首页">
+            <img src="assets/brand/Rad3D-horizontal-dark.svg" alt="Rad3D" width="118" height="37">
+          </a>
+          <p>面向 iPad 与 Android 平板的三维建模软件。</p>
+          <p class="footer__status">Beta 0.0.1 即将上线。</p>
+        </div>
+        <div class="footer__col">
+          <p class="footer__col-title">产品</p>
+          <ul class="footer__links">
+            <li><a href="features.html">产品能力</a></li>
+            <li><a href="roadmap.html">开发进度</a></li>
+            <li><a href="open-source.html">开源与社区</a></li>
+          </ul>
+        </div>
+        <div class="footer__col">
+          <p class="footer__col-title">文档</p>
+          <ul class="footer__links">
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/STATUS.md" target="_blank" rel="noopener noreferrer">当前状态</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/docs/01-product.md" target="_blank" rel="noopener noreferrer">产品需求</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/docs/02-architecture.md" target="_blank" rel="noopener noreferrer">技术架构</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">更新日志</a></li>
+          </ul>
+        </div>
+        <div class="footer__col">
+          <p class="footer__col-title">项目</p>
+          <ul class="footer__links">
+            <li><a href="https://github.com/RadStudioTeam/Rad3D" target="_blank" rel="noopener noreferrer">GitHub 仓库</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/issues" target="_blank" rel="noopener noreferrer">问题与建议</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MPL-2.0 许可证</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/tree/main/docs/brand" target="_blank" rel="noopener noreferrer">品牌资产</a></li>
+            <li><a href="open-source.html#credits">版权与致谢</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer__bottom">
+        <p>© <span data-current-year>2026</span> <a href="https://radstudioi.com/" target="_blank" rel="noopener noreferrer">RadStudioTeam</a>. Rad3D 由 RadStudioTeam 研发。</p>
+        <p>社区版核心建模永久免费 · 自有源码采用 MPL-2.0</p>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="assets/js/site.js"></script>
+</body>
+</html>

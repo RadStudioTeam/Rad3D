@@ -3,5 +3,6 @@
 /dist/
 /out/
 /.vs/
+/website/node_modules/
 /CMakeUserPresets.json
 *.user

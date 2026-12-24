@@ -1,0 +1,107 @@
+import { defineMorphIcon } from "morphicons/element";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Box,
+  Check,
+  FileOutput,
+  HardDrive,
+  History,
+  Info,
+  Menu,
+  Minus,
+  PenTool,
+  Plus,
+  X,
+} from "lucide";
+
+const ICONS = {
+  "arrow-right": ArrowRight,
+  "arrow-up-right": ArrowUpRight,
+  box: Box,
+  check: Check,
+  "file-output": FileOutput,
+  "hard-drive": HardDrive,
+  history: History,
+  info: Info,
+  menu: Menu,
+  minus: Minus,
+  "pen-tool": PenTool,
+  plus: Plus,
+  close: X,
+};
+
+defineMorphIcon();
+
+// Set the icon data after the custom element is defined. Morphicons renders the
+// first icon without animation; later state changes morph between the paths.
+document.querySelectorAll("morph-icon[data-icon]").forEach((element) => {
+  const icon = ICONS[element.dataset.icon];
+  if (!icon) return;
+  element.spring = "smooth";
+  element.reducedMotion = "user";
+  element.icon = icon;
+});
+
+const header = document.querySelector(".site-header");
+const navToggle = document.querySelector("[data-nav-toggle]");
+const nav = document.getElementById("primary-nav");
+const navToggleIcon = navToggle?.querySelector("morph-icon");
+
+const updateHeader = () => {
+  if (header) header.classList.toggle("is-scrolled", window.scrollY > 8);
+};
+
+updateHeader();
+window.addEventListener("scroll", updateHeader, { passive: true });
+
+const setNavOpen = (open) => {
+  if (!navToggle || !nav) return;
+  nav.classList.toggle("is-open", open);
+  navToggle.setAttribute("aria-expanded", String(open));
+  navToggle.setAttribute("aria-label", open ? "关闭导航菜单" : "打开导航菜单");
+  document.body.classList.toggle("nav-open", open);
+  if (navToggleIcon) navToggleIcon.icon = open ? ICONS.close : ICONS.menu;
+};
+
+if (navToggle && nav) {
+  navToggle.addEventListener("click", () => {
+    setNavOpen(!nav.classList.contains("is-open"));
+  });
+
+  nav.querySelectorAll("a").forEach((link) => {
+    link.addEventListener("click", () => setNavOpen(false));
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && nav.classList.contains("is-open")) {
+      setNavOpen(false);
+      navToggle.focus();
+    }
+  });
+
+  document.addEventListener("click", (event) => {
+    if (nav.classList.contains("is-open") && header && !header.contains(event.target)) {
+      setNavOpen(false);
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 920) setNavOpen(false);
+  });
+}
+
+// Disclosure state uses the same morph element, from plus to minus.
+document.querySelectorAll("details.faq-item").forEach((details) => {
+  const icon = details.querySelector(".faq-item__icon");
+  if (!icon) return;
+  const syncIcon = () => {
+    icon.icon = details.open ? ICONS.minus : ICONS.plus;
+  };
+  syncIcon();
+  details.addEventListener("toggle", syncIcon);
+});
+
+document.querySelectorAll("[data-current-year]").forEach((node) => {
+  node.textContent = String(new Date().getFullYear());
+});

@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rad3D — 从草图到实体｜Beta 0.0.1 即将上线</title>
+  <meta name="description" content="Rad3D Beta 0.0.1 即将上线。面向 iPad 与 Android 平板的三维建模软件，用 Apple Pencil 画草图、点按尺寸精确修改，再把轮廓拉成可以继续编辑的实体。社区版核心建模永久免费。">
+  <meta name="theme-color" content="#0c2043">
+  <meta property="og:title" content="Rad3D — 从草图到实体｜Beta 0.0.1 即将上线">
+  <meta property="og:description" content="面向 iPad 与 Android 平板的三维建模软件。Beta 0.0.1 即将上线。">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <link rel="icon" href="assets/brand/Rad3D-app-32.png" sizes="32x32">
+  <link rel="apple-touch-icon" href="assets/brand/Rad3D-app-180.png">
+  <link rel="preload" as="image" href="assets/screenshots/workspace.webp" type="image/webp">
+  <link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+
+  <header class="site-header">
+    <div class="container nav-shell">
+      <a class="brand" href="index.html" aria-label="Rad3D 首页">
+        <img src="assets/brand/Rad3D-horizontal-color.svg" alt="Rad3D" width="109" height="34">
+      </a>
+      <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+        <a href="index.html" aria-current="page">首页</a>
+        <a href="features.html">产品能力</a>
+        <a href="roadmap.html">开发进度</a>
+        <a href="open-source.html">开源与社区</a>
+      </nav>
+      <div class="nav-actions">
+        <span class="nav-version">Beta 0.0.1 即将上线</span>
+        <a class="btn btn--primary btn--small nav-cta" href="roadmap.html">查看进度</a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="打开导航菜单" data-nav-toggle>
+          <morph-icon data-icon="menu" size="20" aria-hidden="true"></morph-icon>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="container hero__inner">
+        <div class="hero__copy">
+          <p class="hero__status"><strong>Beta 0.0.1</strong> 即将上线</p>
+          <h1 id="hero-title">从草图，到实体。</h1>
+          <p class="hero__lead">面向 iPad 与 Android 平板的三维建模软件。</p>
+          <p class="hero__text">用 Apple Pencil 画出轮廓，点按尺寸精确修改，再把闭合轮廓拉伸成可以继续编辑的实体。</p>
+          <div class="hero__actions">
+            <a class="btn btn--primary" href="features.html">查看产品能力 <morph-icon data-icon="arrow-right" size="16" aria-hidden="true"></morph-icon></a>
+            <a class="btn btn--secondary" href="roadmap.html">开发进度</a>
+          </div>
+          <ul class="hero__proof">
+            <li><strong>iPad</strong> 真机自动检查通过</li>
+            <li><strong>Android</strong> 直线草图原型</li>
+          </ul>
+          <p class="hero__note">社区版核心建模永久免费。工程保存在本机，STEP 与 STL 可自由导出。</p>
+        </div>
+
+        <figure class="hero-shot">
+          <div class="hero-shot__top">
+            <span>iPad 工作区</span>
+            <span>产品实际界面</span>
+          </div>
+          <img src="assets/screenshots/workspace.webp" alt="Rad3D 的 iPad 工作区：深色三维画布中显示一块蓝色板件，顶面有一张圆形草图" width="1640" height="2360" fetchpriority="high" decoding="async">
+          <figcaption>草图叠在三维画布上。截图来自 iPad 真机自检。</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <div class="milestone-strip">
+      <div class="container milestone-strip__inner">
+        <p><strong>Beta 0.0.1 即将上线</strong>。当前自动验收范围：iPad 可独立完成真实建模与文件交付。</p>
+        <p>更新于 2026-12-24　<a class="milestone-strip__link" href="roadmap.html">查看开发进度 <morph-icon data-icon="arrow-right" size="14" aria-hidden="true"></morph-icon></a></p>
+      </div>
+    </div>
+
+    <section class="section" aria-labelledby="about-title">
+      <div class="container">
+        <div class="manifesto">
+          <div>
+            <p class="kicker">为什么是 Rad3D</p>
+            <h2 id="about-title">把常用的零件设计，<br>留在平板上。</h2>
+          </div>
+          <div class="manifesto__copy">
+            <p>Rad3D 围绕触控重新安排画图、改尺寸和生成实体的步骤：Pencil 负责画，手指负责转动、平移与缩放；尺寸可以点按修改，形体可以继续编辑。</p>
+            <p>首版聚焦单人、离线、毫米制的零件设计。目标是不用注册、无需联网也能完成建模并导出。</p>
+            <a class="text-link" href="open-source.html">了解产品原则</a>
+          </div>
+        </div>
+
+        <div class="audience-grid">
+          <article class="audience">
+            <p class="audience__label">初学者</p>
+            <h3>做出第一件能打印的作品</h3>
+            <p>从四条线开始，画一块钥匙牌，拉出厚度，再打一个挂孔。</p>
+          </article>
+          <article class="audience">
+            <p class="audience__label">工程师</p>
+            <h3>在现场修改尺寸</h3>
+            <p>按实测尺寸改好转接件，用约束保持边线关系，再带着 STEP 回到桌面 CAD。</p>
+          </article>
+          <article class="audience">
+            <p class="audience__label">创意工作者</p>
+            <h3>比较几个外壳方案</h3>
+            <p>为桌面小物画外壳，改圆角和比例，选一个版本导出 STL 打样。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="capabilities-title">
+      <div class="container">
+        <div class="section-heading section-heading--split">
+          <div>
+            <p class="kicker">产品能力</p>
+            <h2 id="capabilities-title">从草图到文件，<br>走通一条完整路径。</h2>
+          </div>
+          <div class="section-heading__aside">
+            <p>常用零件设计流程都在同一个工程里完成。iPad 与 Android 共用几何与交互逻辑，界面分别由各平台实现。</p>
+            <a class="text-link" href="features.html">查看全部产品能力 <morph-icon data-icon="arrow-right" size="14" aria-hidden="true"></morph-icon></a>
+          </div>
+        </div>
+
+        <div class="capability-blocks">
+          <article class="capability-block">
+            <figure class="media-shot">
+              <img src="assets/screenshots/constraints.webp" alt="Rad3D 草图与约束界面：带圆孔的矩形上显示 60 毫米与 34 毫米的尺寸标注和约束" width="1640" height="2360" loading="lazy">
+              <figcaption>草图与约束：宽度、圆半径与约束状态直接显示在画布中。</figcaption>
+            </figure>
+            <div class="capability-block__copy">
+              <p class="feature-kicker"><morph-icon data-icon="pen-tool" size="18" aria-hidden="true"></morph-icon>草图与尺寸</p>
+              <h3>用笔绘制，用尺寸定义。</h3>
+              <p>Apple Pencil 落笔后可识别直线、圆弧和整圆，保留端点与后续修改的空间。完成的草图也是一个独立对象，可以命名、显示或隐藏，再回来编辑。</p>
+              <ul class="feature-list">
+                <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>点按长度、半径等尺寸标签即可修改数值</li>
+                <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>支持水平、竖直、重合、等长、平行、垂直、同心与相切</li>
+                <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>被特征引用的草图修改尺寸后，实体随之重建</li>
+              </ul>
+              <a class="text-link" href="features.html#sketch">查看草图与约束</a>
+            </div>
+          </article>
+
+          <article class="capability-block capability-block--flip">
+            <figure class="media-shot">
+              <img src="assets/screenshots/pushpull.webp" alt="Rad3D 的 iPad 平面推拉界面：蓝色圆角板上显示贯穿孔，底部是拉伸参数与确认操作条" width="1640" height="2360" loading="lazy">
+              <figcaption>平面推拉：拉伸参数、预览与确认操作都在画布内完成。</figcaption>
+            </figure>
+            <div class="capability-block__copy">
+              <p class="feature-kicker"><morph-icon data-icon="box" size="18" aria-hidden="true"></morph-icon>实体与修改</p>
+              <h3>从闭合轮廓，拉出可以继续编辑的实体。</h3>
+              <p>拉伸支持新实体、合并、切除与反向；旋转围绕指定轴生成回转体。常用边角处理包括圆角、倒角与抽壳。</p>
+              <ul class="feature-list">
+                <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>平面推拉时，箭头旁实时显示预览</li>
+                <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>支持推拉、变换与布尔操作</li>
+                <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>确认只写一次历史，取消不产生修改</li>
+              </ul>
+              <a class="text-link" href="features.html#solid">查看实体与修改</a>
+            </div>
+          </article>
+        </div>
+
+        <div class="compact-features">
+          <article class="compact-feature">
+            <div class="compact-feature__head">
+              <morph-icon data-icon="hard-drive" size="18" aria-hidden="true"></morph-icon>
+              <h3>本地工程</h3>
+            </div>
+            <p>新建、保存、重开、复制、重命名与回收站。自动保存后可以恢复最近完整版本。</p>
+            <a class="text-link" href="features.html#files">工程与恢复</a>
+          </article>
+          <article class="compact-feature">
+            <div class="compact-feature__head">
+              <morph-icon data-icon="file-output" size="18" aria-hidden="true"></morph-icon>
+              <h3>导入与导出</h3>
+            </div>
+            <p>STEP 实体可以导入并换算单位，也可以导出全部或选中对象；STL 用于交给切片软件。</p>
+            <a class="text-link" href="features.html#files">文件格式</a>
+          </article>
+          <article class="compact-feature">
+            <div class="compact-feature__head">
+              <morph-icon data-icon="history" size="18" aria-hidden="true"></morph-icon>
+              <h3>撤销与恢复</h3>
+            </div>
+            <p>连续撤销与重做，视角变化不进入历史；失败的操作不会留下部分修改。</p>
+            <a class="text-link" href="features.html#files">查看历史与恢复</a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--paper" aria-labelledby="workflow-title">
+      <div class="container">
+        <div class="section-heading">
+          <p class="kicker">示例流程</p>
+          <h2 id="workflow-title">一块 80 × 50 × 6 mm 的圆角板。</h2>
+          <p>从空白草图开始，到可以交给桌面 CAD 或切片软件的完整文件。所有尺寸都可以换成你的。</p>
+        </div>
+
+        <ol class="workflow-steps">
+          <li class="workflow-step">
+            <span class="workflow-step__num">01</span>
+            <h3>画轮廓</h3>
+            <p>在 XY 平面画四条首尾相接的直线，把长宽设为 80 mm 和 50 mm。</p>
+          </li>
+          <li class="workflow-step">
+            <span class="workflow-step__num">02</span>
+            <h3>拉出厚度</h3>
+            <p>选中闭合轮廓，拉伸 6 mm。单指旋转模型，双指平移或缩放。</p>
+          </li>
+          <li class="workflow-step">
+            <span class="workflow-step__num">03</span>
+            <h3>开孔和倒圆</h3>
+            <p>在顶面画一个 Ø10 mm 的圆并贯穿切除，四条竖直外边加 R3 mm 圆角。</p>
+          </li>
+          <li class="workflow-step">
+            <span class="workflow-step__num">04</span>
+            <h3>检查并导出</h3>
+            <p>核对板厚与孔径，保存工程；导出 STEP 或 STL。</p>
+          </li>
+        </ol>
+
+        <p class="note">
+          <morph-icon data-icon="info" size="16" aria-hidden="true"></morph-icon>
+          <span>这条路径已在 iPad 真机自动检查中跑通；真人持笔手感和系统文件选择器仍待验收。<a href="roadmap.html">查看验证边界</a></span>
+        </p>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="promise-title">
+      <div class="container">
+        <div class="promise-grid">
+          <div class="promise-grid__copy">
+            <p class="kicker">开源与社区</p>
+            <h2 id="promise-title">社区版核心建模永久免费。</h2>
+            <p>社区版保留完整的本地工作流。我们不会为促销降低导出精度、添加水印，也不限制工程数量或撤销次数。</p>
+            <p>未来可能提供可买断的专业工具与可选服务，但付费不会切断从草图到零件的基本路径。</p>
+            <a class="text-link" href="open-source.html">阅读开源与免费承诺</a>
+          </div>
+
+          <div class="policy-box">
+            <p class="policy-box__quote">判断一项功能能否收费，先看用户能否在离线、未登录、未付费的情况下，独立完成并交付一件零件。</p>
+            <ul class="check-list">
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon><span>草图、尺寸、约束、实体操作与历史编辑</span></li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon><span>本地保存、重开、备份与迁移，不设工程数量或撤销步数门槛</span></li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon><span>STEP 与 STL 导出不降精度、不限次数、不加水印</span></li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon><span>个人、教学与商业设计均可免费使用</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--paper" aria-labelledby="status-title">
+      <div class="container">
+        <div class="section-heading section-heading--split">
+          <div>
+            <p class="kicker">开发进度</p>
+            <h2 id="status-title">各平台当前范围</h2>
+          </div>
+          <div class="section-heading__aside">
+            <p>Rad3D Beta 0.0.1 即将上线。自动检查、模拟器验证和真人验收分开记录，不用一项结果代替另一项。</p>
+            <a class="text-link" href="roadmap.html">查看完整开发进度 <morph-icon data-icon="arrow-right" size="14" aria-hidden="true"></morph-icon></a>
+          </div>
+        </div>
+
+        <div class="status-columns">
+          <article class="status-col status-col--featured">
+            <div class="status-col__head">
+              <p class="status-col__name">iPad</p>
+              <span class="status-col__state">真机自动验证</span>
+            </div>
+            <h3>功能最完整</h3>
+            <p>从空白草图出发，经过尺寸、实体和测量，直到导出。自动路径已在 iPad 真机跑通，Beta 0.0.1 即将上线。</p>
+            <ul class="status-col__list">
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>空白草图、实体操作、测量与导出</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>本地保存、重开与恢复副本</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>STEP 导入与导出、STL 导出</li>
+            </ul>
+            <p class="status-col__note">仍待完成：真人 Apple Pencil 手感、系统文件选择器与完整人工验收。</p>
+            <a class="status-col__link" href="roadmap.html#ipad">查看 iPad 当前范围</a>
+          </article>
+
+          <article class="status-col">
+            <div class="status-col__head">
+              <p class="status-col__name">Android</p>
+              <span class="status-col__state">模拟器原型</span>
+            </div>
+            <h3>直线草图原型</h3>
+            <p>共享几何内核已经接上，交互画布还只是最小直线草图。完整编辑体验仍待补齐。</p>
+            <ul class="status-col__list">
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>模拟器上的直线草图与工程读写</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>共享 C ABI 参与跨端互读</li>
+              <li class="is-pending"><morph-icon data-icon="minus" size="16" aria-hidden="true"></morph-icon>多选、圆弧、尺寸与三维编辑尚未接入</li>
+            </ul>
+            <p class="status-col__note">仍待完成：实体触笔与真机验证。</p>
+            <a class="status-col__link" href="roadmap.html#android">查看 Android 当前范围</a>
+          </article>
+
+        </div>
+
+        <div class="status-updated">
+          <p>按 2026-12-24 的仓库状态整理。自动检查与真人验收分开记录。</p>
+          <p><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/STATUS.md" target="_blank" rel="noopener noreferrer">查看原始状态记录</a></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="faq-title">
+      <div class="container">
+        <div class="section-heading">
+          <p class="kicker">常见问题</p>
+          <h2 id="faq-title">关于下载、收费与平台</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>
+              <span>Beta 0.0.1 什么时候上线？</span>
+              <morph-icon class="faq-item__icon" data-icon="plus" size="20" aria-hidden="true"></morph-icon>
+            </summary>
+            <div class="faq-item__answer">
+              <p>Beta 0.0.1 即将上线。下载入口开放后会在官网更新，目前还没有公开下载链接。上线准备与仍待完成的验证见<a href="roadmap.html">开发进度页</a>。</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>社区版会收费吗？</span>
+              <morph-icon class="faq-item__icon" data-icon="plus" size="20" aria-hidden="true"></morph-icon>
+            </summary>
+            <div class="faq-item__answer">
+              <p>社区版核心建模、本地保存和 STEP / STL 导出永久免费。未来的付费项目会围绕重复操作与可选服务，尚未开售。</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>哪些设备可以使用？</span>
+              <morph-icon class="faq-item__icon" data-icon="plus" size="20" aria-hidden="true"></morph-icon>
+            </summary>
+            <div class="faq-item__answer">
+              <p>目标平台是 iPad 与 Android 平板。iPad 功能最完整，已通过真机自动检查；Android 仍是最小直线草图原型。</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>没有网络也能使用吗？</span>
+              <morph-icon class="faq-item__icon" data-icon="plus" size="20" aria-hidden="true"></morph-icon>
+            </summary>
+            <div class="faq-item__answer">
+              <p>本地工作流是产品原则：核心建模无需账号，工程文件保存在本机。完整的离线与隐私验收仍在进行，结果会继续更新在开发进度页。</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer__lead">
+        <div>
+          <p class="footer__lead-label">进一步了解</p>
+          <p class="footer__lead-title">查看完整开发进度，或在 GitHub 阅读源码。</p>
+        </div>
+        <div class="footer__lead-actions">
+          <a class="btn btn--on-dark" href="roadmap.html">开发进度</a>
+          <a class="btn btn--outline-light" href="https://github.com/RadStudioTeam/Rad3D" target="_blank" rel="noopener noreferrer">GitHub <morph-icon data-icon="arrow-up-right" size="16" aria-hidden="true"></morph-icon></a>
+        </div>
+      </div>
+
+      <div class="footer__main">
+        <div class="footer__brand">
+          <a href="index.html" aria-label="Rad3D 首页">
+            <img src="assets/brand/Rad3D-horizontal-dark.svg" alt="Rad3D" width="118" height="37">
+          </a>
+          <p>面向 iPad 与 Android 平板的三维建模软件。</p>
+          <p class="footer__status">Beta 0.0.1 即将上线。</p>
+        </div>
+        <div class="footer__col">
+          <p class="footer__col-title">产品</p>
+          <ul class="footer__links">
+            <li><a href="features.html">产品能力</a></li>
+            <li><a href="roadmap.html">开发进度</a></li>
+            <li><a href="open-source.html">开源与社区</a></li>
+          </ul>
+        </div>
+        <div class="footer__col">
+          <p class="footer__col-title">文档</p>
+          <ul class="footer__links">
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/STATUS.md" target="_blank" rel="noopener noreferrer">当前状态</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/docs/01-product.md" target="_blank" rel="noopener noreferrer">产品需求</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/docs/02-architecture.md" target="_blank" rel="noopener noreferrer">技术架构</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">更新日志</a></li>
+          </ul>
+        </div>
+        <div class="footer__col">
+          <p class="footer__col-title">项目</p>
+          <ul class="footer__links">
+            <li><a href="https://github.com/RadStudioTeam/Rad3D" target="_blank" rel="noopener noreferrer">GitHub 仓库</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/issues" target="_blank" rel="noopener noreferrer">问题与建议</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MPL-2.0 许可证</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/tree/main/docs/brand" target="_blank" rel="noopener noreferrer">品牌资产</a></li>
+            <li><a href="open-source.html#credits">版权与致谢</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer__bottom">
+        <p>© <span data-current-year>2026</span> <a href="https://radstudioi.com/" target="_blank" rel="noopener noreferrer">RadStudioTeam</a>. Rad3D 由 RadStudioTeam 研发。</p>
+        <p>社区版核心建模永久免费 · 自有源码采用 MPL-2.0</p>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="assets/js/site.js"></script>
+</body>
+</html>

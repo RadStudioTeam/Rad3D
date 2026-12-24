@@ -1,18 +1,24 @@
-# Rad3D 当前状态更正（2026-12-21）
+# Rad3D 当前状态（2026-12-24）
 
-本仓库当前只有 **Windows x64 开发验证程序**，**不是移动端 Rad3D 应用**。
+> **对外版本：Beta 0.0.1，即将上线。** 下载入口尚未开放；本项目仅面向 **iPad 与 Android 平板**，不提供桌面产品版本、安装包或下载入口。
 
-产品需求（[docs/01-product.md](docs/01-product.md)）明确：
+## 对外状态
 
-- 目标平台是 **Android 平板与 iPad**；Windows 仅用于开发验证（[:7](docs/01-product.md#L7)、[:19](docs/01-product.md#L19)）。
-- **0.1 技术原型要求真机**完成安装板建模与导出（[:15](docs/01-product.md#L15)）；**0.5 MVP 要求双端 P0**（[:16](docs/01-product.md#L16)）；**1.0 在双端质量验收之后**（[:17](docs/01-product.md#L17)）。
-- 技术架构为 Android Compose + JNI、iPad SwiftUI/UIKit + Objective-C++、共享 C ABI / ARM64 内核（[docs/02-architecture.md](docs/02-architecture.md)）。
+| 项目 | 当前状态 |
+| --- | --- |
+| 版本 | Beta 0.0.1，即将上线 |
+| 目标平台 | iPad、Android 平板 |
+| iPad | 功能最完整；真机自动检查已通过通用建模、本地保存恢复与 STEP / STL 导出路径；真人 Apple Pencil 手感、系统文件选择器与完整人工验收仍待完成 |
+| Android | 共享内核与 C ABI 已在模拟器完成直线草图、工程读写与互读探测；完整交互画布、多选/圆弧/三维编辑 UI、实体触笔与真机验收仍待完成 |
+| 官网 | 首页、产品能力、开发进度、开源与社区 4 个中文静态页面及版权致谢 |
+| 社区版 | 核心建模、本地保存与高精度 STEP / STL 导出永久免费；未来付费项目尚未开售 |
 
-因此：
+对外说明以 [官网开发进度](website/roadmap.html)、[官网产品能力](website/features.html)、[CHANGELOG](CHANGELOG.md) 和 [版权与第三方声明](THIRD_PARTY_NOTICES.md) 为准。
 
-1. 仓库中的 Windows 程序（`apps/windows`、`dist/Rad3D-1.0.0-windows-x64.zip` 等）**不能算作 Rad3D 1.0**，也不能算 0.1 移动原型；它是 Windows 开发验证基线。
-2. 此前把 Windows 构建标为 `1.0.0` 并标记目标完成的结论**已撤回**；`docs/releases/1.0.0.md`、`CHANGELOG.md` 与 S9 报告中的“1.0.0 发布”仅保留为 Windows 开发基线记录，不再作为产品版本声明。
-3. 当前仓库**没有** Android/iPad 应用、APK/IPA、JNI/Objective-C++ 桥接、ARM64 移动内核或真机验证记录。
-4. 本机环境现状：Flutter 3.50.1 已安装，但 Android SDK/JDK/NDK 缺失；无 macOS/Xcode，无法在 Windows 上构建或验证 iPad。
+## 证据口径
 
-下一步应按文档先补齐移动端：Android 平板工具链/设备 → C ABI/ARM64 内核与 Android 原生界面 → 0.1 真机原型 → P0/0.5；iPad 需要 macOS + Xcode + 设备。详见 [README](README.md)。
+- “真机自动检查通过”指用合成或自动输入跑通真实产品状态路径，不等同于真人持笔、真实系统文件选择器或完整产品验收。
+- “模拟器探针通过”不等于 Android 真机 UI 或完整建模体验通过。
+- 当前版本尚未开放下载；“即将上线”不表示已经发布。
+
+仓库中历史内部桌面工程与验证日志只作为工程归档保留，不属于对外产品版本、下载包或支持范围。

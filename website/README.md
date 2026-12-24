@@ -1,0 +1,127 @@
+# Rad3D 官网
+
+这是 Rad3D 的静态官网源码：4 个中文页面，站点运行时不需要构建环境，也没有外部字体或脚本请求。可以直接部署到任意静态托管服务。
+
+当前对外版本：**Beta 0.0.1，即将上线**。
+本站工具包版本为 `0.0.1-beta`，对外展示名称统一写作 `Beta 0.0.1`。
+
+![Rad3D 官网首页桌面预览](preview/desktop.jpg)
+
+## 本地预览
+
+在仓库根目录运行：
+
+```bash
+python3 -m http.server 4173 --directory website
+```
+
+然后打开 <http://127.0.0.1:4173/>。
+
+不要用 `file://` 直接打开：相对路径资源、导航和交互需要通过 HTTP 预览。
+
+## 页面
+
+| 文件 | 内容 |
+| --- | --- |
+| [index.html](index.html) | 首页：产品定位、能力概览、建模流程、免费原则、开发状态与常见问题 |
+| [features.html](features.html) | 产品能力：草图与约束、实体与修改、工程与文件、平台范围 |
+| [roadmap.html](roadmap.html) | 开发进度：平台现状、能做与未做、阶段记录、验证方法和下一步 |
+| [open-source.html](open-source.html) | 开源与社区：免费范围、收费边界、MPL-2.0、参与方式、群组入口、GitHub 仓库、版权与致谢 |
+
+资源：
+
+- `assets/brand/`：Rad3D 官方标志与应用图标，来自 `docs/brand/Rad3D/`，保持原比例与颜色。
+- `assets/screenshots/`：来自 `docs/references/` 的 iPad 真实界面截图，转为 WebP。
+- `assets/qrcodes/`：QQ 频道、企业微信群与 Telegram 群二维码，均转存为无损 WebP。
+- `assets/css/site.css`：设计令牌、导航、按钮、首页与全站共用组件。
+- `assets/css/pages.css`：三个内页的版式、表格、时间线与文档样式。
+- `src/site.js`：JavaScript 源文件，包含图标注册、移动导航和常见问题展开状态。
+- `assets/js/site.js`：打包后的站点脚本，已经提交，不需要在部署时运行 npm。
+- `licenses/`：OCCT、RapidJSON、Morphicons、Lucide 与 esbuild 的许可证原文，以及目录说明。
+- `preview/`：当前官网页面的桌面与移动端预览图。
+- `package.json`、`package-lock.json`：只在修改图标或 JS 时需要。
+
+## 图标与界面规则
+
+- 不使用 emoji，也不把箭头、勾选符写成文本字符。
+- 不手写界面图标 SVG。所有 UI 图标统一使用 `<morph-icon data-icon="…">`，由 [Morphicons](https://www.morphicons.com/) 自定义元素渲染，图标数据取自 Lucide。
+- 图标注册集中在 `src/site.js` 的 `ICONS` 表中。新增图标时，先从 `lucide` 导入数据，再加入映射，然后在 HTML 中使用对应的 `data-icon` 名称。
+- 移动菜单的 `Menu` 与 `X`、常见问题的 `Plus` 与 `Minus` 使用 Morphicons 的路径变形；`reducedMotion` 设为 `user`，会跟随系统的减少动态效果设置。
+- 页面只使用产品真实截图和品牌标志，不添加装饰性插画或渐变背景。
+
+修改 `src/site.js` 后，在 `website/` 目录运行：
+
+```bash
+npm install
+npm run build
+```
+
+也可以直接修改 HTML 结构与 CSS；它们不需要构建。
+
+## 版权与致谢
+
+![版权与致谢区域](preview/credits.jpg)
+
+[开源与社区页的“版权与致谢”区域](open-source.html#credits)列出：
+
+- **灵感来源：** Shapr3D。文案明确产品方向受其启发，界面、图标、文案和代码独立实现，且不存在隶属、合作或背书关系。
+- **技术栈：** C++20、CMake、OCCT、RapidJSON、Swift、SwiftUI、UIKit、Metal、Objective-C++、Kotlin、Jetpack Compose、Android NDK、JNI、HTML、CSS、原生 JavaScript、esbuild、Morphicons、Lucide，以及验证工具。
+- **项目版权：** © 2026 RadStudioTeam；自有源代码以 MPL-2.0 发布，模型和工程归创作者所有。
+- **开源组件：** OCCT 8.0.2、RapidJSON 1.1.0、Morphicons 2.0.2、Lucide 1.96.0、esbuild 0.28.2 的用途、版权与许可证。表格链接到 `licenses/` 中的原文。
+
+仓库根目录的 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 是完整的版权、灵感来源、技术栈与第三方许可证声明；[根 README](../README.md)、[品牌文档](../docs/brand/README.md)和 [STATUS](../STATUS.md) 使用同一口径。
+
+更新技术栈、依赖版本或灵感来源表述时，同步修改 `open-source.html#credits`、这里的摘要与 `licenses/`。不要在未核对的情况下新增版权或背书声明。
+
+## 群组入口
+
+![群组与代码仓库区域](preview/join.jpg)
+
+开源与社区页的“群组与代码仓库”区域包含以下三个入口。二维码文件均可被系统扫码识别，并跳转到对应链接：
+
+| 群组 | 二维码文件 | 链接 |
+| --- | --- | --- |
+| QQ 频道（rad3dgroup） | `assets/qrcodes/qq-channel.webp` | <https://pd.qq.com/s/0k5005fia4?b=5> |
+| 企业微信群 | `assets/qrcodes/wecom-group.webp` | <https://work.weixin.qq.com/gm/3d7c26c04bb66306178bfe063ab42572> |
+| Telegram 群组 | `assets/qrcodes/telegram-group.webp` | <https://t.me/rad3dgroup> |
+
+二维码链接若到期，需要同时更换图片与页面中的文字链接。替换后可用 macOS Vision 或任意二维码扫描工具核对目标地址。
+
+## 内容口径
+
+页面上的产品说法来自仓库内文档，并按下述日期核对：
+
+- [README.md](../README.md)：产品定位、80 × 50 × 6 mm 示例与当前平台范围。
+- [STATUS.md](../STATUS.md)（2026-12-24）：真机自动检查、未完成事项与证据边界。
+- [docs/vision.md](../docs/vision.md)：永久免费原则、未来收费方向与许可证承诺。
+- [docs/brand/README.md](../docs/brand/README.md)：标志配色、用法与推荐文案。
+
+维护时请保留四条硬规则：
+
+1. **统一版本口径。** 当前对外版本为 Beta 0.0.1，状态为“即将上线”；下载入口未开放前，不写成“已发布”，也不提供无效的下载按钮。不要补写未经确认的具体日期。
+2. **不混用验证口径。** 真机自动检查、模拟器探针、独立软件回读与真人持笔是不同证据；“自动通过”不等于“发布通过”。
+3. **不把 Android 写成第二款完整产品。** 当前 Android 仍是最小直线草图原型，完整交互画布、实体触笔和真机验收仍待完成。
+4. **平台只写 iPad 与 Android。** 官网不增加其他桌面平台，也不把开发验证写成产品平台、下载版本或发布基线。
+
+若仓库状态更新，请同步修改首页状态区、开发进度页、快照日期，以及各页中与平台状态相关的说明。
+
+## 部署
+
+将 `website/` 作为站点根目录发布即可。所有资源与页面链接均为相对路径，可部署在根域名或子路径下。
+
+- **GitHub Pages：** 在 Pages 工作流中用 `actions/upload-pages-artifact` 将 `path` 设为 `website`，或把 `website/` 的内容发布到 `gh-pages` 分支根目录（经典 Pages 的“分支文件夹”选项只支持 `/` 或 `/docs`，不能直接选 `/website`）。
+- **其他静态托管：** 上传 `website/` 的内容，无需 Node、Python 运行时或构建命令。
+- `robots.txt` 允许搜索引擎抓取。正式域名确定后，再补充 canonical、`og:image` 的绝对地址与 sitemap；当前没有写入未经确认的域名。
+
+## 已做的浏览器检查
+
+2026-12-24 在本地预览完成：
+
+- Chromium（Edge 通道）1440 / 1024 / 768 / 390 / 320 像素宽度：4 页均无页面横向溢出与标题孤行。
+- 1440 / 390 视口检查了图片加载、重复 ID 与页内锚点，均无异常；Morphicons 元素均渲染出 SVG，没有尺寸异常的图标。
+- `html-validate` 4 页通过；`csstree-validator` 两份样式表通过。
+- axe-core WCAG 2 A / AA 检查：4 页在桌面与移动视口均 0 条违规。
+- 移动端菜单通过 Morphicons 从 Menu 变形为 X，按 Escape 可关闭；常见问题项的 Plus 与 Minus 能随展开状态变形。
+- 页面中已扫描确认没有 emoji 或文本箭头字符，静态 HTML 中没有手写 `<svg>` 图标。
+
+改动布局、换行或图标后，建议重新检查 320 与 390 宽度的标题断行，以及 1440 宽度的能力区、平台对比表和时间线。

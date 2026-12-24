@@ -1,5 +1,7 @@
 # Rad3D 开发与操作指南
 
+> **产品范围说明（2026-12-24）**：当前对外版本为 **Beta 0.0.1，即将上线**。Rad3D 仅面向 **iPad 与 Android 平板**，不提供桌面产品版本、安装包或下载入口。本文旧阶段工程记录仅作为仓库内历史归档，不构成产品发布或支持承诺。版本状态见 [CHANGELOG](CHANGELOG.md) 与 [STATUS](STATUS.md)，版权与第三方许可证见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)。
+
 [返回项目首页](README.md)
 
 [开发者与 Agent 入口](https://github.com/RadStudioTeam/Rad3D/blob/9bf03288267c0ab1c3398e1fdfc691560c8a32df/AGENTS.md) · [平板输入、图元与约束开发规则](https://github.com/RadStudioTeam/Rad3D/blob/9bf03288267c0ab1c3398e1fdfc691560c8a32df/docs/06-interaction-rules.md)
