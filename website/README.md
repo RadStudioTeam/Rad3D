@@ -45,7 +45,7 @@ python3 -m http.server 4173 --directory website
 
 - 中文页面位于 `website/` 根目录，英语页面位于 `website/en/`；文件名和锚点保持一致。
 - 每个页面都声明自引用 `canonical`、`hreflang="zh-CN"`、`hreflang="en"` 与 `x-default`（指向中文版），并带有 `og:locale` 和 `og:locale:alternate`。
-- 页头的语言切换指向对应页面，不用浏览器设置自动判断或机器翻译。中文页面显示 `English`，英语页面显示 `中文`。
+- 页头的语言菜单使用 Morphicons 的语言图标与下拉箭头；展开后列出“简体中文 / English”，当前语言带勾选标记，选择对应项会进入该页面的另一语言版本。菜单不依赖浏览器设置自动判断或机器翻译。
 - 英语社交预览图是 `assets/social/rad3d-og-en.jpg`，中文页面继续使用 `assets/social/rad3d-og.jpg`。
 - 英文页面必须与中文页面保持同一版本、平台范围、验证边界、品牌与许可证口径。只改一侧时，另一侧要同步检查链接与图片路径。
 
@@ -151,7 +151,7 @@ npx wrangler@latest pages deploy website --project-name rad3d --branch main
 - 1440 / 390 视口检查了图片加载、重复 ID 与页内锚点；8 个页面的本地链接、图片、canonical、hreflang 与 sitemap 均通过检查。
 - `html-validate` 8 页通过；`csstree-validator` 两份样式表通过。
 - axe-core WCAG 2 A / AA 检查：8 页在桌面与移动视口、共 16 次运行，均为 0 条违规。
-- 8 个语言切换入口都能打开对应页面的另一语言；英语移动菜单使用 “Open navigation menu / Close navigation menu” 标签，按 Escape 可关闭；常见问题项可展开，Morphicons 图标正常渲染。
+- 8 个页面的语言菜单都能打开并进入对应页面的另一语言，支持按 Escape 或点击外部关闭；英语移动导航使用 “Open navigation menu / Close navigation menu” 标签；常见问题项可展开，Morphicons 图标正常渲染。
 - 页面中已扫描确认没有 emoji 或文本箭头字符，静态 HTML 中没有手写 `<svg>` 图标。
 
 改动布局、换行或图标后，建议重新检查 320 与 390 宽度的标题断行，以及 1440 宽度的能力区、平台对比表和时间线。

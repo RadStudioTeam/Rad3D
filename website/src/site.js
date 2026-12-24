@@ -4,10 +4,13 @@ import {
   ArrowUpRight,
   Box,
   Check,
+  ChevronDown,
+  ChevronUp,
   FileOutput,
   HardDrive,
   History,
   Info,
+  Languages,
   Menu,
   Minus,
   PenTool,
@@ -20,10 +23,13 @@ const ICONS = {
   "arrow-up-right": ArrowUpRight,
   box: Box,
   check: Check,
+  "chevron-down": ChevronDown,
+  "chevron-up": ChevronUp,
   "file-output": FileOutput,
   "hard-drive": HardDrive,
   history: History,
   info: Info,
+  languages: Languages,
   menu: Menu,
   minus: Minus,
   "pen-tool": PenTool,
@@ -47,6 +53,7 @@ const header = document.querySelector(".site-header");
 const navToggle = document.querySelector("[data-nav-toggle]");
 const nav = document.getElementById("primary-nav");
 const navToggleIcon = navToggle?.querySelector("morph-icon");
+const langMenus = document.querySelectorAll("details.lang-menu");
 const navLabels = document.documentElement.lang.startsWith("en")
   ? { open: "Open navigation menu", close: "Close navigation menu" }
   : { open: "打开导航菜单", close: "关闭导航菜单" };
@@ -65,6 +72,7 @@ const setNavOpen = (open) => {
   navToggle.setAttribute("aria-label", open ? navLabels.close : navLabels.open);
   document.body.classList.toggle("nav-open", open);
   if (navToggleIcon) navToggleIcon.icon = open ? ICONS.close : ICONS.menu;
+  if (open) langMenus.forEach((details) => { details.open = false; });
 };
 
 if (navToggle && nav) {
@@ -93,6 +101,36 @@ if (navToggle && nav) {
     if (window.innerWidth > 920) setNavOpen(false);
   });
 }
+
+langMenus.forEach((details) => {
+  const chevron = details.querySelector(".lang-menu__chevron");
+  const syncChevron = () => {
+    if (chevron) chevron.icon = details.open ? ICONS["chevron-up"] : ICONS["chevron-down"];
+  };
+  syncChevron();
+  details.addEventListener("toggle", () => {
+    syncChevron();
+    if (details.open) setNavOpen(false);
+  });
+  details.querySelectorAll("a").forEach((link) => {
+    link.addEventListener("click", () => { details.open = false; });
+  });
+});
+
+document.addEventListener("click", (event) => {
+  langMenus.forEach((details) => {
+    if (details.open && !details.contains(event.target)) details.open = false;
+  });
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  langMenus.forEach((details) => {
+    if (!details.open) return;
+    details.open = false;
+    details.querySelector("summary")?.focus();
+  });
+});
 
 // Disclosure state uses the same morph element, from plus to minus.
 document.querySelectorAll("details.faq-item").forEach((details) => {

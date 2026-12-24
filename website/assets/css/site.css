@@ -456,26 +456,95 @@ morph-icon > svg {
   white-space: nowrap;
 }
 
-.lang-switch {
+.lang-menu {
+  position: relative;
+}
+
+.lang-menu summary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 30px;
-  padding: 0 9px;
+  gap: 2px;
+  min-width: 44px;
+  height: 38px;
+  padding: 0 7px;
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   color: var(--ink-soft);
   background: #fff;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
+  list-style: none;
+  cursor: pointer;
   transition: border-color 0.2s ease, color 0.2s ease;
 }
 
-.lang-switch:hover {
+.lang-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.lang-menu summary::marker {
+  content: "";
+}
+
+.lang-menu summary:hover,
+.lang-menu[open] summary {
   border-color: var(--ink-soft);
   color: var(--ink);
+}
+
+.lang-menu summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.lang-menu__chevron {
+  color: var(--muted);
+}
+
+.lang-menu[open] .lang-menu__chevron {
+  color: var(--blue);
+}
+
+.lang-menu__list {
+  position: absolute;
+  z-index: 120;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 176px;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 22px 55px -30px rgba(12, 32, 67, 0.4);
+  list-style: none;
+}
+
+.lang-menu__list a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.lang-menu__list a:hover {
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.lang-menu__list a[aria-current="true"] {
+  color: var(--blue);
+}
+
+.lang-menu__list a[aria-current="true"] morph-icon {
+  color: var(--blue);
 }
 
 .nav-toggle {
@@ -1399,6 +1468,11 @@ morph-icon > svg {
 
   .nav-toggle {
     display: inline-flex;
+  }
+
+  .lang-menu__list {
+    right: auto;
+    left: 0;
   }
 }
 

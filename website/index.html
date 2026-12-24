@@ -43,7 +43,16 @@
         <a href="open-source.html">开源与社区</a>
       </nav>
       <div class="nav-actions">
-        <a class="lang-switch" href="en/" hreflang="en" lang="en">English</a>
+        <details class="lang-menu">
+          <summary aria-label="切换语言，当前语言：简体中文">
+            <morph-icon data-icon="languages" size="18" aria-hidden="true"></morph-icon>
+            <morph-icon class="lang-menu__chevron" data-icon="chevron-down" size="12" aria-hidden="true"></morph-icon>
+          </summary>
+          <ul class="lang-menu__list" aria-label="选择语言">
+            <li><a href="index.html" hreflang="zh-CN" lang="zh-CN" aria-current="true"><span>简体中文</span><morph-icon data-icon="check" size="14" aria-hidden="true"></morph-icon></a></li>
+            <li><a href="en/" hreflang="en" lang="en"><span>English</span></a></li>
+          </ul>
+        </details>
         <span class="nav-version">Beta 0.0.1 即将上线</span>
         <a class="btn btn--primary btn--small nav-cta" href="roadmap.html">查看进度</a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="打开导航菜单" data-nav-toggle>

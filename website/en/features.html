@@ -43,7 +43,16 @@
         <a href="open-source.html">Open source and community</a>
       </nav>
       <div class="nav-actions">
-        <a class="lang-switch" href="../features.html" hreflang="zh-CN" lang="zh-CN">中文</a>
+        <details class="lang-menu">
+          <summary aria-label="Change language. Current language: English.">
+            <morph-icon data-icon="languages" size="18" aria-hidden="true"></morph-icon>
+            <morph-icon class="lang-menu__chevron" data-icon="chevron-down" size="12" aria-hidden="true"></morph-icon>
+          </summary>
+          <ul class="lang-menu__list" aria-label="Choose language">
+            <li><a href="features.html" hreflang="en" lang="en" aria-current="true"><span>English</span><morph-icon data-icon="check" size="14" aria-hidden="true"></morph-icon></a></li>
+            <li><a href="../features.html" hreflang="zh-CN" lang="zh-CN"><span>简体中文</span></a></li>
+          </ul>
+        </details>
         <span class="nav-version">Beta 0.0.1 coming soon</span>
         <a class="btn btn--primary btn--small nav-cta" href="roadmap.html">View roadmap</a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Open navigation menu" data-nav-toggle>
