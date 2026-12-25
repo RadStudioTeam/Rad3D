@@ -20,3 +20,9 @@ __pycache__/
 !.env.example
 **/xcuserdata/
 *.xcuserstate
+
+# Local brand image exports
+/docs/brand/**/*.png
+/docs/brand/**/*.jpg
+/docs/brand/**/*.jpeg
+/docs/brand/**/*.webp
