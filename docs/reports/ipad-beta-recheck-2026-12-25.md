@@ -5,7 +5,7 @@
 | 项目 | 记录 |
 |---|---|
 | 目标版本 | Beta 0.0.1，首次构建号 1 |
-| 候选基线 | `d40e7f3` + 审查期间工作区修改，最终固化在本地标签 `beta-0.0.1-candidate-20261225` |
+| 候选基线 | `d40e7f3` + 审查期间修改；代码提交 `261ebc2`，含本复验文档的最终候选为本地标签 `beta-0.0.1-candidate-20261225` |
 | 复验环境 | macOS 26.6 (25G72) · Xcode 27.3 (27C47) · iPadOS 27.3 模拟器 |
 | 主机测试 | 40/40 通过（含原 36 项与 4 项 beta 扩展） |
 | 共享交互测试 | 7/7 通过；22/22 个 `extern "C"` 入口含 catch-all 边界 |
@@ -20,8 +20,8 @@
 
 | 命令 | 结果 | 证据日志 |
 |---|---|---|
-| `cmake --build build/mac --parallel 4` | 成功（无警告） | [final-host-build.log](../../build/final-host-build.log) |
-| `ctest --test-dir build/mac --output-on-failure` | **40/40 通过**，6.05 s | [final-host-ctest.log](../../build/final-host-ctest.log) |
+| `cmake --build build/mac --parallel 4` / `ctest --test-dir build/mac --output-on-failure` | **40/40 通过**，6.05 s | [final-host-ctest.log](../../build/final-host-ctest.log) |
+| 从 `git archive HEAD` 导出的干净目录配置、构建并跑主机测试 | **40/40 通过**，11.92 s；样式与静态隐私同样通过 | [final-clean-host.log](../../build/final-clean-host.log) |
 | `cmake --build build/interaction-local --parallel 4` | 成功 | [final-interaction-build.log](../../build/final-interaction-build.log) |
 | `ctest --test-dir build/interaction-local --output-on-failure` | **7/7 通过**，1.42 s | [final-interaction-ctest.log](../../build/final-interaction-ctest.log) |
 | `python3 -B scripts/check-sketch-style.py` | `PASS sketch canvas style` | [final-style.log](../../build/final-style.log) |
@@ -34,20 +34,20 @@
 ### 2. iPad 模拟器完整自检与独立回读
 
 - 构建：`./scripts/build-ipad.sh iphonesimulator` 成功；`Rad3D.app` 为 0.0.1(1)，应用包根目录包含 16,726 字节的 MPL-2.0 `LICENSE`。
-- 运行：`RAD3D_REQUIRE_READBACK=1 ./scripts/test-ipad.sh <已启动模拟器>`（iPad (A16) 模拟器 / iPadOS 27.3，日志不含设备标识）。完整原始结果见 [final-sim-selfcheck.log](../../build/final-sim-selfcheck.log)。
+- 运行：`RAD3D_REQUIRE_READBACK=1 ./scripts/test-ipad.sh <已启动模拟器>`（iPad (A16) 模拟器 / iPadOS 27.3，日志不含设备标识）。完整原始结果见 [final2-sim-selfcheck.log](../../build/final2-sim-selfcheck.log)（在固化提交的源码上重编后执行）。
 - 通过内容：
   - `kernel` 10 个会话、1 个实体、精确体积 23482.407105 mm³；Metal 六向拾取、顶点/边/面优先级、整实体双击、手指不改几何、专用圆角/倒角选边与跨实体拒绝、区域候选/非区域选择/双击选体、自由测量显隐、旋转标注文字可读。`region3d=true`、`doubleTapBody=true`、`regionMultiReset=true`、`smartPriority=true`。
   - `reopen STEP STL`、`fileDelivery`：导出/导入/重名/复制/重命名/回收站/永久删除/坏包拒绝/只读/过期 revision/模拟磁盘满与重试/恢复副本/100 个工程（创建 43 ms、列表 9.0 ms）/恢复边界/历史边界全部通过。
   - `generalModeling`：空白工程→矩形→拉伸→顶面圆→贯穿切除→圆角→测量→撤销重做→保存重开→STEP/STL→取消与失败回退→自动保存/恢复→清空撤销分支→约束删除/冲突定位→计算器模型断言。`calculatorModel=1`、`constraintRemove=1`、`constraintFailureKeep=1`、`recoveryRetryUI=1`、`saveStatusMachine=1`。
-  - `crashResume` 恢复体积 27396.14162279794 mm³ 并导出；`undoDepth` 30 次编辑/30 撤销/30 重做精确；`frameRate` 小模型 3 秒 60.3 FPS、P95 18.6 ms（**仅 3 秒小模型，不是 10 万面 60 秒验收**）。
+  - `crashResume` 恢复体积 27396.14162279794 mm³ 并导出；`undoDepth` 30 次编辑/30 撤销/30 重做精确；`frameRate` 小模型约 3 秒 60.0 FPS、P95 18.6 ms（**仅 3 秒小模型，不是 10 万面 60 秒验收**）。
   - `ui-flow` 8 张草图、对象管理、数值/图元/多边形/矩形/槽编辑、标注拖动与输入、预览清除、样条/放样/扫掠、椭圆与圆弧槽等全部通过；含 MPL 全文断言。
   - `inputLatency` / 新接入的 `check-ipad-perf.py`：100 样本端到端合成输入门禁通过（边界为 CPU 事件到首帧 draw 提交，不含显示扫描输出与真实触摸 IC 延迟）：
 
     | 指标 | N | P50 ms | P95 ms | Max ms | 目标 P95 |
     |---|---:|---:|---:|---:|---:|
-    | inputFrame（输入至反馈帧） | 100 | 15.474 | 16.660 | 23.028 | ≤30 |
-    | dragPreview（拖动预览） | 100 | 15.466 | 15.928 | 23.947 | ≤50 |
-    | cutVisible（切孔提交至可见 draw） | 100 | 10.866 | 23.907 | 67.095 | ≤300 |
+    | inputFrame（输入至反馈帧） | 100 | 15.646 | 16.351 | 25.459 | ≤30 |
+    | dragPreview（拖动预览） | 100 | 15.646 | 16.965 | 23.706 | ≤50 |
+    | cutVisible（切孔提交至可见 draw） | 100 | 13.556 | 26.497 | 47.667 | ≤300 |
 
   - 独立 STL 回读（Bambu Studio 02.09.01.70）：1 个闭合流形部件、524 三角面、80×50×6 mm、体积 23482.912 mm³、30 层成功切片；[check-stl-mesh.py](../../scripts/check-stl-mesh.py) 复核 786 有向边配对、单连通、法线一致、尺寸误差 0、体积相对误差 2.16e-5（见 [final-stl-gate.log](../../build/final-stl-gate.log)）。
   - 独立 STEP 回读（Gmsh）：样件 A 1 实体、80×50×6 mm、体积 23482.407105 mm³；样件 B 1 实体、60..110.8 × 25.4 × 6.35 mm、体积 7558.532 mm³（log 中记录）。
@@ -55,8 +55,8 @@
 ### 3. 混合长稳诊断与运行时截图
 
 - **31 秒混合长稳仅作诊断，不构成 IPAD-016 的 30 分钟验收**：
-  `RAD3D_ALLOW_SHORT_SOAK=1 SOAK_KIND=mixed RAD3D_POLL_SECONDS=5 ./scripts/test-ipad-simulator-soak.sh 31 <模拟器>` 通过，结果见 [final-mixed-soak-short.log](../../build/final-mixed-soak-short.log)。436 次编辑、403 轮、`autoSaveUnder5=1`、`undo30=1 redo30=1`、`expectedRejects=6`、7 次重开、3 次导出回读、33 次强制恢复点、3 次恢复读回、8 次模拟生命周期通知；内存基线/峰值/结束为 272.53/304.44/286.20 MB（resident）与 30.53/39.31/38.81 MB（footprint），`footprintPlateauOk=1`。脚本现在默认 mixed 并要求 ≥1800 秒，短测必须显式设置诊断开关。
-- **Q05 运行时抽样（仍不是飞行模式验收）**：`audit-ipad-q05-runtime.sh` 10 次空闲套接字采样均 0 行；输出 6 张模拟器截图（左右手、浅/深色计算器、旋转标注、拉伸键盘），见 [final-q05-runtime.log](../../build/final-q05-runtime.log) 与 `build/q05-runtime-final/`。已目检左右手工具栏交换位置、浅色主题顶部 chrome 与画布读数、深色对齐/计算器布局及旋转后水平尺寸文字；`humanLeftHand=0 humanTheme=0 voiceOverAudit=0`。`extrude-keypad` 自检截图仍显示空白世界，未据此宣称键盘视觉已验收。
+  `RAD3D_ALLOW_SHORT_SOAK=1 SOAK_KIND=mixed RAD3D_POLL_SECONDS=5 ./scripts/test-ipad-simulator-soak.sh 31 <模拟器>` 通过，结果见 [final2-mixed-soak-short.log](../../build/final2-mixed-soak-short.log)。431 次编辑、398 轮、`autoSaveUnder5=1`、`undo30=1 redo30=1`、`expectedRejects=6`、7 次重开、3 次导出回读、33 次强制恢复点、3 次恢复读回、8 次模拟生命周期通知；内存基线/峰值/结束为 271.44/295.55/291.98 MB（resident）与 30.99/39.25/39.13 MB（footprint），`footprintPlateauOk=1`。脚本现在默认 mixed 并要求 ≥1800 秒，短测必须显式设置诊断开关。
+- **Q05 运行时抽样（仍不是飞行模式验收）**：`audit-ipad-q05-runtime.sh` 10 次空闲套接字采样均 0 行；输出 6 张模拟器截图（左右手、浅/深色计算器、旋转标注、拉伸键盘），见 [final2-q05-runtime.log](../../build/final2-q05-runtime.log) 与 `build/q05-runtime-final2/`。已目检左右手工具栏交换位置、浅色主题顶部 chrome 与画布读数、深色对齐/计算器布局及旋转后水平尺寸文字；`humanLeftHand=0 humanTheme=0 voiceOverAudit=0`。`extrude-keypad` 自检截图仍显示空白世界，未据此宣称键盘视觉已验收。
 
 ## 二、本轮补齐的代码与门禁
 
@@ -105,12 +105,12 @@
 | IPAD-012 | 合成轨迹/抖动/识别与方向规则通过 | 真实 Apple Pencil、掌触、压力/倾角、左右手 |
 | IPAD-013 | 样式静态检查通过，左右手/浅深色/旋转标注/约束面板截图目检通过 | 完整横竖分屏、VoiceOver 对比度实测、临时拖拽徽标截屏 |
 | IPAD-014 | 100 工程性能、名冲突、复制/重命名/回收站/恢复自动验证 | 真机大量工程与手势管理、人工 |
-| IPAD-015 | 模拟器合成 100 样本端到端门禁 P95 16.660/15.928/23.907 ms，小模型 60.3 FPS | 当前真机 10 万面 60 秒、真实输入/显示延迟 |
+| IPAD-015 | 模拟器合成 100 样本端到端门禁 P95 16.351/16.965/26.497 ms，小模型 60.0 FPS | 当前真机 10 万面 60 秒、真实输入/显示延迟 |
 | IPAD-016 | 31 秒混合诊断通过，内存平台字段与门禁生效 | 30 分钟 mixed 真机/模拟器正式运行与记录；真机优先 |
 | IPAD-017 | 静态隐私/清单/离线 MPL 文本通过；空闲 sockets 0；截图目检 | 飞行模式实机、VoiceOver 实读、无 Pencil 完整建模/无笔选择面边点 |
 | IPAD-018 | 版本 0.0.1(1)/org.rad3d.ipad/iPadOnly/16.0/隐私/MPL 文本/无自检标志/无夹具检查通过（无签名） | 签名 Archive、IPA、TestFlight、App Store 发行凭据 |
 | IPAD-019 | CI 四 job 配置与本地等效检查通过 | 远程 GitHub Actions 实跑结果与链接 |
-| IPAD-020 | 必有源码/许可/CI/测试将纳入候选提交；差异格式检查通过 | 提交后干净检出复测与远端 CI 验证 |
+| IPAD-020 | 必有源码/许可/CI/测试已纳入提交 `261ebc2`；`git diff --check` 通过；从提交归档的干净目录主机构建与 40/40 测试通过；同一提交源码重编模拟器/设备 Release 并复跑回归 | 空 `.deps` 缓存从零重编 OCCT 的完全离线干净构建与远端 CI 实跑尚未做 |
 
 ## 四、候选边界
 
