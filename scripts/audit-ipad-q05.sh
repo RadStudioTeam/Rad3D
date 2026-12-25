@@ -34,7 +34,7 @@ for path in Path("apps/ipad").rglob("*"):
             url = None
         if path.name == "OpenSourceLicenses.swift" and line in notice_lines:
             url = None
-        if path.name == "Rad3DApp.swift" and re.fullmatch(r'\s*"https://codeload[.]github[.]com/Open-Cascade-SAS/OCCT/tar[.]gz/[a-f0-9]{40}",', line) and line.strip()[1:-2] in notice:
+        if path.name in {"Rad3DApp.swift", "ContentView+VerifyFlow.swift"} and re.fullmatch(r'\s*"https://codeload[.]github[.]com/Open-Cascade-SAS/OCCT/tar[.]gz/[a-f0-9]{40}",', line) and line.strip()[1:-2] in notice:
             url = None
         if api or url:
             print(f"{path}:{n}: network reference", file=sys.stderr)

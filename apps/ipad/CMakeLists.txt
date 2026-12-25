@@ -32,7 +32,29 @@ else()
   set_source_files_properties(${catalogs} PROPERTIES MACOSX_PACKAGE_LOCATION Resources
     XCODE_EXPLICIT_FILE_TYPE text.json.xcstrings)
   target_sources(Rad3D PRIVATE ${catalogs} Rad3D/FileText.swift Rad3D/FileIntake.swift)
-  target_sources(Rad3D PRIVATE Bridge/Rad3DCoreBridge.mm Viewport/Viewport.swift
+  target_sources(Rad3D PRIVATE Bridge/Rad3DCoreBridge.mm
+    Viewport/ViewportTypes.swift
+    Viewport/Viewport.swift
+    Viewport/PlateView+Selection.swift
+    Viewport/PlateView+Verification.swift
+    Rad3D/Session/ProjectStorage.swift
+    Rad3D/Session/PlateSession.swift
+    Rad3D/Views/ContentView+Files.swift
+    Rad3D/Views/ContentView+Sketch.swift
+    Rad3D/Views/ContentView+Modeling.swift
+    Rad3D/Views/ContentView+Controls.swift
+    Rad3D/HomeView.swift
+    Rad3D/Sketch/SketchTypes.swift
+    Rad3D/Sketch/SketchDraft.swift
+    Rad3D/Sketch/SketchMotionAndMeasure.swift
+    Rad3D/Sketch/ProfileEdit.swift
+    Rad3D/Sketch/SketchSurface+Touches.swift
+    Rad3D/Sketch/SketchSurface+Drawing.swift
+    Rad3D/Verification/PlateSession+Verification.swift
+    Rad3D/Verification/ContentView+VerifyFlow.swift
+    Rad3D/Verification/ContentView+VerifyPerformance.swift
+    Rad3D/Verification/ContentView+VerifyBootstrap.swift
+    Rad3D/Verification/SketchSurface+Verification.swift
     Rad3D/Modeling.swift Rad3D/SketchPrimitives.swift Rad3D/SketchModel.swift
     Rad3D/SketchStyle.swift Rad3D/ToolIcons.swift Rad3D/WorkspaceControls.swift
     Rad3D/SketchFloatingLayout.swift Rad3D/OpenSourceLicenses.swift)

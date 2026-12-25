@@ -147,15 +147,16 @@ GB/T 4457.4 的“细虚线”在机械图样中是**不可见轮廓**，不能�
 | `Overlay3D` | `axisX` / `axisY` / `axisZ`、`axisAlpha` 0.95、`axisWidth` 2.0 | 三维原点轴向指示线 |
 | `PickBadge` | `first`（蓝）/ `second`（橙）、`ring`（white）、`ringWidth` 2.0、`radius` 14、`fontSize` 15、`text`（white） | 放样/扫掠成对拾取的 1/2 顺序圆徽（顺序色，不表示定义状态） |
 | `PickBadge` | `extrudeArrow`（蓝）、`extrudeArrowHalo`（white）、`extrudeArrowHaloAlpha` 0.88、`extrudeArrowOuterWidth` 8、`extrudeArrowWidth` 5 | 推拉/拉伸方向箭头与描边光晕 |
-| `FloatingBadge` | `iconSize` 38、`iconFontSize` 15、`iconBackground`（white 0.16, alpha 0.96）、`iconForeground`（`#EBE6D9`） | 画布浮动小图标常态 |
-| `FloatingBadge` | `activeBackground`（`systemBlue`）、`activeForeground`（white）、`disabledBackground`（white 0.42, alpha 0.92） | 激活态与禁用态（禁用仍由 `.disabled` 阻止点击） |
-| `FloatingBadge` | `stroke`（white）/ `strokeAlpha` 0.24 / `strokeWidth` 1.0、`cornerRadius` 10 | 小图标圆角底框描边 |
+| `FloatingBadge` | `iconSize` 36、`iconFontSize` 15、`iconBackground`（暗 `#21252B` 0.94 / 亮 `#F9F8F5` 0.96）、`iconForeground`（暗 white 95% / 亮 `#242424`） | 画布浮动小图标常态（圆形胶囊，配轻投影） |
+| `FloatingBadge` | `activeBackground`（`systemBlue`）、`activeForeground`（white）、`disabledBackground`（暗 white 0.34 / 亮 white 0.68） | 激活态与禁用态（禁用仍由 `.disabled` 阻止点击） |
+| `FloatingBadge` | `stroke`（暗 white / 亮 `#1F1F1F`）/ `strokeAlpha` 0.22 / `strokeWidth` 1.0、`cornerRadius` 10 | 小图标外圈描边 |
 | `FloatingBadge` | `capsuleStrokeAlpha` 0.16、`capsuleStrokeWidth` 0.6 | 成对拾取胶囊外描边 |
-| `FloatingBadge` | `labelBackground`（white）、`labelForeground`（0.08 黑）、`labelFontSize` 14、`labelHeight` 40、`labelMaxWidth` 126、`borderWidth` 1.5 | 拉伸距离数值徽标文字底框 |
-| `FloatingBadge` | `stretchBorder`（`systemBlue`）/ `cutBorder`（`systemOrange`） | 拉伸/切除数值徽标描边，与推拉方向语义一致 |
+| `FloatingBadge` | `labelBackground`（暗 `#1B1F25` 0.95 / 亮 `#FDFDFC` 0.97）、`labelForeground`（暗 white / 亮 `#171717`）、`labelTitleForeground`、`labelUnitForeground` | 三维手柄数值胶囊底色与分层字色（标题、等宽数字、单位） |
+| `FloatingBadge` | `labelFontSize` 15、`labelTitleFontSize` 12、`labelUnitFontSize` 11.5、`labelHeight` 36、`labelMinWidth` 68、`labelMaxWidth` 156、`labelHorizontalPadding` 12、`labelContentSpacing` 6、`labelUnitSpacing` 1.5、`accentDotSize` 6、`idleDotAlpha` 0.78 | 三维手柄数值胶囊排版、圆点与内边距（`FloatingDimensionPill` 与 UIKit `dimension` 共用） |
+| `FloatingBadge` | `stretchBorder`（蓝）/ `cutBorder`（橙）/ `idleBorder`（中性描边）/ `errorBorder`（红）、`borderWidth` 1.25、`shadowColor` / `shadowOpacity`（暗 0.32 / 亮 0.14）/ `shadowRadius` 8 / `shadowY` 3 | 拉伸/圆角、切除/倒角、0mm 待拖态与错误态语义描边及柔和投影 |
 | `SplitPreview` | `plane`（蓝）/ `error`（红）、`fillAlpha` 0.15、`width` 1.5 | 分割实体平面预览（超出实体半宽或失败时转红） |
 
-**浮动控件规则**：确认、取消、成型类型、圆角/倒角模式、样条拟合/控制转换、变换/直接编辑数值参数全部使用贴在当前手柄、选边中点、选中样条或实体手柄旁的 `FloatingBadge` 小图标 + 就近 `Menu`，或打开就近的 `DimensionPad`。禁止把确认框放回屏幕角落、侧栏、底栏或独立面板；位置每次根据当前相机投影、`edit`/`draft` 与 `canvasSize` 计算，避开左右工具栏（左 56pt 起）与顶部/底部边缘。画布数值文字统一经 `SketchStyle.canvasSuffix` 省略 `mm`（保留 `R` 与 `°`），`DimensionPad` 内部保留 `unit: "mm"`。
+**浮动控件规则**：确认、取消、成型类型、圆角/倒角模式、样条拟合/控制转换、变换/直接编辑数值参数全部使用贴在当前手柄、选边中点、选中样条或实体手柄旁的 `FloatingBadge` 小图标 + 就近 `Menu`，或打开就近的 `DimensionPad`。禁止把确认框放回屏幕角落、侧栏、底栏或独立面板；位置每次根据当前相机投影、`edit`/`draft` 与 `canvasSize` 计算，避开左右工具栏及其外侧文字标签（每侧 `128pt` 栏 + `8pt` 边距，共 `136pt`）与顶部/底部边缘。二维草图画布数值文字继续经 `SketchStyle.canvasSuffix` 省略 `mm`（保留 `R` 与 `°`）；三维手柄数值胶囊（拉伸、推拉、圆角、倒角、分割、移动等）统一复用 `FloatingDimensionPill` / `SketchStyle.FloatingBadge.formatDimension` 显示带紧凑单位（如 `0mm`、`3mm`、`2.5mm`），未拖动前也在蓝色箭头旁直接显示 `0mm`（点按可就近打开 `DimensionPad`）。`DimensionPad` 内部保留 `unit: "mm"`。
 
 ### 3.8 计算器、基准面翻入与 Chrome 辅助 token
 
@@ -196,15 +197,20 @@ GB/T 4457.4 的“细虚线”在机械图样中是**不可见轮廓**，不能�
 | Token | 值 | 用途 |
 | --- | --- | --- |
 | `Chrome.railBackground` / `railStroke` | 暗 `white 17%` / `white 13%`；亮 `#E8E6E1` / `black 14%` | 左右工具栏底与描边 |
-| `Chrome.railActiveForeground` / `railIdleForeground` | 暗黑/白；亮白/ `#1C1C1C` | 激活/常态一级工具图标与短标题前景 |
+| `Chrome.railActiveForeground` / `railIdleForeground` | 暗黑/白；亮白/ `#1C1C1C` | 激活/常态一级工具图标前景；外侧标签使用常态前景 |
 | `Chrome.railActiveBackground` / `railIdleBackground` | 暗白 / 透明；亮 `#1F1F1F` / 透明 | 激活/常态工具底框 |
 | `Chrome.railTriangleActive` / `railTriangleIdle` | `black 60%` / `white 85%` | 有二级菜单时右下角实心三角（激活黑、常态白） |
+| `Chrome.railDetailForeground` | 暗 `white 72%` / 亮 `#404040` | 工具名旁的状态副行文字 |
 | `Chrome.disabledOpacity` | `0.45` | 工具未满足条件时的禁用不透明度（配合 `.disabled`） |
-| `Chrome.iconFontSize` / `titleFontSize` / `iconSize` | `17pt` / `9pt` / `17pt` | 图标字号、≤2 字标题字号与图标框尺寸 |
-| `Chrome.itemWidth` / `itemHeight` / `cornerRadius` / `triangleSize` | `44pt` / `44pt` / `8pt` / `8pt` | 一级工具固定外框与三角尺寸 |
+| `Chrome.iconFontSize` / `iconSize` / `iconBox` | `18pt` / `20pt` / `36pt` | 系统图标字号、A2 图标尺寸与激活底板尺寸 |
+| `Chrome.titleFontSize` / `detailFontSize` | `13pt` / `10pt` | 工具栏外侧 ≤2 字标题与状态副行字号 |
+| `Chrome.railWidth` / `railSpacing` / `railLabelWidth` / `railItemWidth` | `44pt` / `7pt` / `74pt` / `125pt` | 图标栏宽度、图标与文字间距、标签列宽及整行宽度 |
+| `Chrome.railPanelWidth` / `railOuterPadding` | `128pt` / `8pt` | 左右工具栏布局宽度（含内边距）与画布边距；浮窗避让整条 `136pt` |
+| `Chrome.topBarHeight` / `topBarClearance` | `40pt` / `56pt` | 沉浸式画布顶部悬浮导航胶囊高度与左右工具栏顶部避让距离 |
+| `Chrome.itemWidth` / `itemHeight` / `cornerRadius` / `triangleSize` | `44pt` / `44pt` / `8pt` / `8pt` | 一级工具图标占位与三角尺寸 |
 | `Chrome.shadowColor` / `shadowOpacity` | `UIColor.black` / `0.12` | 手柄旁模式小图标投影 |
 
-**一级工具标签与无障碍规则**：`ToolRailItem` 固定为“一个图标 + 最多两个汉字短标题（`VStack` 9pt 单行）+ 有二级选项时右下角三角”，外部占位保持 `44×44pt`，完整业务名称放在 `.accessibilityLabel` 或 `accessibilityHint`；读屏值用 `accessibilityValue` 播报“有二级选项 / 已选中”，不重复追加按钮 trait。一级工具短标题超过两字时必须由调用方改为两字短词（长业务说明保留在 hint），不靠缩小字号硬塞。浮窗定位统一调用纯几何 `SketchFloatingLayout.padCenter` / `controlCenter`：候选夹取在 `SketchLayoutInsets` 安全区内，按障碍矩形交叠面积（权重 `1e6`）+ anchor `56×56pt` 保护区交叠面积（权重 `1e7`）+ 到 anchor 距离打分，并接收调用方传入的实际左右手工具栏障碍 rect，不写死左右手方向。
+**一级工具标签与无障碍规则**：`ToolRailItem` 是“44pt 图标栏 + 外侧文字列”的横排结构（左侧工具栏文字在图标栏右边，右侧工具栏文字在图标栏左边，均不塞进 44pt 底框）：图标栏保持 44×44pt 占位（36pt 激活底板、有二级选项时右下角三角），最多两个汉字的 13pt 短标题放在 44pt 工具栏外侧的 74pt 列里（可带 10pt 状态副行），不得塞回按钮下或挤压成竖排。完整业务名称放在 `.accessibilityLabel` 或 `.accessibilityHint`；读屏值用 `.accessibilityValue` 播报“有二级选项 / 已选中”，不重复追加按钮 trait。一级工具短标题超过两字时必须由调用方改为两字短词（长业务说明保留在 hint），不靠缩小字号硬塞。浮窗定位统一调用纯几何 `SketchFloatingLayout.padCenter` / `controlCenter`：候选夹取在 `SketchLayoutInsets` 安全区内，按障碍矩形交叠面积（权重 `1e6`）+ anchor `56×56pt` 保护区交叠面积（权重 `1e7`）+ 到 anchor 距离打分，并接收调用方传入的实际左右手工具栏障碍 rect，不写死左右手方向。
 
 ## 4. 数据级构造线
 

@@ -410,34 +410,80 @@ Plane Plane::base(int i) {
     throw std::invalid_argument("Unknown plane");
 }
 
+bool OcctDisplay::facePlane(const TopoDS_Face& f, Plane& out, Point* location) {
+    if (f.IsNull()) return false;
+    BRepAdaptor_Surface surface(f);
+    gp_Pln plane;
+    const auto type = surface.GetType();
+    if (type == GeomAbs_Plane) {
+        plane = surface.Plane();
+    } else if (type == GeomAbs_BSplineSurface || type == GeomAbs_BezierSurface ||
+               type == GeomAbs_SurfaceOfExtrusion || type == GeomAbs_OffsetSurface ||
+               type == GeomAbs_OtherSurface) {
+        try {
+            // Affine transforms, lofts, sweeps, offsets and imported STEP faces
+            // can encode an exact plane as a non-analytic surface.
+            const auto geom = BRep_Tool::Surface(f);
+            if (geom.IsNull()) return false;
+            GeomLib_IsPlanarSurface test(geom, 1e-6);
+            if (!test.IsPlanar()) return false;
+            plane = test.Plan();
+            const double uMid = 0.5 * (surface.FirstUParameter() + surface.LastUParameter());
+            const double vMid = 0.5 * (surface.FirstVParameter() + surface.LastVParameter());
+            if (std::isfinite(uMid) && std::isfinite(vMid)) {
+                gp_Pnt point;
+                gp_Vec du, dv;
+                surface.D1(uMid, vMid, point, du, dv);
+                const gp_Vec cross = du.Crossed(dv);
+                if (cross.SquareMagnitude() > 1e-18 &&
+                    cross.Dot(gp_Vec(plane.Axis().Direction())) < 0) {
+                    plane.UReverse();
+                }
+            }
+        } catch (...) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    auto n = plane.Axis().Direction();
+    if (!plane.Direct()) n.Reverse();
+    if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+    // Project the world origin and a stable world axis onto the support plane.
+    auto o = n.XYZ() * plane.Location().XYZ().Dot(n.XYZ());
+    gp_Dir x = std::abs(n.X()) < 0.99 ? gp::DX() : gp::DY();
+    auto u = gp_Ax2(gp_Pnt(o), n, x).XDirection();
+    out = {{o.X(), o.Y(), o.Z()}, {n.X(), n.Y(), n.Z()}, {u.X(), u.Y(), u.Z()}};
+    if (location) {
+        if (type == GeomAbs_Plane) {
+            const auto loc = plane.Location();
+            *location = {loc.X(), loc.Y(), loc.Z()};
+        } else {
+            Bnd_Box box;
+            BRepBndLib::Add(f, box);
+            if (!box.IsVoid()) {
+                double xmin = 0, ymin = 0, zmin = 0, xmax = 0, ymax = 0, zmax = 0;
+                box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+                const gp_XYZ c((xmin + xmax) * 0.5, (ymin + ymax) * 0.5, (zmin + zmax) * 0.5);
+                const gp_XYZ projected = c - n.XYZ() * (c.Dot(n.XYZ()) - o.Dot(n.XYZ()));
+                *location = {projected.X(), projected.Y(), projected.Z()};
+            } else {
+                const auto loc = plane.Location();
+                *location = {loc.X(), loc.Y(), loc.Z()};
+            }
+        }
+    }
+    return true;
+}
+
 Plane Solid::facePlane(int face) const {
     NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> map;
     TopExp::MapShapes(OcctDisplay::shape(*this),TopAbs_FACE,map);
     if (face<1 || face>map.Extent()) throw std::invalid_argument("Missing face");
-    auto f=TopoDS::Face(map(face));
-    BRepAdaptor_Surface surface(f);
-    gp_Pln plane;
-    if (surface.GetType()==GeomAbs_Plane) plane=surface.Plane();
-    else {
-        // An affine transform can encode an exact plane as a B-spline.
-        if (surface.GetType()!=GeomAbs_BSplineSurface) throw std::invalid_argument("Select a flat face");
-        GeomLib_IsPlanarSurface test(BRep_Tool::Surface(f));
-        if (!test.IsPlanar()) throw std::invalid_argument("Select a flat face");
-        plane=test.Plan();
-        gp_Pnt point;
-        gp_Vec du,dv;
-        surface.D1((surface.FirstUParameter()+surface.LastUParameter())/2,
-                   (surface.FirstVParameter()+surface.LastVParameter())/2,point,du,dv);
-        if (du.Crossed(dv).Dot(gp_Vec(plane.Axis().Direction()))<0) plane.UReverse();
-    }
-    auto n=plane.Axis().Direction();
-    if (!plane.Direct()) n.Reverse();
-    if (f.Orientation()==TopAbs_REVERSED) n.Reverse();
-    // Project the world origin and a stable world axis onto the support plane.
-    auto o=n.XYZ()*plane.Location().XYZ().Dot(n.XYZ());
-    gp_Dir x=std::abs(n.X())<0.99?gp::DX():gp::DY();
-    auto u=gp_Ax2(gp_Pnt(o),n,x).XDirection();
-    return {{o.X(),o.Y(),o.Z()},{n.X(),n.Y(),n.Z()},{u.X(),u.Y(),u.Z()}};
+    Plane out;
+    if (!OcctDisplay::facePlane(TopoDS::Face(map(face)), out))
+        throw std::invalid_argument("Select a flat face");
+    return out;
 }
 
 std::vector<FaceFingerprint> Solid::planarFaceFingerprints() const {
@@ -454,11 +500,8 @@ std::vector<FaceFingerprint> Solid::planarFaceFingerprints() const {
     auto scale=[](const Point& a,double s) { return Point{a.x*s,a.y*s,a.z*s}; };
     for (int i=1;i<=map.Extent();++i) {
         auto face=TopoDS::Face(map(i));
-        BRepAdaptor_Surface surface(face);
-        if (surface.GetType()!=GeomAbs_Plane && surface.GetType()!=GeomAbs_BSplineSurface) continue;
         Plane p;
-        try { p=facePlane(i); }
-        catch (const std::invalid_argument&) { continue; }
+        if (!OcctDisplay::facePlane(face, p)) continue;
         Bnd_Box box;
         BRepBndLib::Add(face,box);
         if (box.IsVoid()) continue;

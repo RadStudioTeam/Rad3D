@@ -134,7 +134,7 @@ extension Draft {
         return command
     }
 
-    mutating func roundCorner(at hit: SketchPick, drag: SketchUV) -> Double? {
+    mutating func roundCorner(at hit: SketchPick, drag: SketchUV, gridStep: Double = 0) -> Double? {
         let ci = hit.contour, k = hit.index
         guard hit.kind == .vertex, profiles.indices.contains(ci),
               !patterns.contains(where: { $0.contains(ci) }) else { return nil }
@@ -149,8 +149,15 @@ extension Draft {
         let v = SIMD2((b.u-corner.u)/lb,(b.v-corner.v)/lb)
         let dot = simd_dot(u,v)
         guard abs(dot) < 0.999999 else { return nil }
-        let t = min(corner.distance(to:drag), min(la,lb)*0.999)
-        let r = t * sqrt((1-dot)/(1+dot))
+        let tanHalf = sqrt((1-dot)/(1+dot))
+        let maxT = min(la,lb)*0.999
+        var t = min(corner.distance(to:drag), maxT)
+        var r = t * tanHalf
+        if gridStep > 0 {
+            let maxR = maxT * tanHalf
+            r = min(maxR, Camera.snapToGrid(r, step: gridStep))
+            t = r / max(1e-9, tanHalf)
+        }
         guard min(t,r) > 1e-5 else { return nil }
         func offset(_ d: SIMD2<Double>) -> SketchUV { SketchUV(u:corner.u+d.x,v:corner.v+d.y) }
         let first = offset(u*t), last = offset(v*t)

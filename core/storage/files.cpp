@@ -76,6 +76,76 @@ void syncParentDirectory(const Path& parent) noexcept {
 }
 #endif
 
+void syncFileAndRename(const Path& staged,const Path& target) {
+    auto parent=target.parent_path();
+    if (parent.empty()) parent=Path(".");
+    if (target.filename().empty() || target.filename()=="." || target.filename()=="..")
+        throw std::runtime_error("Invalid destination file path");
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(staged,ec) || ec)
+        throw std::runtime_error("临时文件不存在或不是常规文件");
+    const auto sz=std::filesystem::file_size(staged,ec);
+    if (ec || sz==0)
+        throw std::runtime_error("临时文件为空，拒绝替换目标文件");
+#ifdef _WIN32
+    HANDLE f=CreateFileW(staged.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if (f==INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot open staging file for flush");
+    const bool flushed=FlushFileBuffers(f)!=0;
+    const bool closed=CloseHandle(f)!=0;
+    if (!flushed || !closed) throw std::runtime_error("Cannot flush staging file");
+    if (!MoveFileExW(staged.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+        throw std::runtime_error("Cannot commit file");
+#else
+    int fd=::open(staged.c_str(),O_RDONLY|O_CLOEXEC);
+    if (fd<0)
+        throw std::runtime_error("无法打开临时文件进行同步: "+std::string(std::strerror(errno)));
+    int synced=::fsync(fd);
+    while (synced!=0 && errno==EINTR) synced=::fsync(fd);
+    const int syncErr=errno;
+    (void)::close(fd);
+    if (synced!=0)
+        throw std::runtime_error("临时文件 fsync 失败: "+std::string(std::strerror(syncErr)));
+    if (::rename(staged.c_str(),target.c_str())!=0)
+        throw std::runtime_error("原子替换目标文件失败: "+std::string(std::strerror(errno)));
+    syncParentDirectory(parent);
+#endif
+}
+
+Path createExclusiveStagingFile(const Path& parent,const char* prefix) {
+    static std::atomic<unsigned long long> sequence{0};
+    for (int attempt=0;attempt<64;++attempt) {
+        const auto serial=sequence.fetch_add(1,std::memory_order_relaxed);
+#ifdef _WIN32
+        const auto pid=static_cast<unsigned long long>(GetCurrentProcessId());
+#else
+        const auto pid=static_cast<unsigned long long>(::getpid());
+#endif
+        std::string name=std::string(prefix)+std::to_string(pid)+"-"+
+                         std::to_string(serial)+"-"+
+                         std::to_string(static_cast<unsigned long long>(std::random_device{}()))+".tmp";
+        Path candidate=parent/Path(name.begin(),name.end());
+#ifdef _WIN32
+        HANDLE f=CreateFileW(candidate.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if (f!=INVALID_HANDLE_VALUE) {
+            CloseHandle(f);
+            return candidate;
+        }
+        if (GetLastError()!=ERROR_FILE_EXISTS && GetLastError()!=ERROR_ALREADY_EXISTS)
+            throw std::runtime_error("Cannot create staging file");
+#else
+        int fd=::open(candidate.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+        if (fd>=0) {
+            (void)::close(fd);
+            return candidate;
+        }
+        if (errno!=EEXIST)
+            throw std::runtime_error("无法创建临时写入文件（目标目录可能只读或不存在）: "+
+                                     std::string(std::strerror(errno)));
+#endif
+    }
+    throw std::runtime_error("无法分配唯一的临时写入文件");
+}
+
 // Stage on the same volume/directory. Never truncate an existing destination in place.
 // The temporary file is uniquely created with exclusive access, fully written and
 // flushed/fsynced before atomic rename; any failure removes only our own temp file.
@@ -1669,6 +1739,18 @@ void writeAtomic(const Path& path,const std::string& bytes) {
     }
 }
 
+void commitStagedFile(const Path& staged,const Path& target) {
+    try {
+        syncFileAndRename(staged,target);
+    } catch (const std::runtime_error&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw std::runtime_error(std::string("原子提交临时文件失败: ")+error.what());
+    } catch (...) {
+        throw std::runtime_error("原子提交临时文件失败: 未知异常");
+    }
+}
+
 Document open(const Path& path,int* version,std::vector<double>* plate) {
     try {
         return openImpl(path,version,plate);
@@ -1690,17 +1772,35 @@ int importFile(Document& doc,const Path& path,double scale) {
 }
 void exportFile(const Document& doc,const Path& path,int id,bool fine) {
     auto ext=extension(path);
+    const bool isStl=(ext==".stl");
+    check(isStl || ext==".step" || ext==".stp");
     std::vector<Solid> objects;
     for (auto& b:doc.bodies())
         if (id ? b.id==id : b.visible) objects.push_back(b.solid);
     check(!objects.empty());
-    std::ostringstream out;
-    if (ext==".stl") Solid::exportStl(out,objects,fine);
-    else {
-        check(ext==".step" || ext==".stp");
-        Solid::exportStep(out,objects);
+    auto parent=path.parent_path();
+    if (parent.empty()) parent=Path(".");
+    if (path.filename().empty() || path.filename()=="." || path.filename()=="..")
+        throw std::runtime_error("Invalid destination file path");
+    Path staged=createExclusiveStagingFile(parent,"rad3d-export-stream-");
+    struct Cleanup {
+        Path path;
+        ~Cleanup() {
+            if (!path.empty()) {
+                std::error_code ec;
+                std::filesystem::remove(path,ec);
+            }
+        }
+    } cleanup{staged};
+    {
+        std::ofstream out(staged,std::ios::binary|std::ios::trunc);
+        if (!out) throw std::runtime_error("无法打开导出临时文件");
+        if (isStl) Solid::exportStl(out,objects,fine);
+        else Solid::exportStep(out,objects);
+        out.flush();
+        check(out.good(),"export stream");
     }
-    check(out.good());
-    replace(path,std::move(out).str());
+    syncFileAndRename(staged,path);
+    cleanup.path.clear();
 }
 }

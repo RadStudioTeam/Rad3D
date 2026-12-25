@@ -26,3 +26,9 @@ __pycache__/
 /docs/brand/**/*.jpg
 /docs/brand/**/*.jpeg
 /docs/brand/**/*.webp
+
+# TLS / origin certificates — never commit private keys
+radstudio.app.pem
+radstudio.app.key
+*.pem
+*.key

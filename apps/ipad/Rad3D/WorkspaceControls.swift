@@ -590,6 +590,8 @@ struct SketchOverlay: View {
     var extrudeArrowAmount = 0.0
     var pairPicks: [ProfilePairPick] = []
     var sweepMode = false
+    var activeSketchPlane: SketchPlane? = nil
+    var activeSketchBounds: (minU: Double, maxU: Double, minV: Double, maxV: Double)? = nil
 
     private func project(_ world: SIMD3<Double>, viewport: CGSize) -> CGPoint {
         camera.project(world, mesh: mesh, viewport: viewport)
@@ -629,6 +631,39 @@ struct SketchOverlay: View {
                                      at: project(corner, viewport: size))
                     }
                 }
+                if let plane = activeSketchPlane {
+                    let e = max(24.0, min(60.0, mesh.radius * 0.75))
+                    let margin = max(8.0, e * 0.2)
+                    let loU = min(-e, (activeSketchBounds?.minU ?? 0) - margin)
+                    let hiU = max(e, (activeSketchBounds?.maxU ?? 0) + margin)
+                    let loV = min(-e, (activeSketchBounds?.minV ?? 0) - margin)
+                    let hiV = max(e, (activeSketchBounds?.maxV ?? 0) + margin)
+                    let corners = [
+                        plane.world(SketchUV(u: loU, v: loV)),
+                        plane.world(SketchUV(u: hiU, v: loV)),
+                        plane.world(SketchUV(u: hiU, v: hiV)),
+                        plane.world(SketchUV(u: loU, v: hiV))
+                    ].map { project($0, viewport: size) }
+                    var quad = Path()
+                    quad.move(to: corners[0])
+                    for corner in corners.dropFirst() { quad.addLine(to: corner) }
+                    quad.closeSubpath()
+                    context.fill(quad, with: .color(Color(uiColor: SketchStyle.Overlay3D.planeIdleFill)))
+                    context.stroke(quad, with: .color(Color(uiColor: SketchStyle.Overlay3D.planeActiveStroke)),
+                                   style: StrokeStyle(lineWidth: SketchStyle.Overlay3D.planeIdleWidth))
+                    let planeAxis = max(16.0, min(e, max(abs(hiU), abs(hiV)) * 0.5))
+                    let origin = project(plane.originSIMD, viewport: size)
+                    for (end, color) in [
+                        (plane.world(SketchUV(u: planeAxis, v: 0)), Color(uiColor: SketchStyle.Overlay3D.axisX)),
+                        (plane.world(SketchUV(u: 0, v: planeAxis)), Color(uiColor: SketchStyle.Overlay3D.axisY))
+                    ] {
+                        var axis = Path()
+                        axis.move(to: origin)
+                        axis.addLine(to: project(end, viewport: size))
+                        context.stroke(axis, with: .color(color.opacity(SketchStyle.Line.axisAlpha)),
+                                       style: StrokeStyle(lineWidth: SketchStyle.Line.axisWidth, lineCap: .round))
+                    }
+                }
                 if showAxes {
                     var axes: [(SIMD3<Double>, Color, String)] = [
                         (SIMD3(0,0,axisLength), Color(uiColor: SketchStyle.Overlay3D.axisZ), "Z")
@@ -658,6 +693,13 @@ struct SketchOverlay: View {
                         }
                         let selected = primary || loftIndex != nil
                         let fit = 0.415 * Double(min(size.width, size.height)) * Double(camera.scale)
+                        if profile.standalonePoint == true {
+                            let pt = project(sketch.plane.world(profile.start), viewport: size)
+                            let r = SketchStyle.Point.vertexRadius
+                            context.fill(Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: 2 * r, height: 2 * r)),
+                                         with: .color(selected ? Color(uiColor: SketchStyle.Geometry.selected) : definitionColor))
+                            continue
+                        }
                         let samples = profile.displayPoints(pointsPerMM: fit / mesh.radius)
                         guard samples.count > 1 else { continue }
                         var path = Path()
@@ -871,6 +913,83 @@ struct SketchPlaneEntryOverlay: View {
     }
 }
 
+enum FloatingDimensionTone {
+    case idle
+    case stretch
+    case cut
+    case error
+}
+
+/// Refined capsule dimension pill anchored beside 3D drag handles (extrude,
+/// push-pull, fillet, chamfer, split, move). All visual constants come from
+/// `SketchStyle.FloatingBadge`.
+struct FloatingDimensionPill: View {
+    let title: String?
+    let value: Double
+    var unit: String = "mm"
+    var tone: FloatingDimensionTone = .idle
+    var signed = false
+
+    private var borderColor: Color {
+        switch tone {
+        case .idle: return Color(uiColor: SketchStyle.FloatingBadge.idleBorder)
+        case .stretch: return Color(uiColor: SketchStyle.FloatingBadge.stretchBorder)
+        case .cut: return Color(uiColor: SketchStyle.FloatingBadge.cutBorder)
+        case .error: return Color(uiColor: SketchStyle.FloatingBadge.errorBorder)
+        }
+    }
+
+    private var dotColor: Color {
+        switch tone {
+        case .idle:
+            return Color(uiColor: SketchStyle.FloatingBadge.stretchBorder)
+                .opacity(SketchStyle.FloatingBadge.idleDotAlpha)
+        case .stretch: return Color(uiColor: SketchStyle.FloatingBadge.stretchBorder)
+        case .cut: return Color(uiColor: SketchStyle.FloatingBadge.cutBorder)
+        case .error: return Color(uiColor: SketchStyle.FloatingBadge.errorBorder)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: SketchStyle.FloatingBadge.labelContentSpacing) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: SketchStyle.FloatingBadge.accentDotSize,
+                       height: SketchStyle.FloatingBadge.accentDotSize)
+            if let title, !title.isEmpty {
+                Text(title)
+                    .font(.system(size: SketchStyle.FloatingBadge.labelTitleFontSize, weight: .medium))
+                    .foregroundStyle(Color(uiColor: SketchStyle.FloatingBadge.labelTitleForeground))
+                    .lineLimit(1)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: SketchStyle.FloatingBadge.labelUnitSpacing) {
+                Text(SketchStyle.FloatingBadge.formatNumber(value, signed: signed))
+                    .font(.system(size: SketchStyle.FloatingBadge.labelFontSize, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(uiColor: SketchStyle.FloatingBadge.labelForeground))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if !unit.isEmpty {
+                    Text(unit)
+                        .font(.system(size: SketchStyle.FloatingBadge.labelUnitFontSize, weight: .medium))
+                        .foregroundStyle(Color(uiColor: SketchStyle.FloatingBadge.labelUnitForeground))
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(.horizontal, SketchStyle.FloatingBadge.labelHorizontalPadding)
+        .frame(minWidth: SketchStyle.FloatingBadge.labelMinWidth,
+               minHeight: SketchStyle.FloatingBadge.labelHeight)
+        .fixedSize(horizontal: true, vertical: false)
+        .background(Color(uiColor: SketchStyle.FloatingBadge.labelBackground), in: Capsule())
+        .overlay(Capsule().stroke(borderColor, lineWidth: SketchStyle.FloatingBadge.borderWidth))
+        .shadow(color: Color(uiColor: SketchStyle.FloatingBadge.shadowColor)
+                    .opacity(SketchStyle.FloatingBadge.shadowOpacity),
+                radius: SketchStyle.FloatingBadge.shadowRadius,
+                y: SketchStyle.FloatingBadge.shadowY)
+    }
+}
+
 // The label is a real hit target. Keep the keypad still while numeric
 // previews move the face underneath it.
 struct ExtrusionDimension: View {
@@ -885,6 +1004,8 @@ struct ExtrusionDimension: View {
     var selectType: ((Operation) -> Void)? = nil
     var allowTargetOps = false
     var allowZeroAmount = false
+    var openOnAppear = false
+    var onOpenedPad: (() -> Void)? = nil
     @State private var editing = false
     @State private var original = 0.0
     @State private var text = ""
@@ -901,8 +1022,8 @@ struct ExtrusionDimension: View {
         let iconW = SketchStyle.FloatingBadge.iconSize
         let icons: CGFloat = selectType != nil ? 3 : 2
         let spacing = SketchStyle.Pad.spacing
-        return CGSize(width:SketchStyle.FloatingBadge.labelMaxWidth + icons * iconW + (icons + 1) * spacing,
-                      height:max(SketchStyle.FloatingBadge.labelHeight,iconW))
+        return CGSize(width: 116 + icons * iconW + (icons + 1) * spacing,
+                      height: max(SketchStyle.FloatingBadge.labelHeight, iconW))
     }
 
     private var padGroupSize: CGSize {
@@ -942,6 +1063,12 @@ struct ExtrusionDimension: View {
         editing = false
     }
 
+    private var pillTone: FloatingDimensionTone {
+        if error != nil { return .error }
+        if abs(amount) < 1e-9 && !removing { return .idle }
+        return removing ? .cut : .stretch
+    }
+
     private func iconButton(_ systemName: String, active: Bool = false, disabled: Bool = false) -> some View {
         Image(systemName: systemName).font(.system(size: SketchStyle.FloatingBadge.iconFontSize, weight: .semibold))
             .foregroundStyle(Color(uiColor: active ? SketchStyle.FloatingBadge.activeForeground : SketchStyle.FloatingBadge.iconForeground))
@@ -949,6 +1076,10 @@ struct ExtrusionDimension: View {
             .background(Color(uiColor: disabled ? SketchStyle.FloatingBadge.disabledBackground : (active ? SketchStyle.FloatingBadge.activeBackground : SketchStyle.FloatingBadge.iconBackground)),
                         in: Circle())
             .overlay(Circle().stroke(Color(uiColor: SketchStyle.FloatingBadge.stroke).opacity(SketchStyle.FloatingBadge.strokeAlpha), lineWidth: SketchStyle.FloatingBadge.strokeWidth))
+            .shadow(color: Color(uiColor: SketchStyle.FloatingBadge.shadowColor)
+                        .opacity(SketchStyle.FloatingBadge.shadowOpacity),
+                    radius: SketchStyle.FloatingBadge.shadowRadius,
+                    y: SketchStyle.FloatingBadge.shadowY)
     }
 
     @ViewBuilder private func typeMenu(_ selectType: @escaping (Operation) -> Void) -> some View {
@@ -994,25 +1125,26 @@ struct ExtrusionDimension: View {
                     typeMenu(selectType)
                 }
                 Button(action: open) {
-                    Text((removing ? "切除 " : "拉伸 ") + amount.formatted(.number.precision(.fractionLength(0...4))) + SketchStyle.canvasSuffix("mm"))
-                        .font(.system(size: SketchStyle.FloatingBadge.labelFontSize, weight: .semibold)).monospacedDigit()
-                        .lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(Color(uiColor: SketchStyle.FloatingBadge.labelForeground))
-                        .padding(.horizontal, 8).frame(maxWidth: SketchStyle.FloatingBadge.labelMaxWidth, minHeight: SketchStyle.FloatingBadge.labelHeight)
-                        .background(Color(uiColor: SketchStyle.FloatingBadge.labelBackground), in: RoundedRectangle(cornerRadius: SketchStyle.FloatingBadge.cornerRadius))
-                        .overlay(RoundedRectangle(cornerRadius: SketchStyle.FloatingBadge.cornerRadius)
-                            .stroke(Color(uiColor: removing ? SketchStyle.FloatingBadge.cutBorder : SketchStyle.FloatingBadge.stretchBorder), lineWidth: SketchStyle.FloatingBadge.borderWidth))
+                    FloatingDimensionPill(title: removing ? "切除" : "拉伸",
+                                          value: amount,
+                                          unit: "mm",
+                                          tone: pillTone)
                 }
                 .accessibilityLabel("编辑距离")
-                .accessibilityValue(amount.formatted(.number.precision(.fractionLength(0...4))))
+                .accessibilityValue(SketchStyle.FloatingBadge.formatDimension(amount, unit: "mm"))
                 Button(action: accept) { iconButton("checkmark", active: true, disabled: !amountAllowed || error != nil) }
                     .disabled(!amountAllowed || error != nil).accessibilityLabel("确认")
             }
             .buttonStyle(.plain).position(badge)
-            #if targetEnvironment(simulator)
             .onAppear {
+                if openOnAppear {
+                    open()
+                    onOpenedPad?()
+                }
+                #if targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("--show-extrude-keypad") { open() }
+                #endif
             }
-            #endif
         }
     }
 }
@@ -1249,39 +1381,48 @@ private enum RailHeightKey: EnvironmentKey {
     static let defaultValue: CGFloat = 44
 }
 
+private enum RailLabelFirstKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     var railHeight: CGFloat {
         get { self[RailHeightKey.self] }
         set { self[RailHeightKey.self] = newValue }
     }
+
+    /// True when this rail sits on the right side of the canvas and its
+    /// labels must therefore be placed to the left of the 44pt icon column.
+    var railLabelFirst: Bool {
+        get { self[RailLabelFirstKey.self] }
+        set { self[RailLabelFirstKey.self] = newValue }
+    }
 }
 
 struct ToolRailItem: View {
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.railLabelFirst) private var labelFirst
     let title:String
     let systemImage:String
     var active = false
     var more = false
+    var detail = ""
 
-    var body: some View {
-        VStack(spacing:1) {
-            Group {
-                if let icon = ToolIcon(rawValue: systemImage) {
-                    ToolIconView(icon: icon).frame(width: SketchStyle.Chrome.iconSize, height: SketchStyle.Chrome.iconSize)
-                } else {
-                    Image(systemName: systemImage).font(.system(size: SketchStyle.Chrome.iconFontSize, weight: .medium))
-                }
+    private var iconColumn: some View {
+        Group {
+            if let icon = ToolIcon(rawValue: systemImage) {
+                ToolIconView(icon: icon).frame(width: SketchStyle.Chrome.iconSize, height: SketchStyle.Chrome.iconSize)
+            } else {
+                Image(systemName: systemImage).font(.system(size: SketchStyle.Chrome.iconFontSize, weight: .medium))
             }
-            .frame(height:SketchStyle.Chrome.iconSize)
-            Text(title)
-                .font(.system(size:SketchStyle.Chrome.titleFontSize,weight:.semibold))
-                .lineLimit(1).minimumScaleFactor(0.8)
         }
-        .foregroundStyle(Color(uiColor:active ? SketchStyle.Chrome.railActiveForeground : SketchStyle.Chrome.railIdleForeground))
-        .frame(width:SketchStyle.Chrome.itemWidth,height:SketchStyle.Chrome.itemHeight)
-        .background(Color(uiColor:active ? SketchStyle.Chrome.railActiveBackground : SketchStyle.Chrome.railIdleBackground),
-                    in:RoundedRectangle(cornerRadius:SketchStyle.Chrome.cornerRadius))
-        .overlay(alignment:.bottomTrailing) {
+        .frame(width: SketchStyle.Chrome.iconBox, height: SketchStyle.Chrome.iconBox)
+        .foregroundStyle(Color(uiColor: active ? SketchStyle.Chrome.railActiveForeground
+                                               : SketchStyle.Chrome.railIdleForeground))
+        .background(Color(uiColor: active ? SketchStyle.Chrome.railActiveBackground
+                                          : SketchStyle.Chrome.railIdleBackground),
+                    in: RoundedRectangle(cornerRadius: SketchStyle.Chrome.cornerRadius))
+        .overlay(alignment: .bottomTrailing) {
             if more {
                 Path { path in
                     path.move(to: CGPoint(x: 0, y: SketchStyle.Chrome.triangleSize))
@@ -1289,13 +1430,42 @@ struct ToolRailItem: View {
                     path.addLine(to: CGPoint(x: SketchStyle.Chrome.triangleSize, y: SketchStyle.Chrome.triangleSize))
                     path.closeSubpath()
                 }
-                .fill(Color(uiColor:active ? SketchStyle.Chrome.railTriangleActive : SketchStyle.Chrome.railTriangleIdle))
-                .frame(width:SketchStyle.Chrome.triangleSize,height:SketchStyle.Chrome.triangleSize)
-                .padding(SketchStyle.Pad.spacing - 1)
+                .fill(Color(uiColor: active ? SketchStyle.Chrome.railTriangleActive
+                                            : SketchStyle.Chrome.railTriangleIdle))
+                .frame(width: SketchStyle.Chrome.triangleSize, height: SketchStyle.Chrome.triangleSize)
+                .padding(3)
             }
         }
+        .frame(width: SketchStyle.Chrome.railWidth, height: SketchStyle.Chrome.itemHeight)
+    }
+
+    private var labelColumn: some View {
+        VStack(alignment: labelFirst ? .trailing : .leading, spacing: 1) {
+            Text(title)
+                .font(.system(size: SketchStyle.Chrome.titleFontSize, weight: .semibold))
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.system(size: SketchStyle.Chrome.detailFontSize, weight: .medium))
+                    .foregroundStyle(Color(uiColor: SketchStyle.Chrome.railDetailForeground))
+            }
+        }
+        .foregroundStyle(Color(uiColor: SketchStyle.Chrome.railIdleForeground))
+        .lineLimit(1).minimumScaleFactor(0.8)
+        .frame(width: SketchStyle.Chrome.railLabelWidth, alignment: labelFirst ? .trailing : .leading)
+    }
+
+    var body: some View {
+        HStack(spacing: SketchStyle.Chrome.railSpacing) {
+            if labelFirst {
+                labelColumn
+                iconColumn
+            } else {
+                iconColumn
+                labelColumn
+            }
+        }
+        .frame(width: SketchStyle.Chrome.railItemWidth, height: SketchStyle.Chrome.itemHeight, alignment: .leading)
         .opacity(enabled ? 1 : SketchStyle.Chrome.disabledOpacity)
-        .frame(width:SketchStyle.Chrome.itemWidth,height:SketchStyle.Chrome.itemHeight)
         .contentShape(Rectangle())
         .accessibilityLabel(title)
         .accessibilityValue(more ? "有二级选项" : (active ? "已选中" : "未选中"))

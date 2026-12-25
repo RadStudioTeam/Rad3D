@@ -156,13 +156,15 @@ extern "C" int rad3d_metrics(const rad3d_session* s, rad3d_metric_sink sink, voi
                         auto face=TopoDS::Face(map(i));
                         BRepGProp::SurfaceProperties(face,props);
                         metric.size=props.Mass();
-                        BRepAdaptor_Surface surface(face);
-                        if (surface.GetType()==GeomAbs_Plane) {
-                            auto plane=surface.Plane();
-                            plane.Location().Coord(metric.position[0],metric.position[1],metric.position[2]);
-                            auto normal=plane.Axis().Direction();
-                            if (face.Orientation()==TopAbs_REVERSED) normal.Reverse();
-                            normal.Coord(metric.normal[0],metric.normal[1],metric.normal[2]);
+                        rad3d::Plane facePlane{};
+                        rad3d::Point location{};
+                        if (rad3d::OcctDisplay::facePlane(face, facePlane, &location)) {
+                            metric.position[0]=location.x;
+                            metric.position[1]=location.y;
+                            metric.position[2]=location.z;
+                            metric.normal[0]=facePlane.normal.x;
+                            metric.normal[1]=facePlane.normal.y;
+                            metric.normal[2]=facePlane.normal.z;
                         }
                     } else if (type==TopAbs_EDGE) {
                         kind=RAD3D_EDGE;
@@ -807,92 +809,87 @@ extern "C" int rad3d_export(rad3d_session* s, const char* path, int format) {
 
         rad3d::files::exportFile(s->document,staged,0,true);
 
-        std::ifstream input(staged,std::ios::binary);
-        if (!input) throw std::runtime_error("无法读取导出临时文件以校验");
-        if (format==1) {
-            auto parts=rad3d::Solid::importStep(input);
-            if (parts.size()!=static_cast<std::size_t>(expected.solids))
-                throw std::runtime_error("STEP 校验失败：实体数量不一致（期望 "+
-                    std::to_string(expected.solids)+"，实际 "+std::to_string(parts.size())+"）");
-            double volume=0;
-            std::array<double,3> lo{1e300,1e300,1e300}, hi{-1e300,-1e300,-1e300};
-            for (const auto& part : parts) {
-                const auto m=part.metrics();
-                if (!std::isfinite(m.volume_mm3) || !(m.volume_mm3>0))
-                    throw std::runtime_error("STEP 校验失败：回读实体体积无效");
-                volume+=m.volume_mm3;
-                const auto c=part.center();
-                const double center[3]={c.x,c.y,c.z};
-                for (int k=0;k<3;++k) {
-                    lo[k]=std::min(lo[k],center[k]-m.size_mm[k]*0.5);
-                    hi[k]=std::max(hi[k],center[k]+m.size_mm[k]*0.5);
-                }
-            }
-            if (std::abs(volume-expected.volume)>std::max(expected.volume*0.001,1e-6))
-                throw std::runtime_error("STEP 校验失败：总体积不一致（期望 "+
-                    std::to_string(expected.volume)+"，实际 "+std::to_string(volume)+"）");
-            for (int k=0;k<3;++k)
-                if (std::abs(lo[k]-expected.lo[k])>0.05 || std::abs(hi[k]-expected.hi[k])>0.05)
-                    throw std::runtime_error("STEP 校验失败：总体尺寸不一致");
-        } else {
-            using Vertex=std::array<double,3>;
-            std::map<std::pair<Vertex,Vertex>,int> directed;
-            auto triangles=rad3d::Solid::readMesh(input).meshTriangles();
-            if (triangles.empty()) throw std::runtime_error("STL 校验失败：没有三角面");
-            std::array<double,3> lo{1e300,1e300,1e300}, hi{-1e300,-1e300,-1e300};
-            double v6=0;
-            for (const auto& tri : triangles) {
-                const double pts[3][3]={{tri[0].x,tri[0].y,tri[0].z},
-                                        {tri[1].x,tri[1].y,tri[1].z},
-                                        {tri[2].x,tri[2].y,tri[2].z}};
-                // Count directed edges instead of rejecting duplicates: a
-                // compound of touching solids may legitimately repeat an edge,
-                // but each direction must still be matched exactly.
-                for (int i=0;i<3;++i) {
-                    Vertex a{pts[i][0],pts[i][1],pts[i][2]};
-                    Vertex b{pts[(i+1)%3][0],pts[(i+1)%3][1],pts[(i+1)%3][2]};
-                    if (a==b) throw std::runtime_error("STL 校验失败：存在退化边");
-                    ++directed[{a,b}];
-                }
-                for (const auto& p : pts)
+        {
+            std::ifstream input(staged,std::ios::binary);
+            if (!input) throw std::runtime_error("无法读取导出临时文件以校验");
+            if (format==1) {
+                auto parts=rad3d::Solid::importStep(input);
+                if (parts.size()!=static_cast<std::size_t>(expected.solids))
+                    throw std::runtime_error("STEP 校验失败：实体数量不一致（期望 "+
+                        std::to_string(expected.solids)+"，实际 "+std::to_string(parts.size())+"）");
+                double volume=0;
+                std::array<double,3> lo{1e300,1e300,1e300}, hi{-1e300,-1e300,-1e300};
+                for (const auto& part : parts) {
+                    const auto m=part.metrics();
+                    if (!std::isfinite(m.volume_mm3) || !(m.volume_mm3>0))
+                        throw std::runtime_error("STEP 校验失败：回读实体体积无效");
+                    volume+=m.volume_mm3;
+                    const auto c=part.center();
+                    const double center[3]={c.x,c.y,c.z};
                     for (int k=0;k<3;++k) {
-                        lo[k]=std::min(lo[k],p[k]);
-                        hi[k]=std::max(hi[k],p[k]);
+                        lo[k]=std::min(lo[k],center[k]-m.size_mm[k]*0.5);
+                        hi[k]=std::max(hi[k],center[k]+m.size_mm[k]*0.5);
                     }
-                v6+=pts[0][0]*(pts[1][1]*pts[2][2]-pts[1][2]*pts[2][1])+
-                    pts[0][1]*(pts[1][2]*pts[2][0]-pts[1][0]*pts[2][2])+
-                    pts[0][2]*(pts[1][0]*pts[2][1]-pts[1][1]*pts[2][0]);
-            }
-            for (const auto& [edge,count] : directed) {
-                const auto reverse=directed.find({edge.second,edge.first});
-                if (reverse==directed.end() || reverse->second!=count)
-                    throw std::runtime_error("STL 校验失败：网格未闭合或面方向不一致");
-            }
-            for (int k=0;k<3;++k)
-                if (std::abs(lo[k]-expected.lo[k])>0.1 || std::abs(hi[k]-expected.hi[k])>0.1)
-                    throw std::runtime_error("STL 校验失败：总体尺寸不一致");
-            // Exact bodies tessellate into a consistently oriented shell, so
-            // their signed volume must stay close to the exact total. Mesh
-            // bodies keep their source winding, which may be inverted, so the
-            // volume guard is limited to all-exact exports.
-            if (allExact) {
-                const double volume=std::abs(v6)/6.0;
-                if (std::abs(volume-expected.volume)>std::max(expected.volume*0.02,1e-6))
-                    throw std::runtime_error("STL 校验失败：总体积偏差过大");
+                }
+                if (std::abs(volume-expected.volume)>std::max(expected.volume*0.001,1e-6))
+                    throw std::runtime_error("STEP 校验失败：总体积不一致（期望 "+
+                        std::to_string(expected.volume)+"，实际 "+std::to_string(volume)+"）");
+                for (int k=0;k<3;++k)
+                    if (std::abs(lo[k]-expected.lo[k])>0.05 || std::abs(hi[k]-expected.hi[k])>0.05)
+                        throw std::runtime_error("STEP 校验失败：总体尺寸不一致");
+            } else {
+                using Vertex=std::array<double,3>;
+                std::map<std::pair<Vertex,Vertex>,int> directed;
+                auto triangles=rad3d::Solid::readMesh(input).meshTriangles();
+                if (triangles.empty()) throw std::runtime_error("STL 校验失败：没有三角面");
+                std::array<double,3> lo{1e300,1e300,1e300}, hi{-1e300,-1e300,-1e300};
+                double v6=0;
+                for (const auto& tri : triangles) {
+                    const double pts[3][3]={{tri[0].x,tri[0].y,tri[0].z},
+                                            {tri[1].x,tri[1].y,tri[1].z},
+                                            {tri[2].x,tri[2].y,tri[2].z}};
+                    // Count directed edges instead of rejecting duplicates: a
+                    // compound of touching solids may legitimately repeat an edge,
+                    // but each direction must still be matched exactly.
+                    for (int i=0;i<3;++i) {
+                        Vertex a{pts[i][0],pts[i][1],pts[i][2]};
+                        Vertex b{pts[(i+1)%3][0],pts[(i+1)%3][1],pts[(i+1)%3][2]};
+                        if (a==b) throw std::runtime_error("STL 校验失败：存在退化边");
+                        ++directed[{a,b}];
+                    }
+                    for (const auto& p : pts)
+                        for (int k=0;k<3;++k) {
+                            lo[k]=std::min(lo[k],p[k]);
+                            hi[k]=std::max(hi[k],p[k]);
+                        }
+                    v6+=pts[0][0]*(pts[1][1]*pts[2][2]-pts[1][2]*pts[2][1])+
+                        pts[0][1]*(pts[1][2]*pts[2][0]-pts[1][0]*pts[2][2])+
+                        pts[0][2]*(pts[1][0]*pts[2][1]-pts[1][1]*pts[2][0]);
+                }
+                for (const auto& [edge,count] : directed) {
+                    const auto reverse=directed.find({edge.second,edge.first});
+                    if (reverse==directed.end() || reverse->second!=count)
+                        throw std::runtime_error("STL 校验失败：网格未闭合或面方向不一致");
+                }
+                for (int k=0;k<3;++k)
+                    if (std::abs(lo[k]-expected.lo[k])>0.1 || std::abs(hi[k]-expected.hi[k])>0.1)
+                        throw std::runtime_error("STL 校验失败：总体尺寸不一致");
+                // Exact bodies tessellate into a consistently oriented shell, so
+                // their signed volume must stay close to the exact total. Mesh
+                // bodies keep their source winding, which may be inverted, so the
+                // volume guard is limited to all-exact exports.
+                if (allExact) {
+                    const double volume=std::abs(v6)/6.0;
+                    if (std::abs(volume-expected.volume)>std::max(expected.volume*0.02,1e-6))
+                        throw std::runtime_error("STL 校验失败：总体积偏差过大");
+                }
             }
         }
 
-        // Read the validated bytes and let files::writeAtomic commit them with
-        // the same exclusive staging + fsync + atomic replace protocol used
-        // for project files. A failure never truncates the old destination.
-        std::ifstream stagedInput(staged,std::ios::binary);
-        if (!stagedInput) throw std::runtime_error("无法读取导出临时文件");
-        const auto size=std::filesystem::file_size(staged,dirEc);
-        if (dirEc) throw std::runtime_error("无法读取导出临时文件大小");
-        std::string bytes(static_cast<std::size_t>(size),'\0');
-        if (size && !stagedInput.read(bytes.data(),static_cast<std::streamsize>(size)))
-            throw std::runtime_error("读取导出临时文件失败");
-        rad3d::files::writeAtomic(target,bytes);
+        // Commit the validated same-directory staging file directly with fsync
+        // and atomic rename—zero extra memory copy and no 256 MiB cap.
+        rad3d::files::commitStagedFile(staged,target);
+        cleanup.path.clear();
     });
 }
 
@@ -1251,7 +1248,34 @@ struct SketchAnalysisMemo {
     std::mutex mutex;
     std::map<std::string, rad3d::constraints::Analysis> entries;
 };
+struct SketchRegionsMemo {
+    std::mutex mutex;
+    std::map<std::string, std::optional<std::vector<int>>> entries;
+};
 }  // namespace
+
+// regions::analyze(profiles) is a pure function of sketch.profiles. Keying by
+// the serialized profiles JSON slice skips repeated OCCT region analysis on
+// every 3D solid preview/edit when multi-contour sketches are unchanged.
+static std::optional<std::vector<int>> memoizedSketchRegions(
+    const std::string& profilesFingerprint,
+    const decltype(rad3d::Sketch::profiles)& profiles) {
+    static SketchRegionsMemo memo;
+    {
+        std::lock_guard<std::mutex> lock(memo.mutex);
+        const auto it=memo.entries.find(profilesFingerprint);
+        if (it!=memo.entries.end()) return it->second;
+    }
+    auto hierarchy=rad3d::regions::analyze(profiles);
+    std::optional<std::vector<int>> parents;
+    if (hierarchy.ok()) parents=std::move(hierarchy.parents);
+    {
+        std::lock_guard<std::mutex> lock(memo.mutex);
+        if (memo.entries.size()>=256) memo.entries.clear();
+        memo.entries.emplace(profilesFingerprint,parents);
+    }
+    return parents;
+}
 
 // analyze(sketch) is a pure function of sketch.profiles and sketch.constraints.
 // Callers pass the exact serialized JSON slice of those two fields as the key,
@@ -1339,16 +1363,18 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
                 w.EndObject();
             }
             w.EndArray();
+            const size_t profilesSliceEnd=buffer.GetSize();
             w.Key("constraints"); w.StartArray();
             for (const auto& constraint:sketch.constraints) writeConstraint(w,constraint);
             w.EndArray();
             const std::string analysisFingerprint(
                 buffer.GetString()+analysisSliceStart,buffer.GetSize()-analysisSliceStart);
             if (sketch.profiles.size()>1) {
-                auto hierarchy=rad3d::regions::analyze(sketch.profiles);
-                if (hierarchy.ok()) {
+                const std::string profilesFingerprint(
+                    buffer.GetString()+analysisSliceStart,profilesSliceEnd-analysisSliceStart);
+                if (const auto parents=memoizedSketchRegions(profilesFingerprint,sketch.profiles)) {
                     w.Key("parents"); w.StartArray();
-                    for (int parent:hierarchy.parents) w.Int(parent);
+                    for (int parent:*parents) w.Int(parent);
                     w.EndArray();
                 }
             }

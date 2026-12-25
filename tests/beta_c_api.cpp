@@ -2378,6 +2378,180 @@ void runLoftSweep() {
     }
 }
 
+// ===========================================================================
+// 6. Planar face sketch entry across all face types (standard, scaled BSpline,
+//    mirrored left-handed, tilted chamfer, and curved-face rejection)
+// ===========================================================================
+void runPlanarFaceSketchSupport() {
+    struct FaceMetric {
+        uint32_t body, element;
+        double pos[3], normal[3];
+    };
+    auto collectFaces = [](const rad3d_session* s) {
+        std::vector<FaceMetric> out;
+        auto cb = [](void* ctx, int kind, rad3d_ref ref, const rad3d_metric* m) {
+            if (kind != RAD3D_FACE) return;
+            auto& v = *static_cast<std::vector<FaceMetric>*>(ctx);
+            FaceMetric fm{ref.body, ref.element,
+                          {m->position[0], m->position[1], m->position[2]},
+                          {m->normal[0], m->normal[1], m->normal[2]}};
+            v.push_back(fm);
+        };
+        CHECK(rad3d_metrics(s, cb, &out) == 0);
+        return out;
+    };
+    auto makeFacePlaneJSON = [](const FaceMetric& f) {
+        const double nx = f.normal[0], ny = f.normal[1], nz = f.normal[2];
+        const double elev = nx * f.pos[0] + ny * f.pos[1] + nz * f.pos[2];
+        const double ox = nx * elev, oy = ny * elev, oz = nz * elev;
+        const double rx = std::abs(nx) < 0.99 ? 1.0 : 0.0;
+        const double ry = std::abs(nx) < 0.99 ? 0.0 : 1.0;
+        const double rz = 0.0;
+        double upx = ny * rz - nz * ry;
+        double upy = nz * rx - nx * rz;
+        double upz = nx * ry - ny * rx;
+        const double upLen = std::sqrt(upx * upx + upy * upy + upz * upz);
+        upx /= upLen; upy /= upLen; upz /= upLen;
+        double ux = upy * nz - upz * ny;
+        double uy = upz * nx - upx * nz;
+        double uz = upx * ny - upy * nx;
+        const double uLen = std::sqrt(ux * ux + uy * uy + uz * uz);
+        ux /= uLen; uy /= uLen; uz /= uLen;
+        return planeStr(ox, oy, oz, nx, ny, nz, ux, uy, uz);
+    };
+    auto bindSketchOnFace = [&](const rad3d_session* s, const FaceMetric& f, const char* label) {
+        std::ostringstream os;
+        os << "{\"action\":\"put\",\"id\":0,\"name\":\"face-" << f.body << "-" << f.element
+           << "\",\"visible\":true,\"plane\":" << makeFacePlaneJSON(f)
+           << ",\"support\":{\"kind\":\"face\",\"body\":" << f.body
+           << ",\"face\":" << f.element
+           << "},\"profiles\":" << rectProfiles(10, 6) << ",\"constraints\":[]}";
+        Session next = own(rad3d_sketch_next(s, rad3d_revision(s), os.str().c_str()));
+        CHECK_MSG(next != nullptr, std::string(label) + ": " + lastError());
+        return next;
+    };
+
+    // 1. Standard box: all 6 faces have unit normals in rad3d_metrics and accept face sketches.
+    {
+        CaseScope cs(C_SKETCH, "all_six_box_planar_faces");
+        Session empty = own(rad3d_session_create());
+        Session box = makeBox(empty.get(), 0, 0, 80, 50, 20);
+        CHECK(box != nullptr);
+        if (box) {
+            const auto faces = collectFaces(box.get());
+            CHECK(faces.size() == 6);
+            for (const auto& f : faces) {
+                const double n2 = f.normal[0]*f.normal[0] + f.normal[1]*f.normal[1] + f.normal[2]*f.normal[2];
+                CHECK_MSG(n2 > 0.99, "box face has unit normal");
+                bindSketchOnFace(box.get(), f, "box face sketch");
+            }
+        }
+    }
+
+    // 2. Non-uniformly scaled box (BSpline-encoded planar faces): rad3d_metrics and bindSketchSupport accept all 6 faces.
+    {
+        CaseScope cs(C_SKETCH, "scaled_bspline_planar_faces");
+        Session empty = own(rad3d_session_create());
+        Session box = makeBox(empty.get(), 0, 0, 40, 30, 15);
+        CHECK(box != nullptr);
+        if (box) {
+            rad3d_edit sc{};
+            sc.operation = R3_SCALE;
+            sc.body = 1;
+            sc.x = 1.5; sc.y = 0.8; sc.z = 2.0;
+            Session scaled = own(rad3d_edit_next(box.get(), rad3d_revision(box.get()), sc, nullptr, 0));
+            CHECK_MSG(scaled != nullptr, "non-uniform scale succeeded: " + lastError());
+            if (scaled) {
+                const auto faces = collectFaces(scaled.get());
+                CHECK(faces.size() == 6);
+                for (const auto& f : faces) {
+                    const double n2 = f.normal[0]*f.normal[0] + f.normal[1]*f.normal[1] + f.normal[2]*f.normal[2];
+                    CHECK_MSG(n2 > 0.99, "scaled BSpline face has unit normal in rad3d_metrics");
+                    bindSketchOnFace(scaled.get(), f, "scaled BSpline face sketch");
+                }
+            }
+        }
+    }
+
+    // 3. Mirrored box (!plane.Direct() left-handed planes): rad3d_metrics matches Solid::facePlane outward normal.
+    {
+        CaseScope cs(C_SKETCH, "mirrored_planar_faces");
+        Session empty = own(rad3d_session_create());
+        Session box = makeBox(empty.get(), 10, 5, 40, 30, 15);
+        CHECK(box != nullptr);
+        if (box) {
+            rad3d_edit mr{};
+            mr.operation = R3_MIRROR;
+            mr.body = 1;
+            mr.plane = 0; // mirror across XY (z = 0)
+            Session mirrored = own(rad3d_edit_next(box.get(), rad3d_revision(box.get()), mr, nullptr, 0));
+            CHECK_MSG(mirrored != nullptr, "mirror succeeded: " + lastError());
+            if (mirrored) {
+                const auto faces = collectFaces(mirrored.get());
+                CHECK(faces.size() == 6);
+                for (const auto& f : faces) {
+                    const double n2 = f.normal[0]*f.normal[0] + f.normal[1]*f.normal[1] + f.normal[2]*f.normal[2];
+                    CHECK_MSG(n2 > 0.99, "mirrored face has unit normal");
+                    bindSketchOnFace(mirrored.get(), f, "mirrored face sketch");
+                }
+            }
+        }
+    }
+
+    // 4. Tilted chamfered face + curved face rejection on mounting plate.
+    {
+        CaseScope cs(C_SKETCH, "tilted_chamfer_and_curved_face_rejection");
+        Session empty = own(rad3d_session_create());
+        Session box = makeBox(empty.get(), 0, 0, 60, 40, 20);
+        CHECK(box != nullptr);
+        if (box) {
+            double edgeId = 1.0;
+            rad3d_edit ch{};
+            ch.operation = R3_CHAMFER;
+            ch.body = 1;
+            ch.amount = 3.0;
+            Session chamfered = own(rad3d_edit_next(box.get(), rad3d_revision(box.get()), ch, &edgeId, 1));
+            CHECK_MSG(chamfered != nullptr, "chamfer succeeded: " + lastError());
+            if (chamfered) {
+                const auto faces = collectFaces(chamfered.get());
+                int tiltedCount = 0;
+                for (const auto& f : faces) {
+                    const double n2 = f.normal[0]*f.normal[0] + f.normal[1]*f.normal[1] + f.normal[2]*f.normal[2];
+                    CHECK(n2 > 0.99);
+                    const double maxAxis = std::max({std::abs(f.normal[0]), std::abs(f.normal[1]), std::abs(f.normal[2])});
+                    if (maxAxis < 0.9) {
+                        ++tiltedCount;
+                        bindSketchOnFace(chamfered.get(), f, "tilted chamfer face sketch");
+                    }
+                }
+                CHECK_MSG(tiltedCount >= 1, "at least one tilted chamfer planar face found");
+            }
+        }
+
+        Session plate = own(rad3d_session_create());
+        CHECK(rad3d_create_mounting_plate(plate.get()) == 0);
+        const auto plateFaces = collectFaces(plate.get());
+        int planarCount = 0, curvedCount = 0;
+        for (const auto& f : plateFaces) {
+            const double n2 = f.normal[0]*f.normal[0] + f.normal[1]*f.normal[1] + f.normal[2]*f.normal[2];
+            if (n2 > 0.99) {
+                ++planarCount;
+            } else {
+                ++curvedCount;
+                CHECK_MSG(n2 < 1e-6, "curved face reports zero normal");
+                // Curved face must still be rejected by bindSketchSupport.
+                std::ostringstream os;
+                os << "{\"action\":\"put\",\"id\":0,\"name\":\"bad-curved\",\"visible\":true,\"plane\":"
+                   << planeStr(0, 0, 0) << ",\"support\":{\"kind\":\"face\",\"body\":" << f.body
+                   << ",\"face\":" << f.element << "},\"profiles\":" << rectProfiles(5, 5) << ",\"constraints\":[]}";
+                Session bad = own(rad3d_sketch_next(plate.get(), rad3d_revision(plate.get()), os.str().c_str()));
+                CHECK_MSG(bad == nullptr && !lastError().empty(), "curved face sketch support rejected");
+            }
+        }
+        CHECK_MSG(planarCount >= 6 && curvedCount >= 5, "mounting plate has both planar and curved faces");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2388,6 +2562,7 @@ int main() {
         runUndoBoolean();
         runFilesReopen();
         runLoftSweep();
+        runPlanarFaceSketchSupport();
     } catch (const std::exception& e) {
         ++g_failures;
         std::fprintf(stderr, "UNEXPECTED EXCEPTION in beta_c_api_test: %s\n", e.what() ? e.what() : "(null what)");

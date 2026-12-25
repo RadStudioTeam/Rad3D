@@ -303,12 +303,45 @@ bool applySelectionV2(const rad_selection3d_item* items,
     }
 
     // 6. Normal smart pick: Pencil double tap on any part of a body selects the
-    //    whole body (never toggles an already-selected edge off).
+    //    whole body (never toggles an already-selected edge off). When already
+    //    in BODY selection mode, double-tapping a different body appends it
+    //    (multi-body selection) and double-tapping an already-selected body in
+    //    a multi-body set toggles it off; double-tapping the sole selected body
+    //    stays idempotent against repeated double-taps.
     if (isDouble) {
         if (hit.kind == RAD_SEL3D_VERTEX || hit.kind == RAD_SEL3D_EDGE ||
             hit.kind == RAD_SEL3D_FACE || hit.kind == RAD_SEL3D_BODY) {
+            const rad_selection3d_item bodyItem{hit.body, 0, RAD_SEL3D_BODY};
+            bool allBodies = input->count > 0 && input->selection_kind == RAD_SEL3D_BODY;
+            for (uint32_t i = 0; i < input->count && allBodies; ++i) {
+                if (items[i].kind != RAD_SEL3D_BODY) allBodies = false;
+            }
+            if (allBodies) {
+                if (input->count == 1 && items[0].body == hit.body) {
+                    if (capacity < 1) return false;
+                    outItems[0] = bodyItem;
+                    out->count = 1;
+                    out->multiple = 0;
+                    out->selection_kind = RAD_SEL3D_BODY;
+                    out->action = RAD_ACT3D_SELECT_BODY;
+                    out->error = RAD_SEL3D_ERR_NONE;
+                    return true;
+                }
+                uint32_t newCount = 0;
+                bool removed = false;
+                if (!toggleSelectionItems(items, input->count, true, RAD_SEL3D_BODY,
+                                          bodyItem, outItems, capacity, &newCount,
+                                          &removed))
+                    return false;
+                out->count = newCount;
+                out->multiple = newCount > 1 ? 1u : 0u;
+                out->selection_kind = newCount > 0 ? RAD_SEL3D_BODY : RAD_SEL3D_NONE;
+                out->action = RAD_ACT3D_SELECT_BODY;
+                out->error = RAD_SEL3D_ERR_NONE;
+                return true;
+            }
             if (capacity < 1) return false;
-            outItems[0] = {hit.body, 0, RAD_SEL3D_BODY};
+            outItems[0] = bodyItem;
             out->count = 1;
             out->multiple = 0;
             out->selection_kind = RAD_SEL3D_BODY;
@@ -320,10 +353,10 @@ bool applySelectionV2(const rad_selection3d_item* items,
         return true;
     }
 
-    // Normal smart single tap.
+    // Normal smart single tap: universal same-kind multi-select and re-tap
+    // deselect across EDGE, VERTEX, FACE, and BODY (switching kinds replaces
+    // the previous set rather than mixing incompatible kinds).
     if (hit.kind == RAD_SEL3D_EDGE) {
-        // Edge taps always toggle/append within a homogeneous EDGE set (replacing
-        // any non-edge selection with the tapped edge first, never mixing kinds).
         uint32_t newCount = 0;
         bool removed = false;
         bool allEdges = input->count > 0 && input->selection_kind == RAD_SEL3D_EDGE;
@@ -342,37 +375,39 @@ bool applySelectionV2(const rad_selection3d_item* items,
     }
 
     if (hit.kind == RAD_SEL3D_VERTEX || hit.kind == RAD_SEL3D_FACE) {
-        if (input->multi_face && input->count > 0 &&
-            input->selection_kind == hit.kind) {
-            uint32_t newCount = 0;
-            bool removed = false;
-            if (!toggleSelectionItems(items, input->count, true, hit.kind, hit,
-                                      outItems, capacity, &newCount, &removed))
-                return false;
-            out->count = newCount;
-            out->multiple = 1;  // Explicit user multi-select toggle stays on.
-            out->selection_kind = newCount > 0 ? hit.kind : RAD_SEL3D_NONE;
-            out->action = RAD_ACT3D_TOGGLE;
-            out->error = RAD_SEL3D_ERR_NONE;
-            return true;
+        bool sameKind = input->count > 0 && input->selection_kind == hit.kind;
+        for (uint32_t i = 0; i < input->count && sameKind; ++i) {
+            if (items[i].kind != hit.kind) sameKind = false;
         }
-        if (capacity < 1) return false;
-        outItems[0] = hit;
-        out->count = 1;
-        out->multiple = 0;
-        out->selection_kind = hit.kind;
-        out->action = RAD_ACT3D_SELECT;
+        uint32_t newCount = 0;
+        bool removed = false;
+        if (!toggleSelectionItems(items, input->count, true, hit.kind, hit,
+                                  outItems, capacity, &newCount, &removed))
+            return false;
+        out->count = newCount;
+        out->multiple = (newCount > 1 || (input->multi_face && newCount > 0)) ? 1u : 0u;
+        out->selection_kind = newCount > 0 ? hit.kind : RAD_SEL3D_NONE;
+        out->action = sameKind ? RAD_ACT3D_TOGGLE : RAD_ACT3D_SELECT;
         out->error = RAD_SEL3D_ERR_NONE;
         return true;
     }
 
     if (hit.kind == RAD_SEL3D_BODY) {
-        if (capacity < 1) return false;
-        outItems[0] = {hit.body, 0, RAD_SEL3D_BODY};
-        out->count = 1;
-        out->multiple = 0;
-        out->selection_kind = RAD_SEL3D_BODY;
-        out->action = RAD_ACT3D_SELECT;
+        const rad_selection3d_item bodyItem{hit.body, 0, RAD_SEL3D_BODY};
+        bool allBodies = input->count > 0 && input->selection_kind == RAD_SEL3D_BODY;
+        for (uint32_t i = 0; i < input->count && allBodies; ++i) {
+            if (items[i].kind != RAD_SEL3D_BODY) allBodies = false;
+        }
+        uint32_t newCount = 0;
+        bool removed = false;
+        if (!toggleSelectionItems(items, input->count, true, RAD_SEL3D_BODY,
+                                  bodyItem, outItems, capacity, &newCount,
+                                  &removed))
+            return false;
+        out->count = newCount;
+        out->multiple = newCount > 1 ? 1u : 0u;
+        out->selection_kind = newCount > 0 ? RAD_SEL3D_BODY : RAD_SEL3D_NONE;
+        out->action = allBodies ? RAD_ACT3D_TOGGLE : RAD_ACT3D_SELECT;
         out->error = RAD_SEL3D_ERR_NONE;
         return true;
     }

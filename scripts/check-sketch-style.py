@@ -96,6 +96,9 @@ def scan(source, begin=None, end=None, base=None):
 for source in sorted(root.glob("Sketch*.swift")):
     if source.name != "SketchStyle.swift":
         scan(source.name)
+for source in sorted((root / "Sketch").glob("*.swift")):
+    scan(f"Sketch/{source.name}")
+scan("Verification/SketchSurface+Verification.swift")
 scan("WorkspaceControls.swift", "struct SketchInspector:", "struct DimensionPad:")
 scan("WorkspaceControls.swift", "struct SketchOverlay:", "// MARK: - Plane-turn sketch entry")
 # Left rail chrome between RailLabel and ViewCube keeps neutral chrome backgrounds
@@ -105,10 +108,10 @@ scan("WorkspaceControls.swift", "// MARK: - Plane-turn sketch entry", "struct Ex
 scan("WorkspaceControls.swift", "struct ExtrusionDimension:", "private enum RailHeightKey:")
 scan("WorkspaceControls.swift", "struct ToolRailItem:", "struct ShapeInspector:")
 scan("WorkspaceControls.swift", "struct ShapeInspector:")
-scan("Rad3DApp.swift", "private func measureOverlay(", "private func removeConstraint(")
-scan("Rad3DApp.swift", "private func shapePad(", "DimensionPad(title:")
-scan("Rad3DApp.swift", "private func pairIcon(", "private var inlineDistance: Bool")
-scan("Rad3DApp.swift", "// MARK: - Canvas floating model and tool controls", "private var statusText: String? {")
+scan("Views/ContentView+Sketch.swift", "func measureOverlay(", "func removeConstraint(")
+scan("Views/ContentView+Controls.swift", "func shapePad(", "DimensionPad(title:")
+scan("Views/ContentView+Modeling.swift", "func pairIcon(", "var inlineDistance: Bool")
+scan("Views/ContentView+Controls.swift", "// MARK: - Canvas floating model and tool controls", "var statusText: String? {")
 # UIKit face-pull preview guide/badge shares FloatingBadge and Geometry tokens.
 scan("Viewport/Viewport.swift", "private func showGuide(", "@objc private func interruptPull()", base=root.parent)
 scan("Viewport/Viewport.swift", "guide.fillColor =", "// Finger navigation:", base=root.parent)

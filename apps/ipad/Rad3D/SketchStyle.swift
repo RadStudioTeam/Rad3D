@@ -82,6 +82,10 @@ enum SketchStyle {
         isLight ? light : dark
     }
 
+    static func pick(_ dark: CGFloat, _ light: CGFloat) -> CGFloat {
+        isLight ? light : dark
+    }
+
     static func resolved(_ color: UIColor) -> UIColor {
         color.resolvedColor(with: UITraitCollection(userInterfaceStyle: isLight ? .light : .dark))
     }
@@ -300,27 +304,75 @@ enum SketchStyle {
     /// Floating icon buttons and distance labels anchored beside handles, picks
     /// or annotations on the canvas (never in screen corners or side panels).
     enum FloatingBadge {
-        static let iconSize: CGFloat = 38
+        static let iconSize: CGFloat = 36
         static let iconFontSize: CGFloat = 15
-        static var iconBackground: UIColor { pick(UIColor(white: 0.16, alpha: 0.96), UIColor(red: 0.902, green: 0.886, blue: 0.847, alpha: 0.96)) }
-        static var iconForeground: UIColor { Badge.foreground }
+        static var iconBackground: UIColor { pick(UIColor(red: 0.13, green: 0.145, blue: 0.17, alpha: 0.94), UIColor(red: 0.975, green: 0.972, blue: 0.962, alpha: 0.96)) }
+        static var iconForeground: UIColor { pick(UIColor(white: 0.95, alpha: 1), UIColor(white: 0.14, alpha: 1)) }
         static let activeBackground = UIColor.systemBlue
         static let activeForeground = UIColor.white
-        static var disabledBackground: UIColor { pick(UIColor(white: 0.42, alpha: 0.92), UIColor(white: 0.62, alpha: 0.92)) }
+        static var disabledBackground: UIColor { pick(UIColor(white: 0.34, alpha: 0.88), UIColor(white: 0.68, alpha: 0.90)) }
         static var stroke: UIColor { pick(UIColor.white, UIColor(white: 0.12, alpha: 1)) }
-        static let strokeAlpha: CGFloat = 0.24
+        static let strokeAlpha: CGFloat = 0.22
         static let strokeWidth: CGFloat = 1.0
         static let cornerRadius: CGFloat = 10
         static let capsuleStrokeAlpha: CGFloat = 0.16
         static let capsuleStrokeWidth: CGFloat = 0.6
-        static var labelBackground: UIColor { pick(UIColor.white, UIColor(white: 0.98, alpha: 1)) }
-        static let labelForeground = UIColor(white: 0.08, alpha: 1)
-        static let labelFontSize: CGFloat = 14
-        static let labelHeight: CGFloat = 40
-        static let labelMaxWidth: CGFloat = 126
-        static let stretchBorder = UIColor.systemBlue
-        static let cutBorder = UIColor.systemOrange
-        static let borderWidth: CGFloat = 1.5
+        static var labelBackground: UIColor { pick(UIColor(red: 0.105, green: 0.12, blue: 0.145, alpha: 0.95), UIColor(red: 0.992, green: 0.992, blue: 0.988, alpha: 0.97)) }
+        static var labelForeground: UIColor { pick(UIColor.white, UIColor(white: 0.09, alpha: 1)) }
+        static var labelTitleForeground: UIColor { pick(UIColor(white: 1.0, alpha: 0.72), UIColor(white: 0.22, alpha: 0.78)) }
+        static var labelUnitForeground: UIColor { pick(UIColor(white: 1.0, alpha: 0.56), UIColor(white: 0.26, alpha: 0.64)) }
+        static let labelFontSize: CGFloat = 15
+        static let labelTitleFontSize: CGFloat = 12
+        static let labelUnitFontSize: CGFloat = 11.5
+        static let labelHeight: CGFloat = 36
+        static let labelMinWidth: CGFloat = 68
+        static let labelMaxWidth: CGFloat = 156
+        static let labelHorizontalPadding: CGFloat = 12
+        static let labelContentSpacing: CGFloat = 6
+        static let labelUnitSpacing: CGFloat = 1.5
+        static let accentDotSize: CGFloat = 6
+        static let idleDotAlpha: CGFloat = 0.78
+        static var stretchBorder: UIColor { pick(UIColor(red: 0.24, green: 0.62, blue: 1.0, alpha: 0.95), UIColor(red: 0.04, green: 0.44, blue: 0.94, alpha: 0.92)) }
+        static var cutBorder: UIColor { pick(UIColor(red: 1.0, green: 0.58, blue: 0.20, alpha: 0.95), UIColor(red: 0.85, green: 0.39, blue: 0.02, alpha: 0.92)) }
+        static var idleBorder: UIColor { pick(UIColor(white: 1.0, alpha: 0.22), UIColor(white: 0.08, alpha: 0.16)) }
+        static var errorBorder: UIColor { Geometry.error }
+        static let borderWidth: CGFloat = 1.25
+        static let shadowColor = UIColor.black
+        static var shadowOpacity: CGFloat { appearance == .light ? 0.14 : 0.32 }
+        static let shadowRadius: CGFloat = 8
+        static let shadowY: CGFloat = 3
+
+        static func formatNumber(_ value: Double, signed: Bool = false) -> String {
+            let clean = abs(value) < 1e-9 ? 0.0 : value
+            let formatted = clean.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never).precision(.fractionLength(0...4)))
+            if signed && clean > 0 { return "+" + formatted }
+            return formatted
+        }
+
+        static func formatDimension(_ value: Double, unit: String = "mm", signed: Bool = false) -> String {
+            formatNumber(value, signed: signed) + unit
+        }
+
+        static func attributedDimension(title: String?, value: Double, unit: String = "mm", signed: Bool = false) -> NSAttributedString {
+            let result = NSMutableAttributedString()
+            if let title, !title.isEmpty {
+                result.append(NSAttributedString(string: title + "  ", attributes: [
+                    .font: UIFont.systemFont(ofSize: labelTitleFontSize, weight: .medium),
+                    .foregroundColor: labelTitleForeground
+                ]))
+            }
+            result.append(NSAttributedString(string: formatNumber(value, signed: signed), attributes: [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: labelFontSize, weight: .semibold),
+                .foregroundColor: labelForeground
+            ]))
+            if !unit.isEmpty {
+                result.append(NSAttributedString(string: unit, attributes: [
+                    .font: UIFont.systemFont(ofSize: labelUnitFontSize, weight: .medium),
+                    .foregroundColor: labelUnitForeground
+                ]))
+            }
+            return result
+        }
     }
 
     enum SplitPreview {
@@ -371,17 +423,30 @@ enum SketchStyle {
         static let railIdleBackground = UIColor.clear
         static var railTriangleActive: UIColor { pick(UIColor(white: 0, alpha: 0.6), UIColor(white: 1, alpha: 0.75)) }
         static var railTriangleIdle: UIColor { pick(UIColor(white: 1, alpha: 0.85), UIColor(white: 0.11, alpha: 0.80)) }
+        static var railDetailForeground: UIColor { pick(UIColor(white: 1, alpha: 0.72), UIColor(white: 0.25, alpha: 1)) }
         static var cubeFace: UIColor { pick(UIColor(white: 0.22, alpha: 1), UIColor(white: 0.78, alpha: 1)) }
         static var cubeText: UIColor { pick(UIColor.white, UIColor(white: 0.12, alpha: 1)) }
         static var cubeStroke: UIColor { pick(UIColor(white: 1, alpha: 0.35), UIColor(white: 0.12, alpha: 0.40)) }
         static let shadowColor = UIColor.black
         static let shadowOpacity: CGFloat = 0.12
         static let disabledOpacity: CGFloat = 0.45
-        static let iconFontSize: CGFloat = 17
-        static let titleFontSize: CGFloat = 9
+        static let iconFontSize: CGFloat = 18
+        static let iconSize: CGFloat = 20
+        static let iconBox: CGFloat = 36
+        static let titleFontSize: CGFloat = 13
+        static let detailFontSize: CGFloat = 10
+        static let railWidth: CGFloat = 44
+        static let railSpacing: CGFloat = 7
+        static let railLabelWidth: CGFloat = 74
+        static let railItemWidth: CGFloat = railWidth + railSpacing + railLabelWidth
+        /// The 44pt icon rail plus its adjacent label column. Canvas overlays
+        /// and floating controls reserve this whole strip.
+        static let railPanelWidth: CGFloat = 128
+        static let railOuterPadding: CGFloat = 8
+        static let topBarHeight: CGFloat = 40
+        static let topBarClearance: CGFloat = topBarHeight + railOuterPadding * 2
         static let itemWidth: CGFloat = 44
         static let itemHeight: CGFloat = 44
-        static let iconSize: CGFloat = 17
         static let cornerRadius: CGFloat = 8
         static let triangleSize: CGFloat = 8
     }
@@ -439,7 +504,9 @@ enum SketchStyle {
                 ("badge", Badge.foreground, Badge.background),
                 ("pad", Pad.keyForeground, Pad.background),
                 ("rail", Chrome.railIdleForeground, Chrome.railBackground),
-                ("icon", FloatingBadge.iconForeground, FloatingBadge.iconBackground)
+                ("railDetail", Chrome.railDetailForeground, Chrome.railBackground),
+                ("icon", FloatingBadge.iconForeground, FloatingBadge.iconBackground),
+                ("floatingLabel", FloatingBadge.labelForeground, FloatingBadge.labelBackground)
             ]
             for (role, fg, bg) in textPairs {
                 let ratio = contrastRatio(fg, bg)

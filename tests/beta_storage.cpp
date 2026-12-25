@@ -335,6 +335,29 @@ void runGroupA(const files::Path& base) {
         check(countTempFiles(dir)==0,"A1 no leftover temp files after writeAtomic failure");
     }
 
+    // 1b) files::commitStagedFile atomic commit and empty/missing rejection.
+    {
+        const files::Path stagedTarget=dir/"commit-staged-target.txt";
+        files::writeAtomic(stagedTarget,"OLD-TARGET");
+        const files::Path emptyStaged=dir/"empty-staged.tmp";
+        { std::ofstream out(emptyStaged,std::ios::binary); }
+        expectThrows([&]{ files::commitStagedFile(emptyStaged,stagedTarget); },"",
+                     "A1b commitStagedFile rejects empty staging file");
+        check(readBytes(stagedTarget)=="OLD-TARGET","A1b empty staged rejection keeps old target");
+        std::filesystem::remove(emptyStaged);
+        expectThrows([&]{ files::commitStagedFile(dir/"missing-staged.tmp",stagedTarget); },"",
+                     "A1b commitStagedFile rejects missing staging file");
+        check(readBytes(stagedTarget)=="OLD-TARGET","A1b missing staged rejection keeps old target");
+        const files::Path goodStaged=dir/"good-staged.tmp";
+        {
+            std::ofstream out(goodStaged,std::ios::binary);
+            out<<"NEW-STREAMED-TARGET";
+        }
+        files::commitStagedFile(goodStaged,stagedTarget);
+        check(readBytes(stagedTarget)=="NEW-STREAMED-TARGET","A1b commitStagedFile atomically replaces target");
+        check(!std::filesystem::exists(goodStaged),"A1b staging path consumed on commit");
+    }
+
     // 2) Manual .rad3d files::save (backup=false forces failure on main temp payload).
     {
         bool triggered=false;

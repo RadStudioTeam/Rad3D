@@ -35,6 +35,9 @@ SaveReceipt save(const Document&,const Path&,const SaveOptions& = {});
 FileInfo inspect(const Path&);
 // Atomic same-directory replacement of a small metadata/text file.
 void writeAtomic(const Path&,const std::string& bytes);
+// Atomically commits an already-written same-directory staging file into
+// target after fsyncing its contents and syncing the parent directory.
+void commitStagedFile(const Path& staged,const Path& target);
 Document open(const Path&,int* version=nullptr,std::vector<double>* plate=nullptr);
 int importFile(Document&,const Path&,double stlScale=1);
 // id == 0 exports visible objects.

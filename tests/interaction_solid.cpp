@@ -403,16 +403,42 @@ void testV2SmartPickAndDoubleTap() {
     check(sel.size() == 1 && sel[0].kind == RAD_SEL3D_FACE &&
               sel[0].element == 102 && multiple == 0,
           "face after edges replaces whole edge set");
+    // Universal default multi-select + re-tap deselect for faces without a toggle.
     step(sel, multiple, item(1, 103, RAD_SEL3D_FACE), opt);
+    check(sel.size() == 2 && sel[0].element == 102 && sel[1].element == 103 &&
+              multiple == 1,
+          "second face tap appends to face selection by default");
+    step(sel, multiple, item(1, 102, RAD_SEL3D_FACE), opt);
     check(sel.size() == 1 && sel[0].element == 103 && multiple == 0,
-          "multi_face=0 face tap replaces previous face");
+          "re-tapping selected face deselects it");
+    step(sel, multiple, item(1, 103, RAD_SEL3D_FACE), opt);
+    check(sel.empty() && multiple == 0,
+          "re-tapping last selected face clears selection");
     step(sel, multiple, item(1, 13, RAD_SEL3D_EDGE), opt);
     check(sel.size() == 1 && sel[0].kind == RAD_SEL3D_EDGE,
-          "edge after face replaces face instead of mixing");
+          "edge after cleared face selects edge");
     // Toggling the last edge off normalizes multiple and selection_kind.
     step(sel, multiple, item(1, 13, RAD_SEL3D_EDGE), opt);
     check(sel.empty() && multiple == 0,
           "toggling last edge off clears selection and multiple");
+
+    // Universal default multi-select + re-tap deselect for vertices and bodies.
+    step(sel, multiple, item(1, 501, RAD_SEL3D_VERTEX), opt);
+    step(sel, multiple, item(1, 502, RAD_SEL3D_VERTEX), opt);
+    check(sel.size() == 2 && sel[0].kind == RAD_SEL3D_VERTEX && multiple == 1,
+          "vertices multi-select by default");
+    step(sel, multiple, item(1, 501, RAD_SEL3D_VERTEX), opt);
+    check(sel.size() == 1 && sel[0].element == 502 && multiple == 0,
+          "re-tapping selected vertex deselects it");
+    step(sel, multiple, item(1, 0, RAD_SEL3D_BODY), opt);
+    step(sel, multiple, item(2, 0, RAD_SEL3D_BODY), opt);
+    check(sel.size() == 2 && sel[0].kind == RAD_SEL3D_BODY && multiple == 1,
+          "bodies multi-select by default");
+    step(sel, multiple, item(1, 0, RAD_SEL3D_BODY), opt);
+    check(sel.size() == 1 && sel[0].body == 2 && multiple == 0,
+          "re-tapping selected body deselects it");
+    sel.clear();
+    multiple = 0;
 
     // Explicit multi_face toggle: face/vertex distance measurement multi-select.
     ApplyOptions multi = opt;
@@ -501,18 +527,14 @@ void testV2SmartPickAndDoubleTap() {
                   sel[0].body == 2 && multiple == 0,
               "single-then-double sequence ends as whole body");
 
-        // (c) Two single taps then double tap -> two edge taps cancel by toggle,
-        //     but the final double tap still deterministically selects the body.
+        // (c) Two single taps then double tap -> two taps on the same element
+        //     cancel by toggle, and the final double tap still deterministically
+        //     selects the whole body.
         sel.clear();
         multiple = 0;
         step(sel, multiple, item(2, 20, hitKind), tOpt);
         step(sel, multiple, item(2, 20, hitKind), tOpt);
-        if (hitKind == RAD_SEL3D_EDGE) {
-            check(sel.empty(), "two leaked single edge taps cancel by toggle");
-        } else {
-            check(sel.size() == 1 && sel[0].kind == hitKind,
-                  "two leaked single face/vertex taps stay single");
-        }
+        check(sel.empty(), "two leaked single taps on same element cancel by toggle");
         step(sel, multiple, item(2, 20, hitKind), dOpt);
         check(sel.size() == 1 && sel[0].kind == RAD_SEL3D_BODY && multiple == 0,
               "two-taps-then-double still ends as whole body");

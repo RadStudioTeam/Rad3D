@@ -661,13 +661,13 @@ enum SketchFloatingLayout {
     /// Layout direction is explicit (`leftHanded`), never a hard-coded assumption about
     /// which side the primary tool rail occupies.
     static func defaultRailAvoid(in canvas: CGSize, leftHanded: Bool = false) -> [CGRect] {
-        let primaryWidth: CGFloat = 64
-        let secondaryWidth: CGFloat = 56
-        let leftW = leftHanded ? secondaryWidth : primaryWidth
-        let rightW = leftHanded ? primaryWidth : secondaryWidth
+        // Both rails keep their 44pt icon column; tool names are rendered just
+        // outside that rail. Reserve the full labelled strip on both sides so
+        // floating controls never cover the text regardless of handedness.
+        let width = SketchStyle.Chrome.railPanelWidth + SketchStyle.Chrome.railOuterPadding
         return [
-            CGRect(x: 0, y: 0, width: leftW, height: max(0, canvas.height)),
-            CGRect(x: max(0, canvas.width - rightW), y: 0, width: rightW, height: max(0, canvas.height))
+            CGRect(x: 0, y: 0, width: width, height: max(0, canvas.height)),
+            CGRect(x: max(0, canvas.width - width), y: 0, width: width, height: max(0, canvas.height))
         ]
     }
 }
