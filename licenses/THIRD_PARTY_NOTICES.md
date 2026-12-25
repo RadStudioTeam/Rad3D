@@ -32,7 +32,21 @@
   - 上述许可声明与 MIT 全文逐字照录于同目录 `rapidjson.txt`。
 - **源码获取途径**：`http://rapidjson.org/`、`https://github.com/miloyip/rapidjson/`
 
-## 3. Rad3D 自有代码
+## 3. zlib
+
+- **用途**：`.rad3d` 工程归档读写，由共享内核直接调用。iPad 与 Android 使用各自 SDK / NDK 提供的 zlib。
+- **版权**：`Copyright (C) 1995-2022 Jean-loup Gailly and Mark Adler`
+- **许可证**：zlib License。全文见同目录 `zlib.txt`。
+- **源码获取途径**：`https://zlib.net/`
+
+## 4. LLVM libc++（仅 Android 发布包）
+
+- **用途**：Android 客户端以 `c++_shared` 链接，并随 APK 分发 `libc++_shared.so`。
+- **版权**：LLVM Project 及其贡献者。
+- **许可证**：Apache License 2.0 with LLVM Exceptions。全文见同目录 `llvm-libc++.txt`；Apache 2.0 正文亦见 `Apache-2.0.txt`。
+- **源码获取途径**：`https://github.com/llvm/llvm-project`、Android NDK 对应版本源码。
+
+## 5. Rad3D 自有代码
 
 除另有声明外，Rad3D 自有源代码采用 Mozilla Public License Version 2.0（MPL-2.0）发布；完整许可证原文见发布包根目录 `LICENSE` 文件（仓库根目录同名文件）。
 项目版权：© 2026 RadStudioTeam。

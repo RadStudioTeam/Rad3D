@@ -318,7 +318,6 @@ struct DimensionPad: View {
         .padding(.horizontal,SketchStyle.Pad.horizontalPadding)
         .padding(.vertical,SketchStyle.Pad.verticalPadding)
         .frame(width:SketchStyle.Pad.width,height:SketchStyle.Pad.height)
-        .environment(\.colorScheme,.dark)
         .background(Color(uiColor:SketchStyle.Pad.background),in:RoundedRectangle(cornerRadius:SketchStyle.Pad.cornerRadius))
         .overlay(RoundedRectangle(cornerRadius:SketchStyle.Pad.cornerRadius)
             .stroke(Color(uiColor:SketchStyle.Pad.borderColor),lineWidth:SketchStyle.Pad.strokeWidth))
@@ -517,8 +516,9 @@ struct ViewCube: View {
             let points = face.vertices.map { project($0, in: size) }
             let center = CGPoint(x: points.map(\.x).reduce(0, +) / CGFloat(points.count),
                                  y: points.map(\.y).reduce(0, +) / CGFloat(points.count))
+            let base = SketchStyle.isLight ? 0.70 : 0.14
             return ProjectedFace(direction: face.direction, label: face.label, points: points,
-                                 center: center, depth: normal.z, shade: 0.14 + Double(normal.z) * 0.15)
+                                 center: center, depth: normal.z, shade: base + Double(normal.z) * 0.15)
         }.sorted { $0.depth < $1.depth }
     }
 
@@ -546,8 +546,9 @@ struct ViewCube: View {
                         context.fill(path, with: .color(Color(red: face.shade,
                                                               green: face.shade,
                                                               blue: face.shade + 0.02)))
-                        context.stroke(path, with: .color(.white.opacity(0.35)), lineWidth: 0.8)
-                        context.draw(Text(face.label).font(.system(size: face.depth > 0.96 ? 22 : 12, weight: .bold)).foregroundColor(.white),
+                        context.stroke(path, with: .color(Color(uiColor: SketchStyle.Chrome.cubeStroke)), lineWidth: 0.8)
+                        context.draw(Text(face.label).font(.system(size: face.depth > 0.96 ? 22 : 12, weight: .bold))
+                            .foregroundColor(Color(uiColor: SketchStyle.Chrome.cubeText)),
                                      at: face.center)
                     }
                 }

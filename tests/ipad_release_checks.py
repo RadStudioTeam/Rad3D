@@ -1,5 +1,7 @@
 """Offline regression cases for iPad Beta validation scripts."""
 from pathlib import Path
+import json
+import re
 import plistlib
 import subprocess
 import sys
@@ -56,6 +58,27 @@ class ReleaseChecks(unittest.TestCase):
                                  (valid.replace("undo30=1", "undo30=0"), 1)):
             with self.subTest(report=report):
                 self.check_report("check-ipad-soak.py", report, expected, "PASS mixedSoak ", "1800")
+
+    def test_file_catalogs(self):
+        ipad = ROOT / "apps/ipad"
+        swift = (ipad / "Rad3D/FileText.swift").read_text().split("enum FileIssue")[0]
+        keys = {"file." + key for key in re.findall(r"^    case (\w+)$", swift, re.M)}
+        self.assertIn("file.menu", keys)
+        for name in ("Files", "InfoPlist"):
+            catalog = json.loads((ipad / f"Resources/{name}.xcstrings").read_text())
+            self.assertEqual(catalog["sourceLanguage"], "en")
+            if name == "Files":
+                self.assertEqual(set(catalog["strings"]), keys)
+            else:
+                self.assertTrue({"STEP model", "Rad3D project"} <= set(catalog["strings"]))
+            for key, item in catalog["strings"].items():
+                formats = []
+                for language in ("en", "zh-Hans"):
+                    unit = item["localizations"][language]["stringUnit"]
+                    self.assertEqual(unit["state"], "translated", key)
+                    self.assertTrue(unit["value"].strip(), key)
+                    formats.append(re.findall(r"%[@a-zA-Z]", unit["value"]))
+                self.assertEqual(*formats, key)
 
     def test_bundle(self):
         (self.root / "Info.plist").write_bytes(plistlib.dumps({}))

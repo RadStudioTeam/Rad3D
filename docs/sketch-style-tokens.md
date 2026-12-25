@@ -2,7 +2,7 @@
 
 本文说明 iPad 草图画布的设计 token、状态色规则和数据级构造线。**唯一实现来源是 [`apps/ipad/Rad3D/SketchStyle.swift`](../apps/ipad/Rad3D/SketchStyle.swift)**；绘制代码不得在调用点另写颜色、线宽、虚线节距或点半径。开发规则见 [`06-interaction-rules.md`](06-interaction-rules.md#草图样式-token)。
 
-本轮约束**草图画布**（包括退出草图后投影在三维视图里的草图轮廓、三维世界里的平面/轴线/拾取序号叠加层）以及**贴在手柄、选边或选中样条旁的画布浮动小图标与数值徽标**（`Overlay3D`、`PickBadge`、`FloatingBadge`、`SplitPreview`）。左侧工具栏底色、菜单面板背景等界面 chrome 不在这个 token 文件里，但其按钮尺寸/状态规则遵循 [基础手势与非模态编辑](06-interaction-rules.md#基础手势与非模态编辑)。草图画布在 iPad 上强制深色（`overrideUserInterfaceStyle = .dark`），所以颜色以深色画布上的一次可读性为准。
+本轮约束**草图画布**（包括退出草图后投影在三维视图里的草图轮廓、三维世界里的平面/轴线/拾取序号叠加层）以及**贴在手柄、选边或选中样条旁的画布浮动小图标与数值徽标**（`Overlay3D`、`PickBadge`、`FloatingBadge`、`SplitPreview`）。左侧工具栏底色、菜单面板背景等界面 chrome 不在这个 token 文件里，但其按钮尺寸/状态规则遵循 [基础手势与非模态编辑](06-interaction-rules.md#基础手势与非模态编辑)。根视图解析实际外观后写入 `SketchStyle.appearance`；下列颜色均提供暗色与亮色值。线宽、命中半径和定义状态含义不随外观改变。普通文字对比度目标 4.5:1，关键图形对画布 3:1。
 
 ## 1. 分工
 
@@ -19,11 +19,11 @@
 
 [`Draft.definitionState`](../apps/ipad/Rad3D/SketchModel.swift) 和 [`SketchSnapshot.definitionState`](../apps/ipad/Rad3D/SketchModel.swift) 使用核心 `constraints::analyze()` 的读数。`rad3d_sketches_json` 在每份草图快照中附带派生的只读字段 `remainingDof`、`overConstrained` 和 `analysisFailed`；它们**不写进 `.rad3d`**，核心每次重新计算。`analysisFailed == true` 表示约束分析未能给出有效秩/残差结论，必须显式报错，不得退化成欠定义蓝。
 
-| 状态 | 判定（自上而下） | 颜色 |
-| --- | --- | --- |
-| `error` | `analysisFailed == true` 或 `overConstrained == true`（分析失败、冗余或未满足约束） | `Geometry.error = systemRed` |
-| `fullyDefined` | `remainingDof == 2` 且没有错误（非 `nil`） | `Geometry.fullyDefined = #40D685` |
-| `underDefined` | 其它情况（含 `remainingDof` 为 `1` 或 `nil` 的旧快照） | `Geometry.underDefined = #57C2FF` |
+| 状态 | 判定（自上而下） | 暗色 | 亮色 |
+| --- | --- | --- | --- |
+| `error` | `analysisFailed == true` 或 `overConstrained == true`（分析失败、冗余或未满足约束） | `systemRed` | `#C41E1E` |
+| `fullyDefined` | `remainingDof == 2` 且没有错误（非 `nil`） | `#40D685` | `#0C7A3E` |
+| `underDefined` | 其它情况（含 `remainingDof` 为 `1` 或 `nil` 的旧快照） | `#57C2FF` | `#0A6A9E` |
 
 **完全定义的当前口径**：核心现有全部约束都是平移不变的，非空草图不可约地保留 2 个整体平移自由度（没有固定原点/锁定约束）。因此“形状完全定义、可整体平移”用 `remainingDof == 2` 判定为绿。这不是 Shapr3D 的零自由度含义；以后加入固定原点、锁定或锚定约束后，应把阈值收紧回 `remainingDof == 0`。该口径在规则文档里同步登记，不能由绘制代码各自判断。
 
@@ -35,13 +35,13 @@
 
 ### 3.1 画布与参考
 
-| Token | 值 | 用途 |
-| --- | --- | --- |
-| `Surface.canvas` | `UIColor(white: 0.075, alpha: 1)`（约 `#131313`） | 画布与标注遮罩底色 |
-| `Surface.grid` | `white 7.5%` | 单级网格 |
-| `Surface.gridWidth` | `0.6pt` | 网格 |
-| `Surface.reference` | `white 78%`，alpha 0.30 | 实体投影参考轮廓 |
-| `Surface.referenceWidth` | `0.8pt` | 实体参考轮廓 |
+| Token | 暗色 | 亮色 | 用途 |
+| --- | --- | --- | --- |
+| `Surface.canvas` | `white 7.5%`（约 `#131313`） | `#F4F2EC` | 画布与标注遮罩底色 |
+| `Surface.grid` | `white 7.5%` | `black 10%` | 单级网格 |
+| `Surface.gridWidth` | `0.6pt` | `0.6pt` | 网格 |
+| `Surface.reference` | `white 78%`，alpha 0.30 | `black 18%`，alpha 0.38 | 实体投影参考轮廓 |
+| `Surface.referenceWidth` | `0.8pt` | `0.8pt` | 实体参考轮廓 |
 
 网格间距仍按既有 `Draft.gridInterval` 的 1-2-5 序列与 14pt 最小值计算，不在 token 文件里重复。
 
@@ -50,10 +50,10 @@
 | Token | 值 |
 | --- | --- |
 | `Geometry.width` | `2.0pt`，圆头、圆角 |
-| `Geometry.underDefined` | `#57C2FF`（原普通轮廓蓝，保留） |
-| `Geometry.fullyDefined` | `#40D685` |
-| `Geometry.selected` | `UIColor.systemOrange` |
-| `Geometry.error` | `UIColor.systemRed` |
+| `Geometry.underDefined` | 暗 `#57C2FF` / 亮 `#0A6A9E` |
+| `Geometry.fullyDefined` | 暗 `#40D685` / 亮 `#0C7A3E` |
+| `Geometry.selected` | 暗 `systemOrange` / 亮 `#A34700` |
+| `Geometry.error` | 暗 `systemRed` / 亮 `#C41E1E` |
 | `Geometry.fill` / `fillAlpha` | `#2EB3AD` / 0.10 |
 | `Geometry.selectedFillAlpha` | 0.26 |
 | `Geometry.constructionAlpha` | 0.64（构造线用状态色降透明度） |
@@ -105,14 +105,14 @@ GB/T 4457.4 的“细虚线”在机械图样中是**不可见轮廓**，不能�
 
 | Token | 值 | 规则 |
 | --- | --- | --- |
-| `Dimension.color` / `lineWidth` | `#EBE6D9` / `1.0pt` | 尺寸线与尺寸界线同为细实线，2:1 对轮廓 |
+| `Dimension.color` / `lineWidth` | 暗 `#EBE6D9` / 亮 `#2A2824`，`1.0pt` | 尺寸线与尺寸界线同为细实线，2:1 对轮廓 |
 | `Dimension.offset` | `36pt` | 为可点按尺寸留出操作空间，不随缩放漂移 |
 | `Dimension.extensionGap` / `extensionOvershoot` | 2pt / 5pt | 界线离轮廓留 2pt，超出尺寸线 5pt |
 | `Dimension.arrowLength` / `arrowHalfWidth` | 7pt / 3.5pt | 实心箭头，长:半宽 = 2:1 |
 | `Dimension.fontSize` | 基准 17pt | 按动态字体和窗口短边调整，数值 16–26pt，半粗等宽数字 |
 | `Dimension.cornerRadius` / `padding` | 8pt / 10×5pt | 文字按实测宽度留白 |
 | `Dimension.Metrics` / `Grid` | 单行至少 48pt，双行至少 60pt，间距 10pt | 预留工具栏宽度，按最长数值和标题排布，放不下时分行 |
-| `Dimension.backdrop` | `canvas 94%` | 仅用于让数字和网格/图线断开，视觉上融入画布 |
+| `Dimension.backdrop` | 当前外观 `canvas 94%` | 仅用于让数字和网格/图线断开，视觉上融入画布 |
 
 **单位统一**：画布上的线性与半径标注按 GB/T 4458.4 省略 `mm`（`R` 前缀保留，角度显示 `°`）；左侧检查器、浮动计算器仍保留单位输入提示。实时预览的长度数字同样不再带 `mm`，多边形/手柄拖动的数值读盘也走同一规则。
 
@@ -165,8 +165,8 @@ GB/T 4457.4 的“细虚线”在机械图样中是**不可见轮廓**，不能�
 
 | Token | 值 | 用途 |
 | --- | --- | --- |
-| `Pad.background` | `UIColor(white: 0.14, alpha: 1)` | 计算器深色底框（沿用原 `Color(white: 0.14)`） |
-| `Pad.keyBackground` / `keyForeground` | `white 9%` / `white` | 普通数字与运算按键底色与字色 |
+| `Pad.background` | 暗 `white 14%` / 亮 `#F7F5F0` | 计算器底框，跟随当前外观 |
+| `Pad.keyBackground` / `keyForeground` | 暗 `white 9%` / `white`；亮 `black 8%` / `#1C1C1C` | 普通数字与运算按键底色与字色 |
 | `Pad.okBackground` / `okForeground` | `= FloatingBadge.activeBackground` / `activeForeground` | 确认键 `✓` 激活底色与字色；不可提交时乘 `Pad.disabledOpacity` |
 | `Pad.entryBackground` / `readoutForeground` / `titleForeground` | `white 16%` / `Badge.foreground` / `Badge.foreground` | 顶部只读读盘中性高亮与暖白文字（不再误用状态蓝） |
 | `Pad.borderColor` / `strokeWidth` | `white 22%` / `1pt` | 计算器外框描边 |
@@ -195,8 +195,9 @@ GB/T 4457.4 的“细虚线”在机械图样中是**不可见轮廓**，不能�
 
 | Token | 值 | 用途 |
 | --- | --- | --- |
-| `Chrome.railActiveForeground` / `railIdleForeground` | `UIColor.black` / `UIColor.white` | 激活/常态一级工具图标与短标题前景 |
-| `Chrome.railActiveBackground` / `railIdleBackground` | `UIColor.white` / `UIColor.clear` | 激活/常态工具底框 |
+| `Chrome.railBackground` / `railStroke` | 暗 `white 17%` / `white 13%`；亮 `#E8E6E1` / `black 14%` | 左右工具栏底与描边 |
+| `Chrome.railActiveForeground` / `railIdleForeground` | 暗黑/白；亮白/ `#1C1C1C` | 激活/常态一级工具图标与短标题前景 |
+| `Chrome.railActiveBackground` / `railIdleBackground` | 暗白 / 透明；亮 `#1F1F1F` / 透明 | 激活/常态工具底框 |
 | `Chrome.railTriangleActive` / `railTriangleIdle` | `black 60%` / `white 85%` | 有二级菜单时右下角实心三角（激活黑、常态白） |
 | `Chrome.disabledOpacity` | `0.45` | 工具未满足条件时的禁用不透明度（配合 `.disabled`） |
 | `Chrome.iconFontSize` / `titleFontSize` / `iconSize` | `17pt` / `9pt` / `17pt` | 图标字号、≤2 字标题字号与图标框尺寸 |
@@ -239,5 +240,5 @@ GB/T 4457.4 的“细虚线”在机械图样中是**不可见轮廓**，不能�
 
 - `python3 scripts/check-sketch-style.py`：扫描 `Sketch*.swift`（含 `SketchFloatingLayout.swift`、不含 `SketchStyle.swift`）以及 `WorkspaceControls.swift` 的检查器/三维叠加/基准面翻入/`DimensionPad`/拉伸徽标与手柄参数控件/工具栏条目区间与 `Rad3DApp.swift` 的测量叠层、手柄数值、成对拾取与画布浮动控件区间（`RailLabel` 至 `ViewCube` 的左侧菜单 chrome 背景区间不扫），并扫描 `Viewport/Viewport.swift` 的 UIKit 拉伸/切除引导箭头与 `FloatingBadge` 徽标区间（复用同一 label 底框/描边/字号与画布去 `mm` 口径）。检查颜色字面量（含 `Color.black`/`Color.white` 与 `.foregroundStyle(.white)` 等颜色位置的裸 `.black`/`.white`，不匹配字体 `.weight(.black)`）、非 `SketchStyle` 线宽表达式、虚线字面量与画布 `" mm"` 后缀；注释剥离只在字符串外识别 `//`，起止标记缺失时报告明确错误而非抛异常崩溃。`scripts/test-ipad.sh` 与 `scripts/test-ipad-device.sh` 均先跑此检查（真机脚本先校验命令行参数再跑检查）。
 - `geometry.sketch_style`（`rad3d_verify sketch_style`）：构造轮廓被区域分析/成型排除、索引保留；完全尺寸矩形 `remainingDof == 2`；C ABI JSON 保留 `construction` 并输出派生字段；`.rad3d` schema v21 保存重开保留构造位。
-- iPad 模拟器自检会继续跑既有 kernel、ui-flow 与全部建模回归；样条像素自检已从旧的 `systemBlue` 更新为按 `source.definitionState` 的颜色；`verifySketchStyleRules` 断言带尺寸约束矩形在 `remainingDof == 2` 时完全定义绿、`remainingDof == 1` 为欠定义蓝、`analysisFailed == true` 为错误红。`verifyBetaPreviewAndHistory` 同时回放 `SketchPadModel` 的优先级/左结合/正负号/退格/除零恢复/不完整算式/非法数量和结果范围，结果带 `calculatorModel=1`；`violated` 约束 ID 经 `SketchModel` 解码到 `Draft` 和求解预览，约束面板只对核心报告的冲突 ID 标红并保留删除入口。
+- iPad 模拟器自检会继续跑既有 kernel、ui-flow 与全部建模回归；样条像素自检已从旧的 `systemBlue` 更新为按 `source.definitionState` 的颜色；`verifySketchStyleRules` 断言带尺寸约束矩形在 `remainingDof == 2` 时完全定义绿、`remainingDof == 1` 为欠定义蓝、`analysisFailed == true` 为错误红。`verifyAppearance` 核对偏好解析、明暗对比度和画布底色切换；ui-flow 在计算器输入与 R3 圆角预览中切换外观，断言相机、选择、草稿、输入值和撤销深度不变。`verifyBetaPreviewAndHistory` 同时回放 `SketchPadModel` 的优先级/左结合/正负号/退格/除零恢复/不完整算式/非法数量和结果范围，结果带 `calculatorModel=1`；`violated` 约束 ID 经 `SketchModel` 解码到 `Draft` 和求解预览，约束面板只对核心报告的冲突 ID 标红并保留删除入口。
 - 本次未做：真机 Apple Pencil 手感、Android/Windows 草图 UI 样式迁移、角度尺寸弧、φ 直径、小尺寸箭头外置、矢量约束图标、逐边构造线、固定原点/锁定约束后的 `remainingDof == 0` 完全定义口径。不要把 C++ 或模拟器验证当作这些项的产品验收。

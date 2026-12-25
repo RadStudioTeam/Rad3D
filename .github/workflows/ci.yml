@@ -70,7 +70,7 @@ jobs:
           for script in scripts/build-ipad.sh scripts/audit-ipad-q05.sh \
               scripts/test-independent-step.sh scripts/test-ipad-frame-large.sh \
               scripts/test-ipad-soak.sh scripts/test-ipad-simulator-soak.sh \
-              scripts/test-ipad.sh scripts/test-ipad-device.sh; do
+              scripts/test-ipad.sh scripts/test-ipad-routing.sh scripts/test-ipad-device.sh; do
             bash -n "$script"
           done
 

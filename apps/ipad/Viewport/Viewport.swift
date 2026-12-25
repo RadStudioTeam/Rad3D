@@ -655,6 +655,7 @@ struct Viewport: UIViewRepresentable {
         view.onSelectionChange = onSelectionChange
         let selected = mesh.measurement(selection, digits: 1)
         view.accessibilityValue = selected.isEmpty ? "未选择" : selected
+        view.applyViewportAppearance()
         view.setNeedsDisplay()
     }
 }
@@ -995,7 +996,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             accessibilityTraits = .allowsDirectInteraction
             depthStencilPixelFormat = .depth32Float
             sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
-            clearColor = MTLClearColorMake(0.075, 0.085, 0.10, 1)
+            applyViewportAppearance()
+            NotificationCenter.default.addObserver(self, selector: #selector(appearanceDidChange),
+                                                   name: .rad3dAppearanceDidChange, object: nil)
             let library = try device.makeLibrary(source: Self.shader, options: nil)
             let p = MTLRenderPipelineDescriptor()
             p.vertexFunction = library.makeFunction(name: "projectMesh")
@@ -1117,6 +1120,19 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             prepared = true
         }
         try loadMesh(scene, identity: identity)
+    }
+
+    @objc private func appearanceDidChange() {
+        applyViewportAppearance()
+        setNeedsDisplay()
+    }
+
+    func applyViewportAppearance() {
+        let (r, g, b, _) = SketchStyle.rgb(SketchStyle.Viewport.canvas)
+        clearColor = MTLClearColorMake(Double(r), Double(g), Double(b), 1)
+        guide.fillColor = SketchStyle.FloatingBadge.stroke.cgColor
+        dimension.textColor = SketchStyle.FloatingBadge.labelForeground
+        dimension.backgroundColor = SketchStyle.FloatingBadge.labelBackground
     }
 
     /// Reuses the same MTKView/pipelines/gestures across edits. Only the mesh
@@ -2680,9 +2696,11 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let options = SIMD4<Float>(Float(size.width), Float(size.height), vertex ? 2 : (edge ? 1 : 0),
                                    picking ? 1 : (live == nil ? 0 : -1))
         var uniforms = (centerRadius, transform, SIMD4(cos(c.yaw), sin(c.yaw), cos(c.tilt), sin(c.tilt)), options)
+        var appearance: Int32 = SketchStyle.isLight ? 1 : 0
         if grid && !picking, let gridPipeline {
             encoder.setRenderPipelineState(gridPipeline)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
+            encoder.setFragmentBytes(&appearance, length: 4, index: 2)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         }
         guard let vertices = live?.1 ?? self.vertices, let faces = live?.2 ?? self.faces,
@@ -2700,7 +2718,10 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let selected = [PickID(UInt32(ids.count),0)] + ids
         encoder.setRenderPipelineState(fill)
         var style = SIMD2<Int32>(Int32(surfaceStyle.rawValue),0)
-        if !picking { encoder.setFragmentBytes(&style, length: 8, index: 0) }
+        if !picking {
+            encoder.setFragmentBytes(&style, length: 8, index: 0)
+            encoder.setFragmentBytes(&appearance, length: 4, index: 2)
+        }
         encoder.setDepthStencilState(depth)
         encoder.setVertexBuffer(vertices, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
@@ -2726,6 +2747,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             }
             encoder.setVertexBuffer(positions, offset: 0, index: 0)
             encoder.setVertexBuffer(ids, offset: 0, index: 2)
+            encoder.setVertexBytes(&appearance, length: 4, index: 5)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: ids.length / 8 * 6)
         }
         if picking {
@@ -2756,24 +2778,30 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         float2 p = float2(i==1 ? 3 : -1, i==2 ? 3 : -1);
         return {float4(p, 1, 1), p};
     }
-    fragment float4 gridColor(GridOut in [[stage_in]], constant float4 *u [[buffer(1)]]) {
+    fragment float4 gridColor(GridOut in [[stage_in]], constant float4 *u [[buffer(1)]],
+                             constant int &appearance [[buffer(2)]]) {
         // Invert the orthographic camera on world Z=0, in millimetres.
         float4 r=u[2];
         float2 q=(in.clip-u[1].zw)*u[0].w/u[1].xy;
-        float3 base=float3(.075,.085,.10);
+        bool light = appearance == 1;
+        float3 base = light ? float3(.933,.941,.953) : float3(.075,.085,.10);
+        float3 side = light ? float3(.62,.66,.70) : float3(.30,.36,.44);
+        float3 grid = light ? float3(.72,.75,.78) : float3(.16,.20,.25);
+        float3 axisX = light ? float3(.72,.24,.20) : float3(.86,.37,.32);
+        float3 axisY = light ? float3(.14,.48,.32) : float3(.26,.65,.45);
         if (abs(r.z)<.015) {
             float axis=abs(q.y-u[0].z*r.w)/max(fwidth(q.y),.0001);
-            return float4(mix(base,float3(.30,.36,.44),1-smoothstep(.5,1.5,axis)),1);
+            return float4(mix(base,side,1-smoothstep(.5,1.5,axis)),1);
         }
         q.y=(q.y-u[0].z*r.w)/r.z;
         float2 xy=u[0].xy+float2(r.x*q.x+r.y*q.y,-r.y*q.x+r.x*q.y);
         float2 pixel=max(fwidth(xy),float2(.0001));
         float2 d=abs(xy-10*round(xy/10))/pixel;
         float2 line=(1-smoothstep(.2,1.2,d))*(1-smoothstep(1.,3.,pixel));
-        float3 color=mix(base,float3(.16,.20,.25),max(line.x,line.y));
+        float3 color=mix(base,grid,max(line.x,line.y));
         float2 axis=1-smoothstep(.8,2.,abs(xy)/pixel);
-        color=mix(color,float3(.86,.37,.32),axis.y);
-        color=mix(color,float3(.26,.65,.45),axis.x);
+        color=mix(color,axisX,axis.y);
+        color=mix(color,axisY,axis.x);
         return float4(color,1);
     }
     bool containsID(constant uint2 *selected, uint2 ref) {
@@ -2812,15 +2840,17 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
     vertex Out projectEdge(uint i [[vertex_id]], device const packed_float3 *v [[buffer(0)]],
                            constant float4 *u [[buffer(1)]], device const uint2 *ids [[buffer(2)]],
-                           constant uint2 *selected [[buffer(3)]]) {
+                           constant uint2 *selected [[buffer(3)]],
+                           constant int *appearance [[buffer(5)]]) {
         uint s=i/6, k=i%6;
         bool active=u[3].z>0 && containsID(selected,ids[s]) && u[3].w==0;
+        float3 idle = (appearance && appearance[0]==1) ? float3(.18,.22,.28) : float3(.06,.16,.26);
         if (u[3].z==2) {
             float4 point=project(v[s],u);
             float2 corner=float2(k==0 || k==1 || k==3 ? -1 : 1,k==0 || k==2 || k==5 ? -1 : 1);
             point.xy += corner*(active ? 14 : 9)/u[3].xy;
             point.z -= .00015;
-            return {point,active ? float3(1,.47,.02) : float3(.06,.16,.26),ids[s],float3(0),0};
+            return {point,active ? float3(1,.47,.02) : idle,ids[s],float3(0),0};
         }
         float4 a=project(v[2*s],u), b=project(v[2*s+1],u);
         float2 delta=(b.xy-a.xy)*u[3].xy;
@@ -2829,12 +2859,13 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         float signValue=(k==0 || k==2 || k==5) ? -1 : 1;
         p.xy += signValue*normal*(active ? 4.5 : 1.6)/u[3].xy;
         p.z -= 0.00015;
-        return {p,active ? float3(1,.47,.02) : float3(.06,.16,.26),ids[s],float3(0), (k==0 || k==1 || k==3) ? 0.0 : length(delta)*.5};
+        return {p,active ? float3(1,.47,.02) : idle,ids[s],float3(0), (k==0 || k==1 || k==3) ? 0.0 : length(delta)*.5};
     }
-    fragment float4 shade(Out in [[stage_in]], constant int2 &style [[buffer(0)]]) {
+    fragment float4 shade(Out in [[stage_in]], constant int2 &style [[buffer(0)]],
+                          constant int &appearance [[buffer(2)]]) {
         if (style.y==1) {
             if (fract(in.strokeDistance/14.0) > .58) discard_fragment();
-            return float4(.42,.49,.58,1);
+            return appearance==1 ? float4(.42,.45,.50,1) : float4(.42,.49,.58,1);
         }
         if (style.y==2 && in.color.x<.9) discard_fragment();
         if (dot(in.normal,in.normal) == 0) return float4(in.color,1);

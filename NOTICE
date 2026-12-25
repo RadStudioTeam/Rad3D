@@ -1,0 +1,20 @@
+Rad3D
+Copyright 2026 RadStudioTeam
+
+This product includes Rad3D-owned source code licensed under the
+Mozilla Public License, v. 2.0. A copy of the license is in LICENSE.
+Source files carry the Exhibit A notice, or the notice is provided in
+this file and in LICENSE as allowed by MPL-2.0 Exhibit A.
+
+    This Source Code Form is subject to the terms of the Mozilla Public
+    License, v. 2.0. If a copy of the MPL was not distributed with this
+    file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+Third-party components keep their own licenses. See THIRD_PARTY_NOTICES.md
+and the licenses/ directory.
+
+Rad3D names, logos, and brand assets are trademarks of RadStudioTeam.
+The source-code license does not grant trademark rights. See
+docs/brand/README.md.
+
+Models and project files created with Rad3D belong to their creator.

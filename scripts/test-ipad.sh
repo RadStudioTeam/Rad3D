@@ -237,6 +237,10 @@ for ((attempt=0; attempt<120; ++attempt)); do
                         [[ "$extraResult" == "$prefix"* ]] || exit 1
                     done
                 fi
+                ./scripts/test-ipad-routing.sh "$device"
+                python3 -B scripts/test-ipad-openurl.py "$device" "$samples/自由建模验证.rad3d"
+                python3 -B scripts/test-ipad-openurl.py "$device" "$samples/自由建模验证.rad3d" \
+                    --language zh-Hans --step-extension step
                 xcrun simctl launch --terminate-running-process "$device" "$bundle" >/dev/null
                 echo "$samples"
                 if [[ "${RAD3D_REQUIRE_READBACK:-0}" == 1 ]]; then

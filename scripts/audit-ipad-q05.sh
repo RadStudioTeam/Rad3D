@@ -49,7 +49,7 @@ done
 framework=$( (grep -RInIE 'Network\.framework|CFNetwork|NSAppTransportSecurity|NSLocalNetworkUsageDescription|NSBonjourServices|NSAllowsArbitraryLoads|NSAllowsLocalNetworking|com\.apple\.developer\.networking|com\.apple\.developer\.associated-domains|com\.apple\.developer\.networkextension|com\.apple\.developer\.multicast' "${grep_paths[@]}" 2>/dev/null || true) | wc -l | tr -d ' ')
 forced_dark=$( (grep -RIn 'preferredColorScheme(.dark)' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
 dark_scheme=$( (grep -RIn 'preferredColorScheme(' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
-light_toggle=$( (grep -RIn '浅色外观' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
+light_toggle=$( (grep -RIn '跟随系统' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
 theme_pref=$( (grep -RIn 'appTheme' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
 labels=$( (grep -RIn 'accessibilityLabel' apps/ipad/Rad3D apps/ipad/Viewport || true) | wc -l | tr -d ' ')
 left=$( (grep -RIn 'leftHand' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
@@ -68,7 +68,15 @@ if [[ "$forced_dark" != 0 ]]; then
     exit 1
 fi
 if [[ "$light_toggle" == 0 ]]; then
-    echo "FAIL q05 missing light-theme toggle" >&2
+    echo "FAIL q05 missing appearance options" >&2
+    exit 1
+fi
+if grep -RIn 'overrideUserInterfaceStyle = .dark' apps/ipad/Rad3D apps/ipad/Viewport >/dev/null 2>&1; then
+    echo "FAIL q05 sketch canvas still forces dark appearance" >&2
+    exit 1
+fi
+if grep -RIn 'environment(\\.colorScheme,.dark)' apps/ipad/Rad3D >/dev/null 2>&1; then
+    echo "FAIL q05 calculator still forces dark appearance" >&2
     exit 1
 fi
 

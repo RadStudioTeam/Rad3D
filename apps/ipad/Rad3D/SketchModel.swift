@@ -1917,6 +1917,7 @@ struct SketchPad: UIViewRepresentable {
         view.onSplineStroke = onSplineStroke
         view.onSolverMovePreview = onSolverMovePreview
         view.validatePointCoordinatePad()
+        view.backgroundColor = SketchStyle.Surface.canvas
         let state = draft.paused ? "区域选择" : splineMode ? "样条绘制" : "编辑中"
         view.accessibilityValue = "\(draft.name)，\(draft.profiles.count) 个轮廓，\(state)"
         view.setNeedsDisplay()
@@ -3516,13 +3517,14 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
-        overrideUserInterfaceStyle = .dark
         isAccessibilityElement = true
         accessibilityLabel = "草图绘制区域"
         accessibilityHint = "使用 Apple Pencil 绘制直线、弧或圆；无笔时使用工具栏数值输入与约束。"
         accessibilityTraits = .allowsDirectInteraction
         contentMode = .redraw
         backgroundColor = SketchStyle.Surface.canvas
+        NotificationCenter.default.addObserver(self, selector: #selector(appearanceDidChange),
+                                               name: .rad3dAppearanceDidChange, object: nil)
         let pen = UIPencilInteraction()
         pen.delegate = self
         addInteraction(pen)
@@ -3562,6 +3564,17 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     override func layoutSubviews() {
         super.layoutSubviews()
         validatePointCoordinatePad()
+    }
+
+    @objc private func appearanceDidChange() {
+        backgroundColor = SketchStyle.Surface.canvas
+        setNeedsDisplay()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        backgroundColor = SketchStyle.Surface.canvas
+        setNeedsDisplay()
     }
 
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) { shortcut?(false) }
@@ -5606,7 +5619,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     private func drawMeasureBadge(_ text: String, at point: CGPoint, selected: Bool = false) {
         drawBadge(text, at: point,
                   background: selected ? SketchStyle.Geometry.selected : SketchStyle.Dimension.backdrop,
-                  foreground: selected ? SketchStyle.Point.ring : SketchStyle.Dimension.color,
+                  foreground: selected ? SketchStyle.Dimension.selectedForeground : SketchStyle.Dimension.color,
                   fontSize: dimensionMetrics.value, pad:SketchStyle.Dimension.padding, corner:SketchStyle.Dimension.cornerRadius)
     }
 

@@ -16,6 +16,9 @@ struct Rad3DApp: App {
         // Force the lazy global to capture app-init time, not first probe use.
         _ = rad3dProcessStamp
 #endif
+        let preference = AppThemePreference.parse(UserDefaults.standard.string(forKey: "appTheme"))
+        let system: ColorScheme = UITraitCollection.current.userInterfaceStyle == .light ? .light : .dark
+        SketchStyle.apply(preference.resolved(system: system))
     }
     var body: some Scene { WindowGroup { ContentView() } }
 }
@@ -26,7 +29,6 @@ private struct ExportItem: Identifiable {
     var id: URL { url }
 }
 
-private enum ImportMode { case project, step }
 
 private enum PendingFileAction {
     case exportProject
@@ -40,7 +42,6 @@ private enum PendingFileAction {
 
 private enum PendingProjectTransition {
     case open(URL?)
-    case importSTEP(URL)
     case trashCurrent
 }
 
@@ -98,6 +99,13 @@ private struct PlateCommand: Equatable {
     let action: Int
     let revision: UInt64
     let values: [Double]
+}
+
+private struct PreparedOpen {
+    let document: StagedDocument
+    let session: PlateSession
+    let state: PlateState
+    let values: [[String]]
 }
 
 private actor PlateSession {
@@ -368,7 +376,7 @@ private actor PlateSession {
         if stem.lowercased().hasSuffix(".rad3d") { stem.removeLast(6) }
         guard !stem.isEmpty, !stem.hasPrefix("."), !stem.hasSuffix("."), stem.utf8.count <= 220,
               stem.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "/\\:*?\"<>|"))) == nil else {
-            throw NSError(domain: "Rad3D", code: 3, userInfo: [NSLocalizedDescriptionKey: "请输入有效的工程名称"])
+            throw FileIssue.message(.invalidName)
         }
         return stem
     }
@@ -383,6 +391,9 @@ private actor PlateSession {
         guard url.pathExtension.lowercased() == "rad3d" else {
             throw NSError(domain: "Rad3D", code: 3, userInfo: [NSLocalizedDescriptionKey: "工程文件扩展名须为 .rad3d"])
         }
+        if diskRevision == nil && FileManager.default.fileExists(atPath: url.path) {
+            throw FileIssue.message(.duplicateName)
+        }
         try core.saveProject(url.path, create: diskRevision == nil, revision: diskRevision ?? 0)
         return url
     }
@@ -391,6 +402,7 @@ private actor PlateSession {
         let invalid = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:*?\"<>|"))
         var stem = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: invalid).filter { !$0.isEmpty }.joined(separator: "-")
+        stem = stem.trimmingCharacters(in: CharacterSet(charactersIn: "."))
         if stem.isEmpty { stem = "工程" }
         if stem.utf8.count > 180 {
             var capped = ""
@@ -423,29 +435,32 @@ private actor PlateSession {
         }
     }
 
-    /// Validates a project chosen in the system document picker and copies it
-    /// into the app's writable Projects directory without overwriting existing
-    /// names. The source file is never modified. Returns the imported URL.
-    func importProject(from source: URL) throws -> URL {
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        guard source.pathExtension.lowercased() == "rad3d" else {
-            throw NSError(domain: "Rad3D", code: 5,
-                          userInfo: [NSLocalizedDescriptionKey: "请选择 .rad3d 工程文件"])
+    // Called only after the candidate session has decoded this exact snapshot.
+    func publishProject(_ document: StagedDocument) throws -> URL {
+        guard document.mode == .project else { throw FileIssue.message(.projectType) }
+        let base = projectStem(document.url.deletingPathExtension().lastPathComponent)
+        let folder = try directory()
+        var index = 1
+        while true {
+            let stem = index == 1 ? base : "\(base)-\(index)"
+            let destination = folder.appendingPathComponent(stem).appendingPathExtension("rad3d")
+            do {
+                // Both paths are private to this app; never replace a sibling.
+                try FileManager.default.moveItem(at: document.url, to: destination)
+                return destination
+            } catch CocoaError.fileWriteFileExists {
+                index += 1
+            }
         }
-        _ = try Rad3DCoreBridge().openProject(source.path)
-        let fm = FileManager.default
-        let base = projectStem(source.deletingPathExtension().lastPathComponent)
-        var suffix = 2
-        var destination = try directory().appendingPathComponent(base).appendingPathExtension("rad3d")
-        while fm.fileExists(atPath: destination.path) {
-            destination = try directory().appendingPathComponent("\(base)-导入\(suffix)")
-                .appendingPathExtension("rad3d")
-            suffix += 1
-        }
-        try fm.copyItem(at: source, to: destination)
-        return destination
     }
+
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+    func importProject(from source: URL) throws -> URL {
+        let staged = try StagedDocument.read(source, expected: .project)
+        _ = try Rad3DCoreBridge().openProject(staged.url.path)
+        return try publishProject(staged)
+    }
+#endif
 
     /// Imports STEP/STP solids into the current general project. OCCT converts
     /// the file's declared units to mm; the source file is read-only. The
@@ -536,8 +551,7 @@ private actor PlateSession {
         let destination = try directory().appendingPathComponent(stem).appendingPathExtension("rad3d")
         if sameFilePath(destination, url) { return url }
         if fm.fileExists(atPath: destination.path) {
-            throw NSError(domain: "Rad3D", code: 4,
-                          userInfo: [NSLocalizedDescriptionKey: "同名工程已存在，请换一个名称"])
+            throw FileIssue.message(.duplicateName)
         }
         try fm.moveItem(at: url, to: destination)
         return destination
@@ -913,6 +927,33 @@ private actor PlateSession {
         guard synthetic.definitionState == .error else { await probe.discard(); return false }
         await probe.discard()
         return true
+    }
+
+    /// Appearance contract: stored light/dark prefs stay, unknown values follow
+    /// the system, both palettes meet contrast targets, and switching appearance
+    /// does not rebuild geometry. Colour application is checked separately from
+    /// screenshots.
+    private func appearanceFailure() -> String? {
+        if AppThemePreference.parse(nil) != .system { return "nil preference" }
+        if AppThemePreference.parse("light") != .light { return "light preference" }
+        if AppThemePreference.parse("dark") != .dark { return "dark preference" }
+        if AppThemePreference.parse("sepia") != .system { return "unknown preference" }
+        if AppThemePreference.system.preferredColorScheme != nil { return "system override" }
+        if AppThemePreference.light.resolved(system: .dark) != .light { return "manual light" }
+        if AppThemePreference.dark.resolved(system: .light) != .dark { return "manual dark" }
+        if AppThemePreference.system.resolved(system: .light) != .light { return "follow system" }
+        if let contrast = SketchStyle.contrastFailure() { return contrast }
+        let previous = SketchStyle.appearance
+        defer { SketchStyle.apply(previous) }
+        guard SketchStyle.apply(.light) else { return "apply light" }
+        let (lr, _, _, _) = SketchStyle.rgb(SketchStyle.Surface.canvas)
+        guard SketchStyle.apply(.dark) else { return "apply dark" }
+        let (dr, _, _, _) = SketchStyle.rgb(SketchStyle.Surface.canvas)
+        if lr <= 0.9 { return "light canvas \(lr)" }
+        if dr >= 0.2 { return "dark canvas \(dr)" }
+        if SketchStyle.apply(.unspecified) { return "accepted unspecified" }
+        if SketchStyle.appearance != .dark { return "fallback appearance" }
+        return nil
     }
 
     private func verifySketchSupportPlane() async throws -> Bool {
@@ -1406,6 +1447,7 @@ private actor PlateSession {
         guard try await verifyEndpointDrags() else { return "FAIL endpoint snap" }
         guard try await verifyProfileTools() else { return "FAIL profile tools" }
         guard try await verifySketchStyleRules() else { return "FAIL sketch style rules" }
+        if let reason = appearanceFailure() { return "FAIL appearance " + reason }
         guard try await verifySketchSupportPlane() else { return "FAIL sketch support plane" }
         guard try await verifyAdvancedSolids() else { return "FAIL advancedSolids" }
         guard try await verifyDirectSolids() else { return "FAIL directSolids" }
@@ -2067,7 +2109,7 @@ private actor PlateSession {
 
         // 6. 100 projects management: list, metadata, copy/rename collision, trash/restore, permanent delete guard.
         let beforeProjects = try await PlateSession().projects()
-        let beforeProjectPaths = Set(beforeProjects.map(\.path))
+        let beforeProjectPaths = Set(beforeProjects.map { $0.standardizedFileURL.resolvingSymlinksInPath().path })
         let trashBefore = try await live.trashedProjects()
         guard trashBefore.isEmpty else { throw fail("trash not empty before 100-project test") }
         let maker = PlateSession()
@@ -2088,7 +2130,7 @@ private actor PlateSession {
         let listed = try await live.projects()
         let listMs = Date().timeIntervalSince(listStart) * 1000
         guard listed.count == beforeProjects.count + 100,
-              created.allSatisfy({ url in listed.contains(where: { $0.path == url.path }) }) else {
+              created.allSatisfy({ url in listed.contains(where: { sameFilePath($0, url) }) }) else {
             throw fail("100 project list mismatch: \(listed.count) vs \(beforeProjects.count + 100)")
         }
         for url in created {
@@ -2124,7 +2166,7 @@ private actor PlateSession {
         let trashedBytes = try Data(contentsOf: trashedSample)
         guard trashedBytes == sampleBytes, !fm.fileExists(atPath: sample.path) else { throw fail("move to trash failed") }
         let restoredSample = try await live.restoreProject(trashedSample)
-        guard !fm.fileExists(atPath: trashedSample.path), restoredSample.path == sample.path,
+        guard !fm.fileExists(atPath: trashedSample.path), sameFilePath(restoredSample, sample),
               try Data(contentsOf: restoredSample) == sampleBytes else { throw fail("restore bytes or path mismatch") }
         // Over-180-byte stems are normalized by projectStem on trash; verify
         // byte-exact recovery and non-collision without demanding original stem.
@@ -2155,7 +2197,7 @@ private actor PlateSession {
         for url in [copy1, renamed, longRestored] where fm.fileExists(atPath: url.path) { try? fm.removeItem(at: url) }
         for url in created where fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
         let afterCleanupList = try await live.projects()
-        guard Set(afterCleanupList.map(\.path)) == beforeProjectPaths,
+        guard Set(afterCleanupList.map { $0.standardizedFileURL.resolvingSymlinksInPath().path }) == beforeProjectPaths,
               (try await live.trashedProjects()).isEmpty else {
             throw fail("beta project cleanup left extra projects or trash entries")
         }
@@ -2228,6 +2270,12 @@ struct ContentView: View {
     @State private var pendingTransition: PendingProjectTransition?
     @State private var pendingFileAction: PendingFileAction?
     @State private var exporting: ExportItem?
+    @State private var startupReady = false
+    @State private var queuedDocument: URL?
+    @State private var openingSource: URL?
+    @State private var incoming: PreparedOpen?
+    @State private var fileDiagnostic: String?
+    @State private var showingFileDiagnostic = false
     @State private var importingFile = false
     @State private var importMode: ImportMode = .project
     @State private var stepImportNotice = false
@@ -2311,9 +2359,17 @@ struct ContentView: View {
     @State private var renameTarget: Int32?
     @State private var renameText = ""
     @AppStorage("leftHand") private var leftHand = false
-    @AppStorage("appTheme") private var appTheme = "dark"
+    @AppStorage("appTheme") private var appTheme = AppThemePreference.system.rawValue
+    @Environment(\.colorScheme) private var systemColorScheme
 
-    private var preferredScheme: ColorScheme { appTheme == "light" ? .light : .dark }
+    private var themePreference: AppThemePreference { AppThemePreference.parse(appTheme) }
+    private var preferredScheme: ColorScheme? { themePreference.preferredColorScheme }
+    private var resolvedAppearance: UIUserInterfaceStyle { themePreference.resolved(system: systemColorScheme) }
+
+    @discardableResult
+    private func syncAppearance() -> Bool {
+        SketchStyle.apply(resolvedAppearance)
+    }
     private var pullResult: PlateState? { pulling ? dragState : preview }
     private var viewportState: PlateState { edit == nil ? shown : committed }
 
@@ -2363,7 +2419,7 @@ struct ContentView: View {
         }
         return SceneMesh(center: .zero, radius: 50)
     }
-    private var title: String { file?.deletingPathExtension().lastPathComponent ?? "未命名零件" }
+    private var title: String { file?.deletingPathExtension().lastPathComponent ?? FileText.untitled.text }
     private var empty: Bool { committed.bodies.isEmpty && committed.sketches.isEmpty }
     private var hasBody: Bool { !committed.bodies.isEmpty }
     private var visibleBodies: [ModelItem] { committed.bodies.filter { $0.amount != 0 } }
@@ -2422,16 +2478,17 @@ struct ContentView: View {
     private func performFile(allowPreview: Bool = false, savingOperation: Bool = false,
                              _ work: @escaping @MainActor () async throws -> Void) {
         guard !busy, !saving else {
-            message = "上一项操作仍在进行，请稍后重试"
+            message = FileText.busy.text
             return
         }
         if !allowPreview && (preview != nil || pairPreview != nil || edit != nil) {
-            message = "请先确认或取消当前未提交的编辑，再切换或保存工程"
+            message = FileText.finishEdit.text
             return
         }
         field = nil
         busy = true
         if savingOperation { saving = true }
+        fileDiagnostic = nil
         failure = nil
         Task { @MainActor in
             defer {
@@ -2439,7 +2496,15 @@ struct ContentView: View {
                 if savingOperation { saving = false }
             }
             do { try await work() }
-            catch { message = ""; failure = error.localizedDescription }
+            catch {
+                message = ""
+                failure = FileIssue.describe(error)
+                if case FileIssue.diagnostic(_, let cause) = error {
+                    fileDiagnostic = cause.localizedDescription
+                } else if !(error is FileIssue) {
+                    fileDiagnostic = error.localizedDescription
+                }
+            }
         }
     }
 
@@ -2449,11 +2514,9 @@ struct ContentView: View {
             recoveries = list
             recoveryRevision = await session.recoverySnapshotRevision()
             recoveryFailed = false
-            if failure?.hasPrefix("自动保存失败") == true { failure = nil }
         } catch {
             recoveryFailed = true
             message = ""
-            failure = "自动保存失败，请手动保存或在文件菜单重试。" + error.localizedDescription
         }
     }
 
@@ -2464,28 +2527,37 @@ struct ContentView: View {
 
     private func save(_ filename: String, updating: Bool) {
         performFile(allowPreview: true, savingOperation: true) {
-            do {
-                let startState = committed
-                let startRevision = await session.currentRevision()
-                message = "保存中…"
-                let url = try await session.save(filename, diskRevision: updating && file != nil ? diskRevision : nil)
-                let latestRevision = await session.currentRevision()
-                // Update disk association only after the atomic write succeeded.
-                // `savedBaseline` records exactly what was written so later commits
-                // (if any happened concurrently) still show as unsaved.
-                file = url
-                savedBaseline = startState
-                diskRevision = startState.revision
-                recoveryFailed = false
-                lastSaveFailed = false
-                let unchangedDuringSave = latestRevision == startState.revision &&
-                    startRevision == startState.revision && committed.revision == startState.revision
-                message = unchangedDuringSave ? "" : "已保存，后续更改尚未写入"
-                if !projects.contains(where: { sameFilePath($0, url) }) { projects.insert(url, at: 0) }
-            } catch {
-                lastSaveFailed = true
-                throw error
+            try await saveCurrent(filename, updating: updating)
+        }
+    }
+
+    private func saveCurrent(_ filename: String, updating: Bool) async throws {
+        do {
+            let startState = committed
+            let startRevision = await session.currentRevision()
+            message = FileText.saving.text
+            let url: URL
+            if updating, let file, let diskRevision {
+                url = try await session.save(to: file, diskRevision: diskRevision)
+            } else {
+                url = try await session.save(filename, diskRevision: nil)
             }
+            let latestRevision = await session.currentRevision()
+            // Update disk association only after the atomic write succeeded.
+            // `savedBaseline` records exactly what was written so later commits
+            // (if any happened concurrently) still show as unsaved.
+            file = url
+            savedBaseline = startState
+            diskRevision = startState.revision
+            recoveryFailed = false
+            lastSaveFailed = false
+            let unchangedDuringSave = latestRevision == startState.revision &&
+                startRevision == startState.revision && committed.revision == startState.revision
+            message = unchangedDuringSave ? "" : FileText.changed.text
+            if !projects.contains(where: { sameFilePath($0, url) }) { projects.insert(url, at: 0) }
+        } catch {
+            lastSaveFailed = true
+            throw error
         }
     }
 
@@ -2506,6 +2578,10 @@ struct ContentView: View {
             state = PlateState()
             values = [["80","50","6"],["40","25","10"],["3"]]
         }
+        adoptProject(state, values: values, url: url)
+    }
+
+    private func adoptProject(_ state: PlateState, values: [[String]], url: URL?) {
         committed = state
         resetTransientEditingState()
         draft = nil
@@ -2539,54 +2615,148 @@ struct ContentView: View {
         performFile(allowPreview: true) { try await loadProject(url) }
     }
 
-    private func importProject(_ url: URL) {
+    private var hasActiveFileEdit: Bool {
+        pulling || strokeDrainerRunning || hasUnpersistedDraft || edit != nil || preview != nil ||
+        pairMode || pairPreview != nil || profileEdit != nil || pendingDimension != nil ||
+        movingSketch != nil || shapeField != nil || numericShapePrompt || modelNumber != nil
+    }
+
+    private var fileDialogPresented: Bool {
+        showProjects || showLibrary || showOpenSourceLicenses || showingFileDiagnostic || naming || discardWarning ||
+        importingFile || exporting != nil || stepImportNotice || projectRenamePrompt ||
+        projectTrashPrompt || renamePrompt
+    }
+
+    /// At most one system request can wait for startup or a running operation.
+    private func receiveDocument(_ source: URL, picker: ImportMode? = nil) {
+        if queuedDocument == source || openingSource == source { return }
+        guard queuedDocument == nil, openingSource == nil, pendingTransition == nil else {
+            message = FileText.busy.text
+            return
+        }
+        if picker == nil && (!startupReady || busy || saving) {
+            queuedDocument = source
+            return
+        }
+        guard !busy, !saving, !fileDialogPresented else {
+            message = FileText.busy.text
+            return
+        }
+        guard !hasActiveFileEdit else {
+            message = FileText.finishEdit.text
+            return
+        }
+        openingSource = source
         performFile {
-            message = "正在导入工程…"
-            let imported = try await session.importProject(from: url)
-            try await refreshProjectLists()
-            if dirty || edit != nil || pendingStroke != nil {
-                destination = imported
-                pendingTransition = .open(imported)
-                discardWarning = true
+            defer { if incoming == nil { openingSource = nil } }
+            message = FileText.opening.text
+            let staged: StagedDocument
+            do {
+                staged = try await Task.detached(priority: .userInitiated) {
+                    try StagedDocument.read(source, expected: picker)
+                }.value
+            } catch {
+                if isUserCancelledError(error) { message = ""; return }
+                if error is FileIssue || (error as? CocoaError)?.code == .fileWriteOutOfSpace { throw error }
+                throw FileIssue.diagnostic(.unreadable, error)
+            }
+            defer { if incoming == nil { staged.removeCopy() } }
+            guard !hasActiveFileEdit else { throw FileIssue.message(.finishEdit) }
+            if picker == .step {
+                try await appendStep(staged.url)
+                return
+            }
+            let candidate = PlateSession()
+            let state: PlateState
+            let values: [[String]]
+            do {
+                switch staged.mode {
+                case .project:
+                    (state, values) = try await candidate.load(staged.url)
+                case .step:
+                    state = try await candidate.importStep(from: staged.url)
+                    values = [["80","50","6"],["40","25","10"],["3"]]
+                }
+            } catch { throw FileIssue.diagnostic(.invalidData, error) }
+            guard !hasActiveFileEdit else { throw FileIssue.message(.finishEdit) }
+            let prepared = PreparedOpen(document: staged, session: candidate, state: state, values: values)
+            if dirty {
+                incoming = prepared
+                name = title
                 message = ""
+                discardWarning = true
             } else {
-                try await loadProject(imported)
-                message = "已从「文件」导入 " + imported.lastPathComponent
+                try await installDocument(prepared)
             }
         }
     }
 
-    private func importStep(_ url: URL) {
-        guard !busy, !saving else {
-            message = "上一项操作仍在进行，请稍后重试"
-            return
-        }
-        if dirty || edit != nil || preview != nil || pendingStroke != nil {
-            pendingTransition = .importSTEP(url)
-            discardWarning = true
-            return
-        }
-        importStepNow(url)
+    private func drainDocument() {
+        guard startupReady, !busy, !saving, let source = queuedDocument else { return }
+        queuedDocument = nil
+        receiveDocument(source)
     }
 
-    private func importStepNow(_ url: URL) {
-        performFile(allowPreview: true) {
-            let before = committed.bodies.count
-            message = "正在导入 STEP…"
-            let state = try await session.importStep(from: url)
-            committed = state
-            resetTransientEditingState()
-            draft = nil
-            lastStableDraft = nil
-            target = state.bodies.last?.body ?? 0
-            free = true
-            showLibrary = false
-            showConstraintList = false
-            failure = nil
-            let added = max(0, state.bodies.count - before)
-            message = "已导入 \(added) 个实体（当前共 \(state.bodies.count) 个；STEP 装配关系不保留）"
+    private func cancelIncoming() {
+        incoming?.document.removeCopy()
+        incoming = nil
+        openingSource = nil
+    }
+
+    private func continueIncoming(saveFirst: Bool) {
+        guard let prepared = incoming else { return }
+        incoming = nil
+        performFile(savingOperation: saveFirst) {
+            defer {
+                prepared.document.removeCopy()
+                openingSource = nil
+            }
+            guard !hasActiveFileEdit else { throw FileIssue.message(.finishEdit) }
+            if saveFirst {
+                try await saveCurrent(file == nil ? name : title, updating: file != nil)
+                guard !dirty else { throw FileIssue.message(.changed) }
+            }
+            try await installDocument(prepared)
+        }
+    }
+
+    private func installDocument(_ prepared: PreparedOpen) async throws {
+        // The staged bytes have already produced a complete snapshot. No throwing
+        // load or directory refresh is left after publishing the private copy.
+        let local: URL?
+        if prepared.document.mode == .project {
+            local = try await prepared.session.publishProject(prepared.document)
+        } else {
+            local = nil
+        }
+        session = prepared.session
+        adoptProject(prepared.state, values: prepared.values, url: local)
+        if let local {
+            projects.insert(local, at: 0)
+            message = FileText.opened.format(local.lastPathComponent)
+        } else {
+            target = committed.bodies.last?.body ?? 0
+            message = FileText.stepOpened.text
             await checkpoint(force: true)
         }
+    }
+
+    private func appendStep(_ url: URL) async throws {
+        let before = committed.bodies.count
+        let state: PlateState
+        do { state = try await session.importStep(from: url) }
+        catch { throw FileIssue.diagnostic(.invalidData, error) }
+        committed = state
+        resetTransientEditingState()
+        draft = nil
+        lastStableDraft = nil
+        target = state.bodies.last?.body ?? 0
+        free = true
+        showLibrary = false
+        showConstraintList = false
+        failure = nil
+        message = FileText.added.format(max(0, state.bodies.count - before), state.bodies.count)
+        await checkpoint(force: true)
     }
 
     private func refreshProjectLists() async throws {
@@ -2599,7 +2769,7 @@ struct ContentView: View {
         performFile {
             let copy = try await session.copyProject(url)
             try await refreshProjectLists()
-            message = "已复制为 " + copy.lastPathComponent
+            message = FileText.copied.format(copy.lastPathComponent)
         }
     }
 
@@ -2619,7 +2789,7 @@ struct ContentView: View {
             let renamed = try await session.renameProject(target, to: newName)
             if wasCurrent { file = renamed }
             try await refreshProjectLists()
-            message = "已重命名为 " + renamed.lastPathComponent
+            message = FileText.renamed.format(renamed.lastPathComponent)
         }
     }
 
@@ -2640,14 +2810,14 @@ struct ContentView: View {
         projectTrashTarget = nil
         let wasCurrent = sameFilePath(file, target)
         if wasCurrent && dirty && !discardCurrent {
-            failure = "当前工程有未保存的修改，请先保存或确认放弃后再移入回收站"
+            failure = FileText.trashDirty.text
             return
         }
         performFile(allowPreview: discardCurrent) {
             _ = try await session.moveProjectToTrash(target)
             if wasCurrent { try await loadProject(nil) }
             try await refreshProjectLists()
-            message = wasCurrent ? "已移入回收站并新建工程" : "已移入回收站"
+            message = wasCurrent ? FileText.trashedCurrent.text : FileText.trashed.text
         }
     }
 
@@ -2655,17 +2825,17 @@ struct ContentView: View {
         performFile {
             let restored = try await session.restoreProject(url)
             try await refreshProjectLists()
-            message = "已恢复为 " + restored.lastPathComponent
+            message = FileText.restored.format(restored.lastPathComponent)
         }
     }
 
     private func requestSwitch(_ url: URL?) {
         guard !busy, !saving else {
-            message = "上一项操作仍在进行，请稍后重试"
+            message = FileText.busy.text
             return
         }
         if strokeDrainerRunning {
-            message = "草图笔画正在写入，请稍后重试"
+            message = FileText.strokeBusy.text
             return
         }
         if dirty || edit != nil || preview != nil || pairMode || pendingStroke != nil {
@@ -2719,7 +2889,7 @@ struct ContentView: View {
         NavigationStack {
             List {
                 if let file {
-                    Section("当前工程") {
+                    Section(FileText.currentProject.text) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(file.deletingPathExtension().lastPathComponent).font(.headline)
                             Text(projectModified(file)).font(.caption).foregroundStyle(.secondary)
@@ -2727,9 +2897,9 @@ struct ContentView: View {
                     }
                 }
                 if let failure { Text(failure).foregroundStyle(.red) }
-                Section("已保存工程") {
+                Section(FileText.savedProjects.text) {
                     if projects.isEmpty {
-                        Text("尚无已保存工程").foregroundStyle(.secondary)
+                        Text(FileText.noProjects.text).foregroundStyle(.secondary)
                     }
                     ForEach(projects, id: \.self) { url in
                         VStack(alignment: .leading, spacing: 6) {
@@ -2740,21 +2910,21 @@ struct ContentView: View {
                                 }
                                 Spacer()
                                 if sameFilePath(file, url) {
-                                    Text("当前").font(.caption).foregroundStyle(.secondary)
+                                    Text(FileText.current.text).font(.caption).foregroundStyle(.secondary)
                                 }
-                                Button("打开") { closeProjectsAnd(.openProject(url)) }
+                                Button(FileText.open.text) { closeProjectsAnd(.openProject(url)) }
                                     .buttonStyle(.borderedProminent)
-                                Menu("更多") {
-                                    Button("复制") { copyProject(url) }.disabled(busy || saving)
-                                    Button("重命名…") { closeProjectsAnd(.renameProject(url)) }
-                                    Button("移入回收站", role: .destructive) { closeProjectsAnd(.trashProject(url)) }
+                                Menu(FileText.more.text) {
+                                    Button(FileText.duplicate.text) { copyProject(url) }.disabled(busy || saving)
+                                    Button(FileText.renameMenu.text) { closeProjectsAnd(.renameProject(url)) }
+                                    Button(FileText.moveTrash.text, role: .destructive) { closeProjectsAnd(.trashProject(url)) }
                                 }
                             }
                         }
                     }
                 }
                 if !recoveries.isEmpty {
-                    Section("恢复副本（打开后另存）") {
+                    Section(FileText.recovery.text) {
                         ForEach(recoveries, id: \.self) { url in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -2762,7 +2932,7 @@ struct ContentView: View {
                                     Text(projectModified(url)).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Button("打开并另存") { closeProjectsAnd(.openProject(url)) }
+                                Button(FileText.recover.text) { closeProjectsAnd(.openProject(url)) }
                             }
                         }
                     }
@@ -2776,9 +2946,9 @@ struct ContentView: View {
                                     Text(projectModified(url)).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Button("恢复") { restoreProject(url) }
-                                Menu("更多") {
-                                    Button("永久删除…", role: .destructive) {
+                                Button(FileText.restore.text) { restoreProject(url) }
+                                Menu(FileText.more.text) {
+                                    Button(FileText.deleteMenu.text, role: .destructive) {
                                         projectDeleteTarget = url
                                         projectDeletePrompt = true
                                     }
@@ -2787,63 +2957,63 @@ struct ContentView: View {
                         }
                     } header: {
                         HStack {
-                            Text("回收站")
+                            Text(FileText.trash.text)
                             Spacer()
-                            Button("清空回收站…", role: .destructive) { projectEmptyTrashPrompt = true }
+                            Button(FileText.emptyMenu.text, role: .destructive) { projectEmptyTrashPrompt = true }
                                 .font(.caption)
                         }
                     }
                 }
-                Section("更多") {
-                    Button("从「文件」导入工程…") {
+                Section(FileText.more.text) {
+                    Button(FileText.importProject.text) {
                         closeProjectsAnd(.importProject)
                     }
-                    Button("另存到「文件」…") {
+                    Button(FileText.saveFiles.text) {
                         closeProjectsAnd(.exportProject)
                     }.disabled(empty || busy || saving)
                 }
             }
-            .navigationTitle("项目管理")
+            .navigationTitle(FileText.manage.text)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showProjects = false }
+                    Button(FileText.close.text) { showProjects = false }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("新建工程") { closeProjectsAnd(.newProject) }
+                    Button(FileText.newProject.text) { closeProjectsAnd(.newProject) }
                 }
             }
             .disabled(busy || saving)
             .overlay { if busy || saving { ProgressView() } }
             .task {
                 do { try await refreshProjectLists() }
-                catch { failure = error.localizedDescription }
+                catch { failure = FileIssue.describe(error) }
             }
-            .confirmationDialog("永久删除这个工程？", isPresented: $projectDeletePrompt,
+            .confirmationDialog(FileText.deleteTitle.text, isPresented: $projectDeletePrompt,
                                 presenting: projectDeleteTarget) { url in
-                Button("永久删除", role: .destructive) {
+                Button(FileText.deleteItem.text, role: .destructive) {
                     projectDeleteTarget = nil
                     performFile {
                         try await session.permanentlyDeleteTrash(url)
                         try await refreshProjectLists()
-                        message = "已永久删除 " + url.lastPathComponent
+                        message = FileText.deleted.format(url.lastPathComponent)
                     }
                 }
-                Button("取消", role: .cancel) { projectDeleteTarget = nil }
+                Button(FileText.cancel.text, role: .cancel) { projectDeleteTarget = nil }
             } message: { url in
-                Text("将永久删除「\(url.deletingPathExtension().lastPathComponent)」，无法恢复。")
+                Text(FileText.deleteNote.format(url.deletingPathExtension().lastPathComponent))
             }
-            .confirmationDialog("清空回收站？", isPresented: $projectEmptyTrashPrompt) {
-                Button("清空回收站", role: .destructive) {
+            .confirmationDialog(FileText.emptyTitle.text, isPresented: $projectEmptyTrashPrompt) {
+                Button(FileText.emptyTrash.text, role: .destructive) {
                     performFile {
                         try await session.emptyTrash()
                         try await refreshProjectLists()
-                        message = "回收站已清空"
+                        message = FileText.emptied.text
                     }
                 }
-                Button("取消", role: .cancel) {}
+                Button(FileText.cancel.text, role: .cancel) {}
             } message: {
-                Text("回收站内工程将全部永久删除，无法恢复。")
+                Text(FileText.emptyNote.text)
             }
         }
     }
@@ -2851,7 +3021,7 @@ struct ContentView: View {
     private func prepareFileExport(message preparing: String,
                                    make: @escaping @MainActor () async throws -> URL) {
         guard !busy, !saving else {
-            message = "上一项操作仍在进行，请稍后重试"
+            message = FileText.busy.text
             return
         }
         field = nil
@@ -2864,27 +3034,27 @@ struct ContentView: View {
                 // Present on the root view only after `busy` has been released.
                 busy = false
                 exporting = ExportItem(url: url)
-                message = "请在「文件」中选择保存位置"
+                message = FileText.chooseDestination.text
             } catch {
                 busy = false
                 message = ""
-                failure = error.localizedDescription
+                failure = FileIssue.describe(error)
             }
         }
     }
 
     private func exportProjectToFiles() {
         guard edit == nil, preview == nil, pairPreview == nil else {
-            message = "请先确认或取消当前未提交的编辑，再导出工程"
+            message = FileText.finishEdit.text
             return
         }
-        prepareFileExport(message: "正在准备工程副本…") {
+        prepareFileExport(message: FileText.prepareCopy.text) {
             try await session.exportProjectCopy(named: title)
         }
     }
 
     private func exportModelToFiles(format: String) {
-        prepareFileExport(message: "正在生成并校验 \(format.uppercased())…") {
+        prepareFileExport(message: FileText.preparing.format(format.uppercased())) {
             try await session.export(title, format: format)
         }
     }
@@ -2945,16 +3115,16 @@ struct ContentView: View {
                 failure = nil
                 // Export writes a standalone copy; live file association and
                 // unsaved state against the app-local file are unchanged.
-                message = ext == "rad3d" ? "已保存到「文件」" : "已导出到「文件」"
+                message = ext == "rad3d" ? FileText.savedFiles.text : FileText.exported.text
             } else {
                 message = ""
-                failure = "未能确认文件已完整写入「文件」，请重试"
+                failure = FileText.unverified.text
             }
         case .failure(let error):
             cleanupTemporaryExport(item.url)
             message = ""
             if !isUserCancelledError(error) {
-                failure = "导出未完成：" + error.localizedDescription
+                failure = FileIssue.describe(error)
             }
         }
     }
@@ -2962,58 +3132,56 @@ struct ContentView: View {
     private func fileImporterResult(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
-            if let url = urls.first {
-                let mode = importMode
-                Task { @MainActor in
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    if mode == .step { importStep(url) } else { importProject(url) }
-                }
-            }
+            importingFile = false
+            if let url = urls.first { receiveDocument(url, picker: importMode) }
         case .failure(let error):
-            if !isUserCancelledError(error) { failure = error.localizedDescription }
+            if !isUserCancelledError(error) { failure = FileIssue.describe(error) }
         }
     }
 
     private var fileMenu: some View {
         Menu {
-            Button("新建工程") { requestSwitch(nil) }.disabled(busy || saving)
+            if fileDiagnostic != nil, failure != nil {
+                Button(FileText.details.text) { showingFileDiagnostic = true }
+            }
+            Button(FileText.newProject.text) { requestSwitch(nil) }.disabled(busy || saving)
             if !recoveries.isEmpty {
-                Menu("恢复副本 · 打开后另存") {
+                Menu(FileText.recoveryMenu.text) {
                     ForEach(recoveries, id: \.self) { url in
                         Button(url.deletingPathExtension().lastPathComponent) { requestSwitch(url) }
                     }
                 }.disabled(busy || saving)
             }
-            Button("项目管理…") { showProjects = true }.disabled(busy || saving)
+            Button(FileText.manageMenu.text) { showProjects = true }.disabled(busy || saving)
             if !trashedProjects.isEmpty {
-                Menu("回收站") {
+                Menu(FileText.trash.text) {
                     ForEach(trashedProjects, id: \.self) { url in
-                        Button("恢复 " + url.deletingPathExtension().lastPathComponent) {
+                        Button(FileText.restoreName.format(url.deletingPathExtension().lastPathComponent)) {
                             restoreProject(url)
                         }
                     }
                 }.disabled(busy || saving)
             }
             Divider()
-            Button("保存") {
+            Button(FileText.save.text) {
                 if file == nil { name = title; naming = true }
                 else { save(title, updating: true) }
             }.disabled(busy || saving || empty || (file != nil && !dirty))
-            Button("另存为…") { name = title + " 副本"; naming = true }.disabled(busy || saving || empty)
+            Button(FileText.saveAs.text) { name = FileText.copyName.format(title); naming = true }.disabled(busy || saving || empty)
             if recoveryFailed {
-                Button("重试自动保存") { retryCheckpoint() }.disabled(saving)
+                Button(FileText.retry.text) { retryCheckpoint() }.disabled(saving)
             }
-            Button("另存到「文件」…") { exportProjectToFiles() }.disabled(busy || saving || empty)
-            Button("从「文件」导入工程…") { importMode = .project; importingFile = true }.disabled(busy || saving)
-            Button("导入 STEP 模型…") { stepImportNotice = true }.disabled(busy || saving)
+            Button(FileText.saveFiles.text) { exportProjectToFiles() }.disabled(busy || saving || empty)
+            Button(FileText.importProject.text) { importMode = .project; importingFile = true }.disabled(busy || saving)
+            Button(FileText.importStep.text) { stepImportNotice = true }.disabled(busy || saving)
             Divider()
             ForEach(["step","stl"], id: \.self) { format in
-                Button(format == "step" ? "导出 STEP…" : "导出 STL（精细 · mm）…") {
+                Button(format == "step" ? FileText.exportStep.text : FileText.exportSTL.text) {
                     exportModelToFiles(format: format)
                 }.disabled(busy || saving || empty || !hasBody)
             }
-        } label: { Label("文件", systemImage: "folder") }
+        } label: { Label(FileText.menu.text, systemImage: "folder") }
+        .accessibilityIdentifier("file.menu")
         .disabled(pulling || busy || saving || preview != nil || edit != nil)
     }
 
@@ -4943,7 +5111,7 @@ struct ContentView: View {
         .frame(width: 44)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .foregroundStyle(.white)
+        .foregroundStyle(Color(uiColor: SketchStyle.Chrome.railIdleForeground))
     }
 
     private var railGridText: String {
@@ -5001,8 +5169,8 @@ struct ContentView: View {
         AnyView(VStack(spacing:0, content:rows)
             .background(alignment:alignment) {
                 RoundedRectangle(cornerRadius:12,style:.continuous)
-                    .fill(Color(white:0.17).opacity(0.97))
-                    .overlay(RoundedRectangle(cornerRadius:12).stroke(.white.opacity(0.13),lineWidth:0.8))
+                    .fill(Color(uiColor: SketchStyle.Chrome.railBackground))
+                    .overlay(RoundedRectangle(cornerRadius:12).stroke(Color(uiColor: SketchStyle.Chrome.railStroke),lineWidth:0.8))
                     .frame(width:44)
             })
     }
@@ -5115,7 +5283,7 @@ struct ContentView: View {
         }
         .frame(width: 96, alignment: .trailing)
         .buttonStyle(.plain).menuIndicator(.hidden)
-        .foregroundStyle(.white)
+        .foregroundStyle(Color(uiColor: SketchStyle.Chrome.railIdleForeground))
         .disabled(busy)
     }
 
@@ -5592,6 +5760,7 @@ struct ContentView: View {
             return "放样预览 · 点手柄旁确认，或点选另一截面替换第 2 个"
         }
         if let failure { return failure }
+        if recoveryFailed { return FileText.autoRetry.text }
         if edit?.op == .align && edit?.data.isEmpty == true { return "贴合 · 用 Pencil 点选另一实体的目标平面" }
         if edit?.tilted == true { return "方位角从 X 轴起算，倾角从 Z 轴起算 · 拖动 N 调整距离" }
         if inlineDistance { return nil }
@@ -5645,14 +5814,14 @@ struct ContentView: View {
     }
 
     private var saveStatus: String {
-        if saving { return "保存中…" }
-        if recoveryFailed { return "自动保存失败" }
+        if saving { return FileText.saving.text }
+        if recoveryFailed { return FileText.autoFailed.text }
         if empty && !hasUnpersistedDraft { return "" }
-        if file != nil && !dirty && !lastSaveFailed { return "已保存" }
+        if file != nil && !dirty && !lastSaveFailed { return FileText.saved.text }
         if let recoveryRevision, recoveryRevision == committed.revision, !empty {
-            return "已自动保存副本"
+            return FileText.autoSaved.text
         }
-        return "未保存"
+        return FileText.unsaved.text
     }
 
     private var versionDisplay: String {
@@ -5676,11 +5845,11 @@ struct ContentView: View {
     private var headerDetail: String {
         if !free && !shown.dimensions.isEmpty { return shown.dimensions }
         if let active = draft, edit == nil {
-            return active.name + " · " + active.planeLabel + " 平面"
+            return FileText.plane.format(active.name, active.planeLabel)
         }
-        if committed.bodies.isEmpty && committed.sketches.isEmpty { return "空白世界 · 三维空间" }
+        if committed.bodies.isEmpty && committed.sketches.isEmpty { return FileText.blank.text }
         let bodyCount = committed.bodies.filter { $0.amount != 0 }.count
-        return "\(bodyCount) 个实体 · \(committed.sketches.count) 个草图"
+        return FileText.summary.format(bodyCount, committed.sketches.count)
     }
 
     private func selectionTools(_ scene: SceneMesh) -> some View {
@@ -5822,6 +5991,9 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(preferredScheme)
+        .onAppear { syncAppearance() }
+        .onChange(of: appTheme) { _ in syncAppearance() }
+        .onChange(of: systemColorScheme) { _ in syncAppearance() }
     }
 
     private func sketchPlaneLabel(_ snapshot: SketchSnapshot) -> String {
@@ -6036,7 +6208,35 @@ struct ContentView: View {
         }
     }
 
+    // Split the canvas into type-erased layers. A single ZStack of the sketch
+    // pad, viewport, rails and floating editors overflows the device Debug stack
+    // while instantiating ContentView.canvas.
     private var canvas: some View {
+        canvasRoot
+        .overlay {
+            if let entry = planeEntry {
+                SketchPlaneEntryOverlay(entry: entry, size: canvasSize)
+                    .frame(width: canvasSize.width, height: canvasSize.height)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let active = draft, edit == nil, active.isViewRotated {
+                sketchViewRealignButton(active).padding(.top, 10)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private var canvasRoot: some View {
+        ZStack {
+            AnyView(canvasPrimary)
+            AnyView(canvasRails)
+            AnyView(canvasEditors)
+        }
+    }
+
+    private var canvasPrimary: some View {
         ZStack {
             if let active = draft, edit == nil {
                 let binding = Binding<Draft>(get: { draft ?? active }, set: { if draft != nil { draft = $0 } })
@@ -6175,7 +6375,11 @@ struct ContentView: View {
                         .disabled(busy)
                 }
             }
+        }
+    }
 
+    private var canvasRails: some View {
+        ZStack {
             if edit == nil && (showingSketch || !canvasToolsOpen) {
                 AnyView(leftRail)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topTrailing : .topLeading)
@@ -6196,7 +6400,11 @@ struct ContentView: View {
                     .padding(.top, 8)
                     .padding(.horizontal, 104)
             }
+        }
+    }
 
+    private var canvasEditors: some View {
+        ZStack {
             if numericShapePrompt, let active = draft {
                 shapePad(active).disabled(busy)
             } else if canvasToolsOpen {
@@ -6249,19 +6457,6 @@ struct ContentView: View {
                 }
             }
         }
-        .overlay {
-            if let entry = planeEntry {
-                SketchPlaneEntryOverlay(entry: entry, size: canvasSize)
-                    .frame(width: canvasSize.width, height: canvasSize.height)
-            }
-        }
-        .overlay(alignment: .top) {
-            if let active = draft, edit == nil, active.isViewRotated {
-                sketchViewRealignButton(active).padding(.top, 10)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
     }
 
     @ViewBuilder private var selectionToolsCard: some View {
@@ -6271,36 +6466,14 @@ struct ContentView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                fileMenu
-                settings
-                VStack(alignment: .leading) {
-                    HStack(spacing: 6) {
-                        Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
-                        if !saveStatus.isEmpty {
-                            Text(saveStatus).font(.caption).lineLimit(1)
-                                .foregroundStyle(recoveryFailed ? Color.red : Color.secondary)
-                                .layoutPriority(1)
-                        }
-                    }
-                    Text(headerDetail).font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if busy { ProgressView() }
-                if preview != nil || pairPreview != nil {
-                    Text("预览 · 未提交").font(.caption).foregroundStyle(.orange)
-                }
-                if shown.stage > 0 || !shown.bodies.isEmpty {
-                    Text("体积 \(shown.volume.formatted(.number.precision(.fractionLength(3)))) mm³")
-                        .font(.subheadline).monospacedDigit()
-                }
-            }.padding(.horizontal).frame(height: 52)
-            Divider()
-            canvas
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
-        }
+        let _ = syncAppearance()
+        AnyView(workspaceRoot)
         .preferredColorScheme(preferredScheme)
+        .onAppear { syncAppearance() }
+        .onChange(of: appTheme) { _ in syncAppearance() }
+        .onChange(of: systemColorScheme) { _ in
+            if themePreference == .system { syncAppearance() }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -6310,7 +6483,7 @@ struct ContentView: View {
         .sheet(isPresented: $showLibrary) { objectLibrary }
         .sheet(isPresented: $showProjects, onDismiss: drainPendingFileAction) { projectBrowser }
         .sheet(isPresented: $showOpenSourceLicenses) { OpenSourceLicensesView() }
-        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item],
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: importMode.contentTypes,
                       allowsMultipleSelection: false, onCompletion: fileImporterResult)
         .sheet(item: $exporting) { item in
             ExportPicker(item: item) { result in
@@ -6320,25 +6493,32 @@ struct ContentView: View {
                 }
             }
         }
-        .alert("保存到本地工程", isPresented: $naming) {
-            TextField("工程名称", text: $name)
-            Button("取消", role: .cancel) {}
-            Button("保存") { save(name, updating: false) }
+        .alert(FileText.details.text, isPresented: $showingFileDiagnostic) {
+            Button(FileText.close.text, role: .cancel) {}
+        } message: { Text(fileDiagnostic ?? "") }
+        .alert(FileText.saveLocal.text, isPresented: $naming) {
+            TextField(FileText.name.text, text: $name)
+            Button(FileText.cancel.text, role: .cancel) {}
+            Button(FileText.save.text) { save(name, updating: false) }
         }
-        .alert("放弃未保存的建模更改？", isPresented: $discardWarning) {
-            Button("取消", role: .cancel) {
+        .alert(FileText.discardTitle.text, isPresented: $discardWarning) {
+            if incoming != nil {
+                if file == nil { TextField(FileText.name.text, text: $name) }
+                Button(FileText.saveContinue.text) { continueIncoming(saveFirst: true) }
+            }
+            Button(FileText.cancel.text, role: .cancel) {
+                cancelIncoming()
                 pendingTransition = nil
                 destination = nil
             }
-            Button("放弃并继续", role: .destructive) {
+            Button(FileText.discard.text, role: .destructive) {
+                if incoming != nil { continueIncoming(saveFirst: false); return }
                 let transition = pendingTransition
                 pendingTransition = nil
                 destination = nil
                 switch transition {
                 case .open(let url):
                     switchProject(url)
-                case .importSTEP(let url):
-                    importStepNow(url)
                 case .trashCurrent:
                     commitTrashProject(discardCurrent: true)
                 case nil:
@@ -6346,26 +6526,26 @@ struct ContentView: View {
                 }
             }
         } message: {
-            Text("切换或继续操作前，当前尚未手动保存到本地文件的更改将不会写入原工程。可选择取消并保留当前草稿。")
+            Text(FileText.discardNote.text)
         }
-        .alert("重命名工程", isPresented: $projectRenamePrompt) {
-            TextField("工程名称", text: $projectRenameText)
-            Button("取消", role: .cancel) { projectRenameTarget = nil }
-            Button("重命名") { commitProjectRename() }
+        .alert(FileText.renameTitle.text, isPresented: $projectRenamePrompt) {
+            TextField(FileText.name.text, text: $projectRenameText)
+            Button(FileText.cancel.text, role: .cancel) { projectRenameTarget = nil }
+            Button(FileText.rename.text) { commitProjectRename() }
         } message: {
-            Text("只重命名应用内的工程文件；同名工程不会被覆盖。")
+            Text(FileText.renameNote.text)
         }
-        .alert("移入回收站？", isPresented: $projectTrashPrompt) {
-            Button("取消", role: .cancel) { projectTrashTarget = nil }
-            Button("移入回收站", role: .destructive) { commitTrashProject() }
+        .alert(FileText.trashTitle.text, isPresented: $projectTrashPrompt) {
+            Button(FileText.cancel.text, role: .cancel) { projectTrashTarget = nil }
+            Button(FileText.moveTrash.text, role: .destructive) { commitTrashProject() }
         } message: {
-            Text("可在「项目管理」的回收站恢复。当前打开的工程若被移入，会关闭并新建空工程。")
+            Text(FileText.trashNote.text)
         }
-        .alert("导入 STEP 的装配关系可能丢失", isPresented: $stepImportNotice) {
-            Button("取消", role: .cancel) {}
-            Button("选择 STEP 文件") { importMode = .step; importingFile = true }
+        .alert(FileText.stepTitle.text, isPresented: $stepImportNotice) {
+            Button(FileText.cancel.text, role: .cancel) {}
+            Button(FileText.stepChoice.text) { importMode = .step; importingFile = true }
         } message: {
-            Text("多实体将展开为独立实体；装配树、实例约束与 PMI 不保留。源文件只读取，不会覆盖。当前工程若有未保存修改，下一步会再次确认。")
+            Text(FileText.stepNote.text)
         }
         // Canvas tool dismissal on sketch switch/resume runs synchronously inside
         // newSketch/editSketch/completeSketch/resumeSketch; a deferred .onChange here
@@ -6375,15 +6555,62 @@ struct ContentView: View {
         .onChange(of: selection.kind) { kind in
             if kind != .edge { pendingEdgeTool = nil }
         }
-        .task { await startupTasks() }
+        .onOpenURL { receiveDocument($0) }
+        .onChange(of: busy) { _ in drainDocument() }
+        .onChange(of: saving) { _ in drainDocument() }
+        .task {
+            await startupTasks()
+            startupReady = true
+            drainDocument()
+        }
+    }
+
+    private var workspaceRoot: some View {
+        VStack(spacing: 0) {
+            workspaceHeader
+            Divider()
+            canvas
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
+        }
+    }
+
+    private var workspaceHeader: some View {
+        HStack(spacing: 14) {
+            fileMenu
+            settings
+            VStack(alignment: .leading) {
+                HStack(spacing: 6) {
+                    Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+                    if !saveStatus.isEmpty {
+                        Text(saveStatus).font(.caption).lineLimit(1)
+                            .foregroundStyle(recoveryFailed ? Color.red : Color.secondary)
+                            .layoutPriority(1)
+                    }
+                }
+                Text(headerDetail).font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if busy { ProgressView() }
+            if preview != nil || pairPreview != nil {
+                Text("预览 · 未提交").font(.caption).foregroundStyle(.orange)
+            }
+            if shown.stage > 0 || !shown.bodies.isEmpty {
+                Text("体积 \(shown.volume.formatted(.number.precision(.fractionLength(3)))) mm³")
+                    .font(.subheadline).monospacedDigit()
+            }
+        }.padding(.horizontal).frame(height: 52)
     }
 
     private var settings: some View {
         Menu {
             Toggle("左手工具布局", isOn: $leftHand)
-            Toggle("浅色外观", isOn: Binding(
-                get: { appTheme == "light" },
-                set: { appTheme = $0 ? "light" : "dark" }))
+            Picker("外观", selection: Binding(
+                get: { themePreference.rawValue },
+                set: { appTheme = AppThemePreference.parse($0).rawValue })) {
+                Text("跟随系统").tag(AppThemePreference.system.rawValue)
+                Text("亮色").tag(AppThemePreference.light.rawValue)
+                Text("暗色").tag(AppThemePreference.dark.rawValue)
+            }
             Divider()
             Text(versionDisplay).font(.caption).foregroundStyle(.secondary)
             Button("开源许可…") { showOpenSourceLicenses = true }
@@ -6399,6 +6626,138 @@ struct ContentView: View {
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
         return !busy && !saving && !strokeDrainerRunning
+    }
+
+    /// Exercises the production open path, including the pre-confirmation state.
+    private func verifyDocumentRouting() async throws -> String {
+        func fail(_ reason: String) -> NSError {
+            NSError(domain: "Rad3D.DocumentRouting", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: reason])
+        }
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        guard let fixture = SelfTestFixture.url(named: "inch-plate", ext: "step") else {
+            throw fail("STEP fixture missing")
+        }
+        let language = Bundle.main.preferredLocalizations.first ?? ""
+        let chinese = language.hasPrefix("zh")
+        guard FileText.menu.text == (chinese ? "文件" : "File"),
+              FileText.autoFailed.text == (chinese ? "自动保存失败" : "Autosave failed"),
+              FileText.allCases.allSatisfy({ !$0.text.isEmpty && !$0.text.hasPrefix("file.") })
+        else { throw fail("incomplete catalog: " + language) }
+
+        let sourceSession = PlateSession()
+        let sample = try await sourceSession.apply(
+            ModelEdit(op: .extrude, amount: 12.5, data: [100, 100, 10, 8]), revision: 0)
+        let project = root.appendingPathComponent("中文 Part.RAD3D")
+        _ = try await sourceSession.save(to: project, diskRevision: nil)
+        try fm.setAttributes([.posixPermissions: 0o400], ofItemAtPath: project.path)
+        let original = try Data(contentsOf: project)
+        let step = root.appendingPathComponent("副本.STP")
+        try fm.copyItem(at: fixture, to: step)
+        let bad = root.appendingPathComponent("bad.rad3d")
+        try Data("broken".utf8).write(to: bad)
+        let disguised = root.appendingPathComponent("fake.step")
+        try original.write(to: disguised)
+        let directory = root.appendingPathComponent("folder.rad3d")
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        guard (try? ImportMode.resolve(project, expected: .step, reported: nil)) == nil,
+              (try? ImportMode.resolve(project, expected: nil, reported: .png)) == nil,
+              (try? ImportMode.resolve(root.appendingPathComponent("sample.stl"), expected: nil, reported: nil)) == nil,
+              try ImportMode.resolve(step, expected: nil, reported: .data) == .step else {
+            throw fail("type resolution")
+        }
+
+        // Cold launch queues one URL. Duplicate delivery cannot publish twice.
+        let count = try await session.projects().count
+        startupReady = false
+        receiveDocument(project)
+        receiveDocument(project)
+        receiveDocument(step)
+        guard message == FileText.busy.text, queuedDocument == project, file == nil else { throw fail("cold queue") }
+        startupReady = true
+        drainDocument()
+        receiveDocument(project)
+        guard await waitForIdle(60), failure == nil, let local = file, local != project,
+              abs(committed.volume - sample.volume) < 0.001, !dirty,
+              try await session.projects().count == count + 1 else {
+            throw fail("project open " + (failure ?? "state"))
+        }
+        guard local.deletingPathExtension().lastPathComponent == "中文 Part",
+              FileText.summary.format(1, 2) == (chinese ? "1 个实体 · 2 个草图" : "Bodies: 1 · Sketches: 2")
+        else { throw fail("name or parameter formatting") }
+        for rejected in [bad, disguised, directory, root.appendingPathComponent("missing.step")] {
+            let previous = committed.id
+            receiveDocument(rejected)
+            guard await waitForIdle(), failure != nil, file == local, committed.id == previous,
+                  try await session.projects().count == count + 1 else { throw fail("failed open changed state") }
+        }
+        failure = nil
+        edit = ModelEdit(op: .move, body: 1)
+        receiveDocument(project)
+        guard !busy, edit != nil, file == local else { throw fail("active edit guard") }
+        cancelEditCommand()
+        let box = try await session.apply(ModelEdit(op: .extrude, amount: 2, data: [150, 100, 10, 8]),
+                                          revision: committed.revision)
+        committed = box
+        let oldSteps = await session.historyStats().steps
+        receiveDocument(step, picker: .step)
+        guard await waitForIdle(), failure == nil, !discardWarning, file == local,
+              committed.bodies.count == box.bodies.count + 1,
+              await session.historyStats().steps == oldSteps + 1 else { throw fail("STEP append " + (failure ?? "state")) }
+        committed = try await session.apply(ModelEdit(op: .undo), revision: committed.revision)
+        guard abs(committed.volume - box.volume) < 0.01, dirty else { throw fail("append undo") }
+
+        receiveDocument(project, picker: .project)
+        guard await waitForIdle(), incoming != nil, discardWarning,
+              let staged = incoming?.document.url,
+              try await session.projects().count == count + 1 else { throw fail("premature copy") }
+        discardWarning = false
+        cancelIncoming()
+        guard !fm.fileExists(atPath: staged.path) else { throw fail("cancel leaked staging file") }
+        guard file == local, dirty, try await session.projects().count == count + 1 else {
+            throw fail("cancel modified project or library")
+        }
+
+        busy = true
+        receiveDocument(step)
+        guard queuedDocument == step, incoming == nil else { throw fail("busy queue") }
+        busy = false
+        drainDocument()
+        guard await waitForIdle(), discardWarning else { throw fail("STEP switch warning") }
+        discardWarning = false
+        continueIncoming(saveFirst: true)
+        guard await waitForIdle(), failure == nil, file == nil, dirty, committed.bodies.count == 1,
+              abs(committed.volume - 50.8 * 25.4 * 6.35) < 0.05,
+              abs(try await PlateSession().load(local).0.volume - box.volume) < 0.01 else {
+            throw fail("STEP new project " + (failure ?? "state"))
+        }
+
+        receiveDocument(project)
+        guard await waitForIdle(), discardWarning else { throw fail("missing save prompt") }
+        name = local.deletingPathExtension().lastPathComponent
+        discardWarning = false
+        continueIncoming(saveFirst: true)
+        guard await waitForIdle(), failure == FileText.duplicateName.text, file == nil, dirty,
+              try await session.projects().count == count + 1 else { throw fail("save failure switched project") }
+        receiveDocument(project)
+        guard await waitForIdle(), discardWarning else { throw fail("retry prompt") }
+        discardWarning = false
+        continueIncoming(saveFirst: false)
+        guard await waitForIdle(), failure == nil, file != nil, file != local,
+              try await session.projects().count == count + 2,
+              try Data(contentsOf: project) == original, try Data(contentsOf: fixture) == Data(contentsOf: step),
+              await session.historyStats().steps == 0 else { throw fail("collision or source modified") }
+
+        await session.failNextCheckpoint()
+        await checkpoint(force: true)
+        guard recoveryFailed, saveStatus == FileText.autoFailed.text else { throw fail("disk failure") }
+        failure = "unrelated"
+        await checkpoint(force: true)
+        guard !recoveryFailed, failure == "unrelated" else { throw fail("retry erased unrelated error") }
+        return "PASS documentRouting language=\(language) cold=1 dedup=1 readOnly=1 cancel=1 saveFirst=1 saveFailure=1 appendUndo=1 sourceUnchanged=1 recovery=1"
     }
 
     private func writeUIFlowReport(_ text: String, run: UUID) {
@@ -6942,26 +7301,26 @@ struct ContentView: View {
             guard !dirty, saveStatus.isEmpty else { throw fail("blank status not clean") }
             let box0 = try await session.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 40, 30]), revision: 0)
             committed = box0
-            guard dirty, saveStatus == "未保存" else { throw fail("unsaved status after first commit") }
+            guard dirty, saveStatus == FileText.unsaved.text else { throw fail("unsaved status after first commit") }
             await checkpoint(force: true)
-            guard !recoveryFailed, recoveryRevision == committed.revision, saveStatus == "已自动保存副本" else {
+            guard !recoveryFailed, recoveryRevision == committed.revision, saveStatus == FileText.autoSaved.text else {
                 throw fail("auto-saved status missing")
             }
             saving = true
             let savingLabel = saveStatus
             saving = false
-            guard savingLabel == "保存中…" else { throw fail("saving status label") }
+            guard savingLabel == FileText.saving.text else { throw fail("saving status label") }
             await session.failNextCheckpoint()
             await checkpoint(force: true)
-            guard recoveryFailed, saveStatus == "自动保存失败" else { throw fail("checkpoint failure state") }
+            guard recoveryFailed, saveStatus == FileText.autoFailed.text else { throw fail("checkpoint failure state") }
             retryCheckpoint()
             for _ in 0..<100 where recoveryFailed {
                 try await Task.sleep(nanoseconds: 30_000_000)
             }
-            guard !recoveryFailed, saveStatus == "已自动保存副本" else { throw fail("checkpoint retry UI did not recover") }
+            guard !recoveryFailed, saveStatus == FileText.autoSaved.text else { throw fail("checkpoint retry UI did not recover") }
 
             save("beta-UI保存-\(UUID().uuidString.prefix(8))", updating: false)
-            guard await waitForIdle(), failure == nil, let savedURL = file, !dirty, saveStatus == "已保存" else {
+            guard await waitForIdle(), failure == nil, let savedURL = file, !dirty, saveStatus == FileText.saved.text else {
                 throw fail("manual save did not reach saved status: \(failure ?? "none")")
             }
             guard let extFeature = committed.items.first(where: { $0.operation == .extrude })?.feature else {
@@ -6969,10 +7328,10 @@ struct ContentView: View {
             }
             let modified = try await session.apply(ModelEdit(op: .update, face: extFeature, amount: 9), revision: committed.revision)
             committed = modified
-            guard dirty, saveStatus != "已保存" else { throw fail("post-save edit not dirty") }
+            guard dirty, saveStatus != FileText.saved.text else { throw fail("post-save edit not dirty") }
             let undone = try await session.apply(ModelEdit(op: .undo), revision: modified.revision)
             committed = undone
-            guard committed.revision != (diskRevision ?? 0), !dirty, saveStatus == "已保存" else {
+            guard committed.revision != (diskRevision ?? 0), !dirty, saveStatus == FileText.saved.text else {
                 throw fail("undo back to saved geometry still reported dirty")
             }
             // Real C++ stale-revision write failure: file, baseline and status must not be faked.
@@ -6980,7 +7339,7 @@ struct ContentView: View {
             let baselineBeforeFail = savedBaseline
             diskRevision = (correctDiskRevision ?? committed.revision) &+ 99
             save(title, updating: true)
-            guard await waitForIdle(), failure != nil, file == savedURL, saveStatus != "已保存",
+            guard await waitForIdle(), failure != nil, file == savedURL, saveStatus != FileText.saved.text,
                   savedBaseline?.volume == baselineBeforeFail?.volume,
                   savedBaseline?.sketches == baselineBeforeFail?.sketches else {
                 throw fail("failed manual save overwrote file/status")
@@ -6992,7 +7351,7 @@ struct ContentView: View {
             diskRevision = correctDiskRevision
             failure = nil
             lastSaveFailed = false
-            guard !dirty, saveStatus == "已保存" else { throw fail("restore clean diskRevision failed") }
+            guard !dirty, saveStatus == FileText.saved.text else { throw fail("restore clean diskRevision failed") }
 
             // B. 50 rapid parameter changes settle on last input; cancel writes nothing.
             session = PlateSession()
@@ -7285,9 +7644,9 @@ struct ContentView: View {
             guard edit == nil, preview == nil, previewedEdit == nil, pairPreview == nil, pairTool == nil,
                   pairPicks.isEmpty, selection.ids.isEmpty, !selection.multiple, pendingEdgeTool == nil,
                   regionSketch == nil, selectedRegion == nil, modelNumber == nil, !dimensionPrompt,
-                  draft == nil, file?.path == targetURL.path, committed.bodies.count == 1,
+                  draft == nil, sameFilePath(file, targetURL), committed.bodies.count == 1,
                   abs(committed.volume - targetBuilt.volume) < 1e-5,
-                  !dirty, saveStatus == "已保存",
+                  !dirty, saveStatus == FileText.saved.text,
                   !loadedCanUndo, loadedSteps == 0 else {
                 throw fail("loadProject left transient residual or undo history")
             }
@@ -7656,6 +8015,27 @@ struct ContentView: View {
             guard let target = draft?.dimensionTarget else { throw fail("dimension target missing") }
             dimensionTapped(contour: target.contour, edge: target.edge)
             guard dimensionPrompt else { throw fail("dimension tap did not open prompt") }
+            let padTheme = appTheme
+            let padCamera = camera
+            let padRevision = committed.revision
+            let padSelection = selection
+            let padPicks = draft?.picks
+            let padSteps = await session.historyStats().steps
+            draft?.snap = true
+            dimensionText = "100"
+            appTheme = AppThemePreference.light.rawValue
+            syncAppearance()
+            appTheme = AppThemePreference.dark.rawValue
+            syncAppearance()
+            guard dimensionPrompt, dimensionText == "100", draft?.snap == true,
+                  camera.yaw == padCamera.yaw, camera.tilt == padCamera.tilt,
+                  committed.revision == padRevision, selection.ids == padSelection.ids,
+                  draft?.picks == padPicks, await session.historyStats().steps == padSteps,
+                  SketchStyle.appearance == .dark else {
+                throw fail("appearance switch changed calculator, snap, camera or history")
+            }
+            appTheme = padTheme
+            syncAppearance()
             dimensionText = "120"
             applyDimension()
             guard dimensionPrompt else { throw fail("second dimension skipped preview guard") }
@@ -8160,7 +8540,7 @@ struct ContentView: View {
             }
             writeUIFlowReport("PASS ui-flow sketches=\(committed.sketches.count) objects=copy/rename/visibility/delete " +
                               "numericFirst=ok emptyRecovery=ok firstStrokeUndo=ok entryOriginCentre=ok viewRealign=ok constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok primitives=ok polygonEdit=ok rectangleEdit=ok slotEdit=ok labelDrag=ok blankTap=ok labelInput=ok previewClear=ok strokeQueue=ok threePoint=ok ellipse=ok arcSlot=ok loft=ok sweep=ok spline=ok controlMultiSpan=ok newSplineContinuation=ok delete=ok " +
-                              "betaMeasureDebounce=1 betaEmptyRecoveryKeep=1 betaBlankClearState=1", run: run)
+                              "betaMeasureDebounce=1 betaEmptyRecoveryKeep=1 betaBlankClearState=1 appearance=1", run: run)
         } catch {
             writeUIFlowReport("FAIL ui-flow \(error.localizedDescription)", run: run)
         }
@@ -8398,6 +8778,22 @@ struct ContentView: View {
             edit = fillet
             updateModelPreview(fillet)
             guard await waitForModelPreview(fillet) else { throw fail("fillet preview missing before commit") }
+            let filletTheme = appTheme
+            let filletCamera = camera
+            let filletRevision = committed.revision
+            let filletSelection = selection.ids
+            let filletSteps = await session.historyStats().steps
+            let filletPreviewVolume = preview?.volume
+            appTheme = AppThemePreference.light.rawValue
+            syncAppearance()
+            guard preview != nil, edit?.amount == 3, committed.revision == filletRevision,
+                  camera.yaw == filletCamera.yaw, camera.tilt == filletCamera.tilt,
+                  selection.ids == filletSelection, await session.historyStats().steps == filletSteps,
+                  preview?.volume == filletPreviewVolume, SketchStyle.appearance == .light else {
+                throw fail("appearance switch changed fillet preview, camera or history")
+            }
+            appTheme = filletTheme
+            syncAppearance()
             runModel(fillet)
             let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
             guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
@@ -10917,6 +11313,13 @@ struct ContentView: View {
         if process.arguments.contains("--show-edges") { selection.kind = .edge }
         guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
         free = true; draft = nil; lastStableDraft = nil
+        if process.arguments.contains("--verify-document-routing") {
+            let result = FileManager.default.temporaryDirectory
+                .appendingPathComponent("document-routing-\(run.uuidString).txt")
+            do { try await verifyDocumentRouting().write(to: result, atomically: true, encoding: .utf8) }
+            catch { try? "FAIL documentRouting \(error.localizedDescription)".write(to: result, atomically: true, encoding: .utf8) }
+            return
+        }
         if process.arguments.contains("--verify-file-delivery") {
             let result = FileManager.default.temporaryDirectory
                 .appendingPathComponent("file-delivery-\(run.uuidString).txt")

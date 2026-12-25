@@ -101,6 +101,8 @@ xcrun devicectl device copy from --device "$device" \
     }
 launch_test ui-flow
 read_report ui-flow 'PASS ui-flow '
+launch_test document-routing
+read_report document-routing 'PASS documentRouting '
 if [[ -n "${RAD3D_DEVICE_EXTRA_MODES:-}" ]]; then
     read -r -a extra_specs <<< "$RAD3D_DEVICE_EXTRA_MODES"
     for spec in "${extra_specs[@]}"; do

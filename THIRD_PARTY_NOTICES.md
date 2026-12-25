@@ -21,7 +21,7 @@ Rad3D 的触控建模产品方向受到 **[Shapr3D](https://www.shapr3d.com/)** 
 
 ## 3. 项目版权与主要许可证
 
-除另有声明外，Rad3D 自有源代码采用 **Mozilla Public License 2.0（MPL-2.0）** 发布，见 [LICENSE](LICENSE)。
+除另有声明外，Rad3D 自有源代码采用 **Mozilla Public License 2.0（MPL-2.0）** 发布，见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。源码文件附带 MPL-2.0 Exhibit A 声明。
 
 - **项目版权：** © 2026 RadStudioTeam。
 - **模型与工程：** 用户使用 Rad3D 创作的模型、工程文件及其设计成果归创作者所有。
@@ -45,14 +45,18 @@ MPL-2.0 是文件级开源许可证：修改受 MPL 许可的文件并分发时�
 | --- | --- | --- | --- | --- | --- |
 | [Open CASCADE Technology（OCCT）](https://github.com/Open-Cascade-SAS/OCCT) | 8.0.2 | 共享几何内核，由 iPad 与 Android 客户端链接 | GNU LGPL 2.1 + Open CASCADE Exception 1.0 | `Copyright (c) Open CASCADE SAS` | [occt-license.md](website/licenses/occt-license.md) |
 | [RapidJSON](https://github.com/Tencent/rapidjson) | 1.1.0 | 工程与文件格式的 JSON 处理 | MIT（随附第三方组件另有说明） | `Copyright (C) 2015 THL A29 Limited, a Tencent company, and Milo Yip. All rights reserved.` | [rapidjson.txt](website/licenses/rapidjson.txt) |
+| [zlib](https://zlib.net/) | SDK / NDK 提供的实现 | `.rad3d` 工程归档读写 | zlib License | `Copyright (C) 1995-2022 Jean-loup Gailly and Mark Adler` | [zlib.txt](website/licenses/zlib.txt) |
+| [LLVM libc++](https://github.com/llvm/llvm-project) | Android NDK 27 | Android APK 随附的 `libc++_shared.so` | Apache 2.0 with LLVM Exceptions | LLVM Project and contributors | [licenses/llvm-libc++.txt](licenses/llvm-libc++.txt) |
 | [Morphicons](https://www.morphicons.com/) | 2.0.2 | 官网 SVG 图标渲染与路径变形，打包进 `website/assets/js/site.js` | MIT | `Copyright (c) 2026 Guillermo` | [morphicons.txt](website/licenses/morphicons.txt) |
 | [Lucide](https://lucide.dev/) | 1.96.0 | 官网图标数据，经 Morphicons 渲染 | ISC；部分 Feather 衍生图标为 MIT | `Copyright (c) 2026 Lucide Icons and Contributors`；Feather 部分 `Copyright (c) 2013-present Cole Bemis` | [lucide.txt](website/licenses/lucide.txt) |
 | [esbuild](https://esbuild.github.io/) | 0.28.2 | 构建工具，仅用于打包官网脚本，不进入运行时依赖 | MIT | `Copyright (c) 2020 Evan Wallace` | [esbuild.txt](website/licenses/esbuild.txt) |
 
-### 其中两项需要特别留意的义务
+### 其中几项需要特别留意的义务
 
 - **OCCT（LGPL-2.1 + OCCT Exception 1.0）**：发布包含 OCCT 的可执行文件前，必须逐项履行通知、源码获取方式、可重建方式及随附许可证等义务，并保留其附加例外条款。静态链接时尤其需要复核。详见 [OCCT 许可证原文](website/licenses/occt-license.md)。
 - **RapidJSON（MIT）**：其许可证文件同时包含随附第三方组件声明，再分发时应保留其许可证文件与版权声明，见 [rapidjson.txt](website/licenses/rapidjson.txt)。
+- **zlib**：再分发时应保留版权与许可声明，见 [zlib.txt](website/licenses/zlib.txt)。产品文档中的致谢受欢迎，但不是强制条件。
+- **LLVM libc++**：Android 发布包分发 `libc++_shared.so` 时，应随附 Apache 2.0 with LLVM Exceptions 声明，见 [licenses/llvm-libc++.txt](licenses/llvm-libc++.txt)。
 
 官方网站与本文档引用的其他构建、验证工具（CMake、CTest、Gradle、Gmsh、Bambu Studio 等）不随核心产品分发，各自归其项目与贡献者所有，具体条款以各自项目为准。提及这些工具仅用于说明实际开发与验证流程，不表示其开发者与 Rad3D 存在合作或背书关系。
 

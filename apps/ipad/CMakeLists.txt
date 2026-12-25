@@ -26,6 +26,12 @@ if(RAD3D_UI_PREVIEW)
     XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "org.rad3d.ipad.preview"
     XCODE_ATTRIBUTE_SWIFT_ACTIVE_COMPILATION_CONDITIONS "UI_PREVIEW")
 else()
+  set_target_properties(Rad3D PROPERTIES
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Info.plist.in")
+  set(catalogs Resources/Files.xcstrings Resources/InfoPlist.xcstrings)
+  set_source_files_properties(${catalogs} PROPERTIES MACOSX_PACKAGE_LOCATION Resources
+    XCODE_EXPLICIT_FILE_TYPE text.json.xcstrings)
+  target_sources(Rad3D PRIVATE ${catalogs} Rad3D/FileText.swift Rad3D/FileIntake.swift)
   target_sources(Rad3D PRIVATE Bridge/Rad3DCoreBridge.mm Viewport/Viewport.swift
     Rad3D/Modeling.swift Rad3D/SketchPrimitives.swift Rad3D/SketchModel.swift
     Rad3D/SketchStyle.swift Rad3D/ToolIcons.swift Rad3D/WorkspaceControls.swift

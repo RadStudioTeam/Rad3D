@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 /// The three colour-coded sketch definition states. Fully defined is judged up
@@ -18,6 +19,43 @@ enum SketchDefinitionState: String {
     }
 }
 
+extension Notification.Name {
+    static let rad3dAppearanceDidChange = Notification.Name("rad3dAppearanceDidChange")
+}
+
+/// Stored `appTheme` values. Missing or unknown keys follow the system.
+enum AppThemePreference: String {
+    case system
+    case light
+    case dark
+
+    static func parse(_ raw: String?) -> AppThemePreference {
+        switch raw {
+        case AppThemePreference.light.rawValue: return .light
+        case AppThemePreference.dark.rawValue: return .dark
+        default: return .system
+        }
+    }
+
+    /// Manual modes ignore later system changes. Follow-system returns nil so
+    /// SwiftUI does not install a preferred colour scheme.
+    var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    func resolved(system: ColorScheme) -> UIUserInterfaceStyle {
+        switch self {
+        case .light: return .light
+        case .dark: return .dark
+        case .system: return system == .light ? .light : .dark
+        }
+    }
+}
+
 /// Single source of truth for sketch canvas styling.
 ///
 /// Values, roles and the state mapping are documented in
@@ -25,13 +63,42 @@ enum SketchDefinitionState: String {
 /// docs/06-interaction-rules.md. Keep drawing code on these tokens instead of
 /// adding literal colours, widths or dash patterns at call sites.
 enum SketchStyle {
+    /// Resolved canvas appearance. The root view writes this before children draw.
+    private(set) static var appearance: UIUserInterfaceStyle = .dark
+    static var isLight: Bool { appearance == .light }
+
+    /// Apply a complete light or dark palette. Unspecified styles are rejected
+    /// so a partial theme cannot replace the previous complete set.
+    @discardableResult
+    static func apply(_ style: UIUserInterfaceStyle) -> Bool {
+        guard style == .light || style == .dark else { return false }
+        if appearance == style { return true }
+        appearance = style
+        NotificationCenter.default.post(name: .rad3dAppearanceDidChange, object: nil)
+        return true
+    }
+
+    static func pick(_ dark: UIColor, _ light: UIColor) -> UIColor {
+        isLight ? light : dark
+    }
+
+    static func resolved(_ color: UIColor) -> UIColor {
+        color.resolvedColor(with: UITraitCollection(userInterfaceStyle: isLight ? .light : .dark))
+    }
+
+    static func rgb(_ color: UIColor) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        resolved(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return (r, g, b, a)
+    }
+
     // MARK: Surface and reference line work
 
     enum Surface {
-        static let canvas = UIColor(white: 0.075, alpha: 1)
-        static let grid = UIColor(white: 1, alpha: 0.075)
+        static var canvas: UIColor { pick(UIColor(white: 0.075, alpha: 1), UIColor(red: 0.957, green: 0.949, blue: 0.925, alpha: 1)) }
+        static var grid: UIColor { pick(UIColor(white: 1, alpha: 0.075), UIColor(white: 0, alpha: 0.10)) }
         static let gridWidth: CGFloat = 0.6
-        static let reference = UIColor(white: 0.78, alpha: 0.30)
+        static var reference: UIColor { pick(UIColor(white: 0.78, alpha: 0.30), UIColor(white: 0.18, alpha: 0.38)) }
         static let referenceWidth: CGFloat = 0.8
     }
 
@@ -39,12 +106,12 @@ enum SketchStyle {
 
     enum Geometry {
         static let width: CGFloat = 2.0
-        static let underDefined = UIColor(red: 0.34, green: 0.76, blue: 1.0, alpha: 1)
-        static let fullyDefined = UIColor(red: 0.25, green: 0.84, blue: 0.52, alpha: 1)
-        static let selected = UIColor.systemOrange
-        static let error = UIColor.systemRed
+        static var underDefined: UIColor { pick(UIColor(red: 0.34, green: 0.76, blue: 1.0, alpha: 1), UIColor(red: 0.039, green: 0.416, blue: 0.620, alpha: 1)) }
+        static var fullyDefined: UIColor { pick(UIColor(red: 0.25, green: 0.84, blue: 0.52, alpha: 1), UIColor(red: 0.047, green: 0.478, blue: 0.243, alpha: 1)) }
+        static var selected: UIColor { pick(UIColor(red: 1.0, green: 0.624, blue: 0.039, alpha: 1), UIColor(red: 0.639, green: 0.278, blue: 0.0, alpha: 1)) }
+        static var error: UIColor { pick(UIColor(red: 1.0, green: 0.271, blue: 0.227, alpha: 1), UIColor(red: 0.769, green: 0.118, blue: 0.118, alpha: 1)) }
         static let constructionAlpha: CGFloat = 0.64
-        static let fill = UIColor(red: 0.18, green: 0.70, blue: 0.68, alpha: 1)
+        static var fill: UIColor { pick(UIColor(red: 0.18, green: 0.70, blue: 0.68, alpha: 1), UIColor(red: 0.08, green: 0.48, blue: 0.46, alpha: 1)) }
         static let fillAlpha: CGFloat = 0.10
         static let selectedFillAlpha: CGFloat = 0.26
 
@@ -63,10 +130,10 @@ enum SketchStyle {
         static let previewWidth: CGFloat = 1.5
         static let guideWidth: CGFloat = 1.0
         static let axisWidth: CGFloat = 1.0
-        static let helper = UIColor(red: 0.69, green: 0.59, blue: 1.0, alpha: 1)
+        static var helper: UIColor { pick(UIColor(red: 0.69, green: 0.59, blue: 1.0, alpha: 1), UIColor(red: 0.357, green: 0.247, blue: 0.749, alpha: 1)) }
         static let helperAlpha: CGFloat = 0.86
-        static let axisX = UIColor(red: 1.0, green: 0.42, blue: 0.37, alpha: 1)
-        static let axisY = UIColor(red: 0.26, green: 0.82, blue: 0.52, alpha: 1)
+        static var axisX: UIColor { pick(UIColor(red: 1.0, green: 0.42, blue: 0.37, alpha: 1), UIColor(red: 0.769, green: 0.231, blue: 0.196, alpha: 1)) }
+        static var axisY: UIColor { pick(UIColor(red: 0.26, green: 0.82, blue: 0.52, alpha: 1), UIColor(red: 0.122, green: 0.541, blue: 0.290, alpha: 1)) }
         static let axisAlpha: CGFloat = 0.42
         static let handleGuideAlpha: CGFloat = 0.85
         static let angleArcWidth: CGFloat = 1.5
@@ -78,7 +145,7 @@ enum SketchStyle {
     // MARK: Points and handles
 
     enum Point {
-        static let helper = Line.helper
+        static var helper: UIColor { Line.helper }
         static let vertexRadius: CGFloat = 3.2
         static let selectedVertexRadius: CGFloat = 5.0
         static let vertexRingWidth: CGFloat = 1.0
@@ -89,8 +156,8 @@ enum SketchStyle {
         static let handleRadius: CGFloat = 3.8
         static let activeRadius: CGFloat = 8.0
         static let activeRingWidth: CGFloat = 1.5
-        static let ring = UIColor.white
-        static let knobInk = UIColor.black
+        static var ring: UIColor { pick(UIColor.white, UIColor(white: 0.11, alpha: 1)) }
+        static var knobInk: UIColor { pick(UIColor.black, UIColor(white: 0.12, alpha: 1)) }
         static let transformRadius: CGFloat = 7
         static let transformRingRadius: CGFloat = 9
         static let rotationKnobRadius: CGFloat = 10.0
@@ -99,7 +166,7 @@ enum SketchStyle {
     // MARK: Snap feedback
 
     enum Snap {
-        static let color = UIColor(red: 0.20, green: 0.88, blue: 0.75, alpha: 1)
+        static var color: UIColor { pick(UIColor(red: 0.20, green: 0.88, blue: 0.75, alpha: 1), UIColor(red: 0.043, green: 0.498, blue: 0.439, alpha: 1)) }
         static let haloAlpha: CGFloat = 0.22
         static let haloRadius: CGFloat = 19
         static let ringRadius: CGFloat = 11
@@ -110,7 +177,8 @@ enum SketchStyle {
     // MARK: Dimension annotation (GB/T 4458.4 structure)
 
     enum Dimension {
-        static let color = UIColor(red: 0.92, green: 0.90, blue: 0.85, alpha: 1)
+        static var color: UIColor { pick(UIColor(red: 0.92, green: 0.90, blue: 0.85, alpha: 1), UIColor(red: 0.165, green: 0.157, blue: 0.141, alpha: 1)) }
+        static var selectedForeground: UIColor { UIColor.white }
         static let lineWidth: CGFloat = 1.0
         static let offset: CGFloat = 36
         static let extensionGap: CGFloat = 2
@@ -121,7 +189,7 @@ enum SketchStyle {
         static let cornerRadius: CGFloat = 8
         static let padding = CGSize(width: 10, height: 5)
         static let spacing: CGFloat = 10
-        static let backdrop = UIColor(white: 0.075, alpha: 0.94)
+        static var backdrop: UIColor { Surface.canvas.withAlphaComponent(0.94) }
 
         // All sizes are screen points. Zooming a sketch must not shrink tap targets.
         struct Metrics {
@@ -176,8 +244,8 @@ enum SketchStyle {
     // MARK: Constraint badges
 
     enum Badge {
-        static let background = UIColor(white: 0.16, alpha: 0.96)
-        static let foreground = UIColor(red: 0.92, green: 0.90, blue: 0.85, alpha: 1)
+        static var background: UIColor { pick(UIColor(white: 0.16, alpha: 0.96), UIColor(red: 0.902, green: 0.886, blue: 0.847, alpha: 0.96)) }
+        static var foreground: UIColor { pick(UIColor(red: 0.92, green: 0.90, blue: 0.85, alpha: 1), UIColor(red: 0.165, green: 0.157, blue: 0.141, alpha: 1)) }
         static let fontSize: CGFloat = 11
         static let cornerRadius: CGFloat = 4
         static let padding = CGSize(width: 5, height: 2)
@@ -187,25 +255,25 @@ enum SketchStyle {
     // MARK: 3D world-overlay planes, axes, pick-order badges and extrude arrow
 
     enum Overlay3D {
-        static let planeActiveFill = UIColor.systemBlue.withAlphaComponent(0.38)
-        static let planeIdleFill = UIColor(white: 1, alpha: 0.075)
-        static let planeActiveStroke = UIColor.cyan
-        static let planeIdleStroke = UIColor(white: 1, alpha: 0.50)
-        static let planeActiveText = UIColor.cyan
-        static let planeIdleText = UIColor(white: 1, alpha: 0.85)
+        static var planeActiveFill: UIColor { UIColor.systemBlue.withAlphaComponent(0.38) }
+        static var planeIdleFill: UIColor { pick(UIColor(white: 1, alpha: 0.075), UIColor(white: 0, alpha: 0.08)) }
+        static var planeActiveStroke: UIColor { pick(UIColor.cyan, UIColor(red: 0.00, green: 0.48, blue: 0.62, alpha: 1)) }
+        static var planeIdleStroke: UIColor { pick(UIColor(white: 1, alpha: 0.50), UIColor(white: 0.12, alpha: 0.55)) }
+        static var planeActiveText: UIColor { planeActiveStroke }
+        static var planeIdleText: UIColor { pick(UIColor(white: 1, alpha: 0.85), UIColor(white: 0.12, alpha: 0.88)) }
         static let planeActiveWidth: CGFloat = 2.8
         static let planeIdleWidth: CGFloat = 1.3
         static let planeActiveFontSize: CGFloat = 15
         static let planeIdleFontSize: CGFloat = 12
-        static let axisZ = UIColor(red: 0.32, green: 0.58, blue: 1.0, alpha: 1)
-        static let axisX = UIColor(red: 0.86, green: 0.37, blue: 0.32, alpha: 1)
-        static let axisY = UIColor(red: 0.26, green: 0.65, blue: 0.45, alpha: 1)
+        static var axisZ: UIColor { pick(UIColor(red: 0.32, green: 0.58, blue: 1.0, alpha: 1), UIColor(red: 0.16, green: 0.38, blue: 0.78, alpha: 1)) }
+        static var axisX: UIColor { pick(UIColor(red: 0.86, green: 0.37, blue: 0.32, alpha: 1), UIColor(red: 0.72, green: 0.24, blue: 0.20, alpha: 1)) }
+        static var axisY: UIColor { pick(UIColor(red: 0.26, green: 0.65, blue: 0.45, alpha: 1), UIColor(red: 0.14, green: 0.48, blue: 0.32, alpha: 1)) }
         static let axisAlpha: CGFloat = 0.95
         static let axisWidth: CGFloat = 2.0
         // Base-plane fold-in transition overlay (entry feedback, not a 2D definition state).
-        static let planeTurnFill = UIColor.systemBlue
-        static let planeTurnGridColor = UIColor.white
-        static let planeTurnStrokeColor = UIColor.cyan
+        static var planeTurnFill: UIColor { UIColor.systemBlue }
+        static var planeTurnGridColor: UIColor { pick(UIColor.white, UIColor(white: 0.18, alpha: 1)) }
+        static var planeTurnStrokeColor: UIColor { planeActiveStroke }
         static let planeTurnGridWidth: CGFloat = 0.75
         static let planeTurnRevealWidth: CGFloat = 1.6
         static let planeTurnFlipStartWidth: CGFloat = 2.8
@@ -215,15 +283,15 @@ enum SketchStyle {
     /// Pick-order badges (1/2) and the extrude direction arrow in the 3D overlay.
     /// first/second distinguish pick order, not geometric definition state.
     enum PickBadge {
-        static let first = UIColor(red: 0.13, green: 0.45, blue: 1.0, alpha: 1)
-        static let second = UIColor(red: 0.95, green: 0.52, blue: 0.10, alpha: 1)
-        static let ring = UIColor.white
+        static var first: UIColor { pick(UIColor(red: 0.13, green: 0.45, blue: 1.0, alpha: 1), UIColor(red: 0.10, green: 0.34, blue: 0.78, alpha: 1)) }
+        static var second: UIColor { pick(UIColor(red: 0.95, green: 0.52, blue: 0.10, alpha: 1), UIColor(red: 0.72, green: 0.36, blue: 0.04, alpha: 1)) }
+        static var ring: UIColor { pick(UIColor.white, UIColor(white: 0.12, alpha: 1)) }
         static let ringWidth: CGFloat = 2.0
         static let radius: CGFloat = 14
         static let fontSize: CGFloat = 15
         static let text = UIColor.white
-        static let extrudeArrow = UIColor(red: 0.17, green: 0.43, blue: 1.0, alpha: 1)
-        static let extrudeArrowHalo = UIColor.white
+        static var extrudeArrow: UIColor { first }
+        static var extrudeArrowHalo: UIColor { pick(UIColor.white, UIColor(white: 0.12, alpha: 1)) }
         static let extrudeArrowHaloAlpha: CGFloat = 0.88
         static let extrudeArrowOuterWidth: CGFloat = 8
         static let extrudeArrowWidth: CGFloat = 5
@@ -234,18 +302,18 @@ enum SketchStyle {
     enum FloatingBadge {
         static let iconSize: CGFloat = 38
         static let iconFontSize: CGFloat = 15
-        static let iconBackground = UIColor(white: 0.16, alpha: 0.96)
-        static let iconForeground = UIColor(red: 0.92, green: 0.90, blue: 0.85, alpha: 1)
+        static var iconBackground: UIColor { pick(UIColor(white: 0.16, alpha: 0.96), UIColor(red: 0.902, green: 0.886, blue: 0.847, alpha: 0.96)) }
+        static var iconForeground: UIColor { Badge.foreground }
         static let activeBackground = UIColor.systemBlue
         static let activeForeground = UIColor.white
-        static let disabledBackground = UIColor(white: 0.42, alpha: 0.92)
-        static let stroke = UIColor.white
+        static var disabledBackground: UIColor { pick(UIColor(white: 0.42, alpha: 0.92), UIColor(white: 0.62, alpha: 0.92)) }
+        static var stroke: UIColor { pick(UIColor.white, UIColor(white: 0.12, alpha: 1)) }
         static let strokeAlpha: CGFloat = 0.24
         static let strokeWidth: CGFloat = 1.0
         static let cornerRadius: CGFloat = 10
         static let capsuleStrokeAlpha: CGFloat = 0.16
         static let capsuleStrokeWidth: CGFloat = 0.6
-        static let labelBackground = UIColor.white
+        static var labelBackground: UIColor { pick(UIColor.white, UIColor(white: 0.98, alpha: 1)) }
         static let labelForeground = UIColor(white: 0.08, alpha: 1)
         static let labelFontSize: CGFloat = 14
         static let labelHeight: CGFloat = 40
@@ -256,8 +324,8 @@ enum SketchStyle {
     }
 
     enum SplitPreview {
-        static let plane = UIColor(red: 0.24, green: 0.56, blue: 1.0, alpha: 1)
-        static let error = UIColor.systemRed
+        static var plane: UIColor { pick(UIColor(red: 0.24, green: 0.56, blue: 1.0, alpha: 1), UIColor(red: 0.12, green: 0.38, blue: 0.78, alpha: 1)) }
+        static var error: UIColor { Geometry.error }
         static let fillAlpha: CGFloat = 0.15
         static let width: CGFloat = 1.5
     }
@@ -265,16 +333,16 @@ enum SketchStyle {
     /// DimensionPad canvas calculator tokens. Error text borrows Geometry.error
     /// (validation feedback), not a geometry definition state.
     enum Pad {
-        static let background = UIColor(white: 0.14, alpha: 1)
-        static let keyBackground = UIColor(white: 1, alpha: 0.09)
+        static var background: UIColor { pick(UIColor(white: 0.14, alpha: 1), UIColor(red: 0.969, green: 0.961, blue: 0.941, alpha: 1)) }
+        static var keyBackground: UIColor { pick(UIColor(white: 1, alpha: 0.09), UIColor(white: 0, alpha: 0.08)) }
         static let okBackground = FloatingBadge.activeBackground
-        static let keyForeground = UIColor.white
+        static var keyForeground: UIColor { pick(UIColor.white, UIColor(white: 0.11, alpha: 1)) }
         static let okForeground = FloatingBadge.activeForeground
-        static let entryBackground = UIColor(white: 1, alpha: 0.16)
-        static let titleForeground = Badge.foreground
-        static let readoutForeground = Badge.foreground
-        static let borderColor = UIColor(white: 1, alpha: 0.22)
-        static let error = Geometry.error
+        static var entryBackground: UIColor { pick(UIColor(white: 1, alpha: 0.16), UIColor(white: 0, alpha: 0.08)) }
+        static var titleForeground: UIColor { Badge.foreground }
+        static var readoutForeground: UIColor { Badge.foreground }
+        static var borderColor: UIColor { pick(UIColor(white: 1, alpha: 0.22), UIColor(white: 0, alpha: 0.18)) }
+        static var error: UIColor { Geometry.error }
         static let strokeWidth: CGFloat = 1
         static let cornerRadius: CGFloat = 16
         static let keyCornerRadius: CGFloat = 8
@@ -295,12 +363,17 @@ enum SketchStyle {
 
     /// Neutral left-rail tool chrome tokens (never encode sketch definition state).
     enum Chrome {
-        static let railActiveForeground = UIColor.black
-        static let railIdleForeground = UIColor.white
-        static let railActiveBackground = UIColor.white
+        static var railBackground: UIColor { pick(UIColor(white: 0.17, alpha: 0.97), UIColor(red: 0.910, green: 0.902, blue: 0.882, alpha: 0.97)) }
+        static var railStroke: UIColor { pick(UIColor(white: 1, alpha: 0.13), UIColor(white: 0, alpha: 0.14)) }
+        static var railActiveForeground: UIColor { pick(UIColor.black, UIColor.white) }
+        static var railIdleForeground: UIColor { pick(UIColor.white, UIColor(white: 0.11, alpha: 1)) }
+        static var railActiveBackground: UIColor { pick(UIColor.white, UIColor(white: 0.12, alpha: 1)) }
         static let railIdleBackground = UIColor.clear
-        static let railTriangleActive = UIColor(white: 0, alpha: 0.6)
-        static let railTriangleIdle = UIColor(white: 1, alpha: 0.85)
+        static var railTriangleActive: UIColor { pick(UIColor(white: 0, alpha: 0.6), UIColor(white: 1, alpha: 0.75)) }
+        static var railTriangleIdle: UIColor { pick(UIColor(white: 1, alpha: 0.85), UIColor(white: 0.11, alpha: 0.80)) }
+        static var cubeFace: UIColor { pick(UIColor(white: 0.22, alpha: 1), UIColor(white: 0.78, alpha: 1)) }
+        static var cubeText: UIColor { pick(UIColor.white, UIColor(white: 0.12, alpha: 1)) }
+        static var cubeStroke: UIColor { pick(UIColor(white: 1, alpha: 0.35), UIColor(white: 0.12, alpha: 0.40)) }
         static let shadowColor = UIColor.black
         static let shadowOpacity: CGFloat = 0.12
         static let disabledOpacity: CGFloat = 0.45
@@ -312,6 +385,73 @@ enum SketchStyle {
         static let cornerRadius: CGFloat = 8
         static let triangleSize: CGFloat = 8
     }
+
+    /// Metal viewport colours. Body materials stay on the user/style path;
+    /// only the surrounding canvas, grid, axes and idle edges follow appearance.
+    enum Viewport {
+        static var canvas: UIColor { pick(UIColor(red: 0.075, green: 0.085, blue: 0.10, alpha: 1), UIColor(red: 0.933, green: 0.941, blue: 0.953, alpha: 1)) }
+        static var grid: UIColor { pick(UIColor(red: 0.16, green: 0.20, blue: 0.25, alpha: 1), UIColor(red: 0.72, green: 0.75, blue: 0.78, alpha: 1)) }
+        static var edge: UIColor { pick(UIColor(red: 0.06, green: 0.16, blue: 0.26, alpha: 1), UIColor(red: 0.18, green: 0.22, blue: 0.28, alpha: 1)) }
+        static var hiddenEdge: UIColor { pick(UIColor(red: 0.42, green: 0.49, blue: 0.58, alpha: 1), UIColor(red: 0.42, green: 0.45, blue: 0.50, alpha: 1)) }
+        static var axisX: UIColor { Overlay3D.axisX }
+        static var axisY: UIColor { Overlay3D.axisY }
+        static var selected: UIColor { Geometry.selected }
+    }
+
+    static func contrastRatio(_ a: UIColor, _ b: UIColor) -> CGFloat {
+        func channel(_ value: CGFloat) -> CGFloat {
+            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        func luminance(_ color: UIColor) -> CGFloat {
+            let (r, g, b, _) = rgb(color)
+            return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+        }
+        let l1 = luminance(a), l2 = luminance(b)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    /// Design targets: ordinary text 4.5:1, key graphics 3:1 against the canvas.
+    static func contrastFailure() -> String? {
+        let previous = appearance
+        defer { _ = apply(previous) }
+        for style in [UIUserInterfaceStyle.dark, .light] {
+            guard apply(style) else { return "apply \(style.rawValue)" }
+            let name = style == .light ? "light" : "dark"
+            let canvas = Surface.canvas
+            let graphics: [(String, UIColor)] = [
+                ("underDefined", Geometry.underDefined), ("fullyDefined", Geometry.fullyDefined),
+                ("selected", Geometry.selected), ("error", Geometry.error),
+                ("helper", Line.helper), ("snap", Snap.color),
+                ("axisX", Line.axisX), ("axisY", Line.axisY)
+            ]
+            for (role, color) in graphics {
+                let ratio = contrastRatio(color, canvas)
+                if ratio < 3 { return "\(name) \(role) \(String(format: "%.2f", ratio))" }
+            }
+            // Dark idle edges sit on shaded faces, matching the existing CAD
+            // outline. Light edges must also stay readable against the canvas.
+            if style == .light {
+                let edge = contrastRatio(Viewport.edge, Viewport.canvas)
+                if edge < 3 { return "light viewportEdge \(String(format: "%.2f", edge))" }
+            }
+            let textPairs: [(String, UIColor, UIColor)] = [
+                ("dimension", Dimension.color, canvas),
+                ("badge", Badge.foreground, Badge.background),
+                ("pad", Pad.keyForeground, Pad.background),
+                ("rail", Chrome.railIdleForeground, Chrome.railBackground),
+                ("icon", FloatingBadge.iconForeground, FloatingBadge.iconBackground)
+            ]
+            for (role, fg, bg) in textPairs {
+                let ratio = contrastRatio(fg, bg)
+                if ratio < 4.5 { return "\(name) \(role) \(String(format: "%.2f", ratio))" }
+            }
+        }
+        let held = appearance
+        if apply(.unspecified) || appearance != held { return "unspecified fallback" }
+        return nil
+    }
+
+    static func verifyContrast() -> Bool { contrastFailure() == nil }
 
     /// Canvas labels follow GB/T 4458.4: millimetre values omit "mm".
     static let showsMillimetreSuffixOnCanvas = false

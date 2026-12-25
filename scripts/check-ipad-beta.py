@@ -9,6 +9,7 @@ and rejects development/ad-hoc provisioning (get-task-allow=true or
 ProvisionedDevices in embedded.mobileprovision, or codesign get-task-allow=true).
 """
 import argparse
+import json
 from pathlib import Path
 import plistlib
 import re
@@ -147,6 +148,46 @@ def codesign_entitlements(codesign, app):
     return {}
 
 
+def check_documents(app, info, check):
+    expected = {
+        "org.rad3d.project": ("UTExportedTypeDeclarations", ["rad3d"]),
+        "org.rad3d.step": ("UTImportedTypeDeclarations", ["step", "stp"]),
+    }
+    def entries(key):
+        items = info.get(key)
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            check(False, f"missing or malformed {key}")
+            return []
+        return items
+
+    declarations = entries("CFBundleDocumentTypes")
+    check(len(declarations) == len(expected), "unexpected document handler count")
+    check(info.get("LSSupportsOpeningDocumentsInPlace") is False, "external files must open as copies")
+    for identifier, (key, extensions) in expected.items():
+        matching = [item for item in entries(key) if item.get("UTTypeIdentifier") == identifier]
+        tags = matching[0].get("UTTypeTagSpecification") if len(matching) == 1 else None
+        check(isinstance(tags, dict) and tags.get("public.filename-extension") == extensions,
+              f"invalid {key} for {identifier}")
+        check(any(entry.get("LSItemContentTypes") == [identifier]
+                  and entry.get("CFBundleTypeRole") == "Viewer" for entry in declarations),
+              f"missing copy-only handler for {identifier}")
+
+    resources = Path(__file__).resolve().parents[1] / "apps/ipad/Resources"
+    for table in ("Files", "InfoPlist"):
+        catalog = json.loads((resources / f"{table}.xcstrings").read_text())["strings"]
+        for language in ("en", "zh-Hans"):
+            path = app / f"{language}.lproj" / f"{table}.strings"
+            try:
+                compiled = plistlib.loads(path.read_bytes())
+            except (OSError, plistlib.InvalidFileException):
+                check(False, f"missing or invalid {path.name} ({language})")
+                continue
+            for key, item in catalog.items():
+                value = item["localizations"][language]["stringUnit"]["value"]
+                check(isinstance(compiled, dict) and compiled.get(key) == value,
+                      f"missing or stale {key} in {path.name} ({language})")
+
+
 def main(argv=None):
     args = parse_args(argv)
     app = Path(args.app)
@@ -168,6 +209,7 @@ def main(argv=None):
     check(info is not None, "missing or unreadable Info.plist")
 
     if info is not None:
+        check_documents(app, info, check)
         for key, expected in {
             "CFBundleIdentifier": "org.rad3d.ipad",
             "CFBundleShortVersionString": "0.0.1",
@@ -355,7 +397,7 @@ def main(argv=None):
     short_version = info["CFBundleShortVersionString"] if info else "?"
     build_version = info["CFBundleVersion"] if info else "?"
     print(f"PASS iPad Release {short_version} build {build_version} iPadOnly=1 minimumOS=16.0 "
-          f"privacy=1 licenses=1 testFlagsAbsent=1 fixturesAbsent=1 signing={signing_label}")
+          f"privacy=1 licenses=1 testFlagsAbsent=1 fixturesAbsent=1 documents=1 languages=2 signing={signing_label}")
     return 0
 
 

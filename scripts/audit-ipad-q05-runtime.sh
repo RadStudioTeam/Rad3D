@@ -65,6 +65,8 @@ capture left-hand YES dark --show-edge-tool
 capture right-hand NO dark --show-edge-tool
 capture light-pad NO light --show-inspector --show-pad
 capture dark-pad NO dark --show-model-pad
+capture system-light NO system --show-inspector --show-pad
+capture light-canvas NO light --show-workspace
 capture rotated NO dark --show-rotated-dimensions
 capture extrude-keypad NO dark --show-extrude-keypad
 xcrun simctl launch --terminate-running-process "$device" "$bundle" >/dev/null
