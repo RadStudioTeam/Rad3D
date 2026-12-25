@@ -12,6 +12,7 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
+#include <Standard_Failure.hxx>
 #include <GProp_GProps.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
@@ -25,12 +26,19 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <array>
+#include <atomic>
+#include <random>
+#include <sstream>
+#include <mutex>
 #include <numbers>
 #include <cmath>
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct rad3d_session {
@@ -39,25 +47,70 @@ struct rad3d_session {
     double length{}, width{}, height{}, x{}, y{}, holeRadius{}, fillet{};
 };
 static thread_local std::string error;
+static std::string safeWhat(const std::exception& e, const char* fallback) {
+    const char* w = e.what();
+    return (w && *w) ? std::string(w) : std::string(fallback);
+}
+static std::string wideToUtf8(const std::wstring& text) {
+    if (text.empty()) return {};
+    const auto value = std::filesystem::path(text).u8string();
+    return {value.begin(), value.end()};
+}
+// Divergence-theorem volume for reference/imported mesh bodies (Solid::metrics
+// intentionally rejects meshes). Uses absolute per-body volume.
+static double meshVolumeMm3(const rad3d::Solid& solid) {
+    double v6 = 0;
+    for (const auto& tri : solid.meshTriangles(false)) {
+        const auto& a = tri[0];
+        const auto& b = tri[1];
+        const auto& c = tri[2];
+        v6 += a.x * (b.y * c.z - b.z * c.y) +
+              a.y * (b.z * c.x - b.x * c.z) +
+              a.z * (b.x * c.y - b.y * c.x);
+    }
+    return std::abs(v6) / 6.0;
+}
 template<class F> static int guard(F&& fn) {
     try { error.clear(); fn(); return 0; }
-    catch (const std::exception& e) { error = e.what(); return 1; }
-    catch (...) { error = "Unknown Rad3D error"; return 1; }
+    catch (const Standard_Failure& f) {
+        try {
+            const char* w = f.what();
+            error = (w && *w) ? (std::string("几何内核异常：") + w)
+                              : std::string("几何内核操作失败（OCCT Standard_Failure）");
+        } catch (...) { error = "几何内核操作失败"; }
+        return 1;
+    }
+    catch (const std::exception& e) {
+        try { error = safeWhat(e, "几何操作失败"); } catch (...) {}
+        return 1;
+    }
+    catch (...) {
+        try { error = "未知几何操作错误"; } catch (...) {}
+        return 1;
+    }
 }
 
 extern "C" rad3d_session* rad3d_session_create() {
-    try { return new rad3d_session; } catch (...) { error = "Unable to create session"; return nullptr; }
+    try { error.clear(); return new rad3d_session; }
+    catch (const std::exception& e) { try { error = safeWhat(e, "无法创建会话"); } catch (...) {} return nullptr; }
+    catch (...) { try { error = "无法创建会话"; } catch (...) {} return nullptr; }
 }
-extern "C" void rad3d_session_destroy(rad3d_session* s) { delete s; }
+extern "C" void rad3d_session_destroy(rad3d_session* s) {
+    try { delete s; } catch (...) {}
+}
 extern "C" const char* rad3d_last_error() { return error.c_str(); }
-extern "C" uint64_t rad3d_revision(const rad3d_session* s) { return s ? s->document.revision() : 0; }
-extern "C" int rad3d_body_count(const rad3d_session* s) { return s ? static_cast<int>(s->document.bodies().size()) : 0; }
+extern "C" uint64_t rad3d_revision(const rad3d_session* s) {
+    try { return s ? s->document.revision() : 0; } catch (...) { return 0; }
+}
+extern "C" int rad3d_body_count(const rad3d_session* s) {
+    try { return s ? static_cast<int>(s->document.bodies().size()) : 0; } catch (...) { return 0; }
+}
 extern "C" int rad3d_volume_mm3(const rad3d_session* s, double* result) {
     return guard([&] {
-        if (!s || !result) throw std::invalid_argument("Session and output are required");
+        if (!s || !result) throw std::invalid_argument("会话或体积输出指针为空");
         double volume = 0;
         for (const auto& body : s->document.bodies())
-            volume += body.solid.metrics().volume_mm3;
+            volume += body.solid.isMesh() ? meshVolumeMm3(body.solid) : body.solid.metrics().volume_mm3;
         *result = volume;
     });
 }
@@ -169,14 +222,14 @@ extern "C" int rad3d_shaded_scene(const rad3d_session* s, rad3d_shaded_sink sink
     return buildScene(s,nullptr,sink,context);
 }
 extern "C" int rad3d_create_mounting_plate(rad3d_session* s) {
-    if (!s) { error = "Null session"; return 1; }
+    if (!s) { error = "会话为空，无法创建安装板"; return 1; }
     return guard([&] {
         if (s->length>0) throw std::invalid_argument("Plate editing in progress");
         s->document.add(L"Mounting plate", rad3d::Solid::mounting_plate());
     });
 }
 extern "C" int rad3d_undo(rad3d_session* s) {
-    if (!s) { error = "Null session"; return 1; }
+    if (!s) { error = "会话为空，无法撤销"; return 1; }
     return guard([&] {
         if (!s->document.canUndo()) return;
         s->document.undo();
@@ -184,15 +237,19 @@ extern "C" int rad3d_undo(rad3d_session* s) {
     });
 }
 extern "C" int rad3d_redo(rad3d_session* s) {
-    if (!s) { error = "Null session"; return 1; }
+    if (!s) { error = "会话为空，无法重做"; return 1; }
     return guard([&] {
         if (!s->document.canRedo()) return;
         s->document.redo();
         if (s->length > 0) ++s->stage;
     });
 }
-extern "C" int rad3d_plate_stage(const rad3d_session* s) { return s ? s->stage : 0; }
-extern "C" int rad3d_can_redo(const rad3d_session* s) { return s && s->document.canRedo(); }
+extern "C" int rad3d_plate_stage(const rad3d_session* s) {
+    try { return s ? s->stage : 0; } catch (...) { return 0; }
+}
+extern "C" int rad3d_can_redo(const rad3d_session* s) {
+    try { return s && s->document.canRedo(); } catch (...) { return 0; }
+}
 
 extern "C" rad3d_session* rad3d_plate_next(const rad3d_session* source, uint64_t base,
                                            int action, double a, double b, double c) {
@@ -256,13 +313,17 @@ extern "C" rad3d_session* rad3d_plate_next(const rad3d_session* source, uint64_t
     });
     return failed ? nullptr : next.release();
 }
-extern "C" int rad3d_can_undo(const rad3d_session* s) { return s && s->document.canUndo(); }
+extern "C" int rad3d_can_undo(const rad3d_session* s) {
+    try { return s && s->document.canUndo(); } catch (...) { return 0; }
+}
 extern "C" int rad3d_plate_values(const rad3d_session* s, double values[7]) {
-    if (!s || !values || !s->stage) return 0;
-    double p[]={s->length,s->width,s->height,s->x,s->y,2*s->holeRadius,s->fillet};
-    int n=s->stage==1 ? 3 : (s->stage==2 ? 6 : 7);
-    std::copy_n(p,n,values);
-    return n;
+    try {
+        if (!s || !values || !s->stage) return 0;
+        double p[]={s->length,s->width,s->height,s->x,s->y,2*s->holeRadius,s->fillet};
+        int n=s->stage==1 ? 3 : (s->stage==2 ? 6 : 7);
+        std::copy_n(p,n,values);
+        return n;
+    } catch (...) { return 0; }
 }
 
 namespace {
@@ -326,9 +387,10 @@ extern "C" rad3d_session* rad3d_edit_next(const rad3d_session* source,uint64_t r
         auto& doc=next->document;
         const int op=e.operation;
         if (op==R3_UNDO || op==R3_REDO) {
+            // 与 rad3d_undo/rad3d_redo 空栈 no-op 契约一致：空栈返回未变化候选，
+            // 不报错、不提交、不改变 revision 与历史步数。
             if (op==R3_UNDO && doc.canUndo()) doc.undo();
             else if (op==R3_REDO && doc.canRedo()) doc.redo();
-            else throw std::invalid_argument("没有可恢复的操作");
         } else if (op>=R3_NEW && op<=R3_REVOLVE) {
             SketchFeatureRequest req;
             req.name=L"实体 "+std::to_wstring(doc.nextBodyId());
@@ -403,38 +465,158 @@ extern "C" rad3d_session* rad3d_edit_next(const rad3d_session* source,uint64_t r
             if (!doc.updateFeatureSketch(sk,reason)) throw std::runtime_error(reason);
         } else if (op==R3_UPDATE) {
             auto f=doc.feature(e.face);
-            if (f.kind==FeatureKind::SketchForm && !f.form && f.operation!=FeatureOp::ThroughCut)
+            if (f.kind==FeatureKind::SketchForm && f.form>=0 && f.form<=2 && f.operation!=FeatureOp::ThroughCut)
                 f.extent=f.operation==FeatureOp::CutDepth ? -std::abs(e.amount) : e.amount;
             else if (f.kind==FeatureKind::ToolApply &&
                     (f.tool.kind==ToolKind::Fillet || f.tool.kind==ToolKind::Chamfer ||
                      f.tool.kind==ToolKind::PushPull)) f.tool.value=e.amount;
             else throw std::invalid_argument("此特征不支持数值修改");
             std::string reason;
-            if (!doc.updateFeature(f.id,f,reason)) throw std::runtime_error(reason);
+            if (!doc.updateFeature(f.id,f,reason))
+                throw std::runtime_error(reason.empty() ? "特征数值更新失败（与现有约束或几何冲突）" : reason);
         } else if (op==R3_HIDE) doc.toggle(e.body);
         else if (op>=R3_UNION && op<=R3_INTERSECT) {
             doc.combine(e.body,e.face,BooleanOp(op-R3_UNION),e.copies!=0);
             // A boolean becomes the next recipe's base. Undo restores the previous recipe.
+            // setFeatureHistory does not commit: combine() already recorded one undo step
+            // with the pre-combine recipe, so undo/redo restore exact bodies and history.
             doc.setFeatureHistory({});
-        } else throw std::invalid_argument("未知操作");
+        } else throw std::invalid_argument("未知操作（放样/扫掠请使用 rad3d_loft_next / rad3d_sweep_next）");
     });
     return failed ? nullptr : next.release();
 }
 
+static bool validUtf8Bytes(std::string_view text) {
+    const auto* s=reinterpret_cast<const unsigned char*>(text.data());
+    const size_t n=text.size();
+    for (size_t i=0;i<n;) {
+        const unsigned char c=s[i];
+        if (c==0) return false;
+        if (c<0x80) { ++i; continue; }
+        size_t extra=0;
+        unsigned int cp=0, minCp=0;
+        if ((c&0xE0)==0xC0) { extra=1; cp=c&0x1F; minCp=0x80; }
+        else if ((c&0xF0)==0xE0) { extra=2; cp=c&0x0F; minCp=0x800; }
+        else if ((c&0xF8)==0xF0) { extra=3; cp=c&0x07; minCp=0x10000; }
+        else return false;
+        if (i+extra>=n) return false;
+        for (size_t k=1;k<=extra;++k) {
+            if ((s[i+k]&0xC0)!=0x80) return false;
+            cp=(cp<<6)|(s[i+k]&0x3F);
+        }
+        if (cp<minCp || cp>0x10FFFF || (cp>=0xD800 && cp<=0xDFFF)) return false;
+        i+=extra+1;
+    }
+    return true;
+}
+
+static std::filesystem::path utf8Path(const char* text) {
+    if (!text || !*text) throw std::invalid_argument("路径为空");
+    const size_t len=std::strlen(text);
+    if (len>4096) throw std::invalid_argument("路径长度超过限制");
+    const std::string_view view(text,len);
+    if (!validUtf8Bytes(view)) throw std::invalid_argument("路径包含无效的 UTF-8 编码字节");
+    const auto* first=reinterpret_cast<const char8_t*>(view.data());
+    return std::filesystem::path(std::u8string_view(first,view.size()));
+}
+
+static std::string lowerExt(const std::filesystem::path& p) {
+    const auto u8=p.extension().u8string();
+    std::string ext(u8.begin(),u8.end());
+    std::ranges::transform(ext,ext.begin(),[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+    return ext;
+}
+
 static auto projectPath(const char* path) {
-    if (!path || !*path) throw std::invalid_argument("Missing project path");
-    auto p=std::filesystem::u8path(path);
-    if (p.extension()!=".rad3d") throw std::invalid_argument("Expected .rad3d project");
+    auto p=utf8Path(path);
+    if (lowerExt(p)!=".rad3d" || p.stem().empty() || p.filename()=="." || p.filename()=="..")
+        throw std::invalid_argument("工程文件扩展名必须为 .rad3d");
     return p;
+}
+
+namespace {
+struct PlateTemplateCheck {
+    bool valid=false;
+    bool structural=true;
+    int stage=0;
+    std::string error;
+};
+
+// Single source of truth for the mountingPlateMM marker. rad3d_save_project may
+// write the marker only when rad3d_open_project's template branch would accept
+// the exact document; otherwise the project is saved as a general model (no
+// marker) so reopening never rejects a project that was just saved.
+PlateTemplateCheck checkPlateTemplate(const rad3d::Document& doc,const std::vector<double>& p,int schema) {
+    PlateTemplateCheck out;
+    if (p.size()!=3 && p.size()!=6 && p.size()!=7) {
+        out.error="安装板参数数量无效（须为 3、6 或 7 个）";
+        return out;
+    }
+    if (schema!=7 || doc.bodies().size()!=1 || !doc.bodies()[0].visible ||
+        doc.bodies()[0].solid.isMesh() || !doc.sketches().empty() || doc.hasFeatureHistory()) {
+        out.error="仅支持结构完整的本地安装板模板工程（或不含 mountingPlateMM 参数的通用工程）";
+        return out;
+    }
+    out.structural=false;
+    out.stage=p.size()==3 ? 1 : (p.size()==6 ? 2 : 3);
+    // Shorter templates omit the bore/fillet fields; stage gates their use.
+    std::array<double,7> v{};
+    for (std::size_t i=0;i<p.size();++i) v[i]=p[i];
+    const auto m=doc.bodies()[0].solid.metrics();
+    const auto r=v[5]/2, f=v[6];
+    const double area=v[0]*v[1]-std::numbers::pi*r*r-(4-std::numbers::pi)*f*f;
+    if (m.solid_count!=1 || !(area>0) || !(std::abs(m.volume_mm3/(area*v[2])-1)<1e-6) ||
+        (out.stage>=2 && std::min({v[3],v[4],v[0]-v[3],v[1]-v[4]})<=r) ||
+        2*f>=std::min(v[0],v[1])) {
+        out.error="安装板参数与实体不一致";
+        return out;
+    }
+    for (int i=0;i<3;++i)
+        if (!(std::abs(m.size_mm[i]-v[i])<1e-5)) {
+            out.error="工程尺寸不一致";
+            return out;
+        }
+    out.valid=true;
+    return out;
+}
 }
 
 extern "C" int rad3d_save_project(const rad3d_session* s,const char* path,int create,uint64_t revision) {
     return guard([&] {
-        double values[7];
+        if (!s) throw std::invalid_argument("会话为空，无法保存工程");
+        // A referenced sketch changed through action:"put" leaves the new
+        // sketch next to the old body until an explicit rebuild. Saving that
+        // intermediate state would reopen inconsistent, so refuse before any
+        // destination byte is touched.
+        if (s->document.featureHistory().needsRebuild)
+            throw std::runtime_error("工程存在待重建的特征历史（被引用草图已修改，实体尚未更新），请先重建特征后再保存");
+        double values[7]{};
         int n=rad3d_plate_values(s,values);
-        if (!s || (s->document.bodies().empty() && s->document.sketches().empty())) throw std::invalid_argument("请先创建实体或草图");
+        if (s->document.bodies().empty() && s->document.sketches().empty()) throw std::invalid_argument("请先创建实体或草图");
+        // 对称性预检：files::open 会拒绝约束残差未满足或引用无效的草图，
+        // 因此保存前先行拦截并列出冲突草图与约束 #id，绝不写出自己打不开的工程，
+        // 也不改动目标路径上已有的正式文件字节。
+        auto ensureOpenableSketch=[](const rad3d::Sketch& sk) {
+            const auto st=rad3d::constraints::check(sk);
+            if (st.ok()) return;
+            std::string ids;
+            for (int cid:st.involved) { if (!ids.empty()) ids+=", "; ids+="#"+std::to_string(cid); }
+            std::string name;
+            try { name=wideToUtf8(sk.name); } catch (...) {}
+            std::string msg="草图 #"+std::to_string(sk.id)+(name.empty()?"":"（"+name+"）")+
+                "存在未满足或无效的约束（冲突约束 id: "+(ids.empty()?"未知":ids)+
+                "），请先删除或修正冲突约束后再保存，以免文件无法重新打开";
+            if (!st.message.empty()) msg+="："+st.message;
+            throw std::invalid_argument(msg);
+        };
+        for (const auto& sk:s->document.sketches()) ensureOpenableSketch(sk);
+        for (const auto& sk:s->document.featureHistory().baseSketches) ensureOpenableSketch(sk);
         rad3d::files::SaveOptions options;
-        options.plate.assign(values,values+n);
+        // Only keep the wizard marker for a still-pure template that open can
+        // validate; sketches, extra bodies or feature history fall back to a
+        // general project without mountingPlateMM.
+        const std::vector<double> plate(values,values+n);
+        if (checkPlateTemplate(s->document,plate,7).valid) options.plate=plate;
         options.mustNotExist=create!=0;
         if (!create) {
             options.expectedDocumentId=s->document.documentId();
@@ -450,30 +632,25 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
         std::vector<double> p;
         int schema=0;
         auto doc=rad3d::files::open(projectPath(path),&schema,&p);
-        // files::open already validates the upper schema bound and required features.
-        if (schema>=7 && p.empty() &&
-            (!doc.bodies().empty() || !doc.sketches().empty()) &&
-            std::ranges::none_of(doc.bodies(), [](const auto& b){ return b.solid.isMesh(); })) {
-            result=std::make_unique<rad3d_session>();
-            result->document=std::move(doc);
+        // 安装板向导模板分支：保留原有 schema 与参数尺寸一致性校验。
+        if (!p.empty()) {
+            const auto plateCheck=checkPlateTemplate(doc,p,schema);
+            if (!plateCheck.valid) {
+                if (plateCheck.structural) throw std::invalid_argument(plateCheck.error);
+                throw std::runtime_error(plateCheck.error);
+            }
+            const int stage=plateCheck.stage;
+            p.resize(7);
+            const auto r=p[5]/2, f=p[6];
+            result=std::make_unique<rad3d_session>(rad3d_session{
+                std::move(doc),stage,p[0],p[1],p[2],p[3],p[4],r,f});
             return;
         }
-        if (schema!=7 || p.empty() || doc.bodies().size()!=1 || !doc.bodies()[0].visible ||
-            doc.bodies()[0].solid.isMesh() || !doc.sketches().empty() || doc.hasFeatureHistory())
-            throw std::invalid_argument("仅支持本地安装板模板工程");
-        auto m=doc.bodies()[0].solid.metrics();
-        const int stage=p.size()==3 ? 1 : (p.size()==6 ? 2 : 3);
-        p.resize(7);
-        const auto r=p[5]/2, f=p[6];
-        const double area=p[0]*p[1]-std::numbers::pi*r*r-(4-std::numbers::pi)*f*f;
-        if (m.solid_count!=1 || !(area>0) || !(std::abs(m.volume_mm3/(area*p[2])-1)<1e-6) ||
-            (stage>=2 && std::min({p[3],p[4],p[0]-p[3],p[1]-p[4]})<=r) ||
-            2*f>=std::min(p[0],p[1]))
-            throw std::runtime_error("安装板参数与实体不一致");
-        for (int i=0;i<3;++i)
-            if (!(std::abs(m.size_mm[i]-p[i])<1e-5)) throw std::runtime_error("工程尺寸不一致");
-        result=std::make_unique<rad3d_session>(rad3d_session{
-            std::move(doc),stage,p[0],p[1],p[2],p[3],p[4],r,f});
+        // 通用工程分支：files::open 已完成 ZIP/CRC、schema、实体 BRep/mesh、草图几何与约束校验。
+        // 完整恢复 Document（实体、可见性、独立草图、featureHistory、detached 标志、documentId/revision），
+        // 会话保持自由建模状态（stage=0，plate 参数为 0），支持多实体、网格体、放样扫掠与布尔脱离配方工程。
+        result=std::make_unique<rad3d_session>();
+        result->document=std::move(doc);
     });
     return failed ? nullptr : result.release();
 }
@@ -485,7 +662,7 @@ extern "C" rad3d_session* rad3d_import_step(const rad3d_session* source,
         if (!source || !path || !*path) throw std::invalid_argument("Session and STEP path are required");
         if (source->document.revision()!=revision)
             throw std::invalid_argument("工程已更新，请重新确认");
-        auto input=std::filesystem::u8path(path);
+        auto input=utf8Path(path);
         std::string ext=input.extension().string();
         std::ranges::transform(ext,ext.begin(),[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
         if (ext!=".step" && ext!=".stp") throw std::invalid_argument("请选择 .step 或 .stp 文件");
@@ -501,7 +678,7 @@ extern "C" rad3d_session* rad3d_import_stl(const rad3d_session* source,
         if (!source || !path || !*path) throw std::invalid_argument("Session and STL path are required");
         if (source->document.revision()!=revision)
             throw std::invalid_argument("工程已更新，请重新确认");
-        auto input=std::filesystem::u8path(path);
+        auto input=utf8Path(path);
         std::string ext=input.extension().string();
         std::ranges::transform(ext,ext.begin(),[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
         if (ext!=".stl") throw std::invalid_argument("请选择 .stl 文件");
@@ -511,51 +688,211 @@ extern "C" rad3d_session* rad3d_import_stl(const rad3d_session* source,
     return failed ? nullptr : result.release();
 }
 
+namespace {
+struct ExportBodyStats {
+    std::array<double,3> lo{1e300,1e300,1e300};
+    std::array<double,3> hi{-1e300,-1e300,-1e300};
+    double volume=0;
+    int solids=0;
+};
+
+// Measures one body the way exportFile(id=0) sees it. Exact bodies contribute
+// their topology solid count, exact volume and world bounding box; mesh bodies
+// contribute their triangulation volume and bounding box.
+ExportBodyStats exportStatsFor(const rad3d::Solid& solid) {
+    ExportBodyStats st;
+    if (solid.isMesh()) {
+        const auto triangles=solid.meshTriangles(false);
+        if (triangles.empty()) throw std::runtime_error("待导出网格没有三角面");
+        double v6=0;
+        for (const auto& tri : triangles) {
+            const double pts[3][3]={{tri[0].x,tri[0].y,tri[0].z},
+                                    {tri[1].x,tri[1].y,tri[1].z},
+                                    {tri[2].x,tri[2].y,tri[2].z}};
+            for (const auto& p : pts)
+                for (int k=0;k<3;++k) {
+                    st.lo[k]=std::min(st.lo[k],p[k]);
+                    st.hi[k]=std::max(st.hi[k],p[k]);
+                }
+            v6+=pts[0][0]*(pts[1][1]*pts[2][2]-pts[1][2]*pts[2][1])+
+                pts[0][1]*(pts[1][2]*pts[2][0]-pts[1][0]*pts[2][2])+
+                pts[0][2]*(pts[1][0]*pts[2][1]-pts[1][1]*pts[2][0]);
+        }
+        st.volume=std::abs(v6)/6.0;
+        st.solids=1;
+        return st;
+    }
+    const auto m=solid.metrics();
+    if (m.solid_count<1 || !std::isfinite(m.volume_mm3) || !(m.volume_mm3>0))
+        throw std::runtime_error("待导出实体几何无效");
+    const auto c=solid.center();
+    const double center[3]={c.x,c.y,c.z};
+    for (int k=0;k<3;++k) {
+        if (!std::isfinite(center[k]) || !std::isfinite(m.size_mm[k]) || m.size_mm[k]<0)
+            throw std::runtime_error("待导出实体尺寸无效");
+        st.lo[k]=center[k]-m.size_mm[k]*0.5;
+        st.hi[k]=center[k]+m.size_mm[k]*0.5;
+    }
+    st.volume=m.volume_mm3;
+    st.solids=m.solid_count;
+    return st;
+}
+}
+
 extern "C" int rad3d_export(rad3d_session* s, const char* path, int format) {
-    if (!s || !path) { error = "Session and path are required"; return 1; }
+    if (!s || !path) { error = "导出会话或目标路径为空"; return 1; }
     return guard([&] {
-        if (format != 1 && format != 2) throw std::invalid_argument("Unsupported export format");
-        auto target=std::filesystem::u8path(path);
-        if (target.extension()!=(format==1 ? ".step" : ".stl"))
-            throw std::invalid_argument("Export extension does not match format");
-        rad3d::files::exportFile(s->document, target, 0, true);
-        if (s->document.bodies().size()!=1) return;
-        auto original=s->document.bodies().front().solid.metrics();
-        std::ifstream input(target,std::ios::binary);
+        if (format != 1 && format != 2) throw std::invalid_argument("不支持的导出格式（1=STEP, 2=STL）");
+        auto target=utf8Path(path);
+        const auto wantedExt=format==1 ? ".step" : ".stl";
+        if (lowerExt(target)!=wantedExt)
+            throw std::invalid_argument("导出文件扩展名与格式不匹配");
+
+        // Measure exactly the bodies exportFile(id=0) will write: visible ones.
+        // Hidden originals and multi-solid bodies are both handled here.
+        std::vector<const rad3d::Body*> visible;
+        for (const auto& b:s->document.bodies()) if (b.visible) visible.push_back(&b);
+        if (visible.empty()) throw std::invalid_argument("没有可导出的可见实体");
+        ExportBodyStats expected;
+        bool allExact=true;
+        for (const auto* body:visible) {
+            if (body->solid.isMesh()) {
+                allExact=false;
+                if (format==1)
+                    throw std::invalid_argument("STEP 仅支持精确实体，网格体请导出 STL");
+            }
+            const auto st=exportStatsFor(body->solid);
+            expected.volume+=st.volume;
+            expected.solids+=st.solids;
+            for (int k=0;k<3;++k) {
+                expected.lo[k]=std::min(expected.lo[k],st.lo[k]);
+                expected.hi[k]=std::max(expected.hi[k],st.hi[k]);
+            }
+        }
+        if (!std::isfinite(expected.volume) || !(expected.volume>0))
+            throw std::runtime_error("待导出实体总体积无效");
+
+        auto parent=target.parent_path();
+        if (parent.empty()) parent=rad3d::files::Path(".");
+        std::error_code dirEc;
+        if (!std::filesystem::is_directory(parent,dirEc) || dirEc)
+            throw std::runtime_error("导出目标目录不存在");
+        if (std::filesystem::is_directory(target,dirEc) && !dirEc)
+            throw std::runtime_error("导出目标路径是目录");
+        // Stage into a unique sibling file in the destination directory; the
+        // existing destination is never touched until the staged bytes have
+        // been read back and validated.
+        static std::atomic<unsigned long long> sequence{0};
+        rad3d::files::Path staged;
+        for (int attempt=0;attempt<64;++attempt) {
+            std::ostringstream name;
+            name << "rad3d-export-" << std::hex << std::random_device{}() << "-"
+                 << sequence.fetch_add(1,std::memory_order_relaxed) << wantedExt;
+            auto candidate=parent/rad3d::files::Path(name.str());
+            if (!std::filesystem::exists(candidate,dirEc) && !dirEc) {
+                staged=std::move(candidate);
+                break;
+            }
+        }
+        if (staged.empty()) throw std::runtime_error("无法分配唯一的导出临时文件");
+        struct StagedCleanup {
+            rad3d::files::Path path;
+            ~StagedCleanup() {
+                if (!path.empty()) {
+                    std::error_code ec;
+                    std::filesystem::remove(path,ec);
+                }
+            }
+        } cleanup{staged};
+
+        rad3d::files::exportFile(s->document,staged,0,true);
+
+        std::ifstream input(staged,std::ios::binary);
+        if (!input) throw std::runtime_error("无法读取导出临时文件以校验");
         if (format==1) {
             auto parts=rad3d::Solid::importStep(input);
-            if (parts.size()!=1) throw std::runtime_error("STEP 实体数不一致");
-            auto m=parts.front().metrics();
-            if (!(std::abs(m.volume_mm3/original.volume_mm3-1)<=0.001))
-                throw std::runtime_error("STEP 体积校验失败");
-            for (int i=0;i<3;++i)
-                if (!(std::abs(m.size_mm[i]-original.size_mm[i])<=0.01))
-                    throw std::runtime_error("STEP 尺寸校验失败");
+            if (parts.size()!=static_cast<std::size_t>(expected.solids))
+                throw std::runtime_error("STEP 校验失败：实体数量不一致（期望 "+
+                    std::to_string(expected.solids)+"，实际 "+std::to_string(parts.size())+"）");
+            double volume=0;
+            std::array<double,3> lo{1e300,1e300,1e300}, hi{-1e300,-1e300,-1e300};
+            for (const auto& part : parts) {
+                const auto m=part.metrics();
+                if (!std::isfinite(m.volume_mm3) || !(m.volume_mm3>0))
+                    throw std::runtime_error("STEP 校验失败：回读实体体积无效");
+                volume+=m.volume_mm3;
+                const auto c=part.center();
+                const double center[3]={c.x,c.y,c.z};
+                for (int k=0;k<3;++k) {
+                    lo[k]=std::min(lo[k],center[k]-m.size_mm[k]*0.5);
+                    hi[k]=std::max(hi[k],center[k]+m.size_mm[k]*0.5);
+                }
+            }
+            if (std::abs(volume-expected.volume)>std::max(expected.volume*0.001,1e-6))
+                throw std::runtime_error("STEP 校验失败：总体积不一致（期望 "+
+                    std::to_string(expected.volume)+"，实际 "+std::to_string(volume)+"）");
+            for (int k=0;k<3;++k)
+                if (std::abs(lo[k]-expected.lo[k])>0.05 || std::abs(hi[k]-expected.hi[k])>0.05)
+                    throw std::runtime_error("STEP 校验失败：总体尺寸不一致");
         } else {
             using Vertex=std::array<double,3>;
             std::map<std::pair<Vertex,Vertex>,int> directed;
             auto triangles=rad3d::Solid::readMesh(input).meshTriangles();
-            Vertex low{},high{};
-            bool first=true;
+            if (triangles.empty()) throw std::runtime_error("STL 校验失败：没有三角面");
+            std::array<double,3> lo{1e300,1e300,1e300}, hi{-1e300,-1e300,-1e300};
+            double v6=0;
             for (const auto& tri : triangles) {
+                const double pts[3][3]={{tri[0].x,tri[0].y,tri[0].z},
+                                        {tri[1].x,tri[1].y,tri[1].z},
+                                        {tri[2].x,tri[2].y,tri[2].z}};
+                // Count directed edges instead of rejecting duplicates: a
+                // compound of touching solids may legitimately repeat an edge,
+                // but each direction must still be matched exactly.
                 for (int i=0;i<3;++i) {
-                    auto p=tri[i],q=tri[(i+1)%3];
-                    Vertex a{p.x,p.y,p.z},b{q.x,q.y,q.z};
-                    if (a==b || ++directed[{a,b}]!=1) throw std::runtime_error("STL 面方向或边无效");
-                    if (first) { low=high=a; first=false; }
-                    for (int k=0;k<3;++k) {
-                        low[k]=std::min(low[k],a[k]);
-                        high[k]=std::max(high[k],a[k]);
-                    }
+                    Vertex a{pts[i][0],pts[i][1],pts[i][2]};
+                    Vertex b{pts[(i+1)%3][0],pts[(i+1)%3][1],pts[(i+1)%3][2]};
+                    if (a==b) throw std::runtime_error("STL 校验失败：存在退化边");
+                    ++directed[{a,b}];
                 }
+                for (const auto& p : pts)
+                    for (int k=0;k<3;++k) {
+                        lo[k]=std::min(lo[k],p[k]);
+                        hi[k]=std::max(hi[k],p[k]);
+                    }
+                v6+=pts[0][0]*(pts[1][1]*pts[2][2]-pts[1][2]*pts[2][1])+
+                    pts[0][1]*(pts[1][2]*pts[2][0]-pts[1][0]*pts[2][2])+
+                    pts[0][2]*(pts[1][0]*pts[2][1]-pts[1][1]*pts[2][0]);
             }
-            if (first) throw std::runtime_error("STL 没有三角面");
-            for (const auto& [edge,count] : directed)
-                if (!directed.contains({edge.second,edge.first})) throw std::runtime_error("STL 网格未闭合");
-            for (int i=0;i<3;++i)
-                if (!(std::abs(high[i]-low[i]-original.size_mm[i])<=0.1))
-                    throw std::runtime_error("STL 尺寸校验失败");
+            for (const auto& [edge,count] : directed) {
+                const auto reverse=directed.find({edge.second,edge.first});
+                if (reverse==directed.end() || reverse->second!=count)
+                    throw std::runtime_error("STL 校验失败：网格未闭合或面方向不一致");
+            }
+            for (int k=0;k<3;++k)
+                if (std::abs(lo[k]-expected.lo[k])>0.1 || std::abs(hi[k]-expected.hi[k])>0.1)
+                    throw std::runtime_error("STL 校验失败：总体尺寸不一致");
+            // Exact bodies tessellate into a consistently oriented shell, so
+            // their signed volume must stay close to the exact total. Mesh
+            // bodies keep their source winding, which may be inverted, so the
+            // volume guard is limited to all-exact exports.
+            if (allExact) {
+                const double volume=std::abs(v6)/6.0;
+                if (std::abs(volume-expected.volume)>std::max(expected.volume*0.02,1e-6))
+                    throw std::runtime_error("STL 校验失败：总体积偏差过大");
+            }
         }
+
+        // Read the validated bytes and let files::writeAtomic commit them with
+        // the same exclusive staging + fsync + atomic replace protocol used
+        // for project files. A failure never truncates the old destination.
+        std::ifstream stagedInput(staged,std::ios::binary);
+        if (!stagedInput) throw std::runtime_error("无法读取导出临时文件");
+        const auto size=std::filesystem::file_size(staged,dirEc);
+        if (dirEc) throw std::runtime_error("无法读取导出临时文件大小");
+        std::string bytes(static_cast<std::size_t>(size),'\0');
+        if (size && !stagedInput.read(bytes.data(),static_cast<std::streamsize>(size)))
+            throw std::runtime_error("读取导出临时文件失败");
+        rad3d::files::writeAtomic(target,bytes);
     });
 }
 
@@ -563,8 +900,7 @@ namespace {
 thread_local std::string sketchJsonBuffer;
 
 std::string sketchUtf8(const std::wstring& text) {
-    const auto value=std::filesystem::path(text).u8string();
-    return {value.begin(),value.end()};
+    return wideToUtf8(text);
 }
 std::wstring sketchWide(const rapidjson::Value& value) {
     if (!value.IsString()) throw std::invalid_argument("Expected a string");
@@ -615,12 +951,18 @@ int jsonInt(const rapidjson::Value& object,const char* key,int fallback=0) {
     if (!value.IsInt()) throw std::invalid_argument(std::string("Expected integer field: ")+key);
     return value.GetInt();
 }
+constexpr double kMaxJsonNumber=1e6;
+double checkedJsonNumber(double v,const std::string& label) {
+    if (!std::isfinite(v)) throw std::invalid_argument("数值必须为有限值（不允许 NaN/Inf/溢出）："+label);
+    if (std::abs(v)>kMaxJsonNumber) throw std::invalid_argument("数值超出允许范围（|v| <= 1000000）："+label);
+    return v;
+}
 double jsonDouble(const rapidjson::Value& object,const char* key,double fallback=0) {
     if (!object.IsObject() || !object.HasMember(key) || object[key].IsNull()) return fallback;
     const auto& value=object[key];
-    if (!value.IsNumber() || !std::isfinite(value.GetDouble()))
-        throw std::invalid_argument(std::string("Expected finite numeric field: ")+key);
-    return value.GetDouble();
+    if (!value.IsNumber())
+        throw std::invalid_argument(std::string("数值字段必须为数字：")+key);
+    return checkedJsonNumber(value.GetDouble(),key);
 }
 bool jsonBool(const rapidjson::Value& object,const char* key,bool fallback=false) {
     if (!object.IsObject() || !object.HasMember(key) || object[key].IsNull()) return fallback;
@@ -644,17 +986,16 @@ const rapidjson::Value& jsonArray(const rapidjson::Value& object,const char* key
 }
 rad3d::UV jsonUV(const rapidjson::Value& value) {
     if (!value.IsArray() || value.Size()!=2 || !value[0].IsNumber() || !value[1].IsNumber())
-        throw std::invalid_argument("Expected a two-number sketch coordinate");
-    const double u=value[0].GetDouble(), v=value[1].GetDouble();
-    if (!std::isfinite(u) || !std::isfinite(v)) throw std::invalid_argument("Nonfinite sketch coordinate");
+        throw std::invalid_argument("草图坐标须为两个数值的数组");
+    const double u=checkedJsonNumber(value[0].GetDouble(),"u"), v=checkedJsonNumber(value[1].GetDouble(),"v");
     return {u,v};
 }
 rad3d::Point jsonPoint(const rapidjson::Value& value) {
     if (!value.IsArray() || value.Size()!=3 || !value[0].IsNumber() || !value[1].IsNumber() ||
-        !value[2].IsNumber()) throw std::invalid_argument("Expected a three-number vector");
-    const double x=value[0].GetDouble(), y=value[1].GetDouble(), z=value[2].GetDouble();
-    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-        throw std::invalid_argument("Nonfinite vector");
+        !value[2].IsNumber()) throw std::invalid_argument("三维向量须为三个数值的数组");
+    const double x=checkedJsonNumber(value[0].GetDouble(),"x"),
+                 y=checkedJsonNumber(value[1].GetDouble(),"y"),
+                 z=checkedJsonNumber(value[2].GetDouble(),"z");
     return {x,y,z};
 }
 void writeUV(rapidjson::Writer<rapidjson::StringBuffer>& w,rad3d::UV point) {
@@ -780,6 +1121,7 @@ void writeConstraint(rapidjson::Writer<rapidjson::StringBuffer>& w,const rad3d::
 
 extern "C" int rad3d_spline_samples_v1(const double* uv,int count,int closed,int perSpan,double* out,int capacity) {
     using namespace rad3d;
+    error.clear();
     if (!uv || !out || count<3 || count>100 || perSpan<2 || perSpan>64) return 0;
     try {
         std::vector<UV> pts;
@@ -812,6 +1154,8 @@ extern "C" int rad3d_spline_samples_v1(const double* uv,int count,int closed,int
 // from the stored cubic poles, so existing files need no extra pin flags.
 extern "C" int rad3d_spline_fit_v1(const double* uv,int n,double* arms,
                                     unsigned char* pinned,int classify) {
+    error.clear();
+    try {
     if (!uv || !arms || !pinned || n<2 || n>65) return 0;
     double h[66]{}, result[260]{};
     unsigned char constraints[65]{};
@@ -865,11 +1209,13 @@ extern "C" int rad3d_spline_fit_v1(const double* uv,int n,double* arms,
     if (classify) std::copy_n(constraints,n,pinned);
     else std::copy_n(result,4*n,arms);
     return 1;
+    } catch (...) { error="样条拟合计算失败"; return 0; }
 }
 
 extern "C" int rad3d_spline_samples_v2(const double* uv,int count,const double* handles,int handleCount,
                                        int kind,int perSpan,double* out,int capacity) {
     using namespace rad3d;
+    error.clear();
     if (!uv || !out || count<2 || count>65 || perSpan<2 || perSpan>256) return 0;
     if (kind<0 || kind>3 || (kind==3 && handleCount!=0) || handleCount<0 || handleCount>130) return 0;
     if (handleCount>0 && !handles) return 0;
@@ -900,9 +1246,38 @@ extern "C" int rad3d_spline_samples_v2(const double* uv,int count,const double* 
     } catch (...) { return 0; }
 }
 
+namespace {
+struct SketchAnalysisMemo {
+    std::mutex mutex;
+    std::map<std::string, rad3d::constraints::Analysis> entries;
+};
+}  // namespace
+
+// analyze(sketch) is a pure function of sketch.profiles and sketch.constraints.
+// Callers pass the exact serialized JSON slice of those two fields as the key,
+// so a hit guarantees identical solver inputs regardless of session or plane
+// metadata; the bounded map keeps cross-session memo growth fixed.
+static rad3d::constraints::Analysis memoizedSketchAnalysis(const std::string& fingerprint,
+                                                           const rad3d::Sketch& sketch) {
+    static SketchAnalysisMemo memo;
+    {
+        std::lock_guard<std::mutex> lock(memo.mutex);
+        const auto it=memo.entries.find(fingerprint);
+        if (it!=memo.entries.end()) return it->second;
+    }
+    auto analysis=rad3d::constraints::analyze(sketch);
+    {
+        std::lock_guard<std::mutex> lock(memo.mutex);
+        if (memo.entries.size()>=256) memo.entries.clear();
+        memo.entries.emplace(fingerprint,analysis);
+    }
+    return analysis;
+}
+
 extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
     sketchJsonBuffer.clear();
-    if (!s) { error="Null session"; return nullptr; }
+    error.clear();
+    if (!s) { error="会话为空，无法读取草图 JSON"; return nullptr; }
     try {
         rapidjson::StringBuffer buffer;
         rapidjson::Writer<rapidjson::StringBuffer> w(buffer);
@@ -922,6 +1297,7 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
             w.Key("normal"); writePoint(w,sketch.plane.normal);
             w.Key("right"); writePoint(w,sketch.plane.right);
             w.EndObject();
+            const size_t analysisSliceStart=buffer.GetSize();
             w.Key("profiles"); w.StartArray();
             for (const auto& profile:sketch.profiles) {
                 w.StartObject();
@@ -966,6 +1342,8 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
             w.Key("constraints"); w.StartArray();
             for (const auto& constraint:sketch.constraints) writeConstraint(w,constraint);
             w.EndArray();
+            const std::string analysisFingerprint(
+                buffer.GetString()+analysisSliceStart,buffer.GetSize()-analysisSliceStart);
             if (sketch.profiles.size()>1) {
                 auto hierarchy=rad3d::regions::analyze(sketch.profiles);
                 if (hierarchy.ok()) {
@@ -978,9 +1356,13 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
             {
                 // Editor state cues. These are derived read-only diagnostics,
                 // not document fields: the core analyzer stays authoritative.
-                const auto analysis=rad3d::constraints::analyze(sketch);
+                const auto analysis=memoizedSketchAnalysis(analysisFingerprint,sketch);
                 w.Key("remainingDof"); w.Int(analysis.remainingDof);
                 w.Key("overConstrained"); w.Bool(analysis.overConstrained);
+                w.Key("violated"); w.StartArray();
+                for (int cid:analysis.violated) w.Int(cid);
+                w.EndArray();
+                w.Key("analysisFailed"); w.Bool(analysis.analysisFailed);
             }
             if (sketch.support.bound()) {
                 w.Key("support"); w.StartObject();
@@ -1002,14 +1384,94 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
         w.EndArray();
         sketchJsonBuffer.assign(buffer.GetString(),buffer.GetSize());
         return sketchJsonBuffer.c_str();
+    } catch (const Standard_Failure& f) {
+        try {
+            const char* w=f.what();
+            error=(w && *w)?std::string("草图分析几何内核异常：")+w:std::string("草图分析几何内核失败");
+        } catch (...) {}
+        return nullptr;
     } catch (const std::exception& e) {
-        error=e.what();
+        try { error=std::string("草图 JSON 序列化失败：")+safeWhat(e,"未知错误"); } catch (...) {}
         return nullptr;
     } catch (...) {
-        error="Unable to serialize sketches";
+        try { error="草图 JSON 序列化失败（未知异常）"; } catch (...) {}
         return nullptr;
     }
 }
+
+namespace {
+bool sketchNumNear(double a,double b) { return std::abs(a-b)<=1e-9; }
+bool sketchUVNear(rad3d::UV a,rad3d::UV b) { return sketchNumNear(a.u,b.u) && sketchNumNear(a.v,b.v); }
+bool sketchPointNear(rad3d::Point a,rad3d::Point b) {
+    return sketchNumNear(a.x,b.x) && sketchNumNear(a.y,b.y) && sketchNumNear(a.z,b.z);
+}
+bool sketchOptUVNear(const std::optional<rad3d::UV>& a,const std::optional<rad3d::UV>& b) {
+    if (a.has_value()!=b.has_value()) return false;
+    return !a || sketchUVNear(*a,*b);
+}
+bool sketchUVListNear(const std::vector<rad3d::UV>& a,const std::vector<rad3d::UV>& b) {
+    if (a.size()!=b.size()) return false;
+    for (size_t i=0;i<a.size();++i) if (!sketchUVNear(a[i],b[i])) return false;
+    return true;
+}
+// Used only to skip empty/no-op commits on non-put sketch actions. A 1e-9 mm
+// tolerance ignores pure solver round-off while catching every real edit.
+bool sameSketchEquivalent(const rad3d::Sketch& a,const rad3d::Sketch& b) {
+    if (a.id!=b.id || a.name!=b.name || a.visible!=b.visible) return false;
+    if (!sketchPointNear(a.plane.origin,b.plane.origin) || !sketchPointNear(a.plane.normal,b.plane.normal) ||
+        !sketchPointNear(a.plane.right,b.plane.right)) return false;
+    if (a.support.datum!=b.support.datum || a.support.body!=b.support.body || a.support.face!=b.support.face ||
+        !sketchPointNear(a.support.origin,b.support.origin) || !sketchPointNear(a.support.normal,b.support.normal) ||
+        !sketchPointNear(a.support.anchor,b.support.anchor)) return false;
+    if (a.profiles.size()!=b.profiles.size()) return false;
+    for (size_t i=0;i<a.profiles.size();++i) {
+        const auto& x=a.profiles[i]; const auto& y=b.profiles[i];
+        if (!sketchUVNear(x.start,y.start) || !sketchNumNear(x.radius,y.radius) ||
+            x.standalonePoint!=y.standalonePoint || x.construction!=y.construction ||
+            x.guideIsIncircle!=y.guideIsIncircle) return false;
+        if (x.ellipse.has_value()!=y.ellipse.has_value()) return false;
+        if (x.ellipse && (!sketchNumNear(x.ellipse->x,y.ellipse->x) || !sketchNumNear(x.ellipse->y,y.ellipse->y) ||
+                          !sketchNumNear(x.ellipse->angle,y.ellipse->angle))) return false;
+        if (x.chain.size()!=y.chain.size()) return false;
+        for (size_t j=0;j<x.chain.size();++j) {
+            const auto& s=x.chain[j]; const auto& t=y.chain[j];
+            if (!sketchUVNear(s.end,t.end) || !sketchOptUVNear(s.through,t.through) ||
+                !sketchOptUVNear(s.restart,t.restart) || s.splineKind!=t.splineKind ||
+                !sketchUVListNear(s.spline,t.spline) || !sketchUVListNear(s.splineHandles,t.splineHandles))
+                return false;
+        }
+    }
+    if (a.constraints.size()!=b.constraints.size()) return false;
+    for (size_t i=0;i<a.constraints.size();++i) {
+        const auto& c=a.constraints[i]; const auto& d=b.constraints[i];
+        if (c.id!=d.id || c.kind!=d.kind || c.a.contour!=d.a.contour || c.a.vertex!=d.a.vertex ||
+            c.b.contour!=d.b.contour || c.b.vertex!=d.b.vertex || c.edge!=d.edge || c.edgeB!=d.edgeB ||
+            !sketchNumNear(c.value,d.value)) return false;
+    }
+    if (a.patterns.size()!=b.patterns.size()) return false;
+    for (size_t i=0;i<a.patterns.size();++i) {
+        const auto& p=a.patterns[i]; const auto& q=b.patterns[i];
+        if (p.id!=q.id || p.first!=q.first || p.sources!=q.sources || p.circular!=q.circular ||
+            p.total!=q.total || p.total2!=q.total2 || p.count!=q.count || p.count2!=q.count2 ||
+            !sketchUVNear(p.point,q.point) || !sketchUVNear(p.second,q.second) ||
+            !sketchNumNear(p.angle,q.angle)) return false;
+    }
+    return true;
+}
+std::string constraintIdsText(const std::vector<int>& ids) {
+    std::string out;
+    for (int id:ids) { if (!out.empty()) out+=", "; out+="#"+std::to_string(id); }
+    return out;
+}
+void requireConstraintOk(const rad3d::constraints::Result& r,const char* fallback) {
+    if (r.ok()) return;
+    std::string msg = r.message.empty() ? fallback : r.message;
+    if (!r.involved.empty() &&
+        msg.find("#" + std::to_string(r.involved.front())) == std::string::npos)
+        msg += "（冲突/相关约束 id: " + constraintIdsText(r.involved) + "）";
+    throw std::runtime_error(msg);
+}
+} // namespace
 
 extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t revision,const char* json) {
     using namespace rad3d;
@@ -1017,12 +1479,12 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
     const int failed=guard([&] {
         if (!source || source->document.revision()!=revision)
             throw std::invalid_argument("工程已更新，请重新确认");
-        if (!json || !*json) throw std::invalid_argument("Missing sketch command");
+        if (!json || !*json) throw std::invalid_argument("草图命令 JSON 为空");
         rapidjson::Document command;
         command.Parse<rapidjson::kParseValidateEncodingFlag|rapidjson::kParseIterativeFlag|
                       rapidjson::kParseFullPrecisionFlag>(json);
         if (command.HasParseError() || !command.IsObject() || !command.HasMember("action") ||
-            !command["action"].IsString()) throw std::invalid_argument("无效的草图操作");
+            !command["action"].IsString()) throw std::invalid_argument("无效的草图操作（JSON 解析失败或非对象/action 非字符串）");
         const std::string action(command["action"].GetString(),command["action"].GetStringLength());
         next=std::make_unique<rad3d_session>(*source);
         auto& doc=next->document;
@@ -1035,13 +1497,20 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
             if (sketch.id) sketch_tools::syncPatterns(sketch,&doc.sketch(sketch.id));
             if (action=="reshape") {
                 sketch.visible=doc.sketch(sketch.id).visible;
-                if (!constraints::check(sketch).ok())
-                    throw std::invalid_argument("与已有约束冲突，请修改数值或解除约束");
+                const auto checked=constraints::check(sketch);
+                if (!checked.ok()) {
+                    std::string msg="与已有约束冲突（约束校验失败";
+                    if (!checked.involved.empty()) msg+="，冲突约束 id: "+constraintIdsText(checked.involved);
+                    msg+="）";
+                    if (!checked.message.empty()) msg+="："+checked.message;
+                    throw std::invalid_argument(msg);
+                }
             }
             std::string reason;
-            if (!doc.replaceSketch(sketch,action=="reshape" || !sketch.patterns.empty(),reason)) throw std::runtime_error(reason);
+            if (!doc.replaceSketch(sketch,action=="reshape" || !sketch.patterns.empty(),reason))
+                throw std::runtime_error(reason.empty()?"草图替换失败":reason);
         } else {
-            const int id=jsonInt(command,"id");
+            const int id=jsonInt(command,"id",-1);
             if (action=="delete") {
                 const bool referenced=std::ranges::any_of(doc.featureHistory().list,[&](const Feature& f) {
                     return (f.kind==FeatureKind::SketchForm && f.sketchId==id) ||
@@ -1052,21 +1521,21 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
             } else if (action=="copy") {
                 doc.copySketch(id,true);
             } else {
-                Sketch sketch=doc.sketch(id);
+                const Sketch originalSketch=doc.sketch(id);
+                Sketch sketch=originalSketch;
                 if (action=="rename") {
                     if (!command.HasMember("name") || !command["name"].IsString())
-                        throw std::invalid_argument("Missing sketch name");
+                        throw std::invalid_argument("缺少草图名称 name");
                     sketch.name=sketchWide(command["name"]);
                 } else if (action=="visibility") {
                     sketch.visible=jsonBool(command,"visible",true);
                 } else if (action=="constraint") {
                     const auto& record=jsonObject(command,"constraint");
                     Constraint constraint=readConstraintJSON(record);
-                    const auto result=constraints::add(sketch,constraint);
-                    if (!result.ok()) throw std::runtime_error(result.message);
+                    requireConstraintOk(constraints::add(sketch,constraint),"添加约束失败：与现有约束冲突");
                 } else if (action=="removeConstraint") {
                     if (!command.HasMember("constraintId") || !command["constraintId"].IsInt())
-                        throw std::invalid_argument("Missing constraint id");
+                        throw std::invalid_argument("缺少整数约束编号 constraintId");
                     const int constraintId=command["constraintId"].GetInt();
                     if (!std::erase_if(sketch.constraints,[&](const Constraint& c){ return c.id==constraintId; }))
                         throw std::invalid_argument("约束不存在");
@@ -1087,28 +1556,39 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
                     if (existing==sketch.constraints.end()) {
                         // First apply the profile-aware resize (a rectangle stays
                         // a rectangle, an arc keeps its endpoints), then record
-                        // the dimension as a driving constraint.  Adding the
-                        // constraint before resizing would let the solver move
-                        // only one edge and turn an unconstrained rectangle
-                        // into a trapezoid.
-                        const auto resized=constraints::editDimension(
-                            sketch,contour,targetEdge,value);
-                        if (!resized.ok()) throw std::runtime_error(resized.message);
+                        // the dimension as a driving constraint.
+                        requireConstraintOk(constraints::editDimension(sketch,contour,targetEdge,value),
+                                            "尺寸修改与现有约束冲突");
                         Constraint constraint;
                         constraint.kind=kind;
                         constraint.a.contour=contour;
                         constraint.edge=targetEdge;
                         constraint.value=value;
-                        const auto result=constraints::add(sketch,constraint);
-                        if (!result.ok()) throw std::runtime_error(result.message);
+                        requireConstraintOk(constraints::add(sketch,constraint),"添加驱动尺寸约束失败");
                     } else {
-                        const auto result=constraints::editDimension(sketch,contour,targetEdge,value);
-                        if (!result.ok()) throw std::runtime_error(result.message);
+                        requireConstraintOk(constraints::editDimension(sketch,contour,targetEdge,value),
+                                            "尺寸修改与现有约束冲突");
                     }
                 } else if (action=="move") {
-                    const auto result=constraints::editPoint(sketch,jsonInt(command,"contour"),
-                        jsonInt(command,"vertex"),UV{jsonDouble(command,"u"),jsonDouble(command,"v")});
-                    if (!result.ok()) throw std::runtime_error(result.message);
+                    requireConstraintOk(constraints::editPoint(sketch,jsonInt(command,"contour"),
+                        jsonInt(command,"vertex"),UV{jsonDouble(command,"u"),jsonDouble(command,"v")}),
+                        "移动点与现有约束冲突，已保持原几何不变");
+                } else if (action=="movePoints") {
+                    const auto& points=jsonArray(command,"points");
+                    if (points.Empty() || points.Size()>10000)
+                        throw std::invalid_argument("移动点列表为空或过大");
+                    std::vector<constraints::PointMove> moves;
+                    moves.reserve(points.Size());
+                    for (const auto& item:points.GetArray()) {
+                        if (!item.IsObject()) throw std::invalid_argument("无效的点移动记录（须为对象）");
+                        constraints::PointMove m;
+                        m.contour=jsonInt(item,"contour");
+                        m.vertex=jsonInt(item,"vertex");
+                        m.position={jsonDouble(item,"u"),jsonDouble(item,"v")};
+                        moves.push_back(m);
+                    }
+                    // 单次同步多点求解：失败不改 sketch，成功一次提交一次撤销。
+                    requireConstraintOk(constraints::movePoints(sketch,moves),"多点移动失败，已保持原几何不变");
                 } else if (action=="trim" || action=="rotate" || action=="offset" || action=="mirror" ||
                            action=="linearPattern" || action=="circularPattern" || action=="offsetEdge") {
                     if (action=="trim" && !command.HasMember("path") && (!command.HasMember("u") || !command["u"].IsNumber() ||
@@ -1117,7 +1597,7 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
                     sketch_tools::Request req{action};
                     if (action=="trim" && command.HasMember("path")) {
                         auto& path=jsonArray(command,"path");
-                        if (path.Size()<2 || path.Size()>2048) throw std::invalid_argument("修剪笔迹长度无效");
+                        if (!path.IsArray() || path.Size()<2 || path.Size()>2048) throw std::invalid_argument("修剪笔迹长度无效");
                         for (auto& point:path.GetArray()) req.path.push_back(jsonUV(point));
                     } else for (const auto& item:jsonArray(command,"contours").GetArray()) {
                         if (!item.IsInt()) throw std::invalid_argument("无效轮廓编号");
@@ -1134,38 +1614,119 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
                     req.point={jsonDouble(command,"u"),jsonDouble(command,"v")};
                     req.value=jsonDouble(command,"value");
                     sketch_tools::apply(sketch,req);
+                } else if (action=="extend") {
+                    int ci=-1;
+                    if (command.HasMember("contours") && !command["contours"].IsNull()) {
+                        const auto& cs=command["contours"];
+                        if (!cs.IsArray() || cs.Empty() || !cs[0].IsInt())
+                            throw std::invalid_argument("延伸 contours 必须为非空整数数组");
+                        ci=cs[0].GetInt();
+                    } else ci=jsonInt(command,"contour",-1);
+                    if (ci<0 || ci>=int(sketch.profiles.size()))
+                        throw std::invalid_argument("延伸目标轮廓不存在或超出范围");
+                    int edge=0;
+                    bool extendEnd=true;
+                    if (command.HasMember("vertex") && !command["vertex"].IsNull()) {
+                        if (!command["vertex"].IsInt()) throw std::invalid_argument("延伸 vertex 必须为整数");
+                        const Profile& p=sketch.profiles[size_t(ci)];
+                        if (p.closed()) throw std::invalid_argument("仅开放轮廓支持按端点延伸");
+                        if (p.chain.empty()) throw std::invalid_argument("开放轮廓没有可延伸的线段");
+                        const int v=command["vertex"].GetInt();
+                        if (v==0) { edge=0; extendEnd=false; }
+                        else if (v==int(p.chain.size())) { edge=int(p.chain.size())-1; extendEnd=true; }
+                        else throw std::invalid_argument("延伸 vertex 仅支持开放轮廓首端点 0 或末端点 "+
+                            std::to_string(p.chain.size()));
+                    } else if (command.HasMember("edge") && !command["edge"].IsNull()) {
+                        edge=jsonInt(command,"edge");
+                        extendEnd=jsonBool(command,"extendEnd",true);
+                    } else throw std::invalid_argument("缺少延伸目标参数（请提供 vertex 或 edge）");
+                    sketch_tools::extendLine(sketch,ci,edge,extendEnd);
+                    const auto extCheck=constraints::check(sketch);
+                    if (!extCheck.ok())
+                        throw std::invalid_argument("延伸结果与已有约束冲突（冲突约束 id: "+
+                            constraintIdsText(extCheck.involved)+"）："+extCheck.message);
+                } else if (action=="arcDimension") {
+                    const int contour=jsonInt(command,"contour",-1);
+                    const int edge=jsonInt(command,"edge",-1);
+                    const double value=jsonDouble(command,"value");
+                    if (!command.HasMember("field") || !command["field"].IsString())
+                        throw std::invalid_argument("arcDimension 缺少字符串 field（radius / sweep / arcLength）");
+                    const std::string field(command["field"].GetString(),command["field"].GetStringLength());
+                    constraints::ArcDimension mode;
+                    if (field=="radius") mode=constraints::ArcDimension::Radius;
+                    else if (field=="sweep") mode=constraints::ArcDimension::Sweep;
+                    else if (field=="arcLength") mode=constraints::ArcDimension::ArcLength;
+                    else throw std::invalid_argument("未知圆弧尺寸 field（须为 radius、sweep 或 arcLength）: "+field);
+                    requireConstraintOk(constraints::editArcDimension(sketch,contour,edge,mode,value),
+                                        "圆弧尺寸修改与现有约束冲突");
+                } else if (action=="lineDirection") {
+                    const int contour=jsonInt(command,"contour",-1);
+                    const int edge=jsonInt(command,"edge",-1);
+                    const double value=jsonDouble(command,"value");
+                    requireConstraintOk(constraints::editLineDirection(sketch,contour,edge,value),
+                                        "直线方向角修改与现有约束冲突");
                 } else if (action=="unlinkPattern") {
                     sketch_tools::unlink(sketch,jsonInt(command,"patternId"));
                 } else if (action=="erase") {
+                    auto requireContour=[&](int contour) -> const Profile& {
+                        if (contour<0 || contour>=int(sketch.profiles.size()))
+                            throw std::invalid_argument("删除目标轮廓超出范围");
+                        return sketch.profiles[size_t(contour)];
+                    };
                     if (command.HasMember("picks") && !command["picks"].IsNull()) {
+                        const auto& picks=command["picks"];
+                        if (!picks.IsArray()) throw std::invalid_argument("删除选择 picks 必须为数组");
+                        if (picks.Empty()) throw std::invalid_argument("请选择要删除的图元（picks 不能为空）");
+                        if (picks.Size()>10000) throw std::invalid_argument("删除选择数量过大");
                         std::vector<std::pair<int,int>> elements;
-                        for (const auto& item:jsonArray(command,"picks").GetArray()) {
-                            if (!item.IsObject()) throw std::invalid_argument("无效的删除选择");
+                        elements.reserve(picks.Size());
+                        for (const auto& item:picks.GetArray()) {
+                            if (!item.IsObject()) throw std::invalid_argument("无效的删除选择（须为对象）");
                             const std::string kind=jsonString(item,"kind");
-                            const int contour=jsonInt(item,"contour");
+                            const int contour=jsonInt(item,"contour",-1);
                             const int index=jsonInt(item,"index",-1);
-                            if (kind=="circle") elements.push_back({contour,0});
-                            else if (kind=="edge") elements.push_back({contour,index});
-                            else if (kind=="vertex" && index==0 && contour>=0 && contour<int(sketch.profiles.size()) &&
-                                     sketch.profiles[contour].standalonePoint) elements.push_back({contour,0});
-                            else throw std::invalid_argument("请选择独立点、边或圆");
+                            const Profile& p=requireContour(contour);
+                            if (kind=="circle") {
+                                if (!(p.radius>0)) throw std::invalid_argument("删除目标轮廓不是圆");
+                                elements.push_back({contour,0});
+                            } else if (kind=="edge") {
+                                if (p.standalonePoint || p.radius>0 || p.ellipse ||
+                                    index<0 || index>=int(p.chain.size()))
+                                    throw std::invalid_argument("删除目标边编号超出范围或不是线段");
+                                elements.push_back({contour,index});
+                            } else if (kind=="vertex" && index==0 && p.standalonePoint) {
+                                elements.push_back({contour,0});
+                            } else throw std::invalid_argument("请选择独立点、边或圆");
                         }
                         constraints::eraseSelection(sketch,elements);
                     } else {
-                        constraints::eraseElement(sketch,jsonInt(command,"contour"),jsonInt(command,"edge"));
+                        const int contour=jsonInt(command,"contour",-1);
+                        const Profile& p=requireContour(contour);
+                        const bool whole=p.radius>0 || p.ellipse.has_value() || p.standalonePoint;
+                        const int edge=jsonInt(command,"edge",whole?0:-1);
+                        if (whole) {
+                            if (edge!=0) throw std::invalid_argument("圆或独立点删除的 edge 编号须为 0");
+                        } else if (edge<0 || edge>=int(p.chain.size())) {
+                            throw std::invalid_argument("删除目标边不存在或超出范围");
+                        }
+                        constraints::eraseElement(sketch,contour,edge);
                     }
                 } else if (action=="rebuild") {
                     std::string reason;
-                    if (!doc.rebuildFeatureHistory(reason)) throw std::runtime_error(reason);
+                    if (!doc.rebuildFeatureHistory(reason))
+                        throw std::runtime_error(reason.empty()?"特征历史重建失败":reason);
                     return;
                 } else throw std::invalid_argument("未知草图操作: "+action);
                 std::string reason;
                 if (action!="linearPattern" && action!="circularPattern" && action!="unlinkPattern") {
                     sketch_tools::syncPatterns(sketch,&doc.sketch(id));
                     if (!sketch.patterns.empty() && !constraints::check(sketch).ok())
-                        throw std::invalid_argument("阵列与约束冲突");
+                        throw std::invalid_argument("阵列与约束冲突，已取消本次草图修改");
                 }
-                if (!doc.replaceSketch(sketch,true,reason)) throw std::runtime_error(reason);
+                // 通用防无变化提交保护：无差异时返回未提交的候选 session（revision/撤销栈不变）。
+                if (sameSketchEquivalent(sketch,originalSketch)) return;
+                if (!doc.replaceSketch(sketch,true,reason))
+                    throw std::runtime_error(reason.empty()?"草图更新失败":reason);
             }
         }
     });
@@ -1197,7 +1758,11 @@ extern "C" rad3d_session* rad3d_sketch_form_region(const rad3d_session* source,u
         if (contour != -1) {
             const auto analysis=regions::analyze(request.sketch.profiles);
             request.cell=analysis.cell(contour);
-            if (request.cell.empty()) throw std::invalid_argument("无法识别封闭选区，请检查轮廓并重新选择");
+            if (request.cell.empty()) {
+                const auto selection=regions::selectCell(analysis,contour);
+                throw std::invalid_argument(selection.reason.empty()
+                    ? "无法识别封闭选区，请检查轮廓并重新选择" : selection.reason);
+            }
         }
         request.sketch.visible=true;
         request.keepSketchVisible=true;

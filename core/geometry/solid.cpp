@@ -51,13 +51,46 @@
 
 namespace rad3d {
 namespace {
+std::string occtFailureText(const Standard_Failure& error) {
+    const char* text=nullptr;
+    try { text=error.what(); } catch (...) {}
+    if (!text || !*text) return {};
+    try { return std::string(text); } catch (...) { return {}; }
+}
+
 template<class F>
 auto kernel(F operation) {
     try {
         return operation();
     } catch (const Standard_Failure& error) {
-        throw std::runtime_error(error.what());
+        // Standard_Failure also derives from std::exception, so it must be caught first.
+        const std::string detail=occtFailureText(error);
+        if (detail.empty())
+            throw std::runtime_error("几何内核运算失败 (Kernel failure)");
+        throw std::runtime_error("几何内核运算失败 (Kernel failure): "+detail);
+    } catch (const std::exception&) {
+        throw;
+    } catch (...) {
+        throw std::runtime_error("几何内核运算失败 (Kernel failure)");
     }
+}
+
+bool validSolidShape(const TopoDS_Shape& shape) {
+    try {
+        return !shape.IsNull() && TopExp_Explorer(shape,TopAbs_SOLID).More() &&
+               BRepCheck_Analyzer(shape).IsValid();
+    } catch (...) {
+        return false;
+    }
+}
+
+double bboxDiagonal(const TopoDS_Shape& shape) {
+    Bnd_Box bounds;
+    BRepBndLib::AddOptimal(shape,bounds,false,false);
+    const double diag=bounds.CornerMin().Distance(bounds.CornerMax());
+    if (!std::isfinite(diag) || diag<=0)
+        throw std::invalid_argument("实体包围盒无效 (Invalid bounds)");
+    return diag;
 }
 }
 
@@ -66,9 +99,8 @@ struct Solid::Impl {
     explicit Impl(const occ::handle<Poly_Triangulation>& m) : mesh(m) {}
     TopoDS_Shape shape;
     explicit Impl(const TopoDS_Shape& source) : shape(source) {
-        if (shape.IsNull() || !TopExp_Explorer(shape, TopAbs_SOLID).More() ||
-            !BRepCheck_Analyzer(shape).IsValid())
-            throw std::runtime_error("Invalid or empty solid");
+        if (!validSolidShape(shape))
+            throw std::runtime_error("几何结果无效或不是闭合实体 (Invalid or empty solid)");
     }
 };
 
@@ -78,22 +110,22 @@ Solid Solid::checked(const TopoDS_Shape& shape) {
     Solid result(std::make_shared<Impl>(shape));
     auto m=result.metrics();
     if (m.solid_count<1 || !(m.volume_mm3>0) || !std::isfinite(m.volume_mm3))
-        throw std::runtime_error("Invalid feature");
+        throw std::runtime_error("几何特征结果无效 (Invalid feature)");
     return result;
 }
 
 TopoDS_Shape OcctDisplay::shape(const Solid& solid) {
-    if (solid.isMesh()) throw std::invalid_argument("Mesh is not a solid");
+    if (solid.isMesh()) throw std::invalid_argument("网格不是精确实体 (Mesh is not a solid)");
     return solid.data_->shape;
 }
 
 namespace {
 gp_Pnt origin(Point p, std::initializer_list<double> sizes) {
     for (double coordinate : {p.x,p.y,p.z})
-        if (!std::isfinite(coordinate)) throw std::invalid_argument("Invalid position");
+        if (!std::isfinite(coordinate)) throw std::invalid_argument("坐标必须为有限数值 (Invalid position)");
     for (double length : sizes)
         if (!std::isfinite(length) || length <= Precision::Confusion())
-            throw std::invalid_argument("Invalid dimension");
+            throw std::invalid_argument("尺寸必须为正的有限数值 (Invalid dimension)");
     return {p.x,p.y,p.z};
 }
 }
@@ -118,8 +150,11 @@ Solid Solid::sphere(double radius, Point p) {
 }
 
 Solid Solid::combine(BooleanOp op, const Solid& tool) const {
-    if (isMesh() || tool.isMesh()) throw std::invalid_argument("Mesh is not a solid");
+    if (isMesh() || tool.isMesh()) throw std::invalid_argument("网格不能参与精确布尔运算 (Mesh is not a solid)");
+    if (op!=BooleanOp::Fuse && op!=BooleanOp::Cut && op!=BooleanOp::Common)
+        throw std::invalid_argument("未知布尔运算类型 (Unknown operation)");
     return kernel([&] {
+        const double beforeVolume=op==BooleanOp::Cut ? metrics().volume_mm3 : 0.0;
         NCollection_List<TopoDS_Shape> args, tools;
         args.Append(data_->shape);
         tools.Append(tool.data_->shape);
@@ -131,14 +166,27 @@ Solid Solid::combine(BooleanOp op, const Solid& tool) const {
         case BooleanOp::Fuse: algorithm.SetOperation(BOPAlgo_FUSE); break;
         case BooleanOp::Cut: algorithm.SetOperation(BOPAlgo_CUT); break;
         case BooleanOp::Common: algorithm.SetOperation(BOPAlgo_COMMON); break;
-        default: throw std::invalid_argument("Unknown operation");
+        default: throw std::invalid_argument("未知布尔运算类型 (Unknown operation)");
         }
         algorithm.Build();
-        if (!algorithm.IsDone() || algorithm.HasErrors()) throw std::runtime_error("Boolean failed");
-        Solid result(std::make_shared<Impl>(algorithm.Shape()));
-        const auto volume = result.metrics().volume_mm3;
-        if (!std::isfinite(volume) || volume <= 0)
-            throw std::runtime_error("Invalid volume");
+        if (!algorithm.IsDone() || algorithm.HasErrors())
+            throw std::runtime_error("布尔运算内核失败 (Boolean failed)");
+        const TopoDS_Shape resultShape=algorithm.Shape();
+        if (resultShape.IsNull() || !TopExp_Explorer(resultShape,TopAbs_SOLID).More()) {
+            if (op==BooleanOp::Cut)
+                throw std::runtime_error("差集切除了全部材料，结果为空 (Empty solid after cut)");
+            if (op==BooleanOp::Common)
+                throw std::runtime_error("布尔交集为空：两实体无公共实体体积 (Common empty / No intersection)");
+            throw std::runtime_error("布尔并集结果为空 (Boolean fuse empty)");
+        }
+        Solid result(std::make_shared<Impl>(resultShape));
+        const auto m=result.metrics();
+        const double volume=m.volume_mm3;
+        if (!std::isfinite(volume) || volume<=1e-9 || m.solid_count<1)
+            throw std::runtime_error("布尔结果体积无效 (Invalid volume)");
+        if (op==BooleanOp::Cut && !(volume<beforeVolume-1e-9))
+            throw std::runtime_error("差集未切除任何材料：与目标无交集 (Nothing removed)");
+        // Multi-solid results (e.g. disjoint Fuse or a Cut splitting into pieces) stay valid.
         return result;
     });
 }
@@ -183,6 +231,9 @@ Point Solid::center() const {
 }
 
 Solid Solid::placed(Point pivot,Point axis,double radians,Point destination) const {
+    if (!std::isfinite(radians) || !std::isfinite(axis.x) || !std::isfinite(axis.y) || !std::isfinite(axis.z) ||
+        std::hypot(axis.x,std::hypot(axis.y,axis.z))<1e-9)
+        throw std::invalid_argument("旋转轴必须非零且角度有限 (Invalid rotation axis)");
     return kernel([&] {
         gp_Trsf turn,move;
         turn.SetRotation(gp_Ax1(origin(pivot,{}),gp_Dir(axis.x,axis.y,axis.z)),radians);
@@ -194,15 +245,24 @@ Solid Solid::placed(Point pivot,Point axis,double radians,Point destination) con
 std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
     return kernel([&] {
         const auto& s=data_->shape;
-        if (isMesh() || p.axis<0 || p.axis>2 || !std::isfinite(p.value))
-            throw std::invalid_argument("Invalid tool input");
+        auto badScalar=[](double v) { return !std::isfinite(v) || std::abs(v)>1e6; };
+        if (isMesh()) throw std::invalid_argument("网格不能执行实体工具 (Mesh is not a solid)");
+        if (p.axis<0 || p.axis>2)
+            throw std::invalid_argument("工具轴必须在 0 到 2 之间 (Invalid axis)");
+        if (badScalar(p.value) || badScalar(p.vector.x) || badScalar(p.vector.y) || badScalar(p.vector.z))
+            throw std::invalid_argument("工具参数非有限或超出 1e6 mm 范围 (Invalid tool input)");
         auto pivot=origin(p.vector,{});
         const gp_Dir dir(p.axis==0,p.axis==1,p.axis==2);
         std::vector<Solid> results;
         const bool array=p.kind==ToolKind::Linear || p.kind==ToolKind::Circular;
-        if (array && (p.count<2 || p.count>100)) throw std::invalid_argument("Invalid count");
+        if (array && (p.count<2 || p.count>100))
+            throw std::invalid_argument("阵列数量必须在 2 到 100 之间 (Invalid count)");
         if (p.kind==ToolKind::Linear && pivot.XYZ().Modulus()<=Precision::Confusion())
-            throw std::invalid_argument("Zero spacing");
+            throw std::invalid_argument("线性阵列间距不能为零 (Zero spacing)");
+        if (p.kind==ToolKind::Move && pivot.XYZ().Modulus()<=Precision::Confusion())
+            throw std::invalid_argument("移动位移不能为零 (Zero displacement)");
+        if (p.kind==ToolKind::Rotate && std::abs(std::remainder(p.value,2*std::numbers::pi))<1e-9)
+            throw std::invalid_argument("旋转角度不能为零或整圈 (Invalid rotation angle)");
         for (int i=1;i<(array ? p.count : 2);++i) {
             gp_Trsf tr;
             switch (p.kind) {
@@ -210,19 +270,19 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                 if (p.vector.x || p.vector.y || p.vector.z) {
                     auto k=p.vector;
                     for (double f:{k.x,k.y,k.z})
-                        if (!(f>=1e-5 && f<=1e5)) throw std::invalid_argument("各轴比例必须为正");
-                    if (k.x==1 && k.y==1 && k.z==1) throw std::invalid_argument("请改变比例");
+                        if (!(f>=1e-5 && f<=1e5)) throw std::invalid_argument("各轴比例必须在 1e-5 到 1e5 之间 (Invalid scale)");
+                    if (k.x==1 && k.y==1 && k.z==1) throw std::invalid_argument("请改变比例 (Scale unchanged)");
                     auto c=center();
                     gp_GTrsf affine(gp_Mat(k.x,0,0,0,k.y,0,0,0,k.z),
                                     gp_XYZ(c.x*(1-k.x),c.y*(1-k.y),c.z*(1-k.z)));
                     auto result=checked(BRepBuilderAPI_GTransform(s,affine,true).Shape());
                     auto expected=metrics().volume_mm3*k.x*k.y*k.z;
                     if (std::abs(result.metrics().volume_mm3-expected)>expected*1e-4)
-                        throw std::invalid_argument("缩放体积校验失败");
+                        throw std::invalid_argument("缩放体积校验失败 (Scale volume mismatch)");
                     return std::vector<Solid>{result};
                 }
                 if (p.value<1e-5 || p.value>1e5 || p.value==1)
-                    throw std::invalid_argument("请设置有效的正缩放比例");
+                    throw std::invalid_argument("请设置有效的正缩放比例 (Invalid uniform scale)");
                 tr.SetScale(origin(center(),{}),p.value);
                 return std::vector<Solid>{checked(BRepBuilderAPI_Transform(s,tr,true).Shape())};
             case ToolKind::Split: {
@@ -231,7 +291,7 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                 const auto low=bounds.CornerMin(), high=bounds.CornerMax();
                 const gp_Dir normal=pivot.XYZ().Modulus()>1e-9 ? gp_Dir(pivot.XYZ()) : dir;
                 const double span=low.Distance(high)+1;
-                if (std::abs(p.value)>=span/2) throw std::invalid_argument("分割平面必须穿过实体");
+                if (std::abs(p.value)>=span/2) throw std::invalid_argument("分割平面必须穿过实体 (Split plane outside)");
                 const auto at=origin(center(),{}).Translated(gp_Vec(normal)*p.value);
                 double volume=0;
                 for (bool upper:{false,true}) {
@@ -246,54 +306,76 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                     op.SetTools(tools);
                     op.SetOperation(BOPAlgo_COMMON);
                     op.Build();
-                    if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("分割失败");
+                    if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("分割布尔运算失败 (Split failed)");
+                    if (!TopExp_Explorer(op.Shape(),TopAbs_SOLID).More())
+                        throw std::runtime_error("分割平面切空实体，未分出有效部分 (Split empty half)");
                     results.push_back(checked(op.Shape()));
                     auto m=results.back().metrics();
                     if (m.solid_count!=1 || m.volume_mm3<=1e-9)
-                        throw std::runtime_error("平面必须分出两个有效实体");
+                        throw std::runtime_error("平面必须分出两个有效实体 (Split must yield two solids)");
                     volume+=m.volume_mm3;
                 }
                 auto before=metrics();
                 if (before.solid_count!=1 || std::abs(volume-before.volume_mm3)>volume*1e-6)
-                    throw std::runtime_error("分割体积校验失败");
+                    throw std::runtime_error("分割体积校验失败 (Split volume mismatch)");
                 return results;
             }
             case ToolKind::OffsetFaces: {
-                if (p.elements.empty()) throw std::invalid_argument("请选择平面");
+                if (p.elements.empty()) throw std::invalid_argument("请选择要偏移的面 (OffsetFaces empty selection)");
+                if (std::abs(p.value)<1e-5) throw std::invalid_argument("偏移距离不能为零 (OffsetFaces zero distance)");
+                if (std::abs(p.value)>bboxDiagonal(s)*4.0)
+                    throw std::invalid_argument("偏移距离过大，超出实体允许范围 (OffsetFaces distance too large)");
+                std::vector<int> uniqueIds;
+                for (int id:p.elements)
+                    if (std::ranges::find(uniqueIds,id)==uniqueIds.end()) uniqueIds.push_back(id);
                 const auto original=planarFaceFingerprints();
-                if (std::ranges::any_of(p.elements,[&](int id){
+                if (std::ranges::any_of(uniqueIds,[&](int id){
                     return std::ranges::find(original,id,&FaceFingerprint::index)==original.end();
                 })) {
-                    if (std::abs(p.value)<1e-5) throw std::invalid_argument("请输入非零偏移量");
                     NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> faces;
-                    // Prism extrusion wraps even a single solid in a compound.
-                    // Work on a private copy so OCCT cannot change preview inputs.
-                    auto input=BRepBuilderAPI_Copy(s).Shape();
-                    if (metrics().solid_count==1) {
-                        TopExp_Explorer solid(input,TopAbs_SOLID);
-                        input=solid.Current();
+                    try {
+                        // Prism extrusion wraps even a single solid in a compound.
+                        // Work on a private copy so OCCT cannot change preview inputs.
+                        auto input=BRepBuilderAPI_Copy(s).Shape();
+                        if (metrics().solid_count==1) {
+                            TopExp_Explorer solid(input,TopAbs_SOLID);
+                            input=solid.Current();
+                        }
+                        TopExp::MapShapes(input,TopAbs_FACE,faces);
+                        for (int id:uniqueIds) {
+                            if (id<1 || id>faces.Extent())
+                                throw std::invalid_argument("面引用已失效，请重新指定 (OffsetFaces Stale selection)");
+                        }
+                        BRepOffset_MakeOffset builder;
+                        builder.Initialize(input,0,1e-6,BRepOffset_Skin,false,false,GeomAbs_Intersection);
+                        for (int id:uniqueIds)
+                            builder.SetOffsetOnFace(TopoDS::Face(faces(id)),p.value);
+                        builder.MakeOffsetShape();
+                        if (!builder.IsDone())
+                            throw std::invalid_argument("曲面偏移失败，请减小距离 (OffsetFaces MakeOffset failed)");
+                        if (!BRepCheck_Analyzer(builder.Shape()).IsValid())
+                            throw std::invalid_argument("曲面偏移产生无效拓扑 (OffsetFaces invalid topology)");
+                        auto result=checked(builder.Shape());
+                        auto before=metrics(),after=result.metrics();
+                        if (after.solid_count!=before.solid_count || (after.volume_mm3-before.volume_mm3)*p.value<=0)
+                            throw std::invalid_argument("曲面偏移结果无效 (OffsetFaces invalid result)");
+                        return std::vector<Solid>{result};
+                    } catch (const std::invalid_argument&) {
+                        throw;
+                    } catch (const Standard_Failure& error) {
+                        const std::string detail=occtFailureText(error);
+                        throw std::runtime_error("曲面偏移内核失败，请减小偏移距离 (OffsetFaces kernel failure)"+
+                            (detail.empty() ? std::string() : ": "+detail));
+                    } catch (const std::exception& error) {
+                        throw std::runtime_error(std::string("曲面偏移失败 (OffsetFaces): ")+(error.what()?error.what():""));
+                    } catch (...) {
+                        throw std::runtime_error("曲面偏移失败 (OffsetFaces kernel failure)");
                     }
-                    TopExp::MapShapes(input,TopAbs_FACE,faces);
-                    BRepOffset_MakeOffset builder;
-                    builder.Initialize(input,0,1e-6,BRepOffset_Skin,false,false,GeomAbs_Intersection);
-                    for (int id:p.elements) {
-                        if (id<1 || id>faces.Extent()) throw std::invalid_argument("面引用失效");
-                        builder.SetOffsetOnFace(TopoDS::Face(faces(id)),p.value);
-                    }
-                    builder.MakeOffsetShape();
-                    if (!builder.IsDone()) throw std::invalid_argument("曲面偏移失败，请减小距离");
-                    if (!BRepCheck_Analyzer(builder.Shape()).IsValid())
-                        throw std::invalid_argument("曲面偏移产生无效拓扑");
-                    auto result=checked(builder.Shape());
-                    auto before=metrics(),after=result.metrics();
-                    if (after.solid_count!=before.solid_count || (after.volume_mm3-before.volume_mm3)*p.value<=0)
-                        throw std::invalid_argument("曲面偏移结果无效");
-                    return std::vector<Solid>{result};
                 }
                 Solid work=*this;
-                for (int id:p.elements) {
+                for (int id:uniqueIds) {
                     auto it=std::ranges::find(original,id,&FaceFingerprint::index);
-                    if (it==original.end()) throw std::invalid_argument("仅支持平面偏移");
+                    if (it==original.end()) throw std::invalid_argument("仅支持平面偏移 (OffsetFaces non-planar)");
                     auto same=[](Point a,Point b) {
                         return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z)<1e-7;
                     };
@@ -304,7 +386,7 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                     for (auto& f:work.planarFaceFingerprints())
                         if (same(f.normal,it->normal) && same(f.planeOrigin,it->planeOrigin))
                             push.elements.push_back(f.index);
-                    if (push.elements.size()!=1) throw std::invalid_argument("偏移平面缺失或不唯一");
+                    if (push.elements.size()!=1) throw std::invalid_argument("偏移平面缺失或不唯一 (OffsetFaces ambiguous plane)");
                     work=work.evaluate(push).front();
                 }
                 return std::vector<Solid>{work};
@@ -314,13 +396,14 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                 break;
             case ToolKind::RotateEdge: {
                 if (p.elements.size()!=1 || std::abs(std::remainder(p.value,2*std::numbers::pi))<1e-9)
-                    throw std::invalid_argument("请选择一条直边并输入非整圈角度");
+                    throw std::invalid_argument("请选择一条直边并输入非零非整圈角度 (Invalid RotateEdge input)");
                 NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
                 TopExp::MapShapes(s,TopAbs_EDGE,edges);
                 const int index=p.elements.front();
-                if (index<1 || index>edges.Extent()) throw std::invalid_argument("旋转轴已失效");
+                if (index<1 || index>edges.Extent())
+                    throw std::invalid_argument("旋转轴引用已失效，请重新指定 (RotateEdge Stale selection)");
                 BRepAdaptor_Curve curve(TopoDS::Edge(edges(index)));
-                if (curve.GetType()!=GeomAbs_Line) throw std::invalid_argument("旋转轴必须是直边");
+                if (curve.GetType()!=GeomAbs_Line) throw std::invalid_argument("旋转轴必须是直边 (RotateEdge axis must be straight)");
                 auto axis=curve.Line().Position();
                 // Canonical direction independent of edge winding after reload.
                 const auto d=axis.Direction();
@@ -331,24 +414,35 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
             }
             case ToolKind::Rotate: case ToolKind::Circular:
                 if (array && std::abs(std::remainder(i*p.value,2*std::numbers::pi))<1e-9)
-                    throw std::invalid_argument("Duplicate circular instance");
+                    throw std::invalid_argument("环形阵列实例角度重复 (Duplicate circular instance)");
                 tr.SetRotation(gp_Ax1(pivot,dir),i*p.value);
                 break;
             case ToolKind::Mirror:
                 tr.SetMirror(gp_Ax2(pivot,dir));
                 break;
             case ToolKind::PushPull: {
-                if (p.elements.size()!=1 || std::abs(p.value)<1e-5)
-                    throw std::invalid_argument("请选择一个平面并输入非零距离");
-                const int index=p.elements.front();
-                const auto n=facePlane(index).normal;
-                if (gp_Vec(n.x-p.vector.x,n.y-p.vector.y,n.z-p.vector.z).Magnitude()>1e-6)
-                    throw std::invalid_argument("面方向已改变，请重新选择");
+                if (p.elements.size()!=1)
+                    throw std::invalid_argument("请选择单个推拉平面 (PushPull requires one face)");
+                if (std::abs(p.value)<1e-5)
+                    throw std::invalid_argument("推拉距离不能为零或过短 (PushPull zero distance)");
                 NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> map;
                 TopExp::MapShapes(s,TopAbs_FACE,map);
+                const int index=p.elements.front();
+                if (index<1 || index>map.Extent())
+                    throw std::invalid_argument("面引用已失效，请重新指定 (PushPull Stale selection / Missing face)");
+                Point n{};
+                try { n=facePlane(index).normal; }
+                catch (const std::exception&) {
+                    throw std::invalid_argument("推拉面必须是平面 (PushPull face is not planar)");
+                }
+                if (gp_Vec(n.x-p.vector.x,n.y-p.vector.y,n.z-p.vector.z).Magnitude()>1e-6) {
+                    if (gp_Vec(p.vector.x,p.vector.y,p.vector.z).Magnitude()<1e-6)
+                        throw std::invalid_argument("推拉需指定面外法向指纹 (PushPull outward normal required)");
+                    throw std::invalid_argument("面引用方向已改变，请重新指定 (面方向已改变，请重新选择)");
+                }
                 // Sweep the exact trimmed face, including every inner wire.
                 BRepPrimAPI_MakePrism prism(map(index),gp_Vec(n.x,n.y,n.z)*p.value,true);
-                if (!prism.IsDone()) throw std::runtime_error("无法生成推拉轮廓");
+                if (!prism.IsDone()) throw std::runtime_error("无法生成推拉轮廓 (PushPull prism failed)");
                 NCollection_List<TopoDS_Shape> args,tools;
                 args.Append(s);
                 tools.Append(prism.Shape());
@@ -358,55 +452,88 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                 op.SetTools(tools);
                 op.SetOperation(p.value>0 ? BOPAlgo_FUSE : BOPAlgo_CUT);
                 op.Build();
-                if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("推拉失败，请缩短距离");
+                if (!op.IsDone() || op.HasErrors()) throw std::runtime_error("推拉失败，请缩短距离 (PushPull boolean failed)");
                 op.SimplifyResult(true,true);
                 if (!TopExp_Explorer(op.Shape(),TopAbs_SOLID).More())
-                    throw std::runtime_error("切除将清空实体，请缩短距离");
+                    throw std::runtime_error("切除将清空实体，请缩短距离 (PushPull empties solid)");
                 Solid result=checked(op.Shape());
                 auto before=metrics(), after=result.metrics();
                 if (before.solid_count!=after.solid_count ||
                     (after.volume_mm3-before.volume_mm3)*std::copysign(1.,p.value)<=1e-9)
-                    throw std::runtime_error("推拉会分割实体或未改变体积");
+                    throw std::runtime_error("推拉会分割实体或未改变体积 (PushPull Invalid modified solid)");
                 return std::vector<Solid>{std::move(result)};
             }
             case ToolKind::Fillet: case ToolKind::Chamfer: case ToolKind::Shell: {
-                bool shell=p.kind==ToolKind::Shell;
-                if (p.value<=Precision::Confusion() || p.elements.empty())
-                    throw std::invalid_argument("Missing size or selection");
-                // Work on a private copy, including the mapping of picked subshapes.
-                BRepBuilderAPI_Copy copy(s,true,false);
+                const bool shell=p.kind==ToolKind::Shell;
+                const bool fillet=p.kind==ToolKind::Fillet;
+                const std::string tag=shell ? "Shell" : (fillet ? "Fillet" : "Chamfer");
+                const std::string label=shell ? "抽壳" : (fillet ? "圆角" : "倒角");
+                if (p.elements.empty())
+                    throw std::invalid_argument(label+"未选择边或面 ("+tag+" Missing size or selection)");
+                if (!std::isfinite(p.value) || p.value<=Precision::Confusion())
+                    throw std::invalid_argument(label+"尺寸或壁厚必须为正的有限数值 ("+tag+" Missing size or selection)");
+                if (p.value>bboxDiagonal(s)*2.0)
+                    throw std::invalid_argument(label+"参数过大，超出实体包围盒允许范围 ("+tag+" parameter too large)");
                 NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> map;
                 TopExp::MapShapes(s,shell ? TopAbs_FACE : TopAbs_EDGE,map);
-                NCollection_List<TopoDS_Shape> selected;
+                std::vector<int> uniqueIds;
                 for (int index:p.elements) {
-                    if (index<1 || index>map.Extent()) throw std::invalid_argument("Stale selection");
-                    selected.Append(copy.ModifiedShape(map(index)));
+                    if (index<1 || index>map.Extent())
+                        throw std::invalid_argument("选择已失效，请重新指定 ("+tag+" Stale selection)");
+                    if (std::ranges::find(uniqueIds,index)==uniqueIds.end()) uniqueIds.push_back(index);
                 }
-                TopoDS_Shape out;
-                if (shell) {
-                    BRepOffsetAPI_MakeThickSolid mk;
-                    mk.MakeThickSolidByJoin(copy.Shape(),selected,-p.value,1e-5);
-                    if (mk.IsDone()) out=mk.Shape();
-                } else if (p.kind==ToolKind::Fillet) {
-                    BRepFilletAPI_MakeFillet mk(copy.Shape());
-                    for (const auto& e:selected) mk.Add(p.value,TopoDS::Edge(e));
-                    mk.Build();
-                    if (mk.IsDone()) out=mk.Shape();
-                } else {
-                    BRepFilletAPI_MakeChamfer mk(copy.Shape());
-                    for (const auto& e:selected) mk.Add(p.value,TopoDS::Edge(e));
-                    mk.Build();
-                    if (mk.IsDone()) out=mk.Shape();
+                // Work on a private copy, including the mapping of picked subshapes.
+                BRepBuilderAPI_Copy copy(s,true,false);
+                NCollection_List<TopoDS_Shape> selected;
+                for (int index:uniqueIds) selected.Append(copy.ModifiedShape(map(index)));
+                try {
+                    // Sketch extrusions can wrap a single solid in a compound; OCCT
+                    // offset/fillet builders expect the solid shape itself.
+                    TopoDS_Shape baseShape=copy.Shape();
+                    if (metrics().solid_count==1) {
+                        TopExp_Explorer solidIt(baseShape,TopAbs_SOLID);
+                        if (solidIt.More()) baseShape=solidIt.Current();
+                    }
+                    TopoDS_Shape out;
+                    if (shell) {
+                        BRepOffsetAPI_MakeThickSolid mk;
+                        mk.MakeThickSolidByJoin(baseShape,selected,-p.value,1e-5);
+                        if (mk.IsDone()) out=mk.Shape();
+                    } else if (fillet) {
+                        BRepFilletAPI_MakeFillet mk(baseShape);
+                        for (const auto& e:selected) mk.Add(p.value,TopoDS::Edge(e));
+                        mk.Build();
+                        if (mk.IsDone()) out=mk.Shape();
+                    } else {
+                        BRepFilletAPI_MakeChamfer mk(baseShape);
+                        for (const auto& e:selected) mk.Add(p.value,TopoDS::Edge(e));
+                        mk.Build();
+                        if (mk.IsDone()) out=mk.Shape();
+                    }
+                    if (out.IsNull() || !TopExp_Explorer(out,TopAbs_SOLID).More())
+                        throw std::runtime_error(label+"未生成闭合实体，参数过大或不兼容 ("+tag+" Invalid or empty solid)");
+                    Solid result(std::make_shared<Impl>(out));
+                    auto m=result.metrics(), before=metrics();
+                    if (!(m.volume_mm3>0) || !std::isfinite(m.volume_mm3) ||
+                        m.solid_count!=before.solid_count || (shell && m.volume_mm3>=before.volume_mm3))
+                        throw std::runtime_error(label+"结果无效，参数过大或不兼容 ("+tag+" Invalid modified solid)");
+                    results.push_back(std::move(result));
+                    return results;
+                } catch (const std::invalid_argument& error) {
+                    throw std::invalid_argument(label+"参数不兼容 ("+tag+"): "+(error.what()?error.what():""));
+                } catch (const Standard_Failure& error) {
+                    const std::string detail=occtFailureText(error);
+                    throw std::runtime_error(label+"失败：参数过大、壁厚过厚或选择不兼容 ("+tag+
+                        (detail.empty() ? std::string(")") : "): "+detail));
+                } catch (const std::exception& error) {
+                    const std::string what=error.what()?error.what():"";
+                    throw std::runtime_error(label+"失败：参数过大、壁厚过厚或选择不兼容 ("+tag+
+                        (what.empty() ? std::string(")") : "): "+what));
+                } catch (...) {
+                    throw std::runtime_error(label+"失败：未知几何内核异常 ("+tag+")");
                 }
-                Solid result(std::make_shared<Impl>(out));
-                auto m=result.metrics(), before=metrics();
-                if (!(m.volume_mm3>0) || !std::isfinite(m.volume_mm3) ||
-                    m.solid_count!=before.solid_count || (shell && m.volume_mm3>=before.volume_mm3))
-                    throw std::runtime_error("Invalid modified solid");
-                results.push_back(std::move(result));
-                return results;
             }
-            default: throw std::invalid_argument("Unknown tool");
+            default: throw std::invalid_argument("未知工具类型 (Unknown tool)");
             }
             auto transformed=BRepBuilderAPI_Transform(s,tr,false).Shape();
             results.push_back(Solid(std::make_shared<Impl>(transformed)));
@@ -588,22 +715,27 @@ bool Solid::isMesh() const { return !data_->mesh.IsNull(); }
 int Solid::triangles() const { return isMesh() ? data_->mesh->NbTriangles() : 0; }
 
 Solid Solid::readMesh(std::istream& in,double scale) {
-    auto mesh=RWStl::ReadStream(in);
-    if (mesh.IsNull() || mesh->NbTriangles()<1 || !(scale>0))
-        throw std::runtime_error("Invalid STL");
-    for (int i=1;i<=mesh->NbNodes();++i) {
-        auto xyz=mesh->Node(i).XYZ()*scale;
-        if (!std::isfinite(xyz.SquareModulus())) throw std::runtime_error("Invalid vertex");
-        mesh->SetNode(i,gp_Pnt(xyz));
-    }
-    return Solid(std::make_shared<Impl>(mesh));
+    if (!std::isfinite(scale) || !(scale>0)) throw std::invalid_argument("网格缩放比例无效 (Invalid STL scale)");
+    return kernel([&] {
+        auto mesh=RWStl::ReadStream(in);
+        if (mesh.IsNull() || mesh->NbTriangles()<1)
+            throw std::runtime_error("STL 文件无效 (Invalid STL)");
+        for (int i=1;i<=mesh->NbNodes();++i) {
+            auto xyz=mesh->Node(i).XYZ()*scale;
+            if (!std::isfinite(xyz.SquareModulus())) throw std::runtime_error("网格顶点非有限 (Invalid vertex)");
+            mesh->SetNode(i,gp_Pnt(xyz));
+        }
+        return Solid(std::make_shared<Impl>(mesh));
+    });
 }
 
 Solid Solid::readBrep(std::istream& in) {
-    TopoDS_Shape shape;
-    BRepTools::Read(shape,in,BRep_Builder{});
-    if (in.fail()) throw std::runtime_error("Invalid BREP");
-    return Solid(std::make_shared<Impl>(shape));
+    return kernel([&] {
+        TopoDS_Shape shape;
+        BRepTools::Read(shape,in,BRep_Builder{});
+        if (in.fail()) throw std::runtime_error("BREP 数据无效 (Invalid BREP)");
+        return Solid(std::make_shared<Impl>(shape));
+    });
 }
 
 void Solid::writeBrep(std::ostream& out) const {

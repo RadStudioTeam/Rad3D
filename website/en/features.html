@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Capabilities — Rad3D | Beta 0.0.1 coming soon</title>
+  <meta name="description" content="Rad3D Beta 0.0.1 is coming soon. Explore the current capabilities: Apple Pencil sketching, dimensions and constraints, extrude, fillet, and push-pull, local projects, and STEP/STL file delivery.">
+  <meta name="theme-color" content="#0c2043">
+  <meta property="og:title" content="Capabilities — Rad3D | Beta 0.0.1 coming soon">
+  <meta property="og:description" content="Sketching, dimensions, solid editing, and file delivery. Beta 0.0.1 is coming soon.">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <link rel="alternate" hreflang="zh-CN" href="https://3d.radstudio.app/features">
+  <link rel="alternate" hreflang="en" href="https://3d.radstudio.app/en/features">
+  <link rel="alternate" hreflang="x-default" href="https://3d.radstudio.app/features">
+  <link rel="canonical" href="https://3d.radstudio.app/en/features">
+  <meta property="og:url" content="https://3d.radstudio.app/en/features">
+  <meta property="og:site_name" content="Rad3D">
+  <meta property="og:image" content="https://3d.radstudio.app/assets/social/rad3d-og-en.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Rad3D — From sketch to solid. Open-source 3D modeling software for iPad and Android tablets">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="../assets/brand/Rad3D-app-32.png" sizes="32x32">
+  <link rel="apple-touch-icon" href="../assets/brand/Rad3D-app-180.png">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/pages.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container nav-shell">
+      <a class="brand" href="./" aria-label="Rad3D home">
+        <img src="../assets/brand/Rad3D-horizontal-color.svg" alt="Rad3D" width="109" height="34">
+      </a>
+      <nav class="primary-nav" id="primary-nav" aria-label="Main navigation">
+        <a href="./">Home</a>
+        <a href="features.html" aria-current="page">Capabilities</a>
+        <a href="roadmap.html">Roadmap</a>
+        <a href="open-source.html">Open source and community</a>
+      </nav>
+      <div class="nav-actions">
+        <details class="lang-menu">
+          <summary aria-label="Change language. Current language: English.">
+            <morph-icon data-icon="languages" size="18" aria-hidden="true"></morph-icon>
+            <morph-icon class="lang-menu__chevron" data-icon="chevron-down" size="12" aria-hidden="true"></morph-icon>
+          </summary>
+          <ul class="lang-menu__list" aria-label="Choose language">
+            <li><a href="features.html" hreflang="en" lang="en" aria-current="true"><span>English</span><morph-icon data-icon="check" size="14" aria-hidden="true"></morph-icon></a></li>
+            <li><a href="../features.html" hreflang="zh-CN" lang="zh-CN"><span>简体中文</span></a></li>
+          </ul>
+        </details>
+        <span class="nav-version">Beta 0.0.1 coming soon</span>
+        <a class="btn btn--primary btn--small nav-cta" href="roadmap.html">View roadmap</a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Open navigation menu" data-nav-toggle>
+          <morph-icon data-icon="menu" size="20" aria-hidden="true"></morph-icon>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero" aria-labelledby="page-title">
+      <div class="container page-hero__inner">
+        <div>
+          <p class="kicker">Capabilities</p>
+          <h1 id="page-title">Capabilities</h1>
+          <p class="page-hero__lead">A 3D modeling tool reorganized for touch. Rad3D starts with sketches, dimensions, and constraints, then brings solid editing, local projects, and file exchange onto one canvas. Beta 0.0.1 is coming soon; this page lists the implemented scope and platform boundaries.</p>
+        </div>
+        <dl class="facts-list">
+          <div>
+            <dt>Primary platforms</dt>
+            <dd>iPadOS · Android</dd>
+          </div>
+          <div>
+            <dt>Interaction</dt>
+            <dd>Apple Pencil + touch</dd>
+          </div>
+          <div>
+            <dt>Project formats</dt>
+            <dd>.rad3d · STEP · STL</dd>
+          </div>
+          <div>
+            <dt>Current status</dt>
+            <dd>Beta 0.0.1 coming soon</dd>
+          </div>
+          <div>
+            <dt>Community edition</dt>
+            <dd>Core modeling free forever</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="feature-section" id="sketch" aria-labelledby="sketch-title">
+      <div class="container">
+        <div class="detail-header">
+          <div>
+            <p class="kicker">Sketch</p>
+            <h2 id="sketch-title">Sketches and constraints</h2>
+          </div>
+          <p>Sketches are independent document objects that can be named, duplicated, renamed, shown or hidden, and deleted, and you can return to edit them after leaving the sketch.</p>
+        </div>
+
+        <div class="capability-block">
+          <figure class="media-shot">
+            <img src="../assets/screenshots/constraints.webp" alt="Rad3D sketch and constraints: a rectangle with a circular hole and 60 mm and 34 mm dimension labels" width="1640" height="2360" loading="lazy">
+            <figcaption>Sketch and constraints: widths, circle radii, and constraint states are shown directly on the canvas.</figcaption>
+          </figure>
+          <div class="capability-block__copy">
+            <p class="feature-kicker"><morph-icon data-icon="pen-tool" size="18" aria-hidden="true"></morph-icon>Sketch and dimensions</p>
+            <h3>Draw with a pen. Define with dimensions.</h3>
+            <p>Apple Pencil strokes are recognized as lines, arcs, and full circles, keeping endpoints available for later edits. Dimension labels sit on the canvas and open for a new value when tapped.</p>
+            <ul class="feature-list">
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>Lines, arcs, full circles, rectangles, and splines</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>Horizontal, vertical, coincident, equal, parallel, perpendicular, concentric, and tangent constraints</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>Driving length, radius, and coordinate dimensions; referenced solids rebuild after edits</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>XY, XZ, and YZ datum planes, world axes, and six-way views</li>
+            </ul>
+            <p class="note">
+              <morph-icon data-icon="info" size="16" aria-hidden="true"></morph-icon>
+              <span>Apple Pencil draws while fingers orbit, pan, and zoom; all primary tools also have visible button alternatives.</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature-section" id="solid" aria-labelledby="solid-title">
+      <div class="container">
+        <div class="detail-header">
+          <div>
+            <p class="kicker">Solids</p>
+            <h2 id="solid-title">Solids and editing</h2>
+          </div>
+          <p>Create solids from closed profiles, then keep editing selected faces, edges, and bodies. Common feature commands are available from tools on both sides of the canvas.</p>
+        </div>
+
+        <div class="capability-block capability-block--flip">
+          <figure class="media-shot">
+            <img src="../assets/screenshots/pushpull.webp" alt="Rad3D push-pull on iPad: a blue filleted plate with a through-hole, with extrusion controls and a confirmation bar at the bottom" width="1640" height="2360" loading="lazy">
+            <figcaption>Planar push-pull: extrusion values, preview, and confirmation all happen on the canvas.</figcaption>
+          </figure>
+          <div class="capability-block__copy">
+            <p class="feature-kicker"><morph-icon data-icon="box" size="18" aria-hidden="true"></morph-icon>Solids and editing</p>
+            <h3>Select a face and pull a new shape directly.</h3>
+            <p>Extrude creates new bodies and can merge, cut, or reverse direction; revolve sweeps around a chosen axis. Common edge treatments include fillets, chamfers, and shells.</p>
+            <ul class="feature-list">
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>Extrude, cut, revolve, fillet, chamfer, shell, and push-pull</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>Translation, rotation, mirror, pattern, Boolean, and transform</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>Live preview while push-pulling; invalid values are rejected and the model stays unchanged</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>Undo and redo repeatedly; view changes stay out of history</li>
+            </ul>
+            <p class="note">
+              <morph-icon data-icon="info" size="16" aria-hidden="true"></morph-icon>
+              <span>The current implementation is iPad-first. Android has only passed shared C ABI validation on plate steps and interop.</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature-section" id="files" aria-labelledby="files-title">
+      <div class="container">
+        <div class="detail-header">
+          <div>
+            <p class="kicker">Projects</p>
+            <h2 id="files-title">Projects and files</h2>
+          </div>
+          <p>Projects are saved as .rad3d; import STEP solids and export STEP or STL. Each handoff has clear formats and limits.</p>
+        </div>
+
+        <div class="capability-block">
+          <figure class="media-shot">
+            <img src="../assets/screenshots/workspace.webp" alt="Rad3D iPad workspace: a blue plate on a dark 3D canvas with a circular sketch on its top face" width="1640" height="2360" loading="lazy">
+            <figcaption>Local projects: sketches, solids, the object list, and history are stored in one .rad3d file.</figcaption>
+          </figure>
+          <div class="capability-block__copy">
+            <p class="feature-kicker"><morph-icon data-icon="file-output" size="18" aria-hidden="true"></morph-icon>Local projects and delivery</p>
+            <h3>Projects stay on your device, and the files leave with you.</h3>
+            <p>New, save, reopen, copy, rename, and Trash all work locally. After an interruption you can resume the latest complete version; a damaged file will not overwrite the original.</p>
+            <ul class="feature-list">
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>Create, save, reopen, duplicate, and rename locally; use Trash</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>Save status is visible, and autosave can restore the latest complete version</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>STEP import and export with unit conversion; export all or selected objects</li>
+              <li><morph-icon data-icon="check" size="16" aria-hidden="true"></morph-icon>STL exported in millimeters and read back by an independent slicer</li>
+            </ul>
+            <p class="note">
+              <morph-icon data-icon="info" size="16" aria-hidden="true"></morph-icon>
+              <span>Before importing a multi-body file, Rad3D warns that assembly relationships may be lost. The system file picker, complex third-party assemblies, and long mixed sessions still need manual acceptance.</span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="platforms" id="platform" aria-labelledby="platform-title">
+      <div class="container">
+        <div class="section-heading">
+          <p class="kicker">Platform scope</p>
+          <h2 id="platform-title">One geometry core, different levels of completion.</h2>
+          <p>iPad and Android share C++ geometry and interaction logic through a C ABI; each platform owns its interface and input capture.</p>
+        </div>
+
+        <p class="table-hint">Scroll the table horizontally to view all columns.</p>
+        <section class="comparison-wrap" aria-label="Platform capability comparison table" tabindex="0">
+          <table class="comparison-table">
+            <caption class="visually-hidden">Comparison of current iPad and Android capabilities and validation</caption>
+            <thead>
+              <tr>
+                <th scope="col">Current scope</th>
+                <th scope="col">iPad<span>Primary product line</span></th>
+                <th scope="col">Android<span>Development prototype</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Sketch</th>
+                <td><strong>Lines, arcs, circles, rectangles, splines</strong><span>Constraints, driving dimensions, and re-editing</span></td>
+                <td><strong>Minimal line sketch</strong><span>Endpoint drag, snapping, commit, and undo</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Solids and editing</th>
+                <td><strong>Extrude, cut, revolve, fillet, chamfer, shell</strong><span>Push-pull, transform, and Boolean</span></td>
+                <td><strong>Plate steps on the shared kernel</strong><span>Interop tests can cut holes, fillet, and save back</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Local projects</th>
+                <td><strong>Save and recovery</strong><span>Undo/redo, copy, and Trash</span></td>
+                <td><strong>Read/write for two-line sketches</strong><span>Scope protection and save/reopen</span></td>
+              </tr>
+              <tr>
+                <th scope="row">File exchange</th>
+                <td><strong>STEP import and export</strong><span>STL export</span></td>
+                <td><strong>.rad3d cross-platform interop</strong><span>Read/write round trips through the C ABI</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Validation methods</th>
+                <td><strong>Automated device checks</strong><span>iPad simulator and M4 device</span></td>
+                <td><strong>Android emulator</strong><span>Native probes and UI scope checks</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Current status</th>
+                <td><span class="cell-state">Beta 0.0.1</span><span>Coming soon · manual device acceptance still open</span></td>
+                <td><span class="cell-state">Beta 0.0.1</span><span>Coming soon · full canvas still to be integrated</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <p class="note">
+          <morph-icon data-icon="info" size="16" aria-hidden="true"></morph-icon>
+          <span>"Automated checks passed" means a real product state path was exercised with synthetic or automated input; it is not equivalent to a person using a stylus, the real system file picker, or full product acceptance. <a href="roadmap.html">See evidence by stage</a>.</span>
+        </p>
+
+        <div class="end-links">
+          <a class="btn btn--secondary" href="roadmap.html">View roadmap</a>
+          <a class="btn btn--secondary" href="open-source.html">Open source and community</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer__lead">
+        <div>
+          <p class="footer__lead-label">Learn more</p>
+          <p class="footer__lead-title">See the full roadmap or read the source on GitHub.</p>
+        </div>
+        <div class="footer__lead-actions">
+          <a class="btn btn--on-dark" href="roadmap.html">Roadmap</a>
+          <a class="btn btn--outline-light" href="https://github.com/RadStudioTeam/Rad3D" target="_blank" rel="noopener noreferrer">GitHub <morph-icon data-icon="arrow-up-right" size="16" aria-hidden="true"></morph-icon></a>
+        </div>
+      </div>
+
+      <div class="footer__main">
+        <div class="footer__brand">
+          <a href="./" aria-label="Rad3D home">
+            <img src="../assets/brand/Rad3D-horizontal-dark.svg" alt="Rad3D" width="118" height="37">
+          </a>
+          <p>3D modeling software for iPad and Android tablets.</p>
+          <p class="footer__status">Beta 0.0.1 is coming soon.</p>
+        </div>
+        <div class="footer__col">
+          <p class="footer__col-title">Product</p>
+          <ul class="footer__links">
+            <li><a href="features.html">Capabilities</a></li>
+            <li><a href="roadmap.html">Roadmap</a></li>
+            <li><a href="open-source.html">Open source and community</a></li>
+          </ul>
+        </div>
+        <div class="footer__col">
+          <p class="footer__col-title">Docs</p>
+          <ul class="footer__links">
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/STATUS.md" target="_blank" rel="noopener noreferrer">Current status</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/docs/01-product.md" target="_blank" rel="noopener noreferrer">Product requirements</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/docs/02-architecture.md" target="_blank" rel="noopener noreferrer">Architecture</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a></li>
+          </ul>
+        </div>
+        <div class="footer__col">
+          <p class="footer__col-title">Project</p>
+          <ul class="footer__links">
+            <li><a href="https://github.com/RadStudioTeam/Rad3D" target="_blank" rel="noopener noreferrer">GitHub repository</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/issues" target="_blank" rel="noopener noreferrer">Issues and feedback</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MPL-2.0 license</a></li>
+            <li><a href="https://github.com/RadStudioTeam/Rad3D/tree/main/docs/brand" target="_blank" rel="noopener noreferrer">Brand assets</a></li>
+            <li><a href="open-source.html#credits">Copyright and credits</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer__bottom">
+        <p>© <span data-current-year>2026</span> <a href="https://radstudioi.com/" target="_blank" rel="noopener noreferrer">RadStudioTeam</a>. Rad3D is developed by RadStudioTeam.</p>
+        <p>Community core modeling free forever · Rad3D source under MPL-2.0</p>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="../assets/js/site.js"></script>
+</body>
+</html>

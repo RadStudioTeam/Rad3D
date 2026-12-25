@@ -3,7 +3,8 @@
 #include <vector>
 
 static NSError *Rad3DError(void) {
-    NSString *message = [NSString stringWithUTF8String:rad3d_last_error() ?: "Rad3D operation failed"];
+    const char *raw = rad3d_last_error();
+    NSString *message = (raw ? [NSString stringWithUTF8String:raw] : nil) ?: @"几何操作失败";
     return [NSError errorWithDomain:@"com.rad3d.core" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 

@@ -93,7 +93,6 @@ bool finite(UV p) {
 // ---------------------------------------------------------------------------
 
 gp_Vec vec(const Point& p) { return {p.x, p.y, p.z}; }
-gp_Vec vec(const UV& p) { return {p.u, p.v, 0.0}; }
 gp_Vec vec(const gp_Pnt& p) { return {p.X(), p.Y(), p.Z()}; }
 
 gp_Vec planeRight(const Plane& plane) { return vec(plane.right); }
@@ -466,7 +465,14 @@ std::optional<Failure> checkPath(const Sketch& sketch) {
         // circle), so let the planar analysis decide: straight chains that
         // fold back on themselves have zero enclosed area and are rejected.
         try {
-            const auto analysis = regions::analyze(sketch.profiles);
+            // Sweep paths are guide curves: construction geometry never bounds
+            // a section region, but a closed construction chain is still a
+            // valid geometric loop. Evaluate the loop on a non-construction
+            // copy so self-intersection and folded zero-area loops are still
+            // rejected without reporting "no profiles".
+            std::vector<Profile> loopProfiles = sketch.profiles;
+            loopProfiles.front().construction = false;
+            const auto analysis = regions::analyze(loopProfiles);
             if (!analysis.ok()) {
                 const regions::Issue& issue = analysis.issues.front();
                 const int edge = issue.edge >= 0 ? issue.edge + 1 : -1;

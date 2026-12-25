@@ -1,75 +1,108 @@
-<h1>
+**简体中文** · [English](README.en.md)
+
+<h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/Rad3D/Rad3D-horizontal-dark.svg">
-    <img src="docs/brand/Rad3D/Rad3D-horizontal-color.svg" alt="Rad3D" width="256" height="80">
+    <img src="docs/brand/Rad3D/Rad3D-horizontal-color.svg" alt="Rad3D" width="320">
   </picture>
 </h1>
 
-**自由设计，精确创造。** · Design freely. Create precisely.
+<p align="center"><strong>自由设计，精确创造。</strong><br>面向 iPad 与 Android 平板的开源三维建模工具</p>
 
-[![License MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-2364AA)](LICENSE) [项目愿景与免费承诺](docs/vision.md) · [商业化规划](docs/vision.md#收费项目如何划分)
+<p align="center">
+  <a href="CHANGELOG.md"><img alt="版本 Beta 0.0.1 即将上线" src="https://img.shields.io/badge/version-Beta%200.0.1%20%E5%8D%B3%E5%B0%86%E4%B8%8A%E7%BA%BF-234DE4"></a>
+  <a href="LICENSE"><img alt="许可证 MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-2364AA"></a>
+  <a href="#当前进展"><img alt="平台 iPad 与 Android" src="https://img.shields.io/badge/platform-iPad%20%7C%20Android-0C2043"></a>
+  <a href="https://github.com/RadStudioTeam/Rad3D/issues"><img alt="欢迎提交 Pull Request" src="https://img.shields.io/badge/PRs-welcome-00A998"></a>
+</p>
 
-Rad3D 是一款面向 iPad 和 Android 平板的开源 3D 建模软件。**社区版核心建模永久免费，允许商业使用。**
+Rad3D 把常用的零件设计流程留在平板上：用笔绘制轮廓，用手指转动视角，点按尺寸精确修改，再导出 STEP 或 STL 继续设计或打印。**社区版核心建模永久免费，允许商业使用；模型与工程文件归创作者所有。**
 
-用笔画出轮廓，用手指转动模型，点一下尺寸就能修改设计。Rad3D 希望让初学者做出第一件可打印的作品，让工程师在现场调整零件，也让创意工作者随手把构思变成可以拿在手里的原型。
+> **当前状态：Beta 0.0.1，即将上线。** 公开下载尚未开放。Rad3D 仅面向 iPad 与 Android 平板；产品范围、已验证内容与尚待完成事项见[开发进度](https://3d.radstudio.app/roadmap)、[STATUS.md](STATUS.md) 和 [CHANGELOG.md](CHANGELOG.md)。
 
-[看建模示例](#从四条线开始) · [查看开发进度](STATUS.md) · [从源码构建](#从源码构建) · [参与项目](#参与项目)
+| 绘制草图与标注尺寸 | 编辑三维模型 | 查看对象与历史 |
+| :---: | :---: | :---: |
+| ![iPad 草图约束与尺寸](docs/references/device-constraints.png) | ![iPad 三维工作区](docs/references/device-workspace.png) | ![iPad 对象与特征历史](docs/references/device-library.png) |
 
-![Rad3D iPad 真机工作区，三维实体上叠加了可见草图](docs/references/device-workspace.png)
+**快速导航：** [官网](https://3d.radstudio.app/) · [当前进展](#当前进展) · [从源码开始](#从源码开始) · [参与社区](#参与社区) · [版权与开源致谢](THIRD_PARTY_NOTICES.md)
 
-> **开发中，iPad 和 Android 均未发布。** 目前 iPad 的建模功能最完整，绘图需要 Apple Pencil。Android 仍处于直线草图原型阶段。Windows 1.0.0 是桌面开发基线。
+## 当前进展
 
-## 我们想做怎样的建模工具
-
-我们希望把常用的设计工作留在平板上。首版聚焦单人、离线、以毫米为单位的零件设计。目标是无需注册，核心建模和高质量导出免费，工程文件由你自己保存、备份和迁移。
-
-| 如果你是 | 可以从这样的设计开始 |
-| --- | --- |
-| 初学者 | 画一块钥匙牌，拉出厚度，打一个挂孔。改一改圆角半径，看看边缘怎样变化。 |
-| 工程师 | 按实测尺寸画转接板，用约束保持两条边平行，核对孔径和板厚，再导出 STEP 交给桌面 CAD。 |
-| 创意工作者 | 为桌面小物设计外壳，复制几个版本，尝试不同的比例和圆角，选一个导出 STL 打样。 |
-
-## 哪些功能永久免费？
-
-从空白草图到打印文件，社区版保留完整的本地工作流。你可以离线绘图、修改尺寸、编辑实体、保存任意数量的本地工程，并导出高精度 STEP 和 STL。我们不会为促销降低导出精度、添加水印或限制撤销次数。
-
-未来计划提供可买断的专业工具、可选的云同步订阅和团队服务。比如，手工设计并导出一个齿轮始终免费，自动生成一系列规格的齿轮可以作为付费扩展。上述付费项目尚未推出。详见[免费范围与停止付费后的工程保障](docs/vision.md)。
-
-## 从四条线开始
-
-以一块 **80 × 50 × 6 mm** 的圆角板为例。它从空白草图画起，你可以把长宽、孔径和厚度换成自己的尺寸。
-
-1. **画轮廓**　在 XY 平面用 Apple Pencil 画四条首尾相接的直线。点按尺寸标签，把长和宽设为 80 mm 和 50 mm。
-2. **拉出厚度**　选中闭合轮廓，拉伸 6 mm。用单指旋转模型，双指平移或缩放。
-3. **开孔和倒圆**　在顶面中心画一个半径 5 mm 的圆，贯穿切除。选中四条竖直外边，添加半径 3 mm 的圆角。
-4. **检查并导出**　测量板厚和孔径，保存为 `.rad3d` 工程。要继续在其他 CAD 中编辑实体，导出 STEP。要送入切片软件，导出 STL。
-
-| 在草图上调整尺寸和约束 | 在对象面板中查看模型和历史 |
-| --- | --- |
-| ![iPad 真机草图约束界面](docs/references/device-constraints.png) | ![iPad 真机对象与历史面板](docs/references/device-library.png) |
-
-这条流程已通过 [iPad 模拟器和真机自动测试](docs/reports/ipad-general-modeling-a.md)。导出的文件也分别由 [Bambu Studio 切片](docs/reports/ipad-independent-readback.md) 和 [Gmsh 回读](docs/reports/ipad-independent-step.md)。实际持笔体验、复杂装配导入和长时间混合操作仍待验证。
-
-## 从源码构建
-
-| 平台 | 当前能验证的内容 | 开发入口 |
+| 平台 | 现在能做什么 | 仍需推进 |
 | --- | --- | --- |
-| iPad | 草图、尺寸约束、实体编辑、本地保存与恢复、STEP 导入导出、STL 导出 | [构建与真机自检](docs/05-ipad-plan.md) |
-| Android | 模拟器上的直线草图、导航与工程读写。多选、圆弧和三维编辑尚未接入画布 | [构建与模拟器自检](apps/android/README.md) |
-| Windows x64 | 桌面建模、文件交换与内核回归测试 | [操作手册与构建命令](DEVELOPMENT.md#windows-一键构建) |
+| iPad | 草图、尺寸与约束、拉伸/切除/圆角/倒角/抽壳、推拉、布尔、本地保存与恢复、STEP 导入导出、STL 导出 | 真人 Apple Pencil 手感、系统文件选择器、完整人工验收 |
+| Android | 共享内核与 C ABI、模拟器上的直线草图、导航与工程读写 | 完整交互画布、多选/圆弧/三维编辑 UI、实体触笔与真机验证 |
 
-iPad 和 Android 共用 C++ 几何与交互逻辑，通过 C ABI 调用。iPad 和 Android 已在[共享接口层验证工程互读](docs/reports/m4-shared-picking-interop.md)，完整的跨端界面操作仍待验收。
+两个平台共用 C++ 几何与交互逻辑，通过 C ABI 调用。完整功能说明见[产品能力](https://3d.radstudio.app/features)，未完成事项见[开发进度](https://3d.radstudio.app/roadmap)。模拟器结果、真机自动检查与真人持笔验收分别记录、不能互相替代；仓库中的历史开发记录仅用于工程溯源，不属于当前产品版本。
 
-## 参与项目
+## 从源码开始
 
-- **分享使用场景**　在 [Issues](https://github.com/RadStudioTeam/Rad3D/issues) 告诉我们你想做什么、使用哪款平板，以及哪一步最费力。
-- **报告问题**　附上系统版本、输入方式、最短复现步骤、预期和实际结果。请用简单样件复现，避免上传私人工程、设备标识或原始笔迹。
-- **贡献代码或文档**　先读[开发入口](AGENTS.md)和[技术架构](docs/02-architecture.md)。修改触控、拾取或草图前，请阅读[跨平台交互规则](docs/06-interaction-rules.md)。提交 PR 时说明验证过的平台和仍待测试的部分。
+`main` 分支承载官网与公开文档。iPad 与 Android 客户端实现、平台构建指南和阶段验证记录目前在[移动开发分支 `codex/ipad-pencil-modeling`](https://github.com/RadStudioTeam/Rad3D/tree/codex/ipad-pencil-modeling)：
 
-## 开源许可
+```sh
+git clone --branch codex/ipad-pencil-modeling https://github.com/RadStudioTeam/Rad3D.git
+cd Rad3D
+```
 
-除另有声明外，Rad3D 自有源码采用 [Mozilla Public License 2.0](LICENSE)。欢迎使用、修改和商业分发。分发时请遵守 MPL 对受许可文件的源码提供要求。第三方组件沿用各自的许可。
+| 想做什么 | 从哪里开始 |
+| --- | --- |
+| 构建或调试 iPad 客户端 | [iPad 构建与开发计划](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/docs/05-ipad-plan.md) |
+| 构建或调试 Android 客户端 | [Android 构建与模拟器自检](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/apps/android/README.md) |
+| 了解共享内核、测试与开发约定 | [开发指南](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/DEVELOPMENT.md) · [技术架构](docs/02-architecture.md) |
+| 修改触控、草图或约束功能 | [跨平台交互与草图开发规则](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/docs/06-interaction-rules.md) |
+| 改进官网 | [官网源码说明](website/README.md) |
 
-使用 Rad3D 创作的模型可以自行保留、分享或用于商业项目。
+官网是无需构建即可部署的中英双语静态站点，可在本地预览：
 
-[产品需求](docs/01-product.md) · [品牌资产](docs/brand/README.md) · [移动端交付计划](docs/07-mobile-delivery-plan.md) · [开发与操作指南](DEVELOPMENT.md) · [更新日志](CHANGELOG.md)
+```sh
+python3 -m http.server 4173 --directory website
+# 中文 http://127.0.0.1:4173/ · English http://127.0.0.1:4173/en/
+```
+
+## 参与社区
+
+Rad3D 仍处于早期阶段，真实使用反馈、文档纠错和可复现问题都很重要。不需要先写代码，你可以从这些方向参与：
+
+- **分享真实场景**　在 [Issues](https://github.com/RadStudioTeam/Rad3D/issues/new) 告诉我们你想做什么模型、使用哪台平板、哪一步最费力。
+- **报告可复现问题**　附上设备型号、系统版本、输入方式、复现步骤、预期结果与实际结果；请使用简单样件。
+- **改进文档与翻译**　修正中英文术语、补充步骤，或分享一个简明的建模教程。
+- **贡献代码**　先读[开发指南](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/DEVELOPMENT.md)与[技术架构](docs/02-architecture.md)，再从一个清晰、可验证的小改动开始。
+- **补足验证证据**　Android 完整画布与真机触笔、iPad 人工持笔和系统文件选择器等，都需要更多实际设备与使用场景。
+- **改进官网**　无障碍、响应式布局、文案准确性与可访问性都欢迎贡献，入口见[官网源码说明](website/README.md)。
+
+提交 Pull Request 时，请说明改了什么、为什么这样改、影响哪些平台、实际运行了哪些检查及结果，并明确区分已验证和未验证的部分。一次 PR 尽量聚焦一个主题。请先搜索已有 [Issues](https://github.com/RadStudioTeam/Rad3D/issues)，避免重复；不要在公开 Issue、PR 或群组中上传私人工程、设备标识、签名材料或原始笔迹。
+
+**交流渠道：** [GitHub Issues](https://github.com/RadStudioTeam/Rad3D/issues) · [QQ 频道 rad3dgroup](https://pd.qq.com/s/0k5005fia4?b=5) · [Telegram @RAD3DGROUP](https://t.me/rad3dgroup) · [企业微信群](https://work.weixin.qq.com/gm/3d7c26c04bb66306178bfe063ab42572)。各群二维码也列在[开源与社区页](https://3d.radstudio.app/open-source#join)。
+
+## 灵感、技术栈与许可
+
+Rad3D 的触控建模方向受到 **[Shapr3D](https://www.shapr3d.com/)** 的启发。界面、图标、文案和代码均为独立实现；Rad3D 与 Shapr3D 不存在隶属、合作、赞助或背书关系。Shapr3D 是其权利人的商标。
+
+| 范围 | 使用的技术 |
+| --- | --- |
+| 共享内核 | C++20、CMake、Open CASCADE Technology 8.0.2、RapidJSON 1.1.0 |
+| iPad | Swift、SwiftUI、UIKit、Metal、Objective-C++ |
+| Android | Kotlin、Jetpack Compose、Android NDK、JNI |
+| 官网 | HTML、CSS、原生 JavaScript、esbuild 0.28.2、Morphicons 2.0.2、Lucide 1.96.0 |
+
+主要开源组件的许可证与版权：
+
+- **Open CASCADE Technology 8.0.2** — 共享几何内核，LGPL-2.1，附 OCCT Exception 1.0；© Open CASCADE SAS。
+- **RapidJSON 1.1.0** — 工程序列化，MIT；© 2015 THL A29 Limited, a Tencent company, and Milo Yip。
+- **Morphicons 2.0.2** — 官网 SVG 图标渲染与变形，MIT；© 2026 Guillermo。
+- **Lucide 1.96.0** — 官网图标数据，ISC；部分 Feather 衍生图标为 MIT；© Lucide Icons and Contributors / Cole Bemis。
+- **esbuild 0.28.2** — 官网脚本构建，MIT；© 2020 Evan Wallace。
+
+构建与验证还使用 CMake、CTest、Gradle 8.9、Gmsh 4.15.2 与 Bambu Studio，具体版本与许可见各自项目。逐项版权声明、再分发注意事项和许可证原文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[website/licenses/](website/licenses/) 和[官网版权与致谢](https://3d.radstudio.app/open-source)。所有第三方名称、标志与产品名均为其各自权利人的商标或注册商标。
+
+除另有声明外，Rad3D 自有源代码采用 [Mozilla Public License 2.0](LICENSE)。这是文件级开源许可：修改受 MPL 许可的文件并分发时，请按要求提供对应源码。品牌名称与标志的使用约定见 [docs/brand/README.md](docs/brand/README.md)；使用者用 Rad3D 创作的模型与工程归创作者所有。免费范围、未来商业化方向与停止付费后的工程保障见[项目愿景与免费承诺](docs/vision.md)。
+
+## 品牌与标志
+
+<p align="center">
+  <img src="docs/brand/Rad3D/Rad3D-app-navy.png" alt="Rad3D 应用图标" width="96" height="96">
+</p>
+
+Rad3D 的横版标志、图形标志、应用图标与配色规范见 [docs/brand/README.md](docs/brand/README.md)；官网使用的品牌文件位于 [website/assets/brand/](website/assets/brand/)。再分发或制作衍生物料时，请保持原配色、比例与间距，不将第三方标志用作 Rad3D 品牌。
+
+**更多资料：** [产品需求](docs/01-product.md) · [技术架构](docs/02-architecture.md) · [当前状态](STATUS.md) · [更新日志](CHANGELOG.md) · [品牌资产](docs/brand/README.md) · [官网源码](website/README.md)

@@ -1,4 +1,5 @@
 #include <rad3d/constraints.hpp>
+#include "../interaction/sketch_geometry.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -78,6 +79,25 @@ const char* kindLabel(ConstraintKind kind) {
     case ConstraintKind::Angle: return "Angle";
     case ConstraintKind::Radius: return "Radius";
     default: return "Unknown";
+    }
+}
+
+const char* kindLabelCn(ConstraintKind kind) {
+    switch (kind) {
+    case ConstraintKind::Midpoint: return "中点";
+    case ConstraintKind::Symmetry: return "对称";
+    case ConstraintKind::Coincident: return "重合";
+    case ConstraintKind::Horizontal: return "水平";
+    case ConstraintKind::Vertical: return "竖直";
+    case ConstraintKind::Length: return "长度";
+    case ConstraintKind::Parallel: return "平行";
+    case ConstraintKind::Perpendicular: return "垂直";
+    case ConstraintKind::EqualLength: return "等长";
+    case ConstraintKind::Concentric: return "同心";
+    case ConstraintKind::Tangent: return "相切";
+    case ConstraintKind::Angle: return "角度";
+    case ConstraintKind::Radius: return "半径";
+    default: return "未知";
     }
 }
 
@@ -465,20 +485,23 @@ std::vector<int> residualIdsAt(const Sketch& sketch, double tolerance) {
 }
 
 // ---------------------------------------------------------------------------
-// Variable mapping: two unknowns (u, v) per exposed profile vertex plus one
-// radius unknown for every circle profile (profile.radius > 0).
+// Variable mapping: two unknowns (u, v) per exposed profile vertex, one radius
+// unknown per circle (profile.radius > 0), and three unknowns (semi-axis x,
+// semi-axis y, angle in radians) per ellipse. Ellipse vertex 0 is its centre.
 // ---------------------------------------------------------------------------
 
 struct Vars {
     std::vector<int> base;    // index of the u unknown of vertex 0 of each contour
     std::vector<int> count;   // exposed vertex count of each contour
     std::vector<int> radius;  // full variable index of the radius unknown, or -1
+    std::vector<int> ellipse; // index of the semi-axis x unknown of an ellipse, or -1
     int total = 0;
 
     void build(const Sketch& sketch) {
         base.resize(sketch.profiles.size());
         count.resize(sketch.profiles.size());
         radius.assign(sketch.profiles.size(), -1);
+        ellipse.assign(sketch.profiles.size(), -1);
         total = 0;
         for (size_t c = 0; c < sketch.profiles.size(); ++c) {
             base[c] = total;
@@ -487,6 +510,10 @@ struct Vars {
             if (sketch.profiles[c].radius > 0.0) {
                 radius[c] = total;
                 ++total;
+            }
+            if (sketch.profiles[c].ellipse.has_value()) {
+                ellipse[c] = total;
+                total += 3;
             }
         }
     }
@@ -510,6 +537,12 @@ std::vector<double> readGeometry(const Sketch& sketch, const Vars& vars) {
             x[static_cast<size_t>(vars.var(static_cast<int>(c), v) + 1)] = point.v;
         }
         if (vars.radius[c] >= 0) x[static_cast<size_t>(vars.radius[c])] = profile.radius;
+        if (vars.ellipse[c] >= 0) {
+            const size_t index = static_cast<size_t>(vars.ellipse[c]);
+            x[index] = profile.ellipse->x;
+            x[index + 1] = profile.ellipse->y;
+            x[index + 2] = profile.ellipse->angle;
+        }
     }
     return x;
 }
@@ -517,13 +550,40 @@ std::vector<double> readGeometry(const Sketch& sketch, const Vars& vars) {
 // Writes the solved coordinates back onto a trial sketch.  Never throws: a
 // failure (non-finite coordinates, unavailable vertex, ...) leaves the caller
 // to discard / reject the trial copy.
-bool writeGeometry(Sketch& sketch, const Vars& vars, const std::vector<double>& x) noexcept {
+bool writeGeometry(Sketch& sketch, const Vars& vars, const std::vector<double>& x,
+                   bool updateDerived = false) noexcept {
     try {
         for (size_t c = 0; c < sketch.profiles.size(); ++c) {
             Profile& profile = sketch.profiles[c];
+            const UV oldStart = profile.start;
+            std::vector<UV> oldEnds;
+            if (updateDerived) {
+                oldEnds.reserve(profile.chain.size());
+                for (const auto& seg : profile.chain) oldEnds.push_back(seg.end);
+            }
             for (int v = 0; v < vars.count[c]; ++v) {
                 const size_t index = static_cast<size_t>(vars.var(static_cast<int>(c), v));
                 profile.setVertex(static_cast<size_t>(v), UV{x[index], x[index + 1]});
+            }
+            if (updateDerived) {
+                for (size_t e = 0; e < profile.chain.size(); ++e) {
+                    Segment& seg = profile.chain[e];
+                    const UV oldA = e == 0 ? oldStart : oldEnds[e - 1];
+                    const UV oldB = oldEnds[e];
+                    const UV newA = profile.from(e);
+                    const UV newB = seg.end;
+                    if (seg.through.has_value()) {
+                        const rad_uv mapped = interaction_detail::mapArcThrough(
+                            {oldA.u, oldA.v}, {seg.through->u, seg.through->v}, {oldB.u, oldB.v},
+                            {newA.u, newA.v}, {newB.u, newB.v});
+                        seg.through = UV{mapped.u, mapped.v};
+                    } else if (seg.splineLike()) {
+                        const UV shift{(newA.u - oldA.u + newB.u - oldB.u) * 0.5,
+                                       (newA.v - oldA.v + newB.v - oldB.v) * 0.5};
+                        for (auto& knot : seg.spline) { knot.u += shift.u; knot.v += shift.v; }
+                        for (auto& h : seg.splineHandles) { h.u += shift.u; h.v += shift.v; }
+                    }
+                }
             }
             if (vars.radius[c] >= 0) {
                 const double radius = x[static_cast<size_t>(vars.radius[c])];
@@ -531,6 +591,18 @@ bool writeGeometry(Sketch& sketch, const Vars& vars, const std::vector<double>& 
                 // failure lets the caller discard / roll back the trial sketch.
                 if (!std::isfinite(radius) || !(radius > 0.0)) return false;
                 profile.radius = radius;
+            }
+            if (vars.ellipse[c] >= 0) {
+                const size_t index = static_cast<size_t>(vars.ellipse[c]);
+                const double sx = x[index], sy = x[index + 1], angle = x[index + 2];
+                if (!profile.ellipse.has_value() || !std::isfinite(sx) || !std::isfinite(sy) ||
+                    !std::isfinite(angle) || !(sx > kMinLength) || !(sy > kMinLength))
+                    return false;
+                // Keep the stored (x, y, angle) parameterization without swapping
+                // axes or wrapping the angle so unconstrained shape DOF stay at xPref.
+                profile.ellipse->x = sx;
+                profile.ellipse->y = sy;
+                profile.ellipse->angle = angle;
             }
         }
     } catch (...) {
@@ -584,8 +656,8 @@ bool appendEquations(const Sketch& sketch, const Vars& vars, const Constraint& c
         Equation e;
         e.cid=constraint.id;
         e.kind=EqKind::MidU;
-        e.a=vars.var(constraint.a.contour,line.vertexFromPoint(constraint.edge,false));
-        e.b=vars.var(constraint.a.contour,line.vertexFromPoint(constraint.edge,true));
+        e.a=vars.var(constraint.a.contour,static_cast<int>(line.vertexFromPoint(constraint.edge,false)));
+        e.b=vars.var(constraint.a.contour,static_cast<int>(line.vertexFromPoint(constraint.edge,true)));
         if (!vars.valid(constraint.b.contour,constraint.b.vertex)) {error="Unavailable midpoint";return false;}
         e.c=vars.var(constraint.b.contour,constraint.b.vertex);
         push(e);
@@ -1286,7 +1358,7 @@ std::vector<int> relatedToConstraint(const Sketch& sketch, const Constraint& add
 
 // Existing constraints that reference the vertex being dragged (or, failing
 // that, any constraint on the same contour); used to blame a failed editPoint.
-std::vector<int> constraintsTouchingVertex(const Sketch& sketch, int contour, int vertex) {
+std::vector<int> touchingConstraintsAtVertex(const Sketch& sketch, int contour, int vertex) {
     std::vector<int> ids;
     for (const auto& constraint : sketch.constraints) {
         bool hit = false;
@@ -1296,7 +1368,7 @@ std::vector<int> constraintsTouchingVertex(const Sketch& sketch, int contour, in
         } else if (validateConstraint(sketch, constraint).ok()) {
             auto touchesOn = [&](const PointRef& point, int edgeIndex, bool usesEdge) {
                 if (point.contour != contour) return false;
-                if (!usesEdge) return vertex == 0;  // a circle only exposes its center
+                if (!usesEdge) return point.vertex == vertex;  // centre refs use vertex 0; Midpoint b uses b.vertex
                 const Profile& profile = sketch.profiles[static_cast<size_t>(contour)];
                 const size_t edge = static_cast<size_t>(edgeIndex);
                 const int v0 = static_cast<int>(profile.vertexFromPoint(edge, false));
@@ -1319,6 +1391,43 @@ std::vector<int> constraintsTouchingVertex(const Sketch& sketch, int contour, in
         }
     }
     return ids;
+}
+
+const char* kindSymbol(ConstraintKind kind) {
+    switch (kind) {
+    case ConstraintKind::Midpoint: return "Mid";
+    case ConstraintKind::Symmetry: return "Sym";
+    case ConstraintKind::Coincident: return "●";
+    case ConstraintKind::Horizontal: return "H";
+    case ConstraintKind::Vertical: return "V";
+    case ConstraintKind::Length: return "L";
+    case ConstraintKind::Parallel: return "//";
+    case ConstraintKind::Perpendicular: return "⊥";
+    case ConstraintKind::EqualLength: return "=";
+    case ConstraintKind::Concentric: return "⊙";
+    case ConstraintKind::Tangent: return "T";
+    case ConstraintKind::Angle: return "∠";
+    case ConstraintKind::Radius: return "R";
+    default: return "?";
+    }
+}
+
+std::string involvedSummary(const Sketch& sketch, const std::vector<int>& involved) {
+    std::string text;
+    for (int id : involved) {
+        for (const auto& c : sketch.constraints) {
+            if (c.id != id) continue;
+            if (!text.empty()) text += ", ";
+            text += "#" + std::to_string(id) + " " + kindLabel(c.kind) + "(" +
+                    kindLabelCn(c.kind) + " " + kindSymbol(c.kind) + ")";
+            if (c.kind == ConstraintKind::Length || c.kind == ConstraintKind::Radius ||
+                c.kind == ConstraintKind::Angle)
+                text += " value=" + std::to_string(c.value);
+            break;
+        }
+    }
+    if (text.empty()) text = "新添加的约束本身";
+    return text;
 }
 
 // Recognises an axis-aligned closed rectangle within a small tolerance.
@@ -1506,6 +1615,21 @@ void expandBlameContours(const Sketch& sketch, std::vector<int>& contours) {
 // Public interface
 // ---------------------------------------------------------------------------
 
+namespace detail {
+Analysis failedAnalysis(Analysis partial) {
+    partial.analysisFailed = true;
+    partial.rank = 0;
+    partial.remainingDof = 0;
+    partial.overConstrained = false;
+    partial.violated.clear();
+    return partial;
+}
+
+std::vector<int> constraintsTouchingVertex(const Sketch& sketch, int contour, int vertex) {
+    return touchingConstraintsAtVertex(sketch, contour, vertex);
+}
+}  // namespace detail
+
 Result add(Sketch& sketch, const Constraint& input) {
     // 1. Reference / type validation of the new constraint before anything else.
     const RefCheck check = validateConstraint(sketch, input);
@@ -1578,13 +1702,17 @@ Result add(Sketch& sketch, const Constraint& input) {
             return {Code::Conflict, 0, involved,
                     "Length constraint #" + std::to_string(proposedId) + " on contour " +
                         std::to_string(added.a.contour) + " edge " + std::to_string(added.edge) +
-                        " conflicts with the existing length constraint (id " + idList(conflictIds) + ")"};
+                        " conflicts with the existing length constraint (id " + idList(conflictIds) +
+                        ") 长度数值与已有 Length(长度 L) 约束冲突（冲突约束 id: " + idList(conflictIds) + "）"};
+        std::string detail =
+            std::string(kindLabel(added.kind)) + "(" + kindLabelCn(added.kind) + " " + kindSymbol(added.kind) +
+            ") 约束 #" +
+            std::to_string(proposedId) + " 与已有约束冲突（冲突约束 id: " + idList(conflictIds) +
+            "；新约束 id: #" + std::to_string(proposedId) + "）：";
         return {Code::Conflict, 0, involved,
-                "Angle constraint #" + std::to_string(proposedId) + " on contour " +
-                    std::to_string(added.a.contour) + " edge " + std::to_string(added.edge) +
-                    " and contour " + std::to_string(added.b.contour) + " edge " +
-                    std::to_string(added.edgeB) + " conflicts with the existing angle constraint (id " +
-                    idList(conflictIds) + ")"};
+                std::string(kindLabel(added.kind)) + " constraint #" + std::to_string(proposedId) +
+                    " conflicts with the existing " + kindLabel(added.kind) + " constraint (id " +
+                    idList(conflictIds) + ") " + detail};
     }
 
     // 3. Work on a copy.  Geometry and constraint list only change on success.
@@ -1684,14 +1812,19 @@ Result add(Sketch& sketch, const Constraint& input) {
     }
     addUnique(involved, proposedId);
 
+    const std::string newLabel = std::string(kindLabel(added.kind)) + "(" +
+                                 kindLabelCn(added.kind) + " " + kindSymbol(added.kind) + ")";
     if (verdict == Code::InvalidGeometry) {
         return {Code::Conflict, 0, involved,
-                std::string(kindLabel(added.kind)) + " constraint #" + std::to_string(proposedId) +
-                    " would make the sketch geometry invalid: " + geometryError};
+                newLabel + " constraint #" + std::to_string(proposedId) +
+                    " would make the sketch geometry invalid: " + geometryError +
+                    "；新增约束使草图几何退化，冲突约束类型与 id：" + involvedSummary(sketch, involved) +
+                    "（id: " + idList(involved) + "）"};
     }
     return {Code::Conflict, 0, involved,
-            std::string(kindLabel(added.kind)) + " constraint #" + std::to_string(proposedId) +
-                " cannot be satisfied together with the accepted constraints"};
+            newLabel + " constraint #" + std::to_string(proposedId) +
+                " cannot be satisfied together with the accepted constraints；无法与现有约束同时满足，冲突约束类型与 id：" +
+                involvedSummary(sketch, involved) + "（id: " + idList(involved) + "）"};
 }
 
 Result editPoint(Sketch& sketch, int contour, int vertex, UV preferred) {
@@ -1792,7 +1925,7 @@ Result editPoint(Sketch& sketch, int contour, int vertex, UV preferred) {
         for (int id : residualIdsAt(last.trial, kBlameTol)) addUnique(involved, id);
     }
     if (involved.empty())
-        for (int id : constraintsTouchingVertex(sketch, contour, vertex)) addUnique(involved, id);
+        for (int id : touchingConstraintsAtVertex(sketch, contour, vertex)) addUnique(involved, id);
     if (involved.empty())
         for (const auto& constraint : sketch.constraints) addUnique(involved, constraint.id);
 
@@ -1801,9 +1934,12 @@ Result editPoint(Sketch& sketch, int contour, int vertex, UV preferred) {
         if (!last.geometryError.empty()) why = last.geometryError;
     if (!why.empty()) {
         return {Code::Conflict, 0, involved,
-                "Edit would make the sketch geometry invalid: " + why};
+                "Edit would make the sketch geometry invalid: " + why +
+                    "；冲突约束 id: " + idList(involved)};
     }
-    return {Code::Conflict, 0, involved, "Edit cannot satisfy the accepted constraints"};
+    return {Code::Conflict, 0, involved,
+            "Edit cannot satisfy the accepted constraints（无法同时满足现有约束，冲突约束：" +
+                involvedSummary(sketch, involved) + "；id: " + idList(involved) + "）"};
 }
 
 Result editDimension(Sketch& sketch, int contour, int edge, double value) {
@@ -1813,6 +1949,11 @@ Result editDimension(Sketch& sketch, int contour, int edge, double value) {
         return {Code::InvalidReference, 0, {},
                 "Contour index " + std::to_string(contour) + " is out of range"};
     const Profile& original = sketch.profiles[static_cast<size_t>(contour)];
+    if (original.ellipse.has_value()) {
+        return {Code::InvalidReference, 0, {},
+                "Ellipse contour " + std::to_string(contour) +
+                    " does not support segment dimensions; edit its semi-axes instead"};
+    }
     if (original.radius > 0.0) {
         if (edge != 0)
             return {Code::InvalidReference, 0, {},
@@ -1970,9 +2111,289 @@ Result editDimension(Sketch& sketch, int contour, int edge, double value) {
 
     if (verdict == Code::InvalidGeometry)
         return {Code::Conflict, 0, involved,
-                "Edit would make the sketch geometry invalid: " + geometryError};
+                "Edit would make the sketch geometry invalid: " + geometryError +
+                    "；冲突约束 id: " + idList(involved)};
     return {Code::Conflict, 0, involved,
-            "Dimension edit cannot satisfy the accepted constraints (id " + idList(involved) + ")"};
+            "Dimension edit cannot satisfy the accepted constraints (id " + idList(involved) +
+                ") 数值编辑与现有约束冲突，冲突约束：" + involvedSummary(sketch, involved)};
+}
+
+namespace {
+
+// Common atomic solver wrapper: optional pins fix variables to their pin value,
+// extraEquations add implicit (cid = 0) equations such as fixed segment length.
+// Only a fully verified Ok trial is committed to `sketch`.
+template <typename AfterWrite>
+Result solvePinnedEdit(Sketch& sketch, const EquationSet& baseSet, const Vars& vars,
+                       const std::vector<double>& xPrefBase,
+                       const std::vector<std::pair<int, double>>& pins,
+                       const std::vector<Equation>& extraEquations,
+                       const std::vector<int>& blameIds,
+                       AfterWrite afterWrite,
+                       const std::string& failureLabel,
+                       bool allowUnpinned = true) {
+    bool anyRadius = false;
+    for (int r : vars.radius) anyRadius = anyRadius || r >= 0;
+
+    auto run = [&](bool usePins, bool pinRadii, bool exactPins, Sketch& failedSnapshot) -> bool {
+        std::vector<double> xPref = xPrefBase;
+        std::vector<bool> fixedMask(static_cast<size_t>(vars.total), false);
+        for (const auto& [index, value] : pins) {
+            if (index < 0 || index >= vars.total) continue;
+            xPref[static_cast<size_t>(index)] = value;
+            if (usePins) fixedMask[static_cast<size_t>(index)] = true;
+        }
+        if (pinRadii) {
+            for (int r : vars.radius)
+                if (r >= 0) fixedMask[static_cast<size_t>(r)] = true;
+        }
+        std::vector<Equation> equations = baseSet.equations;
+        equations.insert(equations.end(), extraEquations.begin(), extraEquations.end());
+        const SolveOutcome outcome = solveEquations(equations, vars.total, xPref, fixedMask);
+        Sketch attempt = sketch;
+        if (!outcome.finite || !writeGeometry(attempt, vars, outcome.x, true)) {
+            failedSnapshot = std::move(attempt);
+            return false;
+        }
+        afterWrite(attempt, usePins && exactPins);
+        std::vector<int> residualIds;
+        std::string geometryError;
+        if (verifyTrial(attempt, residualIds, geometryError) != Code::Ok) {
+            failedSnapshot = std::move(attempt);
+            return false;
+        }
+        sketch = std::move(attempt);
+        return true;
+    };
+
+    const bool pinStages[4] = {true, anyRadius, false, anyRadius};
+    const bool radiusStages[4] = {false, true, false, true};
+    const bool exactStages[4] = {true, true, false, false};
+    std::vector<Sketch> failedTrials;
+    for (int i = 0; i < 4; ++i) {
+        if (i == 1 && !anyRadius) continue;
+        if (!allowUnpinned && !pinStages[i]) continue;
+        Sketch snapshot = sketch;
+        if (run(pinStages[i], radiusStages[i], exactStages[i], snapshot)) {
+            if (pinStages[i] || !allowUnpinned)
+                return {Code::Ok, 0, {}, ""};
+            return {Code::Ok, 0, {}, "目标点已按约束投影到可行解，未严格锁定的目标点存在微调"};
+        }
+        failedTrials.push_back(std::move(snapshot));
+    }
+
+    std::vector<int> involved;
+    for (const auto& failed : failedTrials)
+        for (int id : residualIdsAt(failed, kBlameTol)) addUnique(involved, id);
+    for (int id : blameIds) addUnique(involved, id);
+    if (involved.empty())
+        for (const auto& c : sketch.constraints) addUnique(involved, c.id);
+    return {Code::Conflict, 0, involved,
+            failureLabel + "；与现有约束冲突，冲突约束类型与 id：" + involvedSummary(sketch, involved) +
+                "（冲突约束 id: " + idList(involved) + "）"};
+}
+
+} // namespace
+
+Result movePoints(Sketch& sketch, const std::vector<PointMove>& moves) {
+    if (moves.empty())
+        return {Code::InvalidReference, 0, {}, "移动点列表为空，请至少指定一个点"};
+    if (moves.size() > 10000)
+        return {Code::InvalidReference, 0, {}, "移动点数量超过上限"};
+    for (const auto& move : moves) {
+        if (!std::isfinite(move.position.u) || !std::isfinite(move.position.v))
+            return {Code::InvalidReference, 0, {}, "目标点坐标必须为有限数值"};
+        if (move.contour < 0 || move.contour >= static_cast<int>(sketch.profiles.size()))
+            return {Code::InvalidReference, 0, {},
+                    "轮廓编号 " + std::to_string(move.contour) + " 超出范围"};
+        const int count = static_cast<int>(sketch.profiles[static_cast<size_t>(move.contour)].vertexCount());
+        if (move.vertex < 0 || move.vertex >= count)
+            return {Code::InvalidReference, 0, {},
+                    "顶点编号 " + std::to_string(move.vertex) + " 在轮廓 " +
+                        std::to_string(move.contour) + " 上超出范围"};
+    }
+    for (const auto& constraint : sketch.constraints) {
+        const RefCheck rc = validateConstraint(sketch, constraint);
+        if (!rc.ok())
+            return {Code::InvalidReference, 0, {constraint.id},
+                    "现有约束 #" + std::to_string(constraint.id) + " 引用无效: " + rc.message};
+    }
+
+    // Merge duplicate targets (last request wins) so fixedMask and xPref agree.
+    std::vector<PointMove> targets;
+    for (const auto& move : moves) {
+        auto it = std::find_if(targets.begin(), targets.end(), [&](const PointMove& m) {
+            return m.contour == move.contour && m.vertex == move.vertex;
+        });
+        if (it != targets.end()) *it = move;
+        else targets.push_back(move);
+    }
+
+    Vars vars;
+    vars.build(sketch);
+    std::vector<double> xPref = readGeometry(sketch, vars);
+    std::vector<std::pair<int, double>> pins;
+    std::vector<int> blame;
+    for (const auto& t : targets) {
+        const int base = vars.var(t.contour, t.vertex);
+        pins.push_back({base, t.position.u});
+        pins.push_back({base + 1, t.position.v});
+        for (int id : detail::constraintsTouchingVertex(sketch, t.contour, t.vertex))
+            addUnique(blame, id);
+    }
+    const EquationSet baseSet = buildEquations(sketch, vars);
+    if (!baseSet.ok) return {Code::InvalidReference, 0, {baseSet.badId}, baseSet.message};
+    return solvePinnedEdit(sketch, baseSet, vars, xPref, pins, {}, blame,
+                           [](Sketch&, bool) {}, "多点移动失败，已保持原几何不变");
+}
+
+Result editArcDimension(Sketch& sketch, int contour, int edge, ArcDimension field, double value) {
+    if (!std::isfinite(value) || !(value > kMinLength))
+        return {Code::InvalidReference, 0, {},
+                "圆弧尺寸必须为有限正数（圆心角或弧长角度须在 0°~360° 之间）"};
+    if (field != ArcDimension::Radius && field != ArcDimension::Sweep &&
+        field != ArcDimension::ArcLength)
+        return {Code::InvalidReference, 0, {}, "未知的圆弧尺寸类型"};
+    if (contour < 0 || contour >= static_cast<int>(sketch.profiles.size()))
+        return {Code::InvalidReference, 0, {},
+                "轮廓编号 " + std::to_string(contour) + " 超出范围"};
+    const Profile& original = sketch.profiles[static_cast<size_t>(contour)];
+    if (original.radius > 0.0)
+        return {Code::InvalidReference, 0, {}, "圆请使用圆半径尺寸编辑，不使用圆弧编辑"};
+    if (original.ellipse.has_value())
+        return {Code::InvalidReference, 0, {}, "椭圆不支持圆弧尺寸编辑，请直接编辑椭圆半轴参数"};
+    if (edge < 0 || static_cast<size_t>(edge) >= original.chain.size())
+        return {Code::InvalidReference, 0, {},
+                "边编号 " + std::to_string(edge) + " 在轮廓 " + std::to_string(contour) + " 上超出范围"};
+    const Segment& seg = original.chain[static_cast<size_t>(edge)];
+    if (!seg.through.has_value() || seg.splineLike())
+        return {Code::InvalidReference, 0, {}, "目标边不是圆弧，请使用直线或圆尺寸编辑"};
+
+    const int v0 = static_cast<int>(original.vertexFromPoint(static_cast<size_t>(edge), false));
+    const int v1 = static_cast<int>(original.vertexFromPoint(static_cast<size_t>(edge), true));
+    const UV a = original.vertex(static_cast<size_t>(v0));
+    const UV b = original.vertex(static_cast<size_t>(v1));
+    interaction_detail::ArcGeometry arc{};
+    if (!interaction_detail::arcGeometryFromPoints({a.u, a.v}, {seg.through->u, seg.through->v},
+                                                  {b.u, b.v}, arc))
+        return {Code::InvalidGeometry, 0, {}, "原圆弧几何退化，无法编辑圆弧尺寸"};
+    rad_uv first{}, last{}, mid{};
+    const uint32_t radField = field == ArcDimension::Radius ? RAD_MEASURE_RADIUS
+                            : field == ArcDimension::Sweep ? RAD_MEASURE_SWEEP
+                            : RAD_MEASURE_ARC_LENGTH;
+    if (!interaction_detail::arcNumericTarget(arc, radField, value, first, last, mid)) {
+        return {Code::InvalidReference, 0, {},
+                field == ArcDimension::Radius
+                    ? "圆弧半径超出有效范围（须 >0 且不超过 100000 mm）"
+                    : "圆弧圆心角或弧长对应角度超出范围（须 0° < 圆心角 < 360°，不支持 0、负值或整圆）"};
+    }
+    for (const auto& constraint : sketch.constraints) {
+        const RefCheck rc = validateConstraint(sketch, constraint);
+        if (!rc.ok())
+            return {Code::InvalidReference, 0, {constraint.id},
+                    "现有约束 #" + std::to_string(constraint.id) + " 引用无效: " + rc.message};
+    }
+
+    Vars vars;
+    vars.build(sketch);
+    std::vector<double> xPref = readGeometry(sketch, vars);
+    const EquationSet baseSet = buildEquations(sketch, vars);
+    if (!baseSet.ok) return {Code::InvalidReference, 0, {baseSet.badId}, baseSet.message};
+
+    const int b0 = vars.var(contour, v0), b1 = vars.var(contour, v1);
+    std::vector<std::pair<int, double>> pins{{b0, first.u}, {b0 + 1, first.v},
+                                             {b1, last.u}, {b1 + 1, last.v}};
+    std::vector<int> blame = touchingConstraintsAtVertex(sketch, contour, v0);
+    for (int id : touchingConstraintsAtVertex(sketch, contour, v1)) addUnique(blame, id);
+    for (const auto& c : sketch.constraints)
+        if (touchesContour(c, contour)) addUnique(blame, c.id);
+
+    const UV oldA{a.u, a.v}, oldB{b.u, b.v}, oldM = *seg.through;
+    return solvePinnedEdit(
+        sketch, baseSet, vars, xPref, pins, {}, blame,
+        [&](Sketch& attempt, bool exactPins) {
+            Profile& p = attempt.profiles[static_cast<size_t>(contour)];
+            const UV sa = p.vertex(static_cast<size_t>(v0));
+            const UV sb = p.vertex(static_cast<size_t>(v1));
+            const rad_uv mapped = exactPins
+                ? mid
+                : interaction_detail::mapArcThrough({oldA.u, oldA.v}, {oldM.u, oldM.v},
+                                                    {oldB.u, oldB.v}, {sa.u, sa.v}, {sb.u, sb.v});
+            p.chain[static_cast<size_t>(edge)].through = UV{mapped.u, mapped.v};
+            if (exactPins) {
+                p.setVertex(static_cast<size_t>(v0), UV{first.u, first.v});
+                p.setVertex(static_cast<size_t>(v1), UV{last.u, last.v});
+            }
+        },
+        field == ArcDimension::Radius ? "圆弧半径修改失败，已保持原几何不变"
+                                      : "圆弧圆心角/弧长修改失败，已保持原几何不变",
+        false);
+}
+
+Result editLineDirection(Sketch& sketch, int contour, int edge, double degrees) {
+    if (!std::isfinite(degrees))
+        return {Code::InvalidReference, 0, {}, "方向角必须为有限数值"};
+    if (contour < 0 || contour >= static_cast<int>(sketch.profiles.size()))
+        return {Code::InvalidReference, 0, {},
+                "轮廓编号 " + std::to_string(contour) + " 超出范围"};
+    const Profile& original = sketch.profiles[static_cast<size_t>(contour)];
+    if (original.radius > 0.0 || original.ellipse.has_value() ||
+        edge < 0 || static_cast<size_t>(edge) >= original.chain.size())
+        return {Code::InvalidReference, 0, {}, "目标边不存在，方向编辑仅支持直线段"};
+    const Segment& seg = original.chain[static_cast<size_t>(edge)];
+    if (seg.through.has_value() || seg.splineLike())
+        return {Code::InvalidReference, 0, {}, "方向编辑仅支持直线段，圆弧或样条不支持方向角编辑"};
+
+    const int v0 = static_cast<int>(original.vertexFromPoint(static_cast<size_t>(edge), false));
+    const int v1 = static_cast<int>(original.vertexFromPoint(static_cast<size_t>(edge), true));
+    const UV start = original.vertex(static_cast<size_t>(v0));
+    const UV end = original.vertex(static_cast<size_t>(v1));
+    const double length = std::hypot(end.u - start.u, end.v - start.v);
+    if (!(length > kMinLength))
+        return {Code::InvalidGeometry, 0, {}, "线段长度退化为零，无法修改方向角"};
+    const double rad = degrees * kDegToRad;
+    const UV desiredEnd{start.u + length * std::cos(rad), start.v + length * std::sin(rad)};
+
+    Vars vars;
+    vars.build(sketch);
+    std::vector<double> xPref = readGeometry(sketch, vars);
+    const int b0 = vars.var(contour, v0), b1 = vars.var(contour, v1);
+    xPref[static_cast<size_t>(b1)] = desiredEnd.u;
+    xPref[static_cast<size_t>(b1 + 1)] = desiredEnd.v;
+    const EquationSet baseSet = buildEquations(sketch, vars);
+    if (!baseSet.ok) return {Code::InvalidReference, 0, {baseSet.badId}, baseSet.message};
+
+    std::vector<int> blame = touchingConstraintsAtVertex(sketch, contour, v0);
+    for (int id : touchingConstraintsAtVertex(sketch, contour, v1)) addUnique(blame, id);
+    for (const auto& c : sketch.constraints)
+        if (touchesContour(c, contour)) addUnique(blame, c.id);
+
+    // Pin both endpoints: start stays fixed and end lands exactly on the
+    // rotated ray of the original length. Any incompatible fixed-angle
+    // constraint (Horizontal/Vertical/Angle/Parallel) then fails residual
+    // verification and is reported as Conflict instead of being projected away.
+    std::vector<std::pair<int, double>> pins{{b0, start.u}, {b0 + 1, start.v},
+                                             {b1, desiredEnd.u}, {b1 + 1, desiredEnd.v}};
+    Sketch staged = sketch;
+    const auto res = solvePinnedEdit(
+        staged, baseSet, vars, xPref, pins, {}, blame,
+        [](Sketch&, bool) {}, "直线方向角修改与现有约束冲突，已保持原几何不变", false);
+    if (!res.ok()) return res;
+    const UV gotA = staged.profiles[static_cast<size_t>(contour)].vertex(static_cast<size_t>(v0));
+    const UV gotB = staged.profiles[static_cast<size_t>(contour)].vertex(static_cast<size_t>(v1));
+    const double gotAngle = std::atan2(gotB.v - gotA.v, gotB.u - gotA.u);
+    const double gotLen = std::hypot(gotB.u - gotA.u, gotB.v - gotA.v);
+    if (std::hypot(gotA.u - start.u, gotA.v - start.v) > 1e-6 ||
+        std::abs(gotLen - length) > 1e-5 || std::abs(std::remainder(gotAngle - rad, 2.0 * kPi)) > 1e-6) {
+        std::vector<int> ids = blame;
+        if (ids.empty())
+            for (const auto& c : sketch.constraints) addUnique(ids, c.id);
+        return {Code::Conflict, 0, ids,
+                "直线方向角修改无法同时满足现有角度/方向约束，已保持原几何不变；冲突约束 id：" +
+                    idList(ids) + "，类型：" + involvedSummary(sketch, ids)};
+    }
+    sketch = std::move(staged);
+    return {Code::Ok, 0, {}, ""};
 }
 
 void eraseElement(Sketch& sketch, int contour, int edge) {
@@ -2233,7 +2654,8 @@ namespace {
 // Numerical rank of an m x n Jacobian by complete-pivoting Gaussian
 // elimination after column equilibration.  relativeTolerance is applied to the
 // largest pivot of the equilibrated matrix, scaled by the matrix dimensions.
-int numericalRank(std::vector<double> matrix, int rows, int cols, double relativeTolerance) {
+int numericalRank(std::vector<double> matrix, int rows, int cols, double relativeTolerance,
+                  int scaleDim = 0) {
     if (rows <= 0 || cols <= 0) return 0;
     const size_t m = static_cast<size_t>(rows);
     const size_t n = static_cast<size_t>(cols);
@@ -2251,7 +2673,8 @@ int numericalRank(std::vector<double> matrix, int rows, int cols, double relativ
         }
     }
     if (!(magnitude > 0.0) || !std::isfinite(magnitude)) return 0;
-    const double threshold = relativeTolerance * static_cast<double>(std::max(rows, cols)) * magnitude;
+    const int dimension = scaleDim > 0 ? scaleDim : std::max(rows, cols);
+    const double threshold = relativeTolerance * static_cast<double>(dimension) * magnitude;
     std::vector<char> usedColumn(n, 0);
     int rank = 0;
     for (int step = 0; step < std::min(rows, cols); ++step) {
@@ -2292,9 +2715,59 @@ int numericalRank(std::vector<double> matrix, int rows, int cols, double relativ
     return rank;
 }
 
-}  // namespace
+// Jacobian variable columns read by evalEquation for each equation kind. Columns
+// not listed here have exact zero derivatives for this equation, so equations
+// sharing no columns form independent blocks of the Jacobian.
+std::vector<int> equationColumns(const Equation& e) {
+    switch (e.kind) {
+    case EqKind::MidU: return {e.a, e.b, e.c};
+    case EqKind::MidV: return {e.a + 1, e.b + 1, e.c + 1};
+    case EqKind::Bisector:
+    case EqKind::Parallel:
+    case EqKind::Perpendicular:
+    case EqKind::EqualLength:
+    case EqKind::Angle:
+        return {e.a, e.a + 1, e.b, e.b + 1, e.c, e.c + 1, e.d, e.d + 1};
+    case EqKind::CoincidentU:
+    case EqKind::Vertical:
+        return {e.a, e.b};
+    case EqKind::CoincidentV:
+    case EqKind::Horizontal:
+        return {e.a + 1, e.b + 1};
+    case EqKind::Length:
+        return {e.a, e.a + 1, e.b, e.b + 1};
+    case EqKind::Radius:
+        return {e.r1};
+    case EqKind::TangentLineCircle:
+        return {e.a, e.a + 1, e.b, e.b + 1, e.c, e.c + 1, e.r1};
+    case EqKind::TangentCircleCircle:
+        return {e.a, e.a + 1, e.b, e.b + 1, e.r1, e.r2};
+    }
+    return {};
+}
 
-Analysis analyze(const Sketch& sketch, double tolerance) {
+struct DisjointSet {
+    std::vector<int> parent;
+    explicit DisjointSet(int n) : parent(static_cast<size_t>(n)) {
+        for (int i = 0; i < n; ++i) parent[static_cast<size_t>(i)] = i;
+    }
+    int find(int x) {
+        int root = x;
+        while (parent[static_cast<size_t>(root)] != root) root = parent[static_cast<size_t>(root)];
+        while (parent[static_cast<size_t>(x)] != root) {
+            const int next = parent[static_cast<size_t>(x)];
+            parent[static_cast<size_t>(x)] = root;
+            x = next;
+        }
+        return root;
+    }
+    void unite(int a, int b) {
+        const int ra = find(a), rb = find(b);
+        if (ra != rb) parent[static_cast<size_t>(std::max(ra, rb))] = std::min(ra, rb);
+    }
+};
+
+Analysis analyzeImpl(const Sketch& sketch, double tolerance, bool splitComponents) {
     Analysis result;
     try {
         if (std::isnan(tolerance) || tolerance < 0.0) tolerance = kCheckTol;
@@ -2323,26 +2796,88 @@ Analysis analyze(const Sketch& sketch, double tolerance) {
         // coordinates (mm), radii (mm) and direction residuals (radians).
         if (result.variables > 0 && !equations.empty()) {
             const std::vector<double> x = readGeometry(sketch, vars);
-            const int m = static_cast<int>(equations.size());
+            const int m = result.equations;
             const int n = result.variables;
-            std::vector<double> jacobian(static_cast<size_t>(m) * static_cast<size_t>(n), 0.0);
-            for (int j = 0; j < n; ++j) {
-                const double step = 1e-6 * std::max(1.0, std::abs(x[static_cast<size_t>(j)]));
-                std::vector<double> plus = x, minus = x;
-                plus[static_cast<size_t>(j)] += step;
-                minus[static_cast<size_t>(j)] -= step;
+            std::vector<double> step(static_cast<size_t>(n), 0.0);
+            for (int j = 0; j < n; ++j)
+                step[static_cast<size_t>(j)] =
+                    1e-6 * std::max(1.0, std::abs(x[static_cast<size_t>(j)]));
+
+            if (!splitComponents) {
+                std::vector<double> jacobian(static_cast<size_t>(m) * static_cast<size_t>(n), 0.0);
+                for (int j = 0; j < n; ++j) {
+                    std::vector<double> plus = x, minus = x;
+                    plus[static_cast<size_t>(j)] += step[static_cast<size_t>(j)];
+                    minus[static_cast<size_t>(j)] -= step[static_cast<size_t>(j)];
+                    for (int i = 0; i < m; ++i) {
+                        const double forward =
+                            evalEquation(equations[static_cast<size_t>(i)], plus.data());
+                        const double backward =
+                            evalEquation(equations[static_cast<size_t>(i)], minus.data());
+                        if (std::isfinite(forward) && std::isfinite(backward))
+                            jacobian[static_cast<size_t>(i) * static_cast<size_t>(n) +
+                                     static_cast<size_t>(j)] =
+                                (forward - backward) / (2.0 * step[static_cast<size_t>(j)]);
+                    }
+                }
+                result.rank = numericalRank(std::move(jacobian), m, n, 1e-8);
+            } else {
+                DisjointSet dsu(n);
+                std::vector<std::vector<int>> rowColumns(static_cast<size_t>(m));
                 for (int i = 0; i < m; ++i) {
-                    const double forward = evalEquation(equations[static_cast<size_t>(i)], plus.data());
-                    const double backward = evalEquation(equations[static_cast<size_t>(i)], minus.data());
-                    if (std::isfinite(forward) && std::isfinite(backward))
-                        jacobian[static_cast<size_t>(i) * static_cast<size_t>(n) + static_cast<size_t>(j)] =
-                            (forward - backward) / (2.0 * step);
+                    auto& cols =
+                        rowColumns[static_cast<size_t>(i)] =
+                            equationColumns(equations[static_cast<size_t>(i)]);
+                    std::sort(cols.begin(), cols.end());
+                    cols.erase(std::unique(cols.begin(), cols.end()), cols.end());
+                    for (size_t k = 1; k < cols.size(); ++k) dsu.unite(cols[0], cols[k]);
+                }
+                std::map<int, std::vector<int>> blocks;
+                for (int i = 0; i < m; ++i) {
+                    const auto& cols = rowColumns[static_cast<size_t>(i)];
+                    if (!cols.empty()) blocks[dsu.find(cols[0])].push_back(i);
+                }
+                // Use the global dimension scale so each block's pivot threshold
+                // matches the full dense matrix threshold.
+                const int scaleDim = std::max(m, n);
+                for (const auto& entry : blocks) {
+                    const auto& rows = entry.second;
+                    std::vector<int> cols;
+                    for (const int i : rows) {
+                        const auto& rc = rowColumns[static_cast<size_t>(i)];
+                        cols.insert(cols.end(), rc.begin(), rc.end());
+                    }
+                    std::sort(cols.begin(), cols.end());
+                    cols.erase(std::unique(cols.begin(), cols.end()), cols.end());
+                    const int localRows = static_cast<int>(rows.size());
+                    const int localCols = static_cast<int>(cols.size());
+                    if (localRows <= 0 || localCols <= 0) continue;
+                    std::vector<double> jacobian(
+                        static_cast<size_t>(localRows) * static_cast<size_t>(localCols), 0.0);
+                    for (int lj = 0; lj < localCols; ++lj) {
+                        const size_t gj = static_cast<size_t>(cols[static_cast<size_t>(lj)]);
+                        std::vector<double> plus = x, minus = x;
+                        plus[gj] += step[gj];
+                        minus[gj] -= step[gj];
+                        for (int li = 0; li < localRows; ++li) {
+                            const Equation& eq =
+                                equations[static_cast<size_t>(rows[static_cast<size_t>(li)])];
+                            const double forward = evalEquation(eq, plus.data());
+                            const double backward = evalEquation(eq, minus.data());
+                            if (std::isfinite(forward) && std::isfinite(backward))
+                                jacobian[static_cast<size_t>(li) * static_cast<size_t>(localCols) +
+                                         static_cast<size_t>(lj)] =
+                                    (forward - backward) / (2.0 * step[gj]);
+                        }
+                    }
+                    result.rank += numericalRank(std::move(jacobian), localRows, localCols, 1e-8,
+                                                 scaleDim);
                 }
             }
-            result.rank = numericalRank(std::move(jacobian), m, n, 1e-8);
         }
     } catch (...) {
-        // analyze() never throws; keep whatever was computed so far.
+        // analyze() never throws, and never reports a partial rank as a valid DOF.
+        return detail::failedAnalysis(result);
     }
     result.remainingDof = std::max(0, result.variables - result.rank);
     // Over-constrained covers both inconsistent systems (violated non-empty) and
@@ -2350,5 +2885,17 @@ Analysis analyze(const Sketch& sketch, double tolerance) {
     result.overConstrained = !result.violated.empty() || result.rank < result.equations;
     return result;
 }
+
+}  // namespace
+
+Analysis analyze(const Sketch& sketch, double tolerance) {
+    return analyzeImpl(sketch, tolerance, true);
+}
+
+namespace detail {
+Analysis analyzeDense(const Sketch& sketch, double tolerance) {
+    return analyzeImpl(sketch, tolerance, false);
+}
+}  // namespace detail
 
 }  // namespace rad3d::constraints

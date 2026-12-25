@@ -2,6 +2,8 @@
 
 本目录集中保存 RadStudioTeam 交付的 Rad3D 标志源文件，供应用图标、文档和后续物料统一取用。全部源文件位于 [Rad3D/](Rad3D/)，请保持原有配色、比例与间距，只做等比例缩放。本仓库是 Rad3D 单产品仓库，因此这里只纳入交付包中的 Rad3D 文件；DeepWrite 与 RadStudio 分别由各自产品维护。
 
+当前对外版本为 **Beta 0.0.1，即将上线**；目标平台为 iPad 与 Android 平板。
+
 ## 标志含义
 
 Rad3D 面向 iPad 三维建模，文案为「从草图到实体」。青色顶面代表选中的草图轮廓，蓝色侧面表现拉伸后的体积，右侧切口中的圆点代表可拖动的控制点。
@@ -29,12 +31,18 @@ Rad3D 面向 iPad 三维建模，文案为「从草图到实体」。青色顶�
 | 使用位置 | 采用的源资产 | 仓库内文件 |
 | --- | --- | --- |
 | 项目首页 | `Rad3D-horizontal-color.svg`（浅色）、`Rad3D-horizontal-dark.svg`（深色） | [README](../../README.md) |
+| 官网导航与页脚 | `Rad3D-horizontal-color.svg`（浅色）、`Rad3D-horizontal-dark.svg`（深色） | [website/assets/brand](../../website/assets/brand/) |
+| 官网站点图标 | `Rad3D-app-32.png`、`Rad3D-app-180.png` | [website/assets/brand](../../website/assets/brand/) |
 | iPad 应用图标 | 首选 `Rad3D-app-navy.png`，1024 × 1024 | [Assets.xcassets](../../apps/ipad/Resources/Assets.xcassets/AppIcon.appiconset/Contents.json) |
 | Android 自适应图标 | `app-navy` 的墨蓝底与 `symbol-dark` 的字形配色 | [ic_launcher.xml](../../apps/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml) |
 | Android 旧式图标回退 | 由 `Rad3D-app-navy.png` 等比缩放 | [mipmap-xxxhdpi](../../apps/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png) 等五档 |
-| Windows 程序与任务栏图标 | 由 `Rad3D-app-navy.png` 生成多尺寸 ICO | [Rad3D.ico](../../apps/windows/resources/Rad3D.ico) |
-| Windows 主窗口字标 | 浅色背景使用 `Rad3D-horizontal-color.png` | [Rad3D-horizontal-color.png](../../apps/windows/resources/Rad3D-horizontal-color.png) |
 
-应用图标与资源脚本分别由 [iPad CMake 配置](../../apps/ipad/CMakeLists.txt)、[Android 清单](../../apps/android/app/src/main/AndroidManifest.xml) 和 [Windows 资源脚本](../../apps/windows/rad3d.rc.in) 引用。
+iPad 与 Android 应用图标分别由 [iPad CMake 配置](../../apps/ipad/CMakeLists.txt) 和 [Android 清单](../../apps/android/app/src/main/AndroidManifest.xml) 引用。
 
-> 本版为设计提案，未进行商标近似检索。团队署名 `RadStudioTeam` 用于关于页或联合物料底部。
+> 本版为设计提案，未进行商标近似检索。团队署名 `RadStudioTeam` 用于关于页、官网页脚或联合物料底部。
+
+## 灵感来源与独立声明
+
+Rad3D 的触控建模产品方向受到 **[Shapr3D](https://www.shapr3d.com/)** 的启发。Rad3D 的名称、标志、界面、图标和文案均为独立设计，与 Shapr3D 不存在隶属、合作、赞助或背书关系；Shapr3D 是其权利人的商标。
+
+官网导航与页脚、应用图标和文档中的 Rad3D 标志归 RadStudioTeam 所有，源代码的开源许可不自动授予商标使用权。第三方图标、字体或截图如进入官网与文档，应按 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) 保留各自版权和许可证声明。

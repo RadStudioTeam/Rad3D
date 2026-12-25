@@ -10,6 +10,8 @@
 #include <rad3d/solid_interaction.h>
 
 #include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 
 #include <array>
 #include <cmath>
@@ -34,6 +36,7 @@ constexpr double kClosedTolerance = 1e-7;
 struct ProfileState {
     rad_uv start{};
     std::vector<rad_uv> ends;
+    int coreContour = 0;
 };
 
 struct Engine {
@@ -93,14 +96,6 @@ std::string number(double value) {
     return out.str();
 }
 
-void appendUV(std::ostringstream& out, rad_uv p) {
-    out << "[" << number(p.u) << "," << number(p.v) << "]";
-}
-
-void appendVector(std::ostringstream& out, const std::array<double, 3>& v) {
-    out << "[" << number(v[0]) << "," << number(v[1]) << "," << number(v[2]) << "]";
-}
-
 double readDouble(const rapidjson::Value& value, const char* what) {
     if (!value.IsNumber() || !std::isfinite(value.GetDouble()))
         throw std::runtime_error(std::string("Invalid ") + what);
@@ -131,226 +126,244 @@ const std::string kInitialSketch =
     R"({"end":[32,14],"through":null,"restart":null}]})"
     R"(],"constraints":[]})";
 
-void buildFlatGeometry(Engine& e) {
-    e.points.clear();
-    e.edges.clear();
-    e.offsets.clear();
-    e.closed.clear();
-    e.offsets.push_back(0);
-    for (const auto& profile : e.profiles) {
+struct SketchView {
+    int sketchId = 0;
+    std::string sketchName;
+    bool sketchVisible = true;
+    bool readOnly = false;
+    std::string readOnlyReason;
+    std::array<double, 3> planeOrigin{{0, 0, 0}};
+    std::array<double, 3> planeNormal{{0, 0, 1}};
+    std::array<double, 3> planeRight{{1, 0, 0}};
+    std::vector<ProfileState> profiles;
+    std::vector<rad_uv> points;
+    std::vector<rad_edge> edges;
+    std::vector<uint32_t> offsets;
+    std::vector<bool> closed;
+    int selected = 0;
+};
+
+void buildFlatGeometry(SketchView& v) {
+    v.points.clear();
+    v.edges.clear();
+    v.offsets.clear();
+    v.closed.clear();
+    v.offsets.push_back(0);
+    for (const auto& profile : v.profiles) {
         const bool isClosed =
             profile.ends.size() >= 2 &&
             std::hypot(profile.start.u - profile.ends.back().u,
                        profile.start.v - profile.ends.back().v) <= kClosedTolerance;
-        e.closed.push_back(isClosed);
-        const uint32_t base = static_cast<uint32_t>(e.points.size());
-        e.points.push_back(profile.start);
+        v.closed.push_back(isClosed);
+        const uint32_t base = static_cast<uint32_t>(v.points.size());
+        v.points.push_back(profile.start);
         for (size_t i = 0; i < profile.ends.size(); ++i) {
             if (isClosed && i + 1 == profile.ends.size()) break;
-            e.points.push_back(profile.ends[i]);
+            v.points.push_back(profile.ends[i]);
         }
-        const uint32_t count = static_cast<uint32_t>(e.points.size()) - base;
-        e.offsets.push_back(static_cast<uint32_t>(e.points.size()));
+        const uint32_t count = static_cast<uint32_t>(v.points.size()) - base;
+        v.offsets.push_back(static_cast<uint32_t>(v.points.size()));
         if (isClosed) {
             for (uint32_t i = 0; i < count; ++i)
-                e.edges.push_back({base + i, base + (i + 1) % count, 0});
+                v.edges.push_back({base + i, base + (i + 1) % count, 0});
         } else {
             for (uint32_t i = 0; i + 1 < count; ++i)
-                e.edges.push_back({base + i, base + i + 1, 0});
+                v.edges.push_back({base + i, base + i + 1, 0});
         }
     }
-    if (e.points.size() < 2 || e.edges.empty())
+    if (v.points.size() < 2 || v.edges.empty())
         throw std::runtime_error("Sketch has no drawable straight edge");
-    if (e.selected >= static_cast<int>(e.edges.size())) e.selected = 0;
+    if (v.selected >= static_cast<int>(v.edges.size())) v.selected = 0;
 }
 
-void reloadSketch(Engine& e, int wantedId = 0) {
-    const char* json = rad3d_sketches_json(e.doc);
+// Strict whitelist: a sketch is shown at all only when every profile is a pure
+// straight-line chain. Ellipses report radius==0 and an empty chain in snapshots,
+// so checking radius alone would misclassify them as points and drop them on save.
+bool pureStraightProfiles(const rapidjson::Value& item, std::vector<ProfileState>& out) {
+    out.clear();
+    if (!item.HasMember("profiles") || !item["profiles"].IsArray() ||
+        item["profiles"].Empty())
+        return false;
+    try {
+        size_t index = 0;
+        for (const auto& raw : item["profiles"].GetArray()) {
+            if (!raw.IsObject() || !raw.HasMember("start") || !raw.HasMember("chain") ||
+                !raw["chain"].IsArray() || raw["chain"].Empty())
+                return false;
+            if (raw.HasMember("radius") &&
+                (!raw["radius"].IsNumber() || raw["radius"].GetDouble() != 0))
+                return false;
+            if (raw.HasMember("construction") &&
+                (!raw["construction"].IsBool() || raw["construction"].GetBool()))
+                return false;
+            if (raw.HasMember("standalonePoint") &&
+                (!raw["standalonePoint"].IsBool() || raw["standalonePoint"].GetBool()))
+                return false;
+            if (raw.HasMember("ellipse") && !raw["ellipse"].IsNull()) return false;
+            if (raw.HasMember("guideIsIncircle")) return false;
+            ProfileState profile;
+            profile.coreContour = static_cast<int>(index++);
+            profile.start = readUV(raw["start"]);
+            for (const auto& segment : raw["chain"].GetArray()) {
+                if (!segment.IsObject() || !segment.HasMember("end")) return false;
+                if ((segment.HasMember("through") && !segment["through"].IsNull()) ||
+                    (segment.HasMember("restart") && !segment["restart"].IsNull()))
+                    return false;
+                if (segment.HasMember("spline") || segment.HasMember("splineKind") ||
+                    segment.HasMember("splineHandles"))
+                    return false;
+                profile.ends.push_back(readUV(segment["end"]));
+            }
+            out.push_back(std::move(profile));
+        }
+    } catch (...) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+// Computes a complete replacement view without mutating Engine. On exception the
+// caller's current view, document and undo depth remain untouched.
+SketchView computeSketchView(rad3d_session* doc, int wantedId = 0) {
+    const char* json = rad3d_sketches_json(doc);
     if (!json) throw std::runtime_error(rad3d_last_error());
     rapidjson::Document snapshot;
     snapshot.Parse(json);
     if (snapshot.HasParseError() || !snapshot.IsArray())
         throw std::runtime_error("Invalid sketch snapshot from core");
 
-    struct Candidate {
-        bool ready = false;
-        int id = 0;
-        std::string name;
-        bool visible = true;
-        std::array<double, 3> origin{{0, 0, 0}};
-        std::array<double, 3> normal{{0, 0, 1}};
-        std::array<double, 3> right{{1, 0, 0}};
-        std::vector<ProfileState> profiles;
-    };
-    auto readPlane = [](const rapidjson::Value& item, std::array<double, 3>& origin,
-                        std::array<double, 3>& normal, std::array<double, 3>& right) {
+    auto readPlane = [](const rapidjson::Value& item, SketchView& view) {
         if (!item.HasMember("plane") || !item["plane"].IsObject()) return;
         const auto& plane = item["plane"];
         if (!plane.HasMember("origin") || !plane.HasMember("normal") ||
             !plane.HasMember("right"))
             throw std::runtime_error("Sketch plane is incomplete");
-        origin = readVector(plane["origin"]);
-        normal = readVector(plane["normal"]);
-        right = readVector(plane["right"]);
+        view.planeOrigin = readVector(plane["origin"]);
+        view.planeNormal = readVector(plane["normal"]);
+        view.planeRight = readVector(plane["right"]);
     };
 
-    bool found = false;
-    Candidate candidate;
-    std::string refused;
+    bool candidateReady = false;
+    bool sawWanted = false;
+    SketchView candidate;
+    std::string fallbackName = "非直线草图（只读保留）";
     for (const auto& item : snapshot.GetArray()) {
-        if (!item.IsObject() || !item.HasMember("name") || !item["name"].IsString() ||
-            !item.HasMember("profiles") || !item["profiles"].IsArray())
+        if (!item.IsObject() || !item.HasMember("id") || !item["id"].IsInt() ||
+            !item.HasMember("name") || !item["name"].IsString())
             continue;
-        if (!item.HasMember("id") || !item["id"].IsInt()) continue;
-        if (wantedId != 0 && item["id"].GetInt() != wantedId) continue;
-        bool compatible = true;
+        const int id = item["id"].GetInt();
+        if (fallbackName == "非直线草图（只读保留）")
+            fallbackName = std::string(item["name"].GetString(), item["name"].GetStringLength());
+        if (wantedId != 0 && id != wantedId) continue;
+        sawWanted = true;
         std::vector<ProfileState> profiles;
-        for (const auto& raw : item["profiles"].GetArray()) {
-            if (!raw.IsObject() || !raw.HasMember("start") || !raw.HasMember("chain") ||
-                !raw["chain"].IsArray()) {
-                compatible = false;
-                break;
-            }
-            if (raw.HasMember("radius") && readDouble(raw["radius"], "radius") != 0) {
-                compatible = false;
-                break;
-            }
-            ProfileState profile;
-            profile.start = readUV(raw["start"]);
-            for (const auto& segment : raw["chain"].GetArray()) {
-                if (!segment.IsObject() || !segment.HasMember("end")) {
-                    compatible = false;
-                    break;
-                }
-                if ((segment.HasMember("through") && !segment["through"].IsNull()) ||
-                    (segment.HasMember("restart") && !segment["restart"].IsNull())) {
-                    compatible = false;
-                    break;
-                }
-                profile.ends.push_back(readUV(segment["end"]));
-            }
-            if (!compatible) break;
-            profiles.push_back(std::move(profile));
+        if (!pureStraightProfiles(item, profiles)) {
+            if (wantedId != 0)
+                throw std::runtime_error(
+                    "目标草图含圆弧/椭圆/构造线/样条等非纯直线轮廓，Android 首版不展示以免误改，已保留原草图");
+            continue;
         }
-        if (!compatible || profiles.empty()) {
-            refused += " nonStraight";
+        const bool visible = !(item.HasMember("visible") && item["visible"].IsBool()) ||
+                             item["visible"].GetBool();
+        if (!visible) {
+            if (wantedId != 0)
+                throw std::runtime_error("指定草图当前为隐藏状态，未切换");
             continue;
         }
         const bool referenced = item.HasMember("feature") && item["feature"].IsInt() &&
                                 item["feature"].GetInt() != 0;
         const bool constrained = item.HasMember("constraints") &&
                                  item["constraints"].IsArray() && !item["constraints"].Empty();
-        if (referenced) refused += " referenced";
-        if (constrained) refused += " constrained";
-        std::string name(item["name"].GetString(), item["name"].GetStringLength());
-        const bool visible = !(item.HasMember("visible") && item["visible"].IsBool()) ||
-                             item["visible"].GetBool();
-        if (!visible) {
-            // The legacy extrude editor creates a hidden helper sketch; it is
-            // not a user-visible snapshot and must not mask a real refusal.
-            refused += " hidden";
-            continue;
-        }
-        if (referenced || constrained) {
-            // Keep the first straight snapshot available for a read-only view.
-            // It is not editable: beginDrag and undo/redo are refused in JNI.
-            if (!candidate.ready) {
-                candidate.ready = true;
-                candidate.id = item["id"].GetInt();
-                candidate.name = name;
-                candidate.visible = visible;
-                readPlane(item, candidate.origin, candidate.normal, candidate.right);
-                candidate.profiles = std::move(profiles);
+        const bool patterned = item.HasMember("patterns") && item["patterns"].IsArray() &&
+                               !item["patterns"].Empty();
+        SketchView view;
+        view.sketchId = id;
+        view.sketchName = std::string(item["name"].GetString(), item["name"].GetStringLength());
+        view.sketchVisible = visible;
+        view.profiles = std::move(profiles);
+        readPlane(item, view);
+        buildFlatGeometry(view);
+        if (referenced || constrained || patterned) {
+            view.readOnly = true;
+            view.readOnlyReason = patterned
+                ? "只读快照：草图含阵列，Android 首版仅展示，不写入"
+                : "只读快照：草图为只读（被特征引用或含约束），Android 首版仅展示，不写入";
+            if (wantedId != 0) return view;
+            if (!candidateReady) {
+                candidateReady = true;
+                candidate = std::move(view);
             }
             continue;
         }
-        e.sketchId = item["id"].GetInt();
-        e.sketchName = name;
-        e.sketchVisible = visible;
-        readPlane(item, e.planeOrigin, e.planeNormal, e.planeRight);
-        e.profiles = std::move(profiles);
-        e.readOnly = false;
-        e.readOnlyReason.clear();
-        e.selected = 0;
-        buildFlatGeometry(e);
-        found = true;
-        break;
+        return view;
     }
-    if (!found && candidate.ready) {
-        e.sketchId = candidate.id;
-        e.sketchName = candidate.name;
-        e.sketchVisible = candidate.visible;
-        e.planeOrigin = candidate.origin;
-        e.planeNormal = candidate.normal;
-        e.planeRight = candidate.right;
-        e.profiles = std::move(candidate.profiles);
-        e.readOnly = true;
-        e.readOnlyReason = "只读快照：草图为只读（被特征引用或含约束），Android 首版仅展示，不写入";
-        e.selected = 0;
-        buildFlatGeometry(e);
-        found = true;
+    if (wantedId != 0) {
+        if (!sawWanted) throw std::runtime_error("找不到指定的草图 ID");
+        throw std::runtime_error("无法展示指定的草图");
     }
-    if (!found)
-        throw std::runtime_error("没有可展示的无约束/只读直线草图（受约束/圆弧/已引用草图拒绝）" + refused);
+    if (candidateReady) return candidate;
+
+    // A project without any pure-straight sketch (circles, ellipses, splines,
+    // construction-only, ...) still opens so bodies can be viewed and saved;
+    // sketches stay untouched in core because read-only views never write.
+    SketchView empty;
+    empty.sketchId = 0;
+    empty.sketchName = std::move(fallbackName);
+    empty.sketchVisible = false;
+    empty.readOnly = true;
+    empty.readOnlyReason =
+        "Android 首版仅编辑纯直线草图；当前工程含圆弧/椭圆/构造线/样条等草图，已原样保留不修改";
+    return empty;
 }
 
-std::string jsonEscape(const std::string& input) {
-    static const char* hex = "0123456789abcdef";
-    std::string out;
-    out.reserve(input.size() + 8);
-    for (unsigned char c : input) {
-        switch (c) {
-        case '\"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (c < 0x20) {
-                out += "\\u00";
-                out += hex[(c >> 4) & 0xf];
-                out += hex[c & 0xf];
-            } else {
-                out += static_cast<char>(c);
-            }
-        }
-    }
-    return out;
+void applySketchView(Engine& e, SketchView&& view) noexcept {
+    e.sketchId = view.sketchId;
+    e.sketchName = std::move(view.sketchName);
+    e.sketchVisible = view.sketchVisible;
+    e.readOnly = view.readOnly;
+    e.readOnlyReason = std::move(view.readOnlyReason);
+    e.planeOrigin = view.planeOrigin;
+    e.planeNormal = view.planeNormal;
+    e.planeRight = view.planeRight;
+    e.profiles = std::move(view.profiles);
+    e.points = std::move(view.points);
+    e.edges = std::move(view.edges);
+    e.offsets = std::move(view.offsets);
+    e.closed = std::move(view.closed);
+    e.selected = view.selected;
 }
 
-std::string buildReshapeJson(const Engine& e, const std::vector<rad_uv>& points) {
+void reloadSketch(Engine& e, int wantedId = 0) {
+    applySketchView(e, computeSketchView(e.doc, wantedId));
+}
+
+// Emits only moved vertices of the displayed sketch as one movePoints command.
+// Untouched profiles, support, constraints and non-target sketches are preserved
+// by the C ABI. Returns an empty string when nothing moved (no undo entry).
+std::string buildMovePointsJson(const Engine& e, const std::vector<rad_uv>& nextPoints) {
+    if (nextPoints.size() != e.points.size())
+        throw std::runtime_error("Drag point count does not match sketch geometry");
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "{\"action\":\"reshape\",\"id\":" << e.sketchId << ",\"name\":\"" << jsonEscape(e.sketchName)
-        << "\",\"visible\":" << (e.sketchVisible ? "true" : "false") << ",\"plane\":{\"origin\":";
-    appendVector(out, e.planeOrigin);
-    out << ",\"normal\":";
-    appendVector(out, e.planeNormal);
-    out << ",\"right\":";
-    appendVector(out, e.planeRight);
-    out << "},\"profiles\":[";
+    out << "{\"action\":\"movePoints\",\"id\":" << e.sketchId << ",\"points\":[";
+    bool any = false;
     for (size_t i = 0; i < e.profiles.size(); ++i) {
         const uint32_t base = e.offsets[i];
         const uint32_t count = e.offsets[i + 1] - base;
-        if (count == 0) throw std::runtime_error("Empty profile cannot be committed");
-        const bool isClosed = e.closed[i];
-        if (i) out << ",";
-        out << "{\"start\":";
-        appendUV(out, points.at(base));
-        out << ",\"radius\":0,\"chain\":[";
-        const uint32_t segments = isClosed ? count : count - 1;
-        for (uint32_t j = 0; j < segments; ++j) {
-            if (j) out << ",";
-            const uint32_t index = isClosed ? base + (j + 1) % count : base + j + 1;
-            out << "{\"end\":";
-            appendUV(out, points.at(index));
-            out << ",\"through\":null,\"restart\":null}";
+        const int coreContour = e.profiles[i].coreContour;
+        for (uint32_t j = 0; j < count; ++j) {
+            const rad_uv before = e.points[base + j];
+            const rad_uv after = nextPoints[base + j];
+            if (std::hypot(after.u - before.u, after.v - before.v) <= 1e-9) continue;
+            if (any) out << ",";
+            any = true;
+            out << "{\"contour\":" << coreContour << ",\"vertex\":" << j
+                << ",\"u\":" << number(after.u) << ",\"v\":" << number(after.v) << "}";
         }
-        out << "]}";
     }
-    out << "],\"constraints\":[]}";
+    if (!any) return {};
+    out << "]}";
     return out.str();
 }
 
@@ -389,6 +402,51 @@ std::unique_ptr<Engine> openEngine(const std::string& path) {
     e->doc = session;
     reloadSketch(*e);
     return e;
+}
+
+int commitDragPoints(Engine& e, const std::vector<rad_uv>& proposed, uint64_t revision) {
+    if (!e.doc || e.readOnly || e.points.empty()) return RAD_ABORT;
+    const std::string json = buildMovePointsJson(e, proposed);
+    if (json.empty()) return RAD_UNCHANGED;
+    rad3d_session* next = rad3d_sketch_next(e.doc, revision, json.c_str());
+    if (!next) {
+        e.error = rad3d_last_error();
+        return RAD_ABORT;
+    }
+    SketchView view;
+    try {
+        view = computeSketchView(next, e.sketchId);
+    } catch (const std::exception& ex) {
+        rad3d_session_destroy(next);
+        e.error = ex.what();
+        return RAD_ABORT;
+    } catch (...) {
+        rad3d_session_destroy(next);
+        throw;
+    }
+    rad3d_session_destroy(e.doc);
+    e.doc = next;
+    applySketchView(e, std::move(view));
+    ++e.undoDepth;
+    e.error.clear();
+    return RAD_COMMIT;
+}
+
+bool undoEngine(Engine& e) {
+    if (!e.doc || e.readOnly || e.undoDepth <= 0) return false;
+    e.discardDrag();
+    const bool hadRedo = rad3d_can_redo(e.doc) != 0;
+    if (rad3d_undo(e.doc) != 0) return false;
+    try {
+        SketchView view = computeSketchView(e.doc, e.sketchId);
+        applySketchView(e, std::move(view));
+    } catch (...) {
+        if (!hadRedo) rad3d_redo(e.doc);
+        throw;
+    }
+    --e.undoDepth;
+    e.error.clear();
+    return true;
 }
 
 jdoubleArray toDoubleArray(JNIEnv* env, const std::vector<double>& values) {
@@ -436,10 +494,10 @@ bool selectionProbe() {
         {{40, 40}, {0, 0}, {30, 30}, RAD_SEGMENT_RESTART, 0},
     };
     const rad_profile_view profiles[] = {
-        {{0, 0}, 0, 0, 3},
-        {{50, 10}, 5, 3, 0},
-        {{60, 0}, 0, 3, 3},
-        {{0, 30}, 0, 6, 2},
+        {{0, 0}, 0, 0, 3, 0, 0, 0},
+        {{50, 10}, 5, 3, 0, 0, 0, 0},
+        {{60, 0}, 0, 3, 3, 0, 0, 0},
+        {{0, 30}, 0, 6, 2, 0, 0, 0},
     };
     rad_hit_config config{};
     config.size = sizeof(config);
@@ -500,9 +558,9 @@ bool motionProbe() {
         {{20, -15}, {0, 0}, {0, 0}, 0, 0},
     };
     const rad_profile_view profiles[] = {
-        {{0, 0}, 0, 0, 2},
-        {{25, 12}, 0, 2, 1},
-        {{20, 0}, 0, 3, 1},
+        {{0, 0}, 0, 0, 2, 0, 0, 0},
+        {{25, 12}, 0, 2, 1, 0, 0, 0},
+        {{20, 0}, 0, 3, 1, 0, 0, 0},
     };
     const rad_motion_constraint coincident{RAD_MOTION_COINCIDENT, 0, 1, 2, 0, 0, 0};
     auto run = [&](const rad_motion_config& cfg, const std::vector<rad_pick>& selection,
@@ -558,7 +616,7 @@ bool editProbe() {
         {{10, 0}, {5, 5}, {0, 0}, RAD_SEGMENT_ARC, 0},
     };
     const rad_profile_view profiles[] = {
-        {{0, 0}, 0, 0, 1},
+        {{0, 0}, 0, 0, 1, 0, 0, 0},
     };
     rad_profile_view outProfiles[1]{};
     rad_segment_view outSegments[1]{};
@@ -581,7 +639,7 @@ bool editProbe() {
                             &result) != 0)
         return false;
     const rad_segment_view lineSegments[] = {{{15, 6}, {0, 0}, {0, 0}, 0, 0}};
-    const rad_profile_view lineProfiles[] = {{{1, 2}, 0, 0, 1}};
+    const rad_profile_view lineProfiles[] = {{{1, 2}, 0, 0, 1, 0, 0, 0}};
     if (rad_measure_edit_v1(lineProfiles, 1, lineSegments, 1, {RAD_HIT_EDGE, 0, 0},
                             RAD_MEASURE_LENGTH, 0, 25, outProfiles, outSegments,
                             &result) != 1 ||
@@ -875,15 +933,21 @@ bool readScopeProbe(const std::string& dir) {
 
     std::vector<rad_uv> moved = e->points;
     moved[1] = rad_uv{25.0, 12.0};
-    std::string reshape = buildReshapeJson(*e, moved);
-    SessionPtr updated(rad3d_sketch_next(e->doc, rad3d_revision(e->doc), reshape.c_str()));
-    if (!updated) throw std::runtime_error(std::string("read-scope reshape: ") + rad3d_last_error());
-    rad3d_session_destroy(e->doc);
-    e->doc = updated.release();
-    reloadSketch(*e);
+    if (!buildMovePointsJson(*e, e->points).empty())
+        throw std::runtime_error("read-scope: unchanged drag produced a move command");
+    const uint64_t beforeCommitRevision = rad3d_revision(e->doc);
+    if (commitDragPoints(*e, moved, beforeCommitRevision) != RAD_COMMIT)
+        throw std::runtime_error(std::string("read-scope movePoints: ") + rad3d_last_error());
     if (e->sketchName != first || e->points.size() != 3 ||
         std::abs(e->points[1].u - 25) > 1e-9 || std::abs(e->points[1].v - 12) > 1e-9)
-        throw std::runtime_error("read-scope: reshape did not preserve name/points");
+        throw std::runtime_error("read-scope: movePoints did not preserve name/points");
+    // Unchanged commit must neither advance revision nor add an undo step.
+    const uint64_t committedRevision = rad3d_revision(e->doc);
+    const uint64_t committedUndoDepth = static_cast<uint64_t>(e->undoDepth);
+    if (commitDragPoints(*e, e->points, committedRevision) != RAD_UNCHANGED ||
+        rad3d_revision(e->doc) != committedRevision ||
+        static_cast<uint64_t>(e->undoDepth) != committedUndoDepth)
+        throw std::runtime_error("read-scope: no-op drag changed document or undo depth");
     const char* after = rad3d_sketches_json(e->doc);
     if (!after) throw std::runtime_error("read-scope: sketches JSON missing after reshape");
     verifyOther(after);
@@ -898,8 +962,8 @@ bool readScopeProbe(const std::string& dir) {
     if (!reopenedJson) throw std::runtime_error("read-scope: reopened sketches JSON missing");
     verifyOther(reopenedJson);
 
-    // A circle/arc profile is outside the first edit scope: opening must fail
-    // clearly instead of flattening or rewriting the sketch.
+    // A pure circle/ellipse project is outside the straight-line edit scope: it
+    // must still open read-only, refuse undo/writes and survive save/reopen intact.
     SessionPtr refuseDoc(rad3d_session_create());
     if (!refuseDoc) throw std::runtime_error("read-scope: cannot create refuse session");
     rad3d_session* refuseNext =
@@ -911,21 +975,141 @@ bool readScopeProbe(const std::string& dir) {
     if (!refuseNext) throw std::runtime_error(std::string("read-scope refuse sketch: ") + rad3d_last_error());
     refuseDoc.reset(refuseNext);
     const std::string refusePath = join("read-scope-arc.rad3d");
+    const std::string refuseOut = join("read-scope-arc-out.rad3d");
     std::remove(refusePath.c_str());
+    std::remove(refuseOut.c_str());
     if (rad3d_save_project(refuseDoc.get(), refusePath.c_str(), 1, 0) != 0)
         throw std::runtime_error(std::string("read-scope refuse save: ") + rad3d_last_error());
-    bool refused = false;
-    std::string badName;
-    try {
-        auto bad = openEngine(refusePath);
-        if (bad) badName = bad->sketchName + " points=" + std::to_string(bad->points.size());
-    } catch (const std::exception&) {
-        refused = true;
+    {
+        auto circleEngine = openEngine(refusePath);
+        if (!circleEngine || !circleEngine->readOnly || !circleEngine->points.empty() ||
+            !circleEngine->edges.empty() || circleEngine->readOnlyReason.empty() ||
+            rad3d_body_count(circleEngine->doc) != 1)
+            throw std::runtime_error("read-scope: circle project did not open as read-only view");
+        if (undoEngine(*circleEngine) || commitDragPoints(*circleEngine, {}, rad3d_revision(circleEngine->doc)) != RAD_ABORT)
+            throw std::runtime_error("read-scope: read-only circle engine accepted a write/undo");
+        if (rad3d_save_project(circleEngine->doc, refuseOut.c_str(), 1, 0) != 0)
+            throw std::runtime_error(std::string("read-scope circle resave: ") + rad3d_last_error());
+        SessionPtr reread(rad3d_open_project(refuseOut.c_str()));
+        if (!reread) throw std::runtime_error(std::string("read-scope circle reopen: ") + rad3d_last_error());
+        rapidjson::Document snap;
+        snap.Parse(rad3d_sketches_json(reread.get()));
+        bool foundCircle = false;
+        for (const auto& item : snap.GetArray()) {
+            if (item["name"].IsString() && std::string(item["name"].GetString()) == "圆草图") {
+                const auto& p = item["profiles"][0];
+                if (p["radius"].GetDouble() != 5.0 || p["start"][0].GetDouble() != 40.0 ||
+                    p["chain"].Size() != 0)
+                    throw std::runtime_error("read-scope: circle profile was modified on resave");
+                foundCircle = true;
+            }
+        }
+        if (!foundCircle) throw std::runtime_error("read-scope: circle sketch lost after resave");
     }
-    if (!refused) {
-        const char* refusedJson = rad3d_sketches_json(refuseDoc.get());
-        throw std::runtime_error("read-scope: circle sketch was not refused; opened=" + badName +
-                                 " json=" + (refusedJson ? refusedJson : ""));
+
+    // Mixed project: an editable pure-straight sketch plus an ellipse sketch and
+    // a construction sketch. Moving/undoing the straight sketch must never alter
+    // ellipse axes or construction geometry, even on reopen.
+    {
+        SessionPtr mixDoc(rad3d_session_create());
+        if (!mixDoc) throw std::runtime_error("read-scope: cannot create mixed session");
+        rad3d_session* mixNext =
+            rad3d_edit_next(mixDoc.get(), rad3d_revision(mixDoc.get()), extrude, rectangle, 4);
+        if (!mixNext) throw std::runtime_error(std::string("read-scope mix body: ") + rad3d_last_error());
+        mixDoc.reset(mixNext);
+        auto putMix = [&](const char* payload) {
+            mixNext = rad3d_sketch_next(mixDoc.get(), rad3d_revision(mixDoc.get()), payload);
+            if (!mixNext) throw std::runtime_error(std::string("read-scope mix put: ") + rad3d_last_error());
+            mixDoc.reset(mixNext);
+        };
+        putMix(R"json({"action":"put","id":0,"name":"可编辑直线","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[0,0],"radius":0,"chain":[{"end":[20,0]},{"end":[20,20]}]}],"constraints":[]})json");
+        putMix(R"json({"action":"put","id":0,"name":"椭圆保留","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[60,10],"radius":0,"ellipse":{"x":8,"y":4,"angle":0.3},"chain":[]}],"constraints":[]})json");
+        putMix(R"json({"action":"put","id":0,"name":"构造保留","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[0,60],"radius":0,"construction":true,"chain":[{"end":[30,60]}]}],"constraints":[]})json");
+        const std::string mixPath = join("read-scope-mixed.rad3d");
+        std::remove(mixPath.c_str());
+        if (rad3d_save_project(mixDoc.get(), mixPath.c_str(), 1, 0) != 0)
+            throw std::runtime_error(std::string("read-scope mix save: ") + rad3d_last_error());
+        auto mixEngine = openEngine(mixPath);
+        if (!mixEngine || mixEngine->readOnly || mixEngine->sketchName != "可编辑直线")
+            throw std::runtime_error("read-scope: mixed project did not select editable straight sketch");
+        auto profileJsonOf = [&](const rad3d_session* session, const char* wanted) {
+            rapidjson::Document snap;
+            snap.Parse(rad3d_sketches_json(session));
+            for (const auto& item : snap.GetArray()) {
+                if (item["name"].IsString() && std::string(item["name"].GetString()) == wanted) {
+                    rapidjson::StringBuffer buffer;
+                    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+                    item["profiles"].Accept(writer);
+                    return std::string(buffer.GetString(), buffer.GetSize());
+                }
+            }
+            return std::string{};
+        };
+        const std::string ellipseBefore = profileJsonOf(mixEngine->doc, "椭圆保留");
+        const std::string constrBefore = profileJsonOf(mixEngine->doc, "构造保留");
+        std::vector<rad_uv> mixMoved = mixEngine->points;
+        mixMoved[1] = rad_uv{27.0, 5.0};
+        if (commitDragPoints(*mixEngine, mixMoved, rad3d_revision(mixEngine->doc)) != RAD_COMMIT)
+            throw std::runtime_error("read-scope: mixed straight commit failed");
+        if (profileJsonOf(mixEngine->doc, "椭圆保留") != ellipseBefore ||
+            profileJsonOf(mixEngine->doc, "构造保留") != constrBefore ||
+            std::abs(mixEngine->points[1].u - 27.0) > 1e-9)
+            throw std::runtime_error("read-scope: moving straight sketch altered ellipse/construction");
+        if (!undoEngine(*mixEngine) || std::abs(mixEngine->points[1].u - 20.0) > 1e-9 ||
+            profileJsonOf(mixEngine->doc, "椭圆保留") != ellipseBefore ||
+            profileJsonOf(mixEngine->doc, "构造保留") != constrBefore)
+            throw std::runtime_error("read-scope: mixed undo did not restore cleanly");
+        // Switching explicitly to an ellipse sketch must refuse without clobbering current view.
+        int ellipseId = 0;
+        {
+            rapidjson::Document snap;
+            snap.Parse(rad3d_sketches_json(mixEngine->doc));
+            for (const auto& item : snap.GetArray()) {
+                if (item["name"].IsString() && std::string(item["name"].GetString()) == "椭圆保留")
+                    ellipseId = item["id"].GetInt();
+            }
+        }
+        bool refusedSwitch = false;
+        try {
+            reloadSketch(*mixEngine, ellipseId);
+        } catch (const std::exception&) {
+            refusedSwitch = true;
+        }
+        if (!refusedSwitch || mixEngine->sketchName != "可编辑直线" || mixEngine->points.size() != 3)
+            throw std::runtime_error("read-scope: refused switch modified the current view");
+    }
+
+    // Pure ellipse project also opens read-only without throwing.
+    {
+        SessionPtr ellDoc(rad3d_session_create());
+        rad3d_session* ellNext =
+            rad3d_edit_next(ellDoc.get(), rad3d_revision(ellDoc.get()), extrude, rectangle, 4);
+        if (!ellNext) throw std::runtime_error("read-scope ellipse body failed");
+        ellDoc.reset(ellNext);
+        ellNext = rad3d_sketch_next(ellDoc.get(), rad3d_revision(ellDoc.get()),
+            R"json({"action":"put","id":0,"name":"纯椭圆","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[50,30],"radius":0,"ellipse":{"x":12,"y":6,"angle":0.5},"chain":[]}],"constraints":[]})json");
+        if (!ellNext) throw std::runtime_error("read-scope ellipse put failed");
+        ellDoc.reset(ellNext);
+        const std::string ellPath = join("read-scope-ellipse.rad3d");
+        std::remove(ellPath.c_str());
+        if (rad3d_save_project(ellDoc.get(), ellPath.c_str(), 1, 0) != 0)
+            throw std::runtime_error("read-scope ellipse save failed");
+        auto ellEngine = openEngine(ellPath);
+        bool ellipseKept = false;
+        if (ellEngine && ellEngine->readOnly && ellEngine->points.empty() &&
+            rad3d_body_count(ellEngine->doc) == 1) {
+            rapidjson::Document snap;
+            snap.Parse(rad3d_sketches_json(ellEngine->doc));
+            for (const auto& item : snap.GetArray()) {
+                if (item["name"].IsString() && std::string(item["name"].GetString()) == "纯椭圆" &&
+                    item["profiles"][0].HasMember("ellipse") &&
+                    item["profiles"][0]["ellipse"]["x"].GetDouble() == 12.0 &&
+                    item["profiles"][0]["ellipse"]["y"].GetDouble() == 6.0)
+                    ellipseKept = true;
+            }
+        }
+        if (!ellipseKept)
+            throw std::runtime_error("read-scope: pure ellipse project was not preserved read-only");
     }
 
     // Referenced/constrained straight sketch: displayable as a read-only
@@ -1178,7 +1362,7 @@ Java_org_rad3d_android_NativeEngine_nativeReadOnlyReason(JNIEnv* env, jclass, jl
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_org_rad3d_android_NativeEngine_nativeSelectSketch(JNIEnv* env, jclass, jlong handle, jint id) {
+Java_org_rad3d_android_NativeEngine_nativeSelectSketch(JNIEnv*, jclass, jlong handle, jint id) {
     Engine* e = fromHandle(handle);
     if (!e || !e->doc) return JNI_FALSE;
     try {
@@ -1289,20 +1473,10 @@ Java_org_rad3d_android_NativeEngine_nativeFeedDrag(
                 if (!frame.points || e->points.empty())
                     throw std::runtime_error("Commit frame has no geometry");
                 std::vector<rad_uv> proposed(frame.points, frame.points + e->points.size());
-                const std::string json = buildReshapeJson(*e, proposed);
-                rad3d_session* next =
-                    rad3d_sketch_next(e->doc, static_cast<uint64_t>(revision), json.c_str());
-                if (!next) {
-                    e->error = rad3d_last_error();
-                    e->discardDrag();
-                    return frameArray(env, RAD_ABORT, frame, nullptr, 0);
-                }
-                rad3d_session_destroy(e->doc);
-                e->doc = next;
-                ++e->undoDepth;
-                reloadSketch(*e);
-                e->error.clear();
                 e->discardDrag();
+                const int status = commitDragPoints(*e, proposed, static_cast<uint64_t>(revision));
+                if (status != RAD_COMMIT)
+                    return frameArray(env, static_cast<uint32_t>(status), frame, nullptr, 0);
                 return frameArray(env, RAD_COMMIT, frame, e->points.data(),
                                   static_cast<uint32_t>(e->points.size()));
             } catch (const std::exception& ex) {
@@ -1343,12 +1517,7 @@ Java_org_rad3d_android_NativeEngine_nativeUndo(JNIEnv* env, jclass, jlong handle
             e->error = e->readOnlyReason;
             return JNI_FALSE;
         }
-        if (e->undoDepth <= 0) return JNI_FALSE;
-        e->discardDrag();
-        if (rad3d_undo(e->doc) != 0) throw std::runtime_error(rad3d_last_error());
-        reloadSketch(*e);
-        --e->undoDepth;
-        e->error.clear();
+        if (!undoEngine(*e)) return JNI_FALSE;
         return JNI_TRUE;
     } catch (const std::exception& ex) {
         throwJava(env, ex.what());

@@ -1,0 +1,3 @@
+# Verbatim third-party license texts retain upstream whitespace.
+licenses/* -whitespace
+website/licenses/* -whitespace

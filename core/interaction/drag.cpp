@@ -170,18 +170,29 @@ extern "C" rad_drag* rad_drag_begin_v1(const rad_drag_config* cfg,const rad_uv* 
 extern "C" int rad_drag_feed_v1(rad_drag* d,uint64_t revision,const rad_input* events,
         uint32_t count,rad_drag_frame* out) {
     if (!d || d->done || !events || !count || !out) return 0;
-    *out={};
-    out->intent=d->intent;
-    for (uint32_t i=0;i<count;++i) {
-        out->status=revision==d->view.revision ? d->feed(events[i]) : uint32_t(RAD_ABORT);
-        if (out->status!=RAD_WAIT && out->status!=RAD_PREVIEW) { d->done=true; break; }
+    try {
+        rad_drag_frame frame{};
+        frame.intent=d->intent;
+        bool finished=false;
+        for (uint32_t i=0;i<count;++i) {
+            frame.status=revision==d->view.revision ? d->feed(events[i]) : uint32_t(RAD_ABORT);
+            if (frame.status!=RAD_WAIT && frame.status!=RAD_PREVIEW) { finished=true; break; }
+        }
+        if (frame.status==RAD_PREVIEW || frame.status==RAD_COMMIT) {
+            frame.points=d->last.data();
+            frame.snapped=d->snapped;
+            frame.source=d->source;
+            frame.target=d->target;
+        }
+        // Commit the terminal state and the caller's frame together only after
+        // every measured event succeeded; an exception leaves *out untouched.
+        if (finished) d->done=true;
+        *out=frame;
+        return 1;
+    } catch (...) {
+        return 0;
     }
-    if (out->status==RAD_PREVIEW || out->status==RAD_COMMIT) {
-        out->points=d->last.data();
-        out->snapped=d->snapped;
-        out->source=d->source;
-        out->target=d->target;
-    }
-    return 1;
 }
-extern "C" void rad_drag_destroy_v1(rad_drag* drag) { delete drag; }
+extern "C" void rad_drag_destroy_v1(rad_drag* drag) {
+    try { delete drag; } catch (...) {}
+}

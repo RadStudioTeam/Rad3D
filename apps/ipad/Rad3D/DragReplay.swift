@@ -1,6 +1,22 @@
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
 import UIKit
 
+enum SelfTestFixture {
+    static func url(named name: String, ext: String) -> URL? {
+        if let bundled = Bundle.main.url(forResource: name, withExtension: ext) {
+            return bundled
+        }
+        let temporary = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(name).\(ext)")
+        if FileManager.default.fileExists(atPath: temporary.path) { return temporary }
+        if let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            let candidate = documents.appendingPathComponent("\(name).\(ext)")
+            if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+        }
+        return nil
+    }
+}
+
 struct DragReplay: Decodable {
     struct View: Decodable {
         let originInView: SketchUV
@@ -57,7 +73,7 @@ struct DragReplay: Decodable {
     let cases: [Trace]
 
     static func load() throws -> DragReplay {
-        guard let url = Bundle.main.url(forResource:"sketch-drag-v1",withExtension:"json") else {
+        guard let url = SelfTestFixture.url(named:"sketch-drag-v1",ext:"json") else {
             throw CocoaError(.fileNoSuchFile)
         }
         return try JSONDecoder().decode(Self.self,from:Data(contentsOf:url))

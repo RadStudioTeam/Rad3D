@@ -1,12 +1,12 @@
 // Shared Pencil stroke recognition and live arc tracking.
 //
-// Faithful C++20 port of `PencilStroke.recognize` and `PencilArcTracker` from
-// apps/ipad/Rad3D/Modeling.swift. Only the C++ standard library is used: no
-// UI, Foundation, OCCT, or platform types cross this boundary. The arithmetic
-// of the algorithms is intentionally identical to Swift: the same constants,
-// the same arithmetic order, 49-point distance resampling, two [1,2,1]/4
-// smoothing passes, the least-squares circle residual tests, and the line
-// fallback.
+// C++20 port of `PencilStroke.recognize` and `PencilArcTracker` (originally from
+// apps/ipad/Rad3D/Modeling.swift; the Swift algorithm now delegates here). Only
+// the C++ standard library is used: no UI, Foundation, OCCT, or platform types
+// cross this boundary. Resampling, [1,2,1]/4 smoothing and least-squares circle
+// fitting keep the original arithmetic; IPAD-012 tightens only the final line
+// fallback against short-chord/backtracking jitter and ignores one isolated
+// lift-off outlier sample.
 #include <rad3d/recognition.h>
 
 #include <algorithm>
@@ -91,24 +91,68 @@ void store(const Stroke& stroke, rad_stroke* out) {
     out->radius = stroke.radius;
 }
 
-// Mirrors Swift `PencilStroke.recognize`. Returns false for the Swift `nil`
-// result; otherwise fills `out`. `raw` must be non-null with count >= 2.
+// Mirrors Swift `PencilStroke.recognize` with tightened jitter boundaries
+// (IPAD-012). Returns false for the Swift `nil` result; otherwise fills `out`.
+// `raw` must be non-null with count >= 2.
 bool recognize(const rad_uv* raw, uint32_t count, Stroke& out) {
-    const Point a = pointOf(raw[0]);
-    const Point b = pointOf(raw[count - 1]);
-    const uint32_t segmentCount = count - 1;
+    if (raw == nullptr || count < 2) return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!std::isfinite(raw[i].u) || !std::isfinite(raw[i].v)) return false;
+    }
 
     // Resample by travelled distance so a pause or a slow corner has no extra
     // weight. Lengths and their sum are accumulated in input order.
+    uint32_t effectiveCount = count;
     std::vector<double> lengths;
-    lengths.reserve(segmentCount);
+    lengths.reserve(count - 1);
     double total = 0;
-    for (uint32_t i = 0; i < segmentCount; ++i) {
+    for (uint32_t i = 0; i + 1 < effectiveCount; ++i) {
         const double length = std::hypot(raw[i + 1].u - raw[i].u, raw[i + 1].v - raw[i].v);
         lengths.push_back(length);
         total += length;
     }
-    if (!(total >= 9)) return false;
+    if (!(total >= 9) || !std::isfinite(total)) return false;
+
+    // Pen-up outlier guard ("抬笔不得用孤立尾点重新分类"): a single trailing
+    // sample that leaps many times the local median step (for example a lift
+    // event jumping back near pen-down or sideways) must not flip an already
+    // established line/arc into nil, a short stub, or a different shape. Only
+    // one trailing sample is ignored, and only when the remaining prefix is
+    // itself a viable stroke (>= 8 samples, >= 9 mm travel).
+    if (effectiveCount >= 8 && lengths.size() >= 2) {
+        const double lastStep = lengths.back();
+        std::vector<double> priorSteps;
+        priorSteps.reserve(lengths.size() - 1);
+        for (size_t i = 0; i + 1 < lengths.size(); ++i) {
+            if (lengths[i] > 1e-3) priorSteps.push_back(lengths[i]);
+        }
+        if (priorSteps.size() >= 4) {
+            std::sort(priorSteps.begin(), priorSteps.end());
+            const double med = priorSteps[priorSteps.size() / 2];
+            const double totalPrefix = total - lastStep;
+            const double chordPrefix =
+                std::hypot(raw[effectiveCount - 2].u - raw[0].u,
+                           raw[effectiveCount - 2].v - raw[0].v);
+            const double endFromStart =
+                std::hypot(raw[effectiveCount - 1].u - raw[0].u,
+                           raw[effectiveCount - 1].v - raw[0].v);
+            const bool jumpBack = chordPrefix >= 9.0 &&
+                                  endFromStart < chordPrefix * 0.5 &&
+                                  lastStep > std::max(12.0, med * 8.0);
+            const bool lateralSpike =
+                lastStep > std::max(15.0, med * 10.0) &&
+                totalPrefix > 0 && lastStep > totalPrefix * 0.35;
+            if (totalPrefix >= 9.0 && lastStep > 12.0 && (jumpBack || lateralSpike)) {
+                effectiveCount -= 1;
+                lengths.pop_back();
+                total = totalPrefix;
+            }
+        }
+    }
+
+    const Point a = pointOf(raw[0]);
+    const Point b = pointOf(raw[effectiveCount - 1]);
+    const uint32_t segmentCount = effectiveCount - 1;
 
     std::array<Point, kResampleCount> points{};
     uint32_t j = 0;
@@ -246,10 +290,15 @@ bool recognize(const rad_uv* raw, uint32_t count, Stroke& out) {
             }
         }
     }
-    // Line is the default for the "直线 / 弧" tool. The segment is defined by
-    // the pen-down point and the current/end point, not by a fitted circle or
-    // the average of the raw samples.
-    if (chord >= 3) {
+    // Line is the default for the "直线 / 弧" tool only when the stroke still
+    // looks like a straight segment. Strokes that failed the early straight
+    // check and circle/arc fitting fall here; require a small perpendicular
+    // deviation relative to the chord and reject travel dominated by
+    // backtracking / in-place scribbling (total/chord > 1.6). Since total >= 9
+    // above, total <= chord * 1.6 implies chord >= 5.625, so jitter with net
+    // chord 3-4.9 mm (and up to 5.625 mm) can never produce a short stub line.
+    if (chord >= 3.0 && maxDeviation <= std::max(1.2, chord * 0.18) &&
+        total <= chord * 1.6) {
         out = lineStroke(a, b);
         return true;
     }
@@ -378,27 +427,50 @@ struct rad_arc_tracker {
 extern "C" int rad_recognize_stroke_v1(const rad_uv* raw, uint32_t count, rad_stroke* out) {
     if (out == nullptr) return -1;
     if (raw == nullptr && count != 0) return -1;
-    Stroke stroke;
-    if (raw == nullptr || count < 2 || !recognize(raw, count, stroke)) {
-        store(Stroke{}, out);
-        return 0;
+    try {
+        Stroke stroke;
+        if (raw == nullptr || count < 2 || !recognize(raw, count, stroke)) {
+            store(Stroke{}, out);
+            return 0;
+        }
+        store(stroke, out);
+        return 1;
+    } catch (...) {
+        // Recognition allocates its sample buffers; an allocation failure is a
+        // rejected stroke, never an exception across the C ABI. *out stays as
+        // it was, matching the documented -1 argument-failure behavior.
+        return -1;
     }
-    store(stroke, out);
-    return 1;
 }
 
 extern "C" rad_arc_tracker* rad_arc_tracker_create_v1(void) {
-    return new (std::nothrow) rad_arc_tracker{};
+    try {
+        return new (std::nothrow) rad_arc_tracker{};
+    } catch (...) {
+        return nullptr;
+    }
 }
 
-extern "C" void rad_arc_tracker_destroy_v1(rad_arc_tracker* tracker) { delete tracker; }
+extern "C" void rad_arc_tracker_destroy_v1(rad_arc_tracker* tracker) {
+    try { delete tracker; } catch (...) {}
+}
 
 extern "C" int rad_arc_tracker_update_v1(rad_arc_tracker* tracker, const rad_uv* ink,
                                          uint32_t count, rad_uv start, rad_uv tip,
                                          rad_stroke* out) {
     if (tracker == nullptr || out == nullptr) return -1;
     if (ink == nullptr && count > 0) return -1;
-    updateTracker(tracker->state, ink, count, pointOf(start), pointOf(tip));
-    store(tracker->state.result, out);
-    return 1;
+    try {
+        // Work on a copy so allocation failure during recognition cannot leave
+        // the tracker half-updated; publish both state and result on success.
+        TrackerState next = tracker->state;
+        updateTracker(next, ink, count, pointOf(start), pointOf(tip));
+        rad_stroke result{};
+        store(next.result, &result);
+        *out = result;
+        tracker->state = next;
+        return 1;
+    } catch (...) {
+        return -1;
+    }
 }

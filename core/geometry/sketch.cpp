@@ -362,7 +362,7 @@ TopoDS_Face regionFace(const gp_Ax2& a,const std::vector<Profile>& profiles,
 std::vector<int> selectedRegions(const regions::Result& analysis,const std::vector<int>& selected) {
     if (!analysis.ok()) {
         const auto& issue=analysis.issues.front();
-        throw std::invalid_argument(issue.message.empty()?"Invalid sketch region":issue.message);
+        throw std::invalid_argument(issue.diagnostic().empty()?"Invalid sketch region":issue.diagnostic());
     }
     std::vector<int> ids;
     if (selected.empty()) {
@@ -462,7 +462,7 @@ std::vector<FaceFingerprint> Solid::planarFaceFingerprints() const {
         Bnd_Box box;
         BRepBndLib::Add(face,box);
         if (box.IsVoid()) continue;
-        Standard_Real xmin=0,ymin=0,zmin=0,xmax=0,ymax=0,zmax=0;
+        double xmin=0,ymin=0,zmin=0,xmax=0,ymax=0,zmax=0;
         box.Get(xmin,ymin,zmin,xmax,ymax,zmax);
         const Point center{(xmin+xmax)*0.5,(ymin+ymax)*0.5,(zmin+zmax)*0.5};
         const Point rel=sub(center,p.origin);

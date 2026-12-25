@@ -211,6 +211,15 @@ Record Store::save(const Document& document, const files::Path& originalPath, co
     auto target = ensure();
     auto snapshot = snapshotPathFor(target, id);
     auto backup = backupPathFor(snapshot);
+    if (!originalPath.empty()) {
+        std::error_code absError;
+        auto absOriginal = std::filesystem::weakly_canonical(originalPath, absError);
+        if (absError) { absError.clear(); absOriginal = std::filesystem::absolute(originalPath, absError).lexically_normal(); }
+        auto absSnapshot = std::filesystem::weakly_canonical(snapshot, absError);
+        if (absError) { absError.clear(); absSnapshot = std::filesystem::absolute(snapshot, absError).lexically_normal(); }
+        if (!absError && absOriginal == absSnapshot)
+            throw std::invalid_argument("Recovery snapshot must never overwrite the manual project file");
+    }
 
     // files::save copies the previous primary into <snapshot>.bak before it
     // replaces it. When that previous primary is already unreadable, copying it
@@ -225,27 +234,35 @@ Record Store::save(const Document& document, const files::Path& originalPath, co
 
     files::SaveOptions options;
     options.backup = true;
-    auto receipt = files::save(document, snapshot, options);
-    if (receipt.documentId != id || receipt.revision != document.revision())
-        throw std::runtime_error("Recovery snapshot verification failed");
-    // An unknown/empty title is still shown as a usable candidate, both in the
-    // sidecar and in the returned record.
-    const std::wstring effectiveTitle = title.empty() ? std::wstring(fallbackTitle) : title;
-    auto savedUnix = nowUnix();
-    auto sidecar = sidecarPathFor(target, id);
-    auto bytes = encodeSidecar(document, id, originalPath, effectiveTitle, savedUnix);
-    files::writeAtomic(sidecar, bytes);
+    try {
+        auto receipt = files::save(document, snapshot, options);
+        if (receipt.documentId != id || receipt.revision != document.revision())
+            throw std::runtime_error("Recovery snapshot verification failed");
+        // An unknown/empty title is still shown as a usable candidate, both in the
+        // sidecar and in the returned record.
+        const std::wstring effectiveTitle = title.empty() ? std::wstring(fallbackTitle) : title;
+        auto savedUnix = nowUnix();
+        auto sidecar = sidecarPathFor(target, id);
+        auto bytes = encodeSidecar(document, id, originalPath, effectiveTitle, savedUnix);
+        files::writeAtomic(sidecar, bytes);
 
-    Record record;
-    record.documentId = id;
-    record.title = effectiveTitle;
-    record.originalPath = originalPath;
-    record.snapshotPath = snapshot;
-    record.revision = document.revision();
-    record.savedUnix = savedUnix;
-    record.valid = true;
-    record.backupAvailable = std::filesystem::exists(backup);
-    return record;
+        Record record;
+        record.documentId = id;
+        record.title = effectiveTitle;
+        record.originalPath = originalPath;
+        record.snapshotPath = snapshot;
+        record.revision = document.revision();
+        record.savedUnix = savedUnix;
+        record.valid = true;
+        record.backupAvailable = files::inspect(backup).valid;
+        return record;
+    } catch (const std::runtime_error&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw std::runtime_error(std::string("写入自动恢复副本失败: ") + error.what());
+    } catch (...) {
+        throw std::runtime_error("写入自动恢复副本失败: 未知异常");
+    }
 }
 
 std::vector<Record> Store::list() const {
@@ -266,30 +283,34 @@ std::vector<Record> Store::list() const {
         auto stemBytes = path.stem().u8string();
         std::string id(stemBytes.begin(), stemBytes.end());
 
-        Record record;
-        record.documentId = id;
-        record.snapshotPath = path;
-        auto sidecar = readSidecar(sidecarPathFor(folder, id));
-        record.title = sidecar.title.empty() ? std::wstring(fallbackTitle) : std::move(sidecar.title);
-        record.originalPath = std::move(sidecar.originalPath);
-        record.savedUnix = sidecar.savedUnix.value_or(fileTimeUnix(path));
+        try {
+            Record record;
+            record.documentId = id;
+            record.snapshotPath = path;
+            auto sidecar = readSidecar(sidecarPathFor(folder, id));
+            record.title = sidecar.title.empty() ? std::wstring(fallbackTitle) : std::move(sidecar.title);
+            record.originalPath = std::move(sidecar.originalPath);
+            record.savedUnix = sidecar.savedUnix.value_or(fileTimeUnix(path));
 
-        auto primary = files::inspect(path);
-        auto backup = files::inspect(backupPathFor(path));
-        record.backupAvailable = backup.valid;
-        if (primary.valid) {
-            record.valid = true;
-            record.revision = primary.revision;
-        } else if (backup.valid) {
-            record.valid = true;
-            record.revision = backup.revision;
-        } else {
-            record.valid = false;
-            record.revision = 0;
-            record.backupAvailable = false;
-            record.error = primary.error.empty() ? std::wstring(L"Invalid recovery snapshot") : describe(primary.error);
+            auto primary = files::inspect(path);
+            auto backup = files::inspect(backupPathFor(path));
+            record.backupAvailable = backup.valid;
+            if (primary.valid) {
+                record.valid = true;
+                record.revision = primary.revision;
+            } else if (backup.valid) {
+                record.valid = true;
+                record.revision = backup.revision;
+            } else {
+                record.valid = false;
+                record.revision = 0;
+                record.backupAvailable = false;
+                record.error = primary.error.empty() ? std::wstring(L"Invalid recovery snapshot") : describe(primary.error);
+            }
+            records.push_back(std::move(record));
+        } catch (const std::exception&) {
+            // A single unreadable entry never aborts the recovery list.
         }
-        records.push_back(std::move(record));
     }
     std::sort(records.begin(), records.end(), [](const Record& a, const Record& b) {
         if (a.savedUnix != b.savedUnix) return a.savedUnix > b.savedUnix;
@@ -307,6 +328,13 @@ Document Store::load(const Record& record) const {
     }
     if (!validId(id)) throw std::invalid_argument("Invalid recovery document id");
     if (primary.empty()) primary = snapshotPathFor(folder, id);
+    {
+        std::error_code ec1, ec2;
+        auto canonicalFolder = std::filesystem::weakly_canonical(folder, ec1);
+        auto canonicalParent = std::filesystem::weakly_canonical(primary.parent_path(), ec2);
+        if (ec1 || ec2 || canonicalFolder != canonicalParent)
+            throw std::invalid_argument("Recovery record snapshot path is outside the recovery store");
+    }
     auto backup = backupPathFor(primary);
 
     std::string problem;
@@ -321,6 +349,9 @@ Document Store::load(const Record& record) const {
             return true;
         } catch (const std::exception& error) {
             if (problem.empty()) problem = error.what();
+            return false;
+        } catch (...) {
+            if (problem.empty()) problem = "Unknown snapshot parse error";
             return false;
         }
     };

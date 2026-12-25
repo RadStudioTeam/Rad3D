@@ -18,6 +18,9 @@ struct Issue {
     int otherContour=-1;   // Overlap/SelfIntersection second contour (same for self)
     int otherEdge=-1;
     std::string message;
+    // Chinese diagnostic preserving contour/edge indices, conflict kind and the
+    // stable English message. Never replaces `message` for existing callers.
+    std::string diagnostic() const;
 };
 
 struct Region {
@@ -30,9 +33,30 @@ struct Result {
     std::vector<Region> regions;
     std::vector<Issue> issues;
     std::vector<int> parents; // direct container for every contour, -1 at root, -2 standalone point, -3 construction
+    // Additive partial hierarchy used only when ok()==false: indexed by contour
+    // index, holds {outer, directHoles...} for clean closed contours disjoint
+    // from every reported defect, or empty when that contour cannot form.
+    // `regions` stays empty on failure so legacy callers never treat a partial
+    // solve as a complete analysis.
+    std::vector<std::vector<int>> partialCells;
     std::vector<int> cell(int outer) const;
     bool ok() const { return issues.empty(); }
 };
+
+// Cell-level selection result shared by preview, query and forming. Selection
+// and forming use the exact same contour index set. `reason` is Chinese and
+// explains open / self-intersecting / overlapping / reference-only rejections.
+struct CellSelection {
+    bool ok=false;
+    int outer=-1;
+    std::vector<int> contours;
+    std::vector<int> holes;
+    double area=0;
+    std::string reason;
+};
+
+CellSelection selectCell(const Result& analysis, int outer);
+CellSelection selectCell(const std::vector<Profile>& profiles, int outer);
 
 // Accepts empty/open/invalid input and reports the first problem with a
 // contour and edge location. Open contours are valid for saving but not forming.

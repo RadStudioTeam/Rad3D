@@ -279,6 +279,16 @@ bool updateImpl(const Motion& motion, const rad_motion_config& cfg,
         const rad_pick key = vertexPick(ci, 0);
         outputProfiles[ci].start = moved(profiles[ci].start, key);
     }
+    // Standalone points have one seeded vertex (index 0) and no edges/circle
+    // entry, so write their moved start position back explicitly.
+    for (uint32_t ci = 0; ci < profileCount; ++ci) {
+        const auto& p = profiles[ci];
+        if (p.segment_count != 0 || p.radius != 0 ||
+            p.ellipse_x != 0 || p.ellipse_y != 0 || p.ellipse_angle != 0) continue;
+        const rad_pick key = vertexPick(ci, 0);
+        if (!motion.xNodes.count(key) && !motion.yNodes.count(key)) continue;
+        outputProfiles[ci].start = moved(p.start, key);
+    }
     for (const auto& edge : motion.movingEdges) {
         const auto& p = profiles[edge.contour];
         const uint32_t absolute = p.first_segment + edge.edge;
@@ -370,9 +380,13 @@ extern "C" int rad_motion_update_v1(const rad_motion_config* config,
                                     const rad_motion_constraint* constraints,
                                     uint32_t constraint_count, rad_profile_view* out_profiles,
                                     rad_segment_view* out_segments, rad_motion_frame* frame) {
-    return rad_motion_update_v2(config, 0, profiles, profile_count, segments, segment_count,
-                                selection, selection_count, constraints, constraint_count,
-                                out_profiles, out_segments, frame);
+    try {
+        return rad_motion_update_v2(config, 0, profiles, profile_count, segments, segment_count,
+                                    selection, selection_count, constraints, constraint_count,
+                                    out_profiles, out_segments, frame);
+    } catch (...) {
+        return -1;
+    }
 }
 
 extern "C" int rad_motion_update_v2(const rad_motion_config* config, double grid_step,
@@ -382,71 +396,90 @@ extern "C" int rad_motion_update_v2(const rad_motion_config* config, double grid
                                     const rad_motion_constraint* constraints,
                                     uint32_t constraint_count, rad_profile_view* out_profiles,
                                     rad_segment_view* out_segments, rad_motion_frame* frame) {
-    if (!std::isfinite(grid_step) || grid_step < 0) return -1;
-    if (!config || config->size != sizeof(rad_motion_config) || !frame ||
-        !validate(*config, profiles, profile_count, segments, segment_count, selection,
-                  selection_count, constraints, constraint_count, out_profiles, out_segments))
+    try {
+        if (!std::isfinite(grid_step) || grid_step < 0) return -1;
+        if (!config || config->size != sizeof(rad_motion_config) || !frame ||
+            !validate(*config, profiles, profile_count, segments, segment_count, selection,
+                      selection_count, constraints, constraint_count, out_profiles, out_segments))
+            return -1;
+        Motion motion;
+        if (!buildMotion(*config, profiles, profile_count, segments, segment_count, selection,
+                         selection_count, constraints, constraint_count, motion))
+            return 0;
+        if (config->snap && selection_count == 1 && selection[0].kind == RAD_HIT_CIRCLE)
+            motion.gridStep = grid_step;
+        // Build the candidate preview in local buffers first. The caller's
+        // arrays and frame are written only after every branch succeeded, so a
+        // failed allocation or a nested retry can never leave partial output.
+        std::vector<rad_profile_view> stagedProfiles;
+        std::vector<rad_segment_view> stagedSegments;
+        if (profile_count > 0) stagedProfiles.assign(profiles, profiles + profile_count);
+        if (segment_count > 0) stagedSegments.assign(segments, segments + segment_count);
+        rad_motion_frame result{};
+        const bool ok = updateImpl(
+            motion, *config, profiles, profile_count, segments, segment_count, config->origin,
+            config->tip, config->tolerance, config->has_previous_snap != 0,
+            config->previous_source, config->previous_target, 0,
+            stagedProfiles.empty() ? nullptr : stagedProfiles.data(),
+            stagedSegments.empty() ? nullptr : stagedSegments.data(), result);
+        if (!ok) return 0;
+        for (uint32_t i = 0; i < profile_count; ++i) out_profiles[i] = stagedProfiles[i];
+        for (uint32_t i = 0; i < segment_count; ++i) out_segments[i] = stagedSegments[i];
+        *frame = result;
+        return 1;
+    } catch (...) {
         return -1;
-    Motion motion;
-    if (!buildMotion(*config, profiles, profile_count, segments, segment_count, selection,
-                     selection_count, constraints, constraint_count, motion))
-        return 0;
-    if (config->snap && selection_count == 1 && selection[0].kind == RAD_HIT_CIRCLE)
-        motion.gridStep = grid_step;
-    rad_motion_frame result{};
-    const bool ok = updateImpl(
-        motion, *config, profiles, profile_count, segments, segment_count, config->origin,
-        config->tip, config->tolerance, config->has_previous_snap != 0, config->previous_source,
-        config->previous_target, 0, out_profiles, out_segments, result);
-    if (!ok) return 0;
-    *frame = result;
-    return 1;
+    }
 }
 
 extern "C" int rad_tool_frame_v1(const rad_profile_view* p, const rad_segment_view* segments,
                                    uint32_t count, uint32_t edge, rad_tool_frame* out) {
-    if (!out || !validGeometry(p,1,segments,count)) return 0;
-    if (p->radius>0) {
-        if (edge || p->segment_count) return 0;
-        *out={{p->start.u+p->radius,p->start.v},{1,0},90,0};
-        return 1;
-    }
-    if (edge>=p->segment_count) return 0;
-    const auto a=segmentFrom(*p,segments,edge);
-    const auto& s=segments[p->first_segment+edge];
-    const auto b=s.end;
-    const double length=std::hypot(b.u-a.u,b.v-a.v);
-    if (!(length>1e-9)) return 0;
-    double angle=std::atan2(b.v-a.v,b.u-a.u);
-    rad_uv mid{(a.u+b.u)/2,(a.v+b.v)/2};
-    const bool curved=s.flags & RAD_SEGMENT_ARC;
-    if (curved) {
-        ArcGeometry arc;
-        if (!arcGeometry(*p,segments,edge,arc)) return 0;
-        const double phi=arc.startAngle+arc.sweep/2;
-        mid={arc.center.u+arc.radius*std::cos(phi),arc.center.v+arc.radius*std::sin(phi)};
-        angle=phi+std::copysign(kPi/2,arc.sweep);
-    }
-    // Single segments use left normals. OCCT open wires use the right side,
-    // closed wires offset outward regardless of winding. Include circular caps.
-    double side=p->segment_count==1 ? 1 : -1;
-    if (profileClosed(*p,segments)) {
-        double area2=0;
-        for (uint32_t i=0;i<p->segment_count;++i) {
-            const auto from=segmentFrom(*p,segments,i);
-            const auto& part=segments[p->first_segment+i];
-            area2+=(from.u-p->start.u)*(part.end.v-p->start.v)
-                  -(from.v-p->start.v)*(part.end.u-p->start.u);
-            if (part.flags & RAD_SEGMENT_ARC) {
-                ArcGeometry arc;
-                if (!arcGeometry(*p,segments,i,arc)) return 0;
-                area2+=arc.radius*arc.radius*(arc.sweep-std::sin(arc.sweep));
-            }
+    try {
+        if (!out || !validGeometry(p,1,segments,count)) return 0;
+        if (p->radius>0) {
+            if (edge || p->segment_count) return 0;
+            *out={{p->start.u+p->radius,p->start.v},{1,0},90,0};
+            return 1;
         }
-        if (area2==0) return 0;
-        side=area2>0 ? -1 : 1;
+        if (edge>=p->segment_count) return 0;
+        const auto a=segmentFrom(*p,segments,edge);
+        const auto& s=segments[p->first_segment+edge];
+        const auto b=s.end;
+        const double length=std::hypot(b.u-a.u,b.v-a.v);
+        if (!(length>1e-9)) return 0;
+        double angle=std::atan2(b.v-a.v,b.u-a.u);
+        rad_uv mid{(a.u+b.u)/2,(a.v+b.v)/2};
+        const bool curved=s.flags & RAD_SEGMENT_ARC;
+        if (curved) {
+            ArcGeometry arc;
+            if (!arcGeometry(*p,segments,edge,arc)) return 0;
+            const double phi=arc.startAngle+arc.sweep/2;
+            mid={arc.center.u+arc.radius*std::cos(phi),arc.center.v+arc.radius*std::sin(phi)};
+            angle=phi+std::copysign(kPi/2,arc.sweep);
+        }
+        // Single segments use left normals. OCCT open wires use the right side,
+        // closed wires offset outward regardless of winding. Include circular caps.
+        double side=p->segment_count==1 ? 1 : -1;
+        if (profileClosed(*p,segments)) {
+            double area2=0;
+            for (uint32_t i=0;i<p->segment_count;++i) {
+                const auto from=segmentFrom(*p,segments,i);
+                const auto& part=segments[p->first_segment+i];
+                area2+=(from.u-p->start.u)*(part.end.v-p->start.v)
+                      -(from.v-p->start.v)*(part.end.u-p->start.u);
+                if (part.flags & RAD_SEGMENT_ARC) {
+                    ArcGeometry arc;
+                    if (!arcGeometry(*p,segments,i,arc)) return 0;
+                    area2+=arc.radius*arc.radius*(arc.sweep-std::sin(arc.sweep));
+                }
+            }
+            if (area2==0) return 0;
+            side=area2>0 ? -1 : 1;
+        }
+        if (!finite(mid) || !std::isfinite(angle)) return 0;
+        *out={mid,{-side*std::sin(angle),side*std::cos(angle)},angle*180/kPi,curved?0u:1u};
+        return 1;
+    } catch (...) {
+        return 0;
     }
-    if (!finite(mid) || !std::isfinite(angle)) return 0;
-    *out={mid,{-side*std::sin(angle),side*std::cos(angle)},angle*180/kPi,curved?0u:1u};
-    return 1;
 }

@@ -28,6 +28,28 @@ private struct ExportItem: Identifiable {
 
 private enum ImportMode { case project, step }
 
+private enum PendingFileAction {
+    case exportProject
+    case importProject
+    case importSTEP
+    case newProject
+    case openProject(URL)
+    case renameProject(URL)
+    case trashProject(URL)
+}
+
+private enum PendingProjectTransition {
+    case open(URL?)
+    case importSTEP(URL)
+    case trashCurrent
+}
+
+private func isUserCancelledError(_ error: Error) -> Bool {
+    if (error as? CocoaError)?.code == .userCancelled { return true }
+    let ns = error as NSError
+    return ns.domain == NSCocoaErrorDomain && ns.code == NSUserCancelledError
+}
+
 private func sameFilePath(_ a: URL?, _ b: URL?) -> Bool {
     guard let a, let b else { return false }
     return a.standardizedFileURL.resolvingSymlinksInPath().path
@@ -36,15 +58,17 @@ private func sameFilePath(_ a: URL?, _ b: URL?) -> Bool {
 
 private struct ExportPicker: UIViewControllerRepresentable {
     let item: ExportItem
-    let finished: (Bool) -> Void
+    let finished: (Result<[URL], Error>) -> Void
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let finished: (Bool) -> Void
-        init(_ finished: @escaping (Bool) -> Void) { self.finished = finished }
+        let finished: (Result<[URL], Error>) -> Void
+        init(_ finished: @escaping (Result<[URL], Error>) -> Void) { self.finished = finished }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            finished(!urls.isEmpty)
+            finished(.success(urls))
         }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finished(false) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            finished(.failure(CocoaError(.userCancelled)))
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(finished) }
@@ -89,10 +113,14 @@ private actor PlateSession {
         return try JSONDecoder().decode([SketchSnapshot].self, from: Data(json.utf8))
     }
 
-    private func snapshot(_ next: Rad3DCoreBridge) throws -> PlateState {
+    private func snapshot(_ next: Rad3DCoreBridge, lightweight: Bool = false) throws -> PlateState {
+        let sketches = try sketchSnapshots(next)
+        if lightweight {
+            return PlateState(revision: next.revision(), canRedo: next.canRedo, canUndo: next.canUndo,
+                              sketches: sketches)
+        }
         let items = try next.items().map(ModelItem.init)
         let visible = items.contains { $0.feature == 0 && $0.amount != 0 }
-        let sketches = try sketchSnapshots(next)
         return PlateState(revision: next.revision(), canRedo: next.canRedo, canUndo: next.canUndo,
                           mesh: visible ? SceneMesh(revision: next.revision(), buffers: try next.scene()) : nil,
                           volume: try next.volume().doubleValue, dimensions: "\(next.bodyCount()) 个实体",
@@ -122,9 +150,16 @@ private actor PlateSession {
                 default: throw NSError(domain: "Rad3D", code: 4,
                     userInfo: [NSLocalizedDescriptionKey: "此操作不能使用草图对象"])
                 }
+                // Through cut ignores the extrusion extent and uses `reverse` for
+                // direction, but the C entry point still rejects a zero extent.
+                // CutDepth uses |amount| as depth along -normal (`reverse` toggles
+                // direction), so an explicit .cut removes depth |amount| into the
+                // target along -normal and never double-negates signed drags.
+                let formAmount = edit.op == .through && abs(edit.amount) < 1e-7 ? 1.0 : edit.amount
+                let formReverse = edit.op == .cut ? false : edit.amount < 0
                 next = try core.formSketch(NSInteger(edit.sketchId), contour:edit.contour, operation: NSInteger(operation),
-                                           form: edit.op == .revolve ? 1 : 0, amount: edit.amount,
-                                           reverse: edit.amount < 0, body: NSInteger(edit.body),
+                                           form: edit.op == .revolve ? 1 : 0, amount: formAmount,
+                                           reverse: formReverse, body: NSInteger(edit.body),
                                            revision: revision)
             } else {
                 next = try core.edit(edit.native, revision: revision, values: edit.data.map { NSNumber(value:$0) })
@@ -142,7 +177,9 @@ private actor PlateSession {
         let data = try JSONEncoder().encode(command)
         guard let json = String(data: data, encoding: .utf8) else { throw CocoaError(.coderInvalidValue) }
         let next = try core.sketchCommand(json, revision: baseRevision ?? core.revision())
-        let state = try snapshot(next)
+        try Task.checkCancellation()
+        let state = try snapshot(next, lightweight: previewOnly)
+        try Task.checkCancellation()
         if previewOnly { return state }
         core = next
         discard()
@@ -154,26 +191,39 @@ private actor PlateSession {
                                                 appropriateFor: nil, create: true).appendingPathComponent("Projects")
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         let process = ProcessInfo.processInfo
-        if process.arguments.contains("--verify-kernel") || process.arguments.contains("--verify-reopen") ||
-            process.arguments.contains("--verify-ui-flow") ||
-            process.arguments.contains("--verify-file-delivery") ||
-            process.arguments.contains("--verify-general-modeling") ||
-            process.arguments.contains("--verify-step-import") ||
-            process.arguments.contains("--verify-crash-resume") ||
-            process.arguments.contains("--verify-undo-depth") ||
-            process.arguments.contains("--verify-frame-rate") ||
-            process.arguments.contains("--verify-startup-probe") ||
-            process.arguments.contains("--verify-memory") ||
-            process.arguments.contains("--verify-soak") ||
-            process.arguments.contains("--verify-frame-rate-large") ||
-            process.arguments.contains("--verify-input-latency"),
-           let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
-            folder.appendPathComponent(".tests/" + run.uuidString)
+        let isVerifyRun = process.arguments.contains { $0.hasPrefix("--verify-") }
+        if isVerifyRun, let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) {
+            let testsFolder = folder.appendingPathComponent(".tests")
+            folder = testsFolder.appendingPathComponent(run.uuidString)
+            cleanStaleTestDirectoriesOnce(in: testsFolder, keeping: run)
         }
 #endif
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }
+
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+    private static var cleanedTestsOnce = false
+
+    private func cleanStaleTestDirectoriesOnce(in testsFolder: URL, keeping current: UUID) {
+        guard !Self.cleanedTestsOnce else { return }
+        Self.cleanedTestsOnce = true
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: testsFolder, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]) else { return }
+        let cutoff = Date().addingTimeInterval(-24 * 3600)
+        for entry in entries {
+            guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+                  values.isDirectory == true, values.isSymbolicLink != true,
+                  let id = UUID(uuidString: entry.lastPathComponent), id != current,
+                  let modified = values.contentModificationDate, modified < cutoff else { continue }
+            try? fm.removeItem(at: entry)
+        }
+    }
+
+    func projectDirectoryURL() throws -> URL { try directory() }
+    func recoveryDirectoryURL() throws -> URL { try recoveryDirectory() }
+#endif
 
     private var recovery: (url:URL, revision:UInt64)?
     private func recoveryDirectory() throws -> URL {
@@ -185,42 +235,108 @@ private actor PlateSession {
         (core.historySteps, core.historyBytes)
     }
 
-    func snapshots() throws -> [URL] {
-        let files = try FileManager.default.contentsOfDirectory(at:recoveryDirectory(),
-            includingPropertiesForKeys:[.contentModificationDateKey])
-        return files.filter { $0.pathExtension == "rad3d" }.sorted {
-            let a = try? $0.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
-            let b = try? $1.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
-            return (a ?? .distantPast) > (b ?? .distantPast)
+    private func isPlainFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return values.isDirectory == false && values.isSymbolicLink != true
+    }
+
+    /// Removes orphan `.rad3d.bak` companions only inside `.recovery`. Directories
+    /// and symbolic links are never touched.
+    private func cleanupRecoveryBackups(in folder: URL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
+        for entry in entries where entry.lastPathComponent.hasSuffix(".rad3d.bak") {
+            if isPlainFile(entry) { try? fm.removeItem(at: entry) }
         }
     }
-    func checkpoint(_ title: String) throws -> [URL] {
-        if let previous = recovery {
-            if !FileManager.default.fileExists(atPath:previous.url.path) { recovery = nil }
-            else if previous.revision == core.revision() { return try snapshots() }
+
+    private func pruneRecoverySnapshots(keeping current: URL, in folder: URL) throws {
+        let list = try snapshots()
+        guard list.count > 20 else { return }
+        let fm = FileManager.default
+        for item in list.dropFirst(20) where item.path != current.path {
+            guard isPlainFile(item) else { continue }
+            try? fm.removeItem(at: item)
+            for suffix in [".bak", ".lock"] {
+                let companion = URL(fileURLWithPath: item.path + suffix)
+                if isPlainFile(companion) { try? fm.removeItem(at: companion) }
+            }
+        }
+    }
+
+    func currentRevision() -> UInt64 { core.revision() }
+    func currentVolume() throws -> Double { try core.volume().doubleValue }
+    func canRedoNow() -> Bool { core.canRedo }
+    func canUndoNow() -> Bool { core.canUndo }
+    func recoverySnapshotRevision() -> UInt64? { recovery?.revision }
+    func recoverySnapshotURL() -> URL? { recovery?.url }
+
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+    private var simulateFullDisk = false
+    func failNextCheckpoint() { simulateFullDisk = true }
+#endif
+    private var checkpointSerial = 0
+
+    func snapshots() throws -> [URL] {
+        let files = try FileManager.default.contentsOfDirectory(
+            at: recoveryDirectory(),
+            includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey, .isSymbolicLinkKey])
+        return files.filter { url in
+            guard url.pathExtension == "rad3d", isPlainFile(url) else { return false }
+            return true
+        }.sorted {
+            let a = try? $0.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
+            let b = try? $1.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
+            if (a ?? .distantPast) != (b ?? .distantPast) { return (a ?? .distantPast) > (b ?? .distantPast) }
+            return $0.lastPathComponent > $1.lastPathComponent
+        }
+    }
+
+    /// Writes an immutable recovery snapshot without overwriting a manual
+    /// project file. Empty documents keep the last non-empty recovery copy.
+    /// At most 20 newest snapshots are retained and `.bak` companions are removed
+    /// only after a successful save; failed writes leave previous copies intact.
+    @discardableResult
+    func checkpoint(_ title: String, force: Bool = false) throws -> [URL] {
+        let fm = FileManager.default
+        let folder = try recoveryDirectory()
+        if let previous = recovery, !fm.fileExists(atPath: previous.url.path) { recovery = nil }
+        if !force, let previous = recovery, previous.revision == core.revision() {
+            cleanupRecoveryBackups(in: folder)
+            return try snapshots()
         }
         let containsSketch = try !sketchSnapshots(core).isEmpty
         if core.bodyCount() == 0 && !containsSketch {
-            if let previous = recovery {
-                do { try FileManager.default.removeItem(at:previous.url) }
-                catch CocoaError.fileNoSuchFile { }
-                recovery = nil
-            }
-        } else {
-            let stem = String(title.prefix(28)) + " · " + Date().formatted(.dateTime.month().day().hour().minute().second())
-                .replacingOccurrences(of:"/",with:"-").replacingOccurrences(of:":",with:"-")
-                + " " + String(UUID().uuidString.prefix(6))
-            let url = try recovery?.url ?? recoveryDirectory().appendingPathComponent(stem).appendingPathExtension("rad3d")
-            try core.saveProject(url.path,create:recovery == nil,revision:recovery?.revision ?? 0)
-            recovery = (url,core.revision())
+            cleanupRecoveryBackups(in: folder)
+            return try snapshots()
         }
+        checkpointSerial &+= 1
+        let datePart = Date().formatted(.dateTime.month().day().hour().minute().second())
+            .replacingOccurrences(of:"/",with:"-").replacingOccurrences(of:":",with:"-")
+        let cleanTitle = title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let serialText = String(format: "%06d", checkpointSerial)
+        let shortID = String(UUID().uuidString.prefix(8))
+        let stem = String(cleanTitle.prefix(20)) + " · " + datePart + " " + serialText + "-" + shortID
+        let url = folder.appendingPathComponent(stem).appendingPathExtension("rad3d")
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        if simulateFullDisk {
+            simulateFullDisk = false
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+#endif
+        // New unique path: `files::save` atomically renames a complete temp file
+        // into place. Until it returns, `recovery` and all older copies stay valid.
+        try core.saveProject(url.path, create: true, revision: 0)
+        recovery = (url, core.revision())
+        cleanupRecoveryBackups(in: folder)
+        try pruneRecoverySnapshots(keeping: url, in: folder)
         return try snapshots()
     }
 
     func projects() throws -> [URL] {
         try FileManager.default.contentsOfDirectory(at: directory(), includingPropertiesForKeys: nil,
                                                    options: .skipsHiddenFiles)
-            .filter { $0.pathExtension == "rad3d" }
+            .filter { $0.pathExtension == "rad3d" && !$0.hasDirectoryPath }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
@@ -251,6 +367,13 @@ private actor PlateSession {
     func save(_ name: String, diskRevision: UInt64?) throws -> URL {
         let stem = try validatedProjectStem(name)
         let url = try directory().appendingPathComponent(stem).appendingPathExtension("rad3d")
+        return try save(to: url, diskRevision: diskRevision)
+    }
+
+    func save(to url: URL, diskRevision: UInt64?) throws -> URL {
+        guard url.pathExtension.lowercased() == "rad3d" else {
+            throw NSError(domain: "Rad3D", code: 3, userInfo: [NSLocalizedDescriptionKey: "工程文件扩展名须为 .rad3d"])
+        }
         try core.saveProject(url.path, create: diskRevision == nil, revision: diskRevision ?? 0)
         return url
     }
@@ -746,12 +869,39 @@ private actor PlateSession {
         guard undone.sketches.first(where: { $0.id == snapshot.id })?.profiles.first?.isConstruction != true else {
             return false
         }
+        let relations: [SketchConstraint] = [
+            SketchConstraint(id: 0, kind: .horizontal, contour: 0, edge: 0),
+            SketchConstraint(id: 0, kind: .horizontal, contour: 0, edge: 2),
+            SketchConstraint(id: 0, kind: .vertical, contour: 0, edge: 1),
+            SketchConstraint(id: 0, kind: .vertical, contour: 0, edge: 3),
+            SketchConstraint(id: 0, kind: .length, contour: 0, edge: 0, value: 30),
+            SketchConstraint(id: 0, kind: .length, contour: 0, edge: 1, value: 20),
+        ]
+        var fullyState = undone
+        for item in relations {
+            fullyState = try await probe.applySketch(.addConstraint(snapshot.id, item), baseRevision: fullyState.revision)
+        }
+        guard let fully = fullyState.sketches.first(where: { $0.id == snapshot.id }),
+              fully.remainingDof == 2, fully.overConstrained == false, fully.analysisFailed != true,
+              fully.definitionState == .fullyDefined else {
+            await probe.discard()
+            return false
+        }
         var synthetic = snapshot
-        synthetic.remainingDof = 2
+        synthetic.remainingDof = 1
         synthetic.overConstrained = false
-        guard synthetic.definitionState == .fullyDefined else { return false }
+        synthetic.analysisFailed = nil
+        guard synthetic.definitionState == .underDefined else { await probe.discard(); return false }
+        synthetic.remainingDof = 2
+        guard synthetic.definitionState == .fullyDefined else { await probe.discard(); return false }
+        synthetic.remainingDof = nil
+        guard synthetic.definitionState == .underDefined else { await probe.discard(); return false }
+        synthetic.remainingDof = 2
         synthetic.overConstrained = true
-        guard synthetic.definitionState == .error else { return false }
+        guard synthetic.definitionState == .error else { await probe.discard(); return false }
+        synthetic.overConstrained = false
+        synthetic.analysisFailed = true
+        guard synthetic.definitionState == .error else { await probe.discard(); return false }
         await probe.discard()
         return true
     }
@@ -1307,7 +1457,7 @@ private actor PlateSession {
         let sketchEntryView = await MainActor.run { SketchSurface.verifySketchEntryView() }
         guard sketchEntryView else { return "FAIL sketch entry view" }
         for mode in 0...3 {
-            var tracker = PencilArcTracker()
+            let tracker = PencilArcTracker()
             var path = [CGPoint]()
             for i in 0...100 {
                 let x = CGFloat(i)*2
@@ -1364,7 +1514,7 @@ private actor PlateSession {
             return "FAIL arc geometry"
         }
         for direction: CGFloat in [-1,1] {
-            var tracker = PencilArcTracker()
+            let tracker = PencilArcTracker()
             var points = [CGPoint]()
             for i in 0...72 {
                 let angle = direction * CGFloat(i) * .pi/36
@@ -1573,7 +1723,7 @@ private actor PlateSession {
               try await trial.projects().count == beforeImports + 2 else {
             return "FAIL delivery import collision"
         }
-        let (importedState, _) = try await trial.load(imported)
+        let (importedState, _) = try await PlateSession().load(imported)
         guard importedState.stage == 3, abs(importedState.volume - expected) < 1e-5 else {
             return "FAIL delivery import readback"
         }
@@ -1679,6 +1829,23 @@ private actor PlateSession {
             return "FAIL delivery recovery readback"
         }
 
+        let previousBytes = try Data(contentsOf: recovery)
+        let afterUndo = try await trial.run(PlateCommand(action:4, revision:done.revision, values:[]), preview:false)
+        await trial.failNextCheckpoint()
+        do {
+            _ = try await trial.checkpoint("交付恢复")
+            return "FAIL delivery disk full reported success"
+        } catch CocoaError.fileWriteOutOfSpace { }
+        guard try Data(contentsOf:recovery) == previousBytes else { return "FAIL delivery lost recovery" }
+        let retriedList = try await trial.checkpoint("交付恢复")
+        guard let retriedURL = retriedList.first else { return "FAIL delivery retry snapshot missing" }
+        let (retried, _) = try await PlateSession().load(retriedURL)
+        guard retried.stage == afterUndo.stage, abs(retried.volume-afterUndo.volume) < 1e-5 else {
+            return "FAIL delivery retry"
+        }
+        _ = try await trial.run(PlateCommand(action:5, revision:afterUndo.revision, values:[]), preview:false)
+        _ = try await trial.checkpoint("交付恢复")
+
         // Export artifacts are non-empty; reopen/export validation remains in verifyKernel.
         let step = try await trial.export("交付验收", format: "step")
         let stl = try await trial.export("交付验收", format: "stl")
@@ -1688,8 +1855,306 @@ private actor PlateSession {
               stepBytes > 0, stlBytes > 0 else {
             return "FAIL delivery export artifacts"
         }
-        return "PASS fileDelivery export=1 readback=1 import=1 collision=1 copy=1 rename=1 trash=1 restore=1 deleteTrash=1 emptyTrash=1 invalid=1 overwrite=1 stale=1 readonly=1 recovery=1 step=1 stl=1"
+        let betaSuffix: String
+        do {
+            betaSuffix = try await verifyBetaSaveAndProjects()
+        } catch {
+            return "FAIL fileDelivery betaSave/Projects100: " + error.localizedDescription
+        }
+        return "PASS fileDelivery export=1 readback=1 import=1 collision=1 copy=1 rename=1 trash=1 restore=1 deleteTrash=1 emptyTrash=1 invalid=1 overwrite=1 stale=1 readonly=1 fullDiskRetry=1 recovery=1 step=1 stl=1 " + betaSuffix
     }
+
+    /// Session-level integration checks for IPAD-005/006/014. Uses independent
+    /// PlateSession instances and only touches this run's isolated `.tests/<id>`.
+    private func verifyBetaSaveAndProjects() async throws -> String {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.BetaSave", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        let fm = FileManager.default
+        let projDir = try directory()
+        let recDir = try recoveryDirectory()
+        let priorRecovery = Set(((try? snapshots()) ?? []).map(\.path))
+        var trackedFiles = [URL]()
+        var failDirs = [URL]()
+        defer {
+            for url in trackedFiles {
+                try? fm.removeItem(at: url)
+                try? fm.removeItem(at: URL(fileURLWithPath: url.path + ".bak"))
+                try? fm.removeItem(at: URL(fileURLWithPath: url.path + ".lock"))
+            }
+            if let entries = try? fm.contentsOfDirectory(at: recDir, includingPropertiesForKeys: nil) {
+                for entry in entries {
+                    guard entry.pathExtension == "rad3d" || entry.lastPathComponent.hasSuffix(".rad3d.bak") ||
+                          entry.lastPathComponent.hasSuffix(".rad3d.lock") else { continue }
+                    let basePath: String
+                    if entry.pathExtension == "rad3d" { basePath = entry.path }
+                    else if entry.lastPathComponent.hasSuffix(".rad3d.bak") { basePath = String(entry.path.dropLast(4)) }
+                    else { basePath = String(entry.path.dropLast(5)) }
+                    if !priorRecovery.contains(basePath) { try? fm.removeItem(at: entry) }
+                }
+            }
+            for dir in failDirs {
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+                try? fm.removeItem(at: dir)
+            }
+        }
+
+        // 1. Sketch-only project with a normal contour and a construction contour.
+        var sketch = Draft()
+        sketch.name = "仅草图恢复"
+        let outer = [SketchUV(u: 0, v: 0), SketchUV(u: 30, v: 0), SketchUV(u: 30, v: 20), SketchUV(u: 0, v: 20), SketchUV(u: 0, v: 0)]
+        for (a, b) in zip(outer, outer.dropFirst()) { sketch.addSegment(from: a, to: b, through: nil) }
+        sketch.addCircle(center: SketchUV(u: 60, v: 10), radius: 6)
+        guard sketch.profiles.count == 2 else { throw fail("sketch fixture profile count") }
+        sketch.profiles[1].construction = true
+        let sketchSession = PlateSession()
+        let storedSketch = try await sketchSession.applySketch(.put(sketch))
+        let sketchFile = try await sketchSession.save("beta-仅草图-\(UUID().uuidString.prefix(6))", diskRevision: nil)
+        trackedFiles.append(sketchFile)
+        let (loadedSketch, _) = try await PlateSession().load(sketchFile)
+        guard loadedSketch.bodies.isEmpty, loadedSketch.sketches.count == storedSketch.sketches.count,
+              loadedSketch.sketches.count == 1,
+              let aProfiles = loadedSketch.sketches.first?.profiles, aProfiles.count == 2,
+              aProfiles[0].isConstruction == false, aProfiles[1].isConstruction == true,
+              aProfiles[0].chain.count == sketch.profiles[0].chain.count else {
+            throw fail("sketch-only construction/profile roundtrip")
+        }
+        for index in 0..<aProfiles[0].vertexCount {
+            let p0 = storedSketch.sketches[0].profiles[0].vertex(index)
+            let p1 = aProfiles[0].vertex(index)
+            guard abs(p0.u - p1.u) < 1e-6, abs(p0.v - p1.v) < 1e-6 else { throw fail("sketch vertex drift") }
+        }
+        guard let loadedID = loadedSketch.sketches.first?.id else { throw fail("loaded sketch id") }
+        let editSession = PlateSession()
+        let (editBase, _) = try await editSession.load(sketchFile)
+        let continued = try await editSession.apply(
+            ModelEdit(op: .extrude, sketchId: loadedID, contour: 0, amount: 5),
+            revision: editBase.revision)
+        guard abs(continued.volume - 30 * 20 * 5) < 1e-4 else { throw fail("loaded sketch cannot form") }
+
+        // 2. Real C++ write failure against read-only directory preserves old file bytes; retry succeeds.
+        let failDir = projDir.appendingPathComponent("beta-ro-" + UUID().uuidString)
+        try fm.createDirectory(at: failDir, withIntermediateDirectories: false)
+        failDirs.append(failDir)
+        let pFile = failDir.appendingPathComponent("P.rad3d")
+        trackedFiles.append(pFile)
+        let sa = PlateSession()
+        let stateA = try await sa.apply(ModelEdit(op: .extrude, amount: 5, data: [0, 0, 20, 20]), revision: 0)
+        _ = try await sa.save(to: pFile, diskRevision: nil)
+        let bytesA = try Data(contentsOf: pFile)
+        let vA = stateA.volume
+        guard let featureID = stateA.items.first(where: { $0.operation == .extrude })?.feature else {
+            throw fail("extrude feature id missing")
+        }
+        let stateB = try await sa.apply(ModelEdit(op: .update, face: featureID, amount: 12), revision: stateA.revision)
+        let vB = stateB.volume
+        guard abs(vB - vA) > 1, stateB.revision != stateA.revision else { throw fail("state B did not change") }
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: failDir.path)
+        var writeFailed = false
+        do { _ = try await sa.save(to: pFile, diskRevision: stateA.revision) }
+        catch { writeFailed = true }
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: failDir.path)
+        guard writeFailed else { throw fail("read-only directory save unexpectedly succeeded") }
+        guard try Data(contentsOf: pFile) == bytesA else { throw fail("failed save modified old file bytes") }
+        let (stillA, _) = try await PlateSession().load(pFile)
+        guard abs(stillA.volume - vA) < 1e-5 else { throw fail("old file geometry changed after failed save") }
+        _ = try await sa.save(to: pFile, diskRevision: stateA.revision)
+        let bytesB = try Data(contentsOf: pFile)
+        let (loadedB, _) = try await PlateSession().load(pFile)
+        guard abs(loadedB.volume - vB) < 1e-5 else { throw fail("retry save did not persist vB") }
+        // Fresh session (not reopened) for further edits so undo stack stays meaningful.
+        let live = PlateSession()
+        let live0 = try await live.apply(ModelEdit(op: .extrude, amount: 5, data: [0, 0, 20, 20]), revision: 0)
+        guard let liveFeature = live0.items.first(where: { $0.operation == .extrude })?.feature else {
+            throw fail("live feature missing")
+        }
+
+        // 3. Auto-save fault injection, failure preservation and forced retry bypassing short circuit.
+        _ = try await live.checkpoint("beta-cp")
+        guard let cp0URL = await live.recoverySnapshotURL() else {
+            throw fail("initial checkpoint missing")
+        }
+        var cursor = live0
+        let c1 = try await live.apply(ModelEdit(op: .update, face: liveFeature, amount: 7), revision: cursor.revision)
+        cursor = c1
+        let beforeFailedCP = try Data(contentsOf: cp0URL)
+        await live.failNextCheckpoint()
+        var cpThrew = false
+        do { _ = try await live.checkpoint("beta-cp") } catch { cpThrew = true }
+        guard cpThrew else { throw fail("injected checkpoint did not throw") }
+        guard try Data(contentsOf: cp0URL) == beforeFailedCP else { throw fail("failed checkpoint altered previous copy") }
+        guard let retryList = try? await live.checkpoint("beta-cp", force: true),
+              let retryURL = retryList.first else { throw fail("checkpoint retry failed") }
+        let (fromRetry, _) = try await PlateSession().load(retryURL)
+        guard abs(fromRetry.volume - cursor.volume) < 1e-5 else { throw fail("checkpoint retry volume mismatch") }
+        guard let forceList = try? await live.checkpoint("beta-cp", force: true),
+              let forceURL = forceList.first, forceURL.path != retryURL.path else {
+            throw fail("forced checkpoint did not bypass same-revision short circuit")
+        }
+        guard try Data(contentsOf: pFile) == bytesB else { throw fail("recovery writes touched manual file P") }
+
+        // 4. Bounded 20, orphan .bak cleanup, symlink/dir safety and empty-document preservation.
+        try Data("orphan".utf8).write(to: recDir.appendingPathComponent("orphan.rad3d.bak"))
+        let decoyDir = recDir.appendingPathComponent("decoy-\(UUID().uuidString.prefix(6)).rad3d")
+        try fm.createDirectory(at: decoyDir, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: decoyDir) }
+        for i in 0..<24 {
+            let next = try await live.apply(
+                ModelEdit(op: .update, face: liveFeature, amount: 14.0 + Double(i) * 0.25), revision: cursor.revision)
+            cursor = next
+            _ = try await live.checkpoint("beta-bounded")
+        }
+        let bounded = try await live.snapshots()
+        let remainingBak = (try fm.contentsOfDirectory(at: recDir, includingPropertiesForKeys: nil)).filter {
+            $0.lastPathComponent.hasSuffix(".rad3d.bak") && isPlainFile($0)
+        }
+        guard bounded.count <= 20, bounded.count >= 20, remainingBak.isEmpty,
+              fm.fileExists(atPath: decoyDir.path),
+              bounded.allSatisfy({ fm.fileExists(atPath: $0.path) && $0.path != decoyDir.path }) else {
+            throw fail("bounded retention or bak cleanup failed: count=\(bounded.count) bak=\(remainingBak.count)")
+        }
+
+        let se = PlateSession()
+        var oneSketch = Draft()
+        oneSketch.name = "空文档保留测试"
+        oneSketch.addCircle(center: SketchUV(u: 0, v: 0), radius: 7)
+        let seState = try await se.applySketch(.put(oneSketch))
+        guard !seState.sketches.isEmpty else { throw fail("se sketch missing") }
+        _ = try await se.checkpoint("beta-se-nonempty")
+        guard let seURL = await se.recoverySnapshotURL() else { throw fail("se recovery url nil") }
+        let undoneToEmpty = try await se.apply(ModelEdit(op: .undo), revision: seState.revision)
+        guard undoneToEmpty.sketches.isEmpty, undoneToEmpty.bodies.isEmpty else { throw fail("se not empty after undo") }
+        _ = try await se.checkpoint("beta-se-empty")
+        guard fm.fileExists(atPath: seURL.path) else { throw fail("empty checkpoint deleted last good recovery") }
+        let (seLoaded, _) = try await PlateSession().load(seURL)
+        guard seLoaded.sketches == seState.sketches else { throw fail("retained non-empty recovery changed") }
+
+        // 5. Undo boundaries: failed operation & preview add 0 steps, valid commit adds exactly 1.
+        let sh = PlateSession()
+        let h0 = try await sh.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 30, 30]), revision: 0)
+        let steps0 = await sh.historyStats().steps
+        guard let edgeMetric = h0.mesh?.metrics.first(where: { $0.kind == 1 && $0.body == UInt32(h0.bodies.first?.body ?? 1) }) else {
+            throw fail("edge metric missing")
+        }
+        let bad = ModelEdit(op: .fillet, body: Int32(edgeMetric.body), amount: 100, data: [Double(edgeMetric.element)])
+        var rejectedBad = false
+        do { _ = try await sh.apply(bad, revision: h0.revision) } catch { rejectedBad = true }
+        guard rejectedBad else { throw fail("oversize fillet 100 was accepted") }
+        let stepsAfterBad = await sh.historyStats().steps
+        guard stepsAfterBad == steps0, abs(try await sh.currentVolume() - h0.volume) < 1e-6 else {
+            throw fail("failed operation changed history or volume")
+        }
+        guard let topFace = h0.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) else { throw fail("top face") }
+        let good = ModelEdit(op: .pushPull, body: Int32(topFace.body), face: Int32(topFace.element), amount: 2)
+        _ = try await sh.apply(good, revision: h0.revision, preview: true)
+        let stepsAfterPreview = await sh.historyStats().steps
+        guard stepsAfterPreview == steps0, abs(try await sh.currentVolume() - h0.volume) < 1e-6 else {
+            throw fail("preview wrote formal history")
+        }
+        await sh.discard()
+        let committedGood = try await sh.apply(good, revision: h0.revision)
+        let stepsAfterGood = await sh.historyStats().steps
+        guard stepsAfterGood == steps0 + 1, committedGood.volume > h0.volume else { throw fail("valid commit undo step != 1") }
+
+        // 6. 100 projects management: list, metadata, copy/rename collision, trash/restore, permanent delete guard.
+        let beforeProjects = try await PlateSession().projects()
+        let beforeProjectPaths = Set(beforeProjects.map(\.path))
+        let trashBefore = try await live.trashedProjects()
+        guard trashBefore.isEmpty else { throw fail("trash not empty before 100-project test") }
+        let maker = PlateSession()
+        _ = try await maker.apply(ModelEdit(op: .extrude, data: [0, 0, 8, 8]), revision: 0)
+        let longChinese = String(repeating: "长名称工程", count: 12)
+        var created: [URL] = []
+        let createStart = Date()
+        for i in 0..<100 {
+            let stem = i % 10 == 0 ? "\(longChinese)-\(i)-\(runStamp())" : "工程-\(i)-\(runStamp())"
+            let url = projDir.appendingPathComponent(stem).appendingPathExtension("rad3d")
+            _ = try await maker.save(to: url, diskRevision: nil)
+            created.append(url)
+            trackedFiles.append(url)
+        }
+        let createMs = Date().timeIntervalSince(createStart) * 1000
+        guard createMs < 20_000 else { throw fail("100 project creation exceeded 20s: \(createMs)") }
+        let listStart = Date()
+        let listed = try await live.projects()
+        let listMs = Date().timeIntervalSince(listStart) * 1000
+        guard listed.count == beforeProjects.count + 100,
+              created.allSatisfy({ url in listed.contains(where: { $0.path == url.path }) }) else {
+            throw fail("100 project list mismatch: \(listed.count) vs \(beforeProjects.count + 100)")
+        }
+        for url in created {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            guard (values.fileSize ?? 0) > 0, values.contentModificationDate != nil else {
+                throw fail("100 project metadata missing")
+            }
+        }
+        let sample = created[1]
+        let sampleBytes = try Data(contentsOf: sample)
+        let copy1 = try await live.copyProject(sample)
+        trackedFiles.append(copy1)
+        let copy2 = try await live.copyProject(sample)
+        trackedFiles.append(copy2)
+        guard copy1.path != copy2.path, copy1.path != sample.path, copy2.path != sample.path,
+              try Data(contentsOf: copy1) == sampleBytes, try Data(contentsOf: copy2) == sampleBytes else {
+            throw fail("copy collision protection failed")
+        }
+        var renameBlocked = false
+        do { _ = try await live.renameProject(copy2, to: sample.deletingPathExtension().lastPathComponent) }
+        catch { renameBlocked = true }
+        guard renameBlocked, fm.fileExists(atPath: copy2.path), try Data(contentsOf: copy1) == sampleBytes else {
+            throw fail("rename collision overwrote target")
+        }
+        let renamed = try await live.renameProject(copy2, to: "改名验证-\(UUID().uuidString.prefix(8))")
+        trackedFiles.append(renamed)
+        guard !fm.fileExists(atPath: copy2.path), fm.fileExists(atPath: renamed.path),
+              try Data(contentsOf: renamed) == sampleBytes else { throw fail("rename move failed") }
+        var nonTrashDeleteBlocked = false
+        do { try await live.permanentlyDeleteTrash(sample) } catch { nonTrashDeleteBlocked = true }
+        guard nonTrashDeleteBlocked, fm.fileExists(atPath: sample.path) else { throw fail("non-trash permanent delete guard failed") }
+        let trashedSample = try await live.moveProjectToTrash(sample)
+        let trashedBytes = try Data(contentsOf: trashedSample)
+        guard trashedBytes == sampleBytes, !fm.fileExists(atPath: sample.path) else { throw fail("move to trash failed") }
+        let restoredSample = try await live.restoreProject(trashedSample)
+        guard !fm.fileExists(atPath: trashedSample.path), restoredSample.path == sample.path,
+              try Data(contentsOf: restoredSample) == sampleBytes else { throw fail("restore bytes or path mismatch") }
+        // Over-180-byte stems are normalized by projectStem on trash; verify
+        // byte-exact recovery and non-collision without demanding original stem.
+        let longSample = created[0]
+        let longSampleBytes = try Data(contentsOf: longSample)
+        let longTrashed = try await live.moveProjectToTrash(longSample)
+        guard !fm.fileExists(atPath: longSample.path), try Data(contentsOf: longTrashed) == longSampleBytes else {
+            throw fail("long-name move to trash lost bytes")
+        }
+        let longRestored = try await live.restoreProject(longTrashed)
+        guard !fm.fileExists(atPath: longTrashed.path), fm.fileExists(atPath: longRestored.path),
+              longRestored.pathExtension.lowercased() == "rad3d",
+              try Data(contentsOf: longRestored) == longSampleBytes else {
+            throw fail("long-name restore lost bytes")
+        }
+        let deleteCopy = try await live.copyProject(sample)
+        let deleteTrashed = try await live.moveProjectToTrash(deleteCopy)
+        try await live.permanentlyDeleteTrash(deleteTrashed)
+        guard !fm.fileExists(atPath: deleteTrashed.path) else { throw fail("permanent trash delete failed") }
+        let emptyCopy = try await live.copyProject(sample)
+        trackedFiles.append(emptyCopy)
+        let emptyTrashed = try await live.moveProjectToTrash(emptyCopy)
+        try await live.emptyTrash()
+        guard (try await live.trashedProjects()).isEmpty, !fm.fileExists(atPath: emptyTrashed.path) else {
+            throw fail("emptyTrash failed")
+        }
+        // Remove the 100 files now and confirm the list returns to baseline.
+        for url in [copy1, renamed, longRestored] where fm.fileExists(atPath: url.path) { try? fm.removeItem(at: url) }
+        for url in created where fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+        let afterCleanupList = try await live.projects()
+        guard Set(afterCleanupList.map(\.path)) == beforeProjectPaths,
+              (try await live.trashedProjects()).isEmpty else {
+            throw fail("beta project cleanup left extra projects or trash entries")
+        }
+
+        return "betaSave=1 betaSketchReopen=1 betaRetry=1 recoveryBounded=1 bakClean=1 recoveryKeepEmpty=1 historyBoundary=1 betaProjects100=1 projects100Count=100 projects100Ms=\(Int(createMs)) projects100ListMs=\(String(format: "%.1f", listMs))"
+    }
+
+    private func runStamp() -> String { String(UUID().uuidString.prefix(8)) }
     #endif
 }
 #endif
@@ -1725,10 +2190,17 @@ struct ContentView: View {
     @State private var inputs = ["80", "50", "6"]
     @State private var recipes = [["80","50","6"], ["40","25","10"], ["3"]]
     @State private var busy = false
+    @State private var saving = false
     @State private var previewTask: Task<Void, Never>?
+    @State private var previewGeneration: UInt64 = 0
+    @State private var previewedEdit: ModelEdit?
     @FocusState private var field: Int?
     @State private var file: URL?
     @State private var diskRevision: UInt64?
+    @State private var savedBaseline: PlateState?
+    @State private var recoveryRevision: UInt64?
+    @State private var recoveryFailed = false
+    @State private var lastSaveFailed = false
     @State private var projects: [URL] = []
     @State private var recoveries: [URL] = []
     @State private var trashedProjects: [URL] = []
@@ -1744,6 +2216,8 @@ struct ContentView: View {
     @State private var naming = false
     @State private var discardWarning = false
     @State private var destination: URL?
+    @State private var pendingTransition: PendingProjectTransition?
+    @State private var pendingFileAction: PendingFileAction?
     @State private var exporting: ExportItem?
     @State private var importingFile = false
     @State private var importMode: ImportMode = .project
@@ -1752,6 +2226,8 @@ struct ContentView: View {
     @State private var free = true
     @State private var draft: Draft?
     @State private var lastStableDraft: Draft?
+    @State private var pendingStroke: Draft?
+    @State private var strokeDrainerRunning = false
     @State private var selectedRegion: Int?
     @State private var regionSketch: SketchSnapshot?
     @State private var regionSupport: PickID = .zero
@@ -1800,6 +2276,7 @@ struct ContentView: View {
     private struct ModelNumber {
         let title, unit: String
         let key: WritableKeyPath<ModelEdit,Double>?
+        var positiveOnly = false
     }
     @State private var modelNumber: ModelNumber?
     @State private var modelBuffer = ""
@@ -1812,12 +2289,14 @@ struct ContentView: View {
     @State private var palette = false
     @State private var showLibrary = false
     @State private var showProjects = false
+    @State private var showOpenSourceLicenses = false
     @State private var showConstraintList = false
     @State private var dimensionPrompt = false
     @State private var pendingDimension: DimensionPrompt?
     @State private var dimensionText = ""
     @State private var movingSketch: Draft?
     @State private var dimensionPreview: SketchSnapshot?
+    @State private var dimensionPreviewedKey: String?
     @State private var dimensionError: String?
     @State private var renamePrompt = false
     @State private var renameTarget: Int32?
@@ -1839,9 +2318,14 @@ struct ContentView: View {
     }
 
     private var pickableSketches: [SketchSnapshot] {
-        guard free, !busy, draft == nil, edit == nil, !sketchPlaneMode,
-              pairMode || (pendingEdgeTool == nil && !selection.multiple) else { return [] }
-        return committed.sketches.filter { $0.visible }
+        guard free, !busy, draft == nil, edit == nil, !sketchPlaneMode else { return [] }
+        // Loft/sweep explicitly select two visible sketch profiles; ordinary 3D
+        // work only exposes the sketch just exited as a region candidate.
+        if pairMode { return committed.sketches.filter { $0.visible } }
+        guard pendingEdgeTool == nil, !selection.multiple, let candidate = regionSketchID else {
+            return []
+        }
+        return committed.sketches.filter { $0.visible && $0.id == candidate }
     }
 
     private var showExtrudeArrow: Bool {
@@ -1873,7 +2357,36 @@ struct ContentView: View {
     private var title: String { file?.deletingPathExtension().lastPathComponent ?? "未命名零件" }
     private var empty: Bool { committed.bodies.isEmpty && committed.sketches.isEmpty }
     private var hasBody: Bool { !committed.bodies.isEmpty }
-    private var dirty: Bool { committed.revision != (diskRevision ?? 0) }
+    private var visibleBodies: [ModelItem] { committed.bodies.filter { $0.amount != 0 } }
+
+    private func sameDocumentContent(_ a: PlateState, _ b: PlateState) -> Bool {
+        guard a.stage == b.stage, a.sketches == b.sketches, abs(a.volume - b.volume) < 1e-6,
+              a.items.count == b.items.count else { return false }
+        if (a.mesh == nil) != (b.mesh == nil) { return false }
+        if let ma = a.mesh, let mb = b.mesh, ma.buffers != mb.buffers { return false }
+        for (x, y) in zip(a.items, b.items) {
+            guard x.feature == y.feature, x.body == y.body, x.operation == y.operation,
+                  abs(x.amount - y.amount) < 1e-9 else { return false }
+        }
+        return true
+    }
+
+    private var hasUnpersistedDraft: Bool {
+        if pendingStroke != nil { return true }
+        guard let d = draft, !d.profiles.isEmpty else { return false }
+        if d.id == 0 { return true }
+        if let stable = lastStableDraft, d.profiles != stable.profiles { return true }
+        return false
+    }
+
+    /// Content-based unsaved state: undoing back to the last saved geometry is
+    /// clean even though `Document::undo` advances `revision`.
+    private var dirty: Bool {
+        if hasUnpersistedDraft { return true }
+        if file == nil { return !empty }
+        if let savedBaseline { return !sameDocumentContent(committed, savedBaseline) }
+        return committed.revision != (diskRevision ?? 0)
+    }
     private var showingSketch: Bool { draft != nil && edit == nil }
 
     private static func starterDraft(plane: Int32 = 0) -> Draft {
@@ -1897,34 +2410,84 @@ struct ContentView: View {
         return d
     }
 
-    private func performFile(_ work: @escaping @MainActor () async throws -> Void) {
-        guard !busy, preview == nil, pairPreview == nil else { return }
+    private func performFile(allowPreview: Bool = false, savingOperation: Bool = false,
+                             _ work: @escaping @MainActor () async throws -> Void) {
+        guard !busy, !saving else {
+            message = "上一项操作仍在进行，请稍后重试"
+            return
+        }
+        if !allowPreview && (preview != nil || pairPreview != nil || edit != nil) {
+            message = "请先确认或取消当前未提交的编辑，再切换或保存工程"
+            return
+        }
         field = nil
         busy = true
+        if savingOperation { saving = true }
         failure = nil
         Task { @MainActor in
-            defer { busy = false }
+            defer {
+                busy = false
+                if savingOperation { saving = false }
+            }
             do { try await work() }
             catch { message = ""; failure = error.localizedDescription }
         }
     }
 
-    private func checkpoint() async {
-        do { recoveries = try await session.checkpoint(title) }
-        catch { message = "恢复副本写入失败，请手动保存"; failure = error.localizedDescription }
+    private func checkpoint(force: Bool = false) async {
+        do {
+            let list = try await session.checkpoint(title, force: force)
+            recoveries = list
+            recoveryRevision = await session.recoverySnapshotRevision()
+            recoveryFailed = false
+            if failure?.hasPrefix("自动保存失败") == true { failure = nil }
+        } catch {
+            recoveryFailed = true
+            message = ""
+            failure = "自动保存失败，请手动保存或在文件菜单重试。" + error.localizedDescription
+        }
+    }
+
+    private func retryCheckpoint() {
+        guard !saving else { return }
+        Task { @MainActor in await checkpoint(force: true) }
     }
 
     private func save(_ filename: String, updating: Bool) {
-        performFile {
-            message = "保存中…"
-            file = try await session.save(filename, diskRevision: updating ? diskRevision : nil)
-            diskRevision = committed.revision
-            message = ""
-            if let file, !projects.contains(file) { projects.insert(file, at: 0) }
+        performFile(allowPreview: true, savingOperation: true) {
+            do {
+                let startState = committed
+                let startRevision = await session.currentRevision()
+                message = "保存中…"
+                let url = try await session.save(filename, diskRevision: updating && file != nil ? diskRevision : nil)
+                let latestRevision = await session.currentRevision()
+                // Update disk association only after the atomic write succeeded.
+                // `savedBaseline` records exactly what was written so later commits
+                // (if any happened concurrently) still show as unsaved.
+                file = url
+                savedBaseline = startState
+                diskRevision = startState.revision
+                recoveryFailed = false
+                lastSaveFailed = false
+                let unchangedDuringSave = latestRevision == startState.revision &&
+                    startRevision == startState.revision && committed.revision == startState.revision
+                message = unchangedDuringSave ? "" : "已保存，后续更改尚未写入"
+                if !projects.contains(where: { sameFilePath($0, url) }) { projects.insert(url, at: 0) }
+            } catch {
+                lastSaveFailed = true
+                throw error
+            }
         }
     }
 
     private func loadProject(_ url: URL?) async throws {
+        if strokeDrainerRunning {
+            pendingStroke = nil
+            let deadline = Date().addingTimeInterval(3)
+            while strokeDrainerRunning && Date() < deadline {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
         let state: PlateState
         let values: [[String]]
         if let url {
@@ -1934,31 +2497,27 @@ struct ContentView: View {
             state = PlateState()
             values = [["80","50","6"],["40","25","10"],["3"]]
         }
-        free = true
-        // New projects open in the blank 3D world (grid/axes), not in an
-        // implicit XY sketch. Start a sketch from the left Sketch menu.
+        committed = state
+        resetTransientEditingState()
         draft = nil
         lastStableDraft = nil
         target = 0
+        free = true
+        // New projects open in the blank 3D world (grid/axes), not in an
+        // implicit XY sketch. Start a sketch from the left Sketch menu.
         let recovering = url?.deletingLastPathComponent().lastPathComponent == ".recovery"
         file = recovering ? nil : url
         diskRevision = file == nil ? nil : state.revision
-        committed = state
-        selection = Selection()
+        savedBaseline = file == nil ? nil : state
+        recoveryRevision = recovering ? state.revision : nil
+        recoveryFailed = false
+        lastSaveFailed = false
         recipes = values
         inputs = state.stage < 3 ? values[state.stage] : []
         camera = Camera()
         showLibrary = false
         showConstraintList = false
-        edit = nil
-        preview = nil
-        selectedRegion = nil
-        regionSketch = nil
-        regionProfile = 0
-        pendingEdgeTool = nil
-        sketchPlaneMode = false
         cancelSketchPlaneEntry()
-        regionSupport = .zero
         // A saved project that contains only sketches should still expose its
         // closed profiles for selection in the 3D world.
         regionSketchID = (url != nil && state.bodies.isEmpty)
@@ -1968,7 +2527,7 @@ struct ContentView: View {
     }
 
     private func switchProject(_ url: URL?) {
-        performFile { try await loadProject(url) }
+        performFile(allowPreview: true) { try await loadProject(url) }
     }
 
     private func importProject(_ url: URL) {
@@ -1976,8 +2535,9 @@ struct ContentView: View {
             message = "正在导入工程…"
             let imported = try await session.importProject(from: url)
             try await refreshProjectLists()
-            if dirty {
+            if dirty || edit != nil || pendingStroke != nil {
                 destination = imported
+                pendingTransition = .open(imported)
                 discardWarning = true
                 message = ""
             } else {
@@ -1988,25 +2548,35 @@ struct ContentView: View {
     }
 
     private func importStep(_ url: URL) {
-        performFile {
+        guard !busy, !saving else {
+            message = "上一项操作仍在进行，请稍后重试"
+            return
+        }
+        if dirty || edit != nil || preview != nil || pendingStroke != nil {
+            pendingTransition = .importSTEP(url)
+            discardWarning = true
+            return
+        }
+        importStepNow(url)
+    }
+
+    private func importStepNow(_ url: URL) {
+        performFile(allowPreview: true) {
             let before = committed.bodies.count
             message = "正在导入 STEP…"
             let state = try await session.importStep(from: url)
             committed = state
-            preview = nil
-            edit = nil
+            resetTransientEditingState()
             draft = nil
             lastStableDraft = nil
-            selection = Selection()
             target = state.bodies.last?.body ?? 0
-            camera = Camera()
             free = true
             showLibrary = false
             showConstraintList = false
             failure = nil
             let added = max(0, state.bodies.count - before)
             message = "已导入 \(added) 个实体（当前共 \(state.bodies.count) 个；STEP 装配关系不保留）"
-            await checkpoint()
+            await checkpoint(force: true)
         }
     }
 
@@ -2045,20 +2615,26 @@ struct ContentView: View {
     }
 
     private func beginTrashProject(_ url: URL) {
-        if sameFilePath(file, url) && dirty {
-            failure = "当前工程有未保存的修改，请先保存后再移入回收站"
+        if sameFilePath(file, url) && (dirty || edit != nil || preview != nil || pendingStroke != nil) {
+            projectTrashTarget = url
+            pendingTransition = .trashCurrent
+            discardWarning = true
             return
         }
         projectTrashTarget = url
         projectTrashPrompt = true
     }
 
-    private func commitTrashProject() {
+    private func commitTrashProject(discardCurrent: Bool = false) {
         guard let target = projectTrashTarget else { projectTrashPrompt = false; return }
         projectTrashPrompt = false
         projectTrashTarget = nil
         let wasCurrent = sameFilePath(file, target)
-        performFile {
+        if wasCurrent && dirty && !discardCurrent {
+            failure = "当前工程有未保存的修改，请先保存或确认放弃后再移入回收站"
+            return
+        }
+        performFile(allowPreview: discardCurrent) {
             _ = try await session.moveProjectToTrash(target)
             if wasCurrent { try await loadProject(nil) }
             try await refreshProjectLists()
@@ -2075,14 +2651,50 @@ struct ContentView: View {
     }
 
     private func requestSwitch(_ url: URL?) {
-        guard !busy else { return }
-        if dirty { destination = url; discardWarning = true }
-        else { switchProject(url) }
+        guard !busy, !saving else {
+            message = "上一项操作仍在进行，请稍后重试"
+            return
+        }
+        if strokeDrainerRunning {
+            message = "草图笔画正在写入，请稍后重试"
+            return
+        }
+        if dirty || edit != nil || preview != nil || pairMode || pendingStroke != nil {
+            destination = url
+            pendingTransition = .open(url)
+            discardWarning = true
+        } else {
+            switchProject(url)
+        }
     }
 
-    private func closeProjectsAnd(_ action: @escaping () -> Void) {
-        showProjects = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: action)
+    private func closeProjectsAnd(_ action: PendingFileAction) {
+        if showProjects {
+            pendingFileAction = action
+            showProjects = false
+        } else {
+            executePendingFileAction(action)
+        }
+    }
+
+    /// Called by `.sheet(onDismiss:)`, i.e. after dismissal has completed, so no
+    /// blind sleep is needed and pickers/alerts cannot be covered by the sheet.
+    private func drainPendingFileAction() {
+        guard let action = pendingFileAction else { return }
+        pendingFileAction = nil
+        executePendingFileAction(action)
+    }
+
+    private func executePendingFileAction(_ action: PendingFileAction) {
+        switch action {
+        case .exportProject: exportProjectToFiles()
+        case .importProject: importMode = .project; importingFile = true
+        case .importSTEP: stepImportNotice = true
+        case .newProject: requestSwitch(nil)
+        case .openProject(let url): requestSwitch(url)
+        case .renameProject(let url): beginRenameProject(url)
+        case .trashProject(let url): beginTrashProject(url)
+        }
     }
 
     private func projectModified(_ url: URL) -> String {
@@ -2105,6 +2717,7 @@ struct ContentView: View {
                         }
                     }
                 }
+                if let failure { Text(failure).foregroundStyle(.red) }
                 Section("已保存工程") {
                     if projects.isEmpty {
                         Text("尚无已保存工程").foregroundStyle(.secondary)
@@ -2120,12 +2733,12 @@ struct ContentView: View {
                                 if sameFilePath(file, url) {
                                     Text("当前").font(.caption).foregroundStyle(.secondary)
                                 }
-                                Button("打开") { closeProjectsAnd { requestSwitch(url) } }
+                                Button("打开") { closeProjectsAnd(.openProject(url)) }
                                     .buttonStyle(.borderedProminent)
                                 Menu("更多") {
-                                    Button("复制") { copyProject(url) }
-                                    Button("重命名…") { closeProjectsAnd { beginRenameProject(url) } }
-                                    Button("移入回收站", role: .destructive) { closeProjectsAnd { beginTrashProject(url) } }
+                                    Button("复制") { copyProject(url) }.disabled(busy || saving)
+                                    Button("重命名…") { closeProjectsAnd(.renameProject(url)) }
+                                    Button("移入回收站", role: .destructive) { closeProjectsAnd(.trashProject(url)) }
                                 }
                             }
                         }
@@ -2140,7 +2753,7 @@ struct ContentView: View {
                                     Text(projectModified(url)).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Button("打开并另存") { closeProjectsAnd { requestSwitch(url) } }
+                                Button("打开并另存") { closeProjectsAnd(.openProject(url)) }
                             }
                         }
                     }
@@ -2174,18 +2787,11 @@ struct ContentView: View {
                 }
                 Section("更多") {
                     Button("从「文件」导入工程…") {
-                        closeProjectsAnd { importMode = .project; importingFile = true }
+                        closeProjectsAnd(.importProject)
                     }
                     Button("另存到「文件」…") {
-                        guard let file else { return }
-                        closeProjectsAnd {
-                            performFile {
-                                message = "正在准备工程副本…"
-                                exporting = ExportItem(url: try await session.exportProjectCopy(named: file.deletingPathExtension().lastPathComponent))
-                                message = ""
-                            }
-                        }
-                    }.disabled(empty)
+                        closeProjectsAnd(.exportProject)
+                    }.disabled(empty || busy || saving)
                 }
             }
             .navigationTitle("项目管理")
@@ -2195,10 +2801,15 @@ struct ContentView: View {
                     Button("关闭") { showProjects = false }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("新建工程") { closeProjectsAnd { requestSwitch(nil) } }
+                    Button("新建工程") { closeProjectsAnd(.newProject) }
                 }
             }
-            .task { try? await refreshProjectLists() }
+            .disabled(busy || saving)
+            .overlay { if busy || saving { ProgressView() } }
+            .task {
+                do { try await refreshProjectLists() }
+                catch { failure = error.localizedDescription }
+            }
             .confirmationDialog("永久删除这个工程？", isPresented: $projectDeletePrompt,
                                 presenting: projectDeleteTarget) { url in
                 Button("永久删除", role: .destructive) {
@@ -2228,17 +2839,144 @@ struct ContentView: View {
         }
     }
 
+    private func prepareFileExport(message preparing: String,
+                                   make: @escaping @MainActor () async throws -> URL) {
+        guard !busy, !saving else {
+            message = "上一项操作仍在进行，请稍后重试"
+            return
+        }
+        field = nil
+        busy = true
+        failure = nil
+        message = preparing
+        Task { @MainActor in
+            do {
+                let url = try await make()
+                // Present on the root view only after `busy` has been released.
+                busy = false
+                exporting = ExportItem(url: url)
+                message = "请在「文件」中选择保存位置"
+            } catch {
+                busy = false
+                message = ""
+                failure = error.localizedDescription
+            }
+        }
+    }
+
+    private func exportProjectToFiles() {
+        guard edit == nil, preview == nil, pairPreview == nil else {
+            message = "请先确认或取消当前未提交的编辑，再导出工程"
+            return
+        }
+        prepareFileExport(message: "正在准备工程副本…") {
+            try await session.exportProjectCopy(named: title)
+        }
+    }
+
+    private func exportModelToFiles(format: String) {
+        prepareFileExport(message: "正在生成并校验 \(format.uppercased())…") {
+            try await session.export(title, format: format)
+        }
+    }
+
+    private func cleanupTemporaryExport(_ sourceURL: URL) {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+        let folder = sourceURL.deletingLastPathComponent()
+        let folderPath = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        guard folderPath != tempRoot,
+              folder.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path == tempRoot else { return }
+        try? fm.removeItem(at: folder)
+    }
+
+    private func verifyExportedDestination(_ url: URL, ext: String) async -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey]),
+              values.isDirectory == false, (values.fileSize ?? 0) > 0,
+              let data = try? Data(contentsOf: url, options: [.mappedIfSafe]), !data.isEmpty else { return false }
+        do {
+            if ext == "rad3d" {
+                _ = try Rad3DCoreBridge().openProject(url.path)
+                return true
+            }
+            if ext == "step" {
+                let state = try await PlateSession().importStep(from: url)
+                return !state.bodies.isEmpty && state.volume > 0
+            }
+            if ext == "stl" {
+                let state = try await PlateSession().importSTL(from: url)
+                return !state.bodies.isEmpty
+            }
+            return false
+        } catch {
+            return false
+        }
+    }
+
+    private func finishExportToFiles(item: ExportItem, result: Result<[URL], Error>) async {
+        let ext = item.url.pathExtension.lowercased()
+        switch result {
+        case .success(let urls):
+            guard !urls.isEmpty else {
+                cleanupTemporaryExport(item.url)
+                message = ""
+                return
+            }
+            var verified = false
+            for url in urls {
+                if await verifyExportedDestination(url, ext: ext) {
+                    verified = true
+                    break
+                }
+            }
+            cleanupTemporaryExport(item.url)
+            if verified {
+                failure = nil
+                // Export writes a standalone copy; live file association and
+                // unsaved state against the app-local file are unchanged.
+                message = ext == "rad3d" ? "已保存到「文件」" : "已导出到「文件」"
+            } else {
+                message = ""
+                failure = "未能确认文件已完整写入「文件」，请重试"
+            }
+        case .failure(let error):
+            cleanupTemporaryExport(item.url)
+            message = ""
+            if !isUserCancelledError(error) {
+                failure = "导出未完成：" + error.localizedDescription
+            }
+        }
+    }
+
+    private func fileImporterResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            if let url = urls.first {
+                let mode = importMode
+                Task { @MainActor in
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    if mode == .step { importStep(url) } else { importProject(url) }
+                }
+            }
+        case .failure(let error):
+            if !isUserCancelledError(error) { failure = error.localizedDescription }
+        }
+    }
+
     private var fileMenu: some View {
         Menu {
-            Button("新建工程") { requestSwitch(nil) }
+            Button("新建工程") { requestSwitch(nil) }.disabled(busy || saving)
             if !recoveries.isEmpty {
                 Menu("恢复副本 · 打开后另存") {
                     ForEach(recoveries, id: \.self) { url in
                         Button(url.deletingPathExtension().lastPathComponent) { requestSwitch(url) }
                     }
-                }
+                }.disabled(busy || saving)
             }
-            Button("项目管理…") { showProjects = true }
+            Button("项目管理…") { showProjects = true }.disabled(busy || saving)
             if !trashedProjects.isEmpty {
                 Menu("回收站") {
                     ForEach(trashedProjects, id: \.self) { url in
@@ -2246,125 +2984,97 @@ struct ContentView: View {
                             restoreProject(url)
                         }
                     }
-                }
+                }.disabled(busy || saving)
             }
             Divider()
             Button("保存") {
                 if file == nil { name = title; naming = true }
                 else { save(title, updating: true) }
-            }.disabled(empty || !dirty)
-            Button("另存为…") { name = title + " 副本"; naming = true }.disabled(empty)
-            Button("另存到「文件」…") {
-                performFile {
-                    message = "正在准备工程副本…"
-                    exporting = ExportItem(url: try await session.exportProjectCopy(named: title))
-                    message = ""
-                }
-            }.disabled(empty)
-            Button("从「文件」导入工程…") { importMode = .project; importingFile = true }
-            Button("导入 STEP 模型…") { stepImportNotice = true }
+            }.disabled(busy || saving || empty || (file != nil && !dirty))
+            Button("另存为…") { name = title + " 副本"; naming = true }.disabled(busy || saving || empty)
+            if recoveryFailed {
+                Button("重试自动保存") { retryCheckpoint() }.disabled(saving)
+            }
+            Button("另存到「文件」…") { exportProjectToFiles() }.disabled(busy || saving || empty)
+            Button("从「文件」导入工程…") { importMode = .project; importingFile = true }.disabled(busy || saving)
+            Button("导入 STEP 模型…") { stepImportNotice = true }.disabled(busy || saving)
             Divider()
             ForEach(["step","stl"], id: \.self) { format in
                 Button(format == "step" ? "导出 STEP…" : "导出 STL（精细 · mm）…") {
-                    performFile {
-                        message = "正在生成并校验 \(format.uppercased())…"
-                        exporting = ExportItem(url: try await session.export(title, format: format))
-                        message = ""
-                    }
-                }.disabled(empty || !hasBody)
+                    exportModelToFiles(format: format)
+                }.disabled(busy || saving || empty || !hasBody)
             }
         } label: { Label("文件", systemImage: "folder") }
-        .disabled(pulling || busy || preview != nil || edit != nil)
-        .alert("保存到本地工程", isPresented: $naming) {
-            TextField("工程名称", text: $name)
-            Button("取消", role: .cancel) {}
-            Button("保存") { save(name, updating: false) }
-        }
-        .alert("放弃未保存的建模更改？", isPresented: $discardWarning) {
-            Button("取消", role: .cancel) {}
-            Button("放弃并继续", role: .destructive) { switchProject(destination) }
-        }
-        .alert("重命名工程", isPresented: $projectRenamePrompt) {
-            TextField("工程名称", text: $projectRenameText)
-            Button("取消", role: .cancel) { projectRenameTarget = nil }
-            Button("重命名") { commitProjectRename() }
-        } message: {
-            Text("只重命名应用内的工程文件；同名工程不会被覆盖。")
-        }
-        .alert("移入回收站？", isPresented: $projectTrashPrompt) {
-            Button("取消", role: .cancel) { projectTrashTarget = nil }
-            Button("移入回收站", role: .destructive) { commitTrashProject() }
-        } message: {
-            Text("可在「项目管理」的回收站恢复。当前打开的工程若被移入，会关闭并新建空工程。")
-        }
-        .alert("导入 STEP 的装配关系可能丢失", isPresented: $stepImportNotice) {
-            Button("取消", role: .cancel) {}
-            Button("选择 STEP 文件") { importMode = .step; importingFile = true }
-        } message: {
-            Text("多实体将展开为独立实体；装配树、实例约束与 PMI 不保留。源文件只读取，不会覆盖。")
-        }
-        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item],
-                      allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    let mode = importMode
-                    Task { @MainActor in
-                        if mode == .step { importStep(url) } else { importProject(url) }
-                    }
-                }
-            case .failure(let error):
-                if (error as NSError).code != NSUserCancelledError {
-                    failure = error.localizedDescription
-                }
-            }
-        }
-        .sheet(item: $exporting) { item in
-            ExportPicker(item: item) { success in
-                let prefix = item.url.pathExtension.lowercased() == "rad3d"
-                    ? "已保存到「文件」 " : "已导出 "
-                message = success ? prefix + item.url.lastPathComponent : ""
-                exporting = nil
-            }.onDisappear { try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent()) }
-        }
+        .disabled(pulling || busy || saving || preview != nil || edit != nil)
     }
 
     private var shown: PlateState { preview ?? pairPreview ?? committed }
 
-    private func updateModelPreview(_ command: ModelEdit?) {
-        validatedSolid = nil
-        guard let command, !(command.op == .align && command.data.isEmpty), !busy, !(command.op == .move && command.vector == .zero), !(inlineDistance && command.amount == 0) else {
-            previewTask?.cancel()
-            previewTask = nil
-            preview = nil
+    private func isInlineDistanceOp(_ op: Operation) -> Bool {
+        [.extrude, .cut, .join, .pushPull, .through].contains(op)
+    }
+
+    private func syncSelectionToEdit(_ sel: Selection) {
+        guard let cmd = edit, !busy, !saving, !pointMove else { return }
+        guard !(cmd.op == .align && cmd.data.isEmpty) else { return }
+        var updated = cmd
+        if (cmd.op == .fillet || cmd.op == .chamfer) && sel.kind == .edge {
+            let sameBody = sel.ids.filter { $0.x == UInt32(cmd.body) }
+            guard sameBody.count == sel.ids.count else {
+                failure = "圆角和倒角只能选择同一实体的边"
+                return
+            }
+            updated.data = sameBody.map { Double($0.y) }.sorted()
+        } else if (cmd.op == .shell || cmd.op == .offsetFaces) && sel.kind == .face {
+            let sameBody = sel.ids.filter { $0.x == UInt32(cmd.body) }
+            guard !sameBody.isEmpty, sameBody.count == sel.ids.count else { return }
+            updated.data = sameBody.map { Double($0.y) }.sorted()
+            if cmd.op == .offsetFaces { updated.face = Int32(sameBody[0].y) }
+        } else if cmd.op == .rotateEdge && sel.kind == .edge && sel.ids.count == 1 {
+            guard let edge = sel.ids.first else { return }
+            updated.body = Int32(edge.x)
+            updated.data = [Double(edge.y)]
+        } else {
             return
         }
-        // One kernel job in flight. Keep displaying the last mesh while the
-        // Pencil moves and sample the latest distance after each completion.
-        if previewTask != nil { return }
-        let revision = committed.revision
+        edit = updated
+    }
+
+    /// Cancels any in-flight model preview and starts a generation-tagged job.
+    /// Results are applied only if generation, full command, formal session
+    /// revision and UI revision all still match when the job finishes.
+    private func updateModelPreview(_ command: ModelEdit?) {
+        previewTask?.cancel()
+        previewTask = nil
+        previewGeneration &+= 1
+        let generation = previewGeneration
+        preview = nil
+        previewedEdit = nil
+        validatedSolid = nil
+        let zeroDisallowed = command.map { isInlineDistanceOp($0.op) && $0.op != .through && $0.amount == 0 } ?? false
+        guard let command, !(command.op == .align && command.data.isEmpty), !busy, !saving,
+              !(command.op == .move && command.vector == .zero), !zeroDisallowed else { return }
+        let baseRevision = committed.revision
         previewTask = Task { @MainActor in
-            defer { if !Task.isCancelled { previewTask = nil } }
-            var next = command
-            while !Task.isCancelled, !busy, committed.revision == revision {
-                do {
-                    let result = try await session.apply(next, revision: revision, preview: true)
-                    guard !Task.isCancelled, !busy, committed.revision == revision,
-                          let current = edit else { return }
-                    if current.op == next.op && current.sketchId == next.sketchId && current.contour == next.contour {
-                        preview = result
-                        if current == next && current.op.directSolid { validatedSolid = current }
-                        failure = nil
-                    }
-                } catch {
-                    guard !Task.isCancelled, !busy, edit != nil else { return }
-                    if edit == next {
-                        preview = nil
-                        failure = error.localizedDescription
-                    }
-                }
-                guard let current = edit, current != next else { return }
-                next = current
+            defer { if generation == previewGeneration { previewTask = nil } }
+            do {
+                let result = try await session.apply(command, revision: baseRevision, preview: true)
+                let formalRevision = await session.currentRevision()
+                guard !Task.isCancelled, generation == previewGeneration, !busy, !saving,
+                      edit == command, committed.revision == baseRevision, formalRevision == baseRevision else { return }
+                preview = result
+                previewedEdit = command
+                if command.op.directSolid { validatedSolid = command }
+                failure = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, generation == previewGeneration, !busy,
+                      edit == command, committed.revision == baseRevision else { return }
+                preview = nil
+                previewedEdit = nil
+                validatedSolid = nil
+                failure = error.localizedDescription
             }
         }
     }
@@ -2372,14 +3082,136 @@ struct ContentView: View {
     private func cancelEditCommand() {
         // Only the task that acquired busy may release it.
         guard !busy else { return }
-        previewTask?.cancel()
-        previewTask = nil
-        validatedSolid = nil
-        preview = nil
+        resetModelPreviewState(clearPair: true)
+        dimensionPreview = nil
+        dimensionPreviewedKey = nil
+        profilePreview = nil
         failure = nil
-        selection.ids.removeAll()
+        modelNumber = nil
+        selection.multiple = false
+        selection.ids = []
         edit = nil
         Task { await session.discard() }
+    }
+
+    private func clearSelectionAndResidualModes(clearEdgeTool: Bool = true) {
+        if !clearEdgeTool, pendingEdgeTool != nil {
+            if selection.kind != .edge { selection.kind = .edge }
+            selection.multiple = false
+            selection.ids = []
+        } else {
+            if clearEdgeTool { pendingEdgeTool = nil }
+            selection = Selection()
+        }
+        palette = false
+        selectedRegion = nil
+        regionSketch = nil
+        regionPoint = nil
+        regionProfile = 0
+    }
+
+    /// Blank tap callback from Viewport: clears solid/region selection and
+    /// residual multi-select, keeps a dedicated edge tool and never exits a
+    /// sketch, cancels an uncommitted model edit or writes history.
+    private func clearCanvasSelectionState() {
+        guard !busy else { return }
+        if pairMode { clearProfilePairPicks() }
+        clearSelectionAndResidualModes(clearEdgeTool: false)
+    }
+
+    /// A normal geometry selection leaves the just-exited sketch's region
+    /// candidate behind. Blank taps still clear only the selection, so the
+    /// region candidate survives until another geometry object is selected.
+    private func dismissRegionCandidateForGeometrySelection() {
+        guard edit == nil else { return }
+        regionSketchID = nil
+        regionSketch = nil
+        regionPoint = nil
+        regionProfile = 0
+        selectedRegion = nil
+        regionSupport = .zero
+    }
+
+    private func clearSketchBlankSelection() {
+        guard !busy else { return }
+        draft?.picks.removeAll()
+        draft?.hint = ""
+        selectedRegion = nil
+        shapeField = nil
+        closeDimension()
+        closeProfileEdit()
+    }
+
+    private func resetModelPreviewState(clearPair: Bool = true) {
+        previewTask?.cancel()
+        previewTask = nil
+        previewGeneration &+= 1
+        preview = nil
+        previewedEdit = nil
+        validatedSolid = nil
+        if clearPair {
+            pairTask?.cancel()
+            pairTask = nil
+            pairPreview = nil
+            pairTool = nil
+            pairPicks = []
+            pairBusy = false
+        }
+    }
+
+    /// Clears only transient interaction state. Callers assign `committed` and
+    /// `draft` themselves; this method never touches either.
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+    nonisolated(unsafe) private static var dimCloseStack = ""
+#endif
+    private func resetTransientEditingState() {
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        Self.dimCloseStack = Thread.callStackSymbols.prefix(7).joined(separator: " < ")
+#endif
+        resetModelPreviewState(clearPair: true)
+        dragTask?.cancel()
+        dragTask = nil
+        dragState = nil
+        dragCommand = nil
+        pulling = false
+        edit = nil
+        modelNumber = nil
+        modelBuffer = ""
+        pointMove = false
+        moveStart = nil
+        solidBounds = nil
+        solidDragBase = nil
+        axisBase = .zero
+        dimensionPrompt = false
+        pendingDimension = nil
+        dimensionText = ""
+        dimensionPreview = nil
+        dimensionPreviewedKey = nil
+        dimensionError = nil
+        shapeField = nil
+        movingSketch = nil
+        profileEdit = nil
+        profilePreview = nil
+        validatedEdit = nil
+        profileError = nil
+        primitive = nil
+        projectionEdges = []
+        splineTool = false
+        numericShapePrompt = false
+        enteringHeight = false
+        palette = false
+        pendingEdgeTool = nil
+        sketchPlaneMode = false
+        hoveredSketchPlane = nil
+        planeEntry = nil
+        regionSketch = nil
+        regionSketchID = nil
+        regionProfile = 0
+        regionPoint = nil
+        selectedRegion = nil
+        regionSupport = .zero
+        selection = Selection()
+        pendingStroke = nil
     }
 
     private var currentBody: Int32 {
@@ -2391,7 +3223,8 @@ struct ContentView: View {
     // MARK: Sketch objects and persistence
 
     private func newSketch(plane: Int32, support: PickID = .zero) {
-        guard free, !busy, !pulling, edit == nil else { return }
+        guard free, !busy, !saving, !pulling, edit == nil else { return }
+        dismissCanvasTools()
         cancelSketchPlaneEntry()
         if pairMode { stopProfilePair(clearFailure: false) }
         splineTool = false
@@ -2401,11 +3234,13 @@ struct ContentView: View {
         regionSketch = nil
         regionSketchID = nil
         sketchPlaneMode = false
-        selection.ids.removeAll()
+        selection.multiple = false
+        selection.ids = []
         failure = nil
         field = nil
         draft = fresh
         lastStableDraft = fresh
+        pendingStroke = nil
     }
 
     /// Fold the selected 3D plane onto the screen, then zoom through and fade
@@ -2508,10 +3343,13 @@ struct ContentView: View {
     }
 
     private func editSketch(_ snapshot: SketchSnapshot) {
-        guard !busy, !pulling, edit == nil else { return }
+        guard !busy, !saving, !pulling, edit == nil else { return }
+        dismissCanvasTools()
+        resetModelPreviewState(clearPair: true)
         draft = Draft(snapshot: snapshot, scene: committed.mesh)
         draft?.snap = snapDefault
         lastStableDraft = draft
+        pendingStroke = nil
         cancelSketchPlaneEntry()
         selectedRegion = nil
         regionSketch = nil
@@ -2519,40 +3357,87 @@ struct ContentView: View {
         sketchPlaneMode = false
         splineTool = false
         showLibrary = false
-        selection.ids.removeAll()
+        selection.multiple = false
+        selection.ids = []
         failure = nil
         field = nil
     }
 
     private func persistStroke(_ proposed: Draft) {
-        guard !busy else { return }
-        let command = SketchCommand.put(proposed)
-        busy = true
-        failure = nil
+        pendingStroke = proposed
+        guard !strokeDrainerRunning else { return }
+        strokeDrainerRunning = true
+        let externalBusy = busy
+        if !externalBusy {
+            busy = true
+            failure = nil
+        }
         Task { @MainActor in
-            defer { busy = false }
-            do {
-                let state = try await session.applySketch(command)
-                committed = state
-                preview = nil
-                let snapshot: SketchSnapshot?
-                if proposed.id != 0 {
-                    snapshot = state.sketches.first(where: { $0.id == proposed.id })
-                } else {
-                    snapshot = state.sketches.first(where: { $0.name == proposed.name }) ??
-                        state.sketches.max(by: { $0.id < $1.id })
-                }
-                if var updated = draft, let snapshot {
-                    updated.apply(snapshot)
-                    updated.hint = proposed.hint
-                    draft = updated
-                    lastStableDraft = updated
-                }
-                await checkpoint()
-            } catch {
-                failure = error.localizedDescription
-                if let stable = lastStableDraft { draft = stable }
+            var ownsBusy = !externalBusy
+            defer {
+                if ownsBusy { busy = false }
+                strokeDrainerRunning = false
             }
+            while true {
+                if pendingStroke == nil { break }
+                if !ownsBusy {
+                    if busy {
+                        try? await Task.sleep(nanoseconds: 20_000_000)
+                        continue
+                    }
+                    busy = true
+                    ownsBusy = true
+                    failure = nil
+                }
+                guard let next = pendingStroke else { continue }
+                pendingStroke = nil
+                await commitStroke(next)
+                if failure != nil {
+                    pendingStroke = nil
+                    break
+                }
+            }
+        }
+    }
+
+    private func commitStroke(_ proposed: Draft) async {
+        do {
+            let state = try await session.applySketch(SketchCommand.put(proposed))
+            committed = state
+            preview = nil
+            let snapshot: SketchSnapshot?
+            if proposed.id != 0 {
+                snapshot = state.sketches.first(where: { $0.id == proposed.id })
+            } else {
+                snapshot = state.sketches.first(where: { $0.name == proposed.name }) ??
+                    state.sketches.max(by: { $0.id < $1.id })
+            }
+            if let snapshot {
+                func belongs(_ value: Draft?) -> Bool {
+                    guard let value else { return false }
+                    return value.id == snapshot.id ||
+                        (proposed.id == 0 && value.id == 0 && value.name == proposed.name)
+                }
+                if belongs(draft), pendingStroke == nil, var current = draft {
+                    current.apply(snapshot)
+                    current.hint = proposed.hint
+                    draft = current
+                    lastStableDraft = current
+                } else if belongs(draft) || belongs(lastStableDraft) {
+                    var stable = proposed
+                    stable.apply(snapshot)
+                    stable.hint = proposed.hint
+                    lastStableDraft = stable
+                }
+            }
+            await checkpoint()
+        } catch {
+            failure = error.localizedDescription
+            pendingStroke = nil
+            let sameDraft = draft.map {
+                $0.id == proposed.id || (proposed.id == 0 && $0.id == 0 && $0.name == proposed.name)
+            } ?? false
+            if sameDraft, let stable = lastStableDraft { draft = stable }
         }
     }
 
@@ -2609,12 +3494,13 @@ struct ContentView: View {
         // A picked region represents a whole sketch only for a single profile.
         let target = active == nil && !pairMode && !sketchPlaneMode && regionSketch?.profiles.count == 1
             && regionSketch?.feature == 0 ? regionSketch : nil
-        let title = target != nil ? "删除草图" : (active?.splinePoint != nil ? "删除样条点" : "删除")
+        let fullTitle = target != nil ? "删除草图" : (active?.splinePoint != nil ? "删除样条点" : "删除")
         return railGroup(alignment: .leading) {
-            SketchToolRow(title: title, systemImage: "trash") {
+            SketchToolRow(title: "删除", systemImage: "trash") {
                 if let active, canErase { deleteSketchSelection(active) }
                 else if let target { deleteSketch(target) }
             }.disabled(busy || sketchOverlayOpen || (!canErase && target == nil))
+                .accessibilityLabel(fullTitle)
         }
     }
 
@@ -2650,8 +3536,25 @@ struct ContentView: View {
         dismissCanvasTools()
         splineModeRaw = mode.rawValue
         splineTool = true
-        draft?.picks.removeAll()
         failure = nil
+    }
+
+    private func convertSelectedSplines(to mode: SketchSplineMode) {
+        splineModeRaw = mode.rawValue
+        guard let active = draft, !busy else { return }
+        var next = active
+        for target in active.selectedSplineEdges {
+            _ = next.setSplineMode(mode, contour: target.contour, edge: target.edge)
+        }
+        guard next != active else { return }
+        failure = nil
+        if next.id == 0 {
+            draft = next
+            return
+        }
+        var command = SketchCommand.put(next)
+        command.action = "reshape"
+        editActiveSketch(command, hint: mode == .fit ? "已切换为拟合样条" : "已切换为控制样条", clearPicks: false)
     }
 
     @ViewBuilder private func splineModeButtons() -> some View {
@@ -2758,37 +3661,71 @@ struct ContentView: View {
         pendingDimension = DimensionPrompt(title:title,value:value,contour:e.pick.contour,edge:e.pick.index,
                                            field:field,y:y,anchor:anchor)
         dimensionText = String(format:"%.6f",value).replacingOccurrences(of:"\\.?0+$",with:"",options:.regularExpression)
-        dimensionPreview = nil; dimensionError = nil; failure = nil; dimensionPrompt = true
+        dimensionPreview = nil; dimensionPreviewedKey = nil; dimensionError = nil; failure = nil; dimensionPrompt = true
     }
 
     private func closeDimension() {
-        dimensionPrompt = false; pendingDimension = nil; dimensionPreview = nil; dimensionError = nil
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        Self.dimCloseStack = Thread.callStackSymbols.prefix(7).joined(separator: " < ")
+#endif
+        dimensionPrompt = false; pendingDimension = nil; dimensionPreview = nil; dimensionPreviewedKey = nil; dimensionError = nil
+    }
+
+    private func measurePreviewKey(_ text: String? = nil) -> String {
+        guard let t = pendingDimension else { return "none" }
+        return "\(draft?.id ?? 0)|\(committed.revision)|\(t.contour)|\(t.edge)|\(t.field.rawValue)|\(t.y ? 1 : 0)|\(text ?? dimensionText)"
+    }
+
+    private func measurePadRule(for field: MeasureField) -> SketchPadRule {
+        switch field {
+        case .length, .radius, .arcLength, .sweep: return .positive
+        default: return .unrestricted
+        }
     }
 
     private func measureCommand() -> SketchCommand? {
         guard let d = draft, let t = pendingDimension, let e = EdgeMeasurements(d),
               e.pick.contour == t.contour, e.pick.index == t.edge,
-              let value = Double(dimensionText) else { return nil }
+              let value = Double(dimensionText), value.isFinite,
+              measurePadRule(for: t.field).validate(value) == nil else { return nil }
         return e.command(d,field:t.field,y:t.y,value:value)
     }
 
+    private var measureCanAccept: Bool {
+        dimensionError == nil && dimensionPreview != nil && dimensionPreviewedKey == measurePreviewKey()
+            && measureCommand() != nil
+    }
+
     private func previewMeasure() async {
-        dimensionPreview = nil; dimensionError = nil
+        let text = dimensionText
+        let key = measurePreviewKey(text)
+        let revision = committed.revision
+        dimensionPreview = nil; dimensionPreviewedKey = nil; dimensionError = nil
         guard let d = draft, let command = measureCommand() else {
             dimensionError = "请输入有效数值"; return
         }
         do {
             try await Task.sleep(nanoseconds:90_000_000)
-            let state = try await session.applySketch(command,previewOnly:true)
             try Task.checkCancellation()
-            dimensionPreview = state.sketches.first { $0.id == d.id }
+            let state = try await session.applySketch(command,previewOnly:true,baseRevision:revision)
+            try Task.checkCancellation()
+            guard !Task.isCancelled, dimensionText == text, measurePreviewKey(text) == key,
+                  committed.revision == revision, pendingDimension != nil else { return }
+            let nextPreview = state.sketches.first { $0.id == d.id }
+            dimensionPreview = nextPreview
+            dimensionPreviewedKey = nextPreview == nil ? nil : key
+            if nextPreview == nil { dimensionError = "无法生成该尺寸预览" }
         } catch {
-            if !Task.isCancelled { dimensionError = error.localizedDescription }
+            if !Task.isCancelled, dimensionText == text {
+                dimensionPreview = nil
+                dimensionPreviewedKey = nil
+                dimensionError = error.localizedDescription
+            }
         }
     }
 
     private func applyDimension() {
-        guard !busy, dimensionError == nil else { return }
+        guard !busy, measureCanAccept else { return }
         if let t = pendingDimension, let value = Double(dimensionText), abs(t.value-value)<0.00000051 {
             closeDimension(); return
         }
@@ -2833,7 +3770,9 @@ struct ContentView: View {
                     SketchInspector(draft:preview,edge:edge,scaled:dimensionFont,save:saveLabel,open:openMeasure).allowsHitTesting(false)
                 }
                 DimensionPad(title:t.title,unit:t.field.degrees ? "°" : "mm",text:$dimensionText,
-                             error:dimensionError,cancel:closeDimension,accept:applyDimension)
+                             error:dimensionError,cancel:closeDimension,accept:applyDimension,
+                             canAccept:measureCanAccept,rule:measurePadRule(for:t.field))
+                    .id(t.field)
                     .position(keypad)
                     .task(id:dimensionText) { await previewMeasure() }
             } else if active.picks.count == 1, let edge = EdgeMeasurements(active), !active.paused {
@@ -2846,9 +3785,6 @@ struct ContentView: View {
                 closeDimension()
             }
         }
-        .onChange(of:active.paused) { _ in closeDimension() }
-        .onChange(of:active.id) { _ in closeDimension() }
-        .onChange(of:committed.id) { _ in closeDimension() }
         .onDisappear { shapeField = nil; movingSketch = nil; closeDimension() }
     }
 
@@ -2858,9 +3794,9 @@ struct ContentView: View {
     }
 
     private func removeConstraint(_ constraint: SketchConstraint) {
-        guard let d = draft else { return }
-        showConstraintList = false
-        editActiveSketch(.removeConstraint(d.id, constraint: constraint.id), hint: "已移除约束")
+        guard let d = draft, !busy, d.id != 0 else { return }
+        editActiveSketch(.removeConstraint(d.id, constraint: constraint.id),
+                         hint: "已移除约束 #\(constraint.id)", clearPicks: false)
     }
 
     private func modifySketchObject(_ command: SketchCommand) {
@@ -2881,6 +3817,7 @@ struct ContentView: View {
                 if command.action == "delete", draft?.id == command.id {
                     draft = nil
                     lastStableDraft = nil
+                    pendingStroke = nil
                 } else if let active = draft, let snapshot = state.sketches.first(where: { $0.id == active.id }) {
                     var updated = active
                     updated.apply(snapshot)
@@ -2945,7 +3882,8 @@ struct ContentView: View {
                 draft = updated
                 lastStableDraft = updated
                 selectedRegion = nil
-                selection.ids.removeAll()
+                selection.multiple = false
+                selection.ids = []
                 await checkpoint()
             } catch { failure = error.localizedDescription }
         }
@@ -2964,6 +3902,7 @@ struct ContentView: View {
     }
 
     private func resumeSketch() {
+        dismissCanvasTools()
         draft?.paused = false
         splineTool = false
         selectedRegion = nil
@@ -2976,14 +3915,16 @@ struct ContentView: View {
         cancelSketchPlaneEntry()
         splineTool = false
         lastStableDraft = nil
+        pendingStroke = nil
         selectedRegion = nil
         regionSketch = nil
         regionSketchID = nil
         regionProfile = 0
         sketchPlaneMode = false
-        selection.ids.removeAll()
+        selection.multiple = false
+        selection.ids = []
+        dismissCanvasTools()
         failure = nil
-        camera = Camera()
     }
 
     private func shortcut(_ squeeze: Bool) {
@@ -2991,17 +3932,27 @@ struct ContentView: View {
         guard !busy, !pulling, edit == nil else { return }
         if squeeze && free { palette = true }
         else if draft != nil { undoSketch() }
-        else { selection.ids.removeAll() }
+        else { clearSelectionAndResidualModes(clearEdgeTool: false) }
     }
 
     // MARK: Modeling commands
 
     private func runModel(_ command: ModelEdit) {
-        guard !busy else { return }
+        guard !busy, !saving else { return }
+        // Undo/redo/visibility are immediate history/object commands; all other
+        // model edits must confirm a matching valid preview of this command.
+        let directCommand = command.op == .undo || command.op == .redo || command.op == .visibility
+        if !directCommand {
+            guard edit == command, modelConfirmEnabled(command) else {
+                if failure == nil { failure = "预览尚未就绪或参数无效，请调整后再确认" }
+                return
+            }
+        }
         if pairMode { stopProfilePair(clearFailure: false) }
         let revision = committed.revision
         previewTask?.cancel()
         previewTask = nil
+        previewGeneration &+= 1
         busy = true; failure = nil; message = ""
         Task { @MainActor in
             defer { busy = false }
@@ -3014,17 +3965,18 @@ struct ContentView: View {
                 if command.op == .extrude || command.op == .revolve || command.op == .join {
                     target = state.bodies.last?.body ?? 0
                 }
-                selection.ids = []
-                regionSketch = nil
+                clearSelectionAndResidualModes(clearEdgeTool: true)
                 regionSketchID = nil
-                regionProfile = 0
                 preview = nil
+                previewedEdit = nil
+                validatedSolid = nil
                 if command.sketchId != 0 || command.op == .extrude || command.op == .revolve {
                     draft = nil
                     lastStableDraft = nil
+                    pendingStroke = nil
                 }
                 edit = nil
-                await checkpoint()
+                await checkpoint(force: true)
             } catch { failure = error.localizedDescription }
         }
     }
@@ -3085,6 +4037,9 @@ struct ContentView: View {
         sketchPlaneMode = false
         regionSketch = sketch
         regionProfile = profile
+        selection.multiple = false
+        selection.ids = []
+        resetModelPreviewState(clearPair: false)
         if explicitSketch != nil { regionPoint = point }
         var cmd = ModelEdit(op: op, body: currentBody)
         cmd.sketchId = sketch.id
@@ -3134,11 +4089,7 @@ struct ContentView: View {
     }
 
     private func pairIcon(_ name: String, active: Bool = false) -> some View {
-        Image(systemName: name).font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(active ? Color.white : Color.primary)
-            .frame(width: 38, height: 38)
-            .background(active ? AnyShapeStyle(Color.blue) : AnyShapeStyle(.regularMaterial), in: Circle())
-            .overlay(Circle().stroke(active ? Color.blue : Color.secondary.opacity(0.35), lineWidth: 1))
+        modelIcon(name, active: active)
     }
 
     private func stopProfilePair(clearFailure: Bool = true) {
@@ -3178,7 +4129,8 @@ struct ContentView: View {
         regionProfile = 0
         regionPoint = nil
         selectedRegion = nil
-        selection.ids.removeAll()
+        selection.multiple = false
+        selection.ids = []
         pendingEdgeTool = nil
         sketchPlaneMode = false
         palette = false
@@ -3222,7 +4174,7 @@ struct ContentView: View {
             }
             do {
                 let state = try await session.apply(command, revision: revision, preview: true)
-                guard !Task.isCancelled, pairMode, pairPicks == picks,
+                guard !Task.isCancelled, pairMode, pairPicks == picks, pairCommand == command,
                       committed.revision == revision else { return }
                 pairPreview = state
                 failure = nil
@@ -3245,8 +4197,9 @@ struct ContentView: View {
                 let state = try await session.apply(command, revision: committed.revision)
                 committed = state
                 stopProfilePair()
-                selection.ids.removeAll()
-                await checkpoint()
+                selection.multiple = false
+                selection.ids = []
+                await checkpoint(force: true)
             } catch { failure = error.localizedDescription }
         }
     }
@@ -3264,21 +4217,27 @@ struct ContentView: View {
         }
         .padding(4)
         .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 0.6))
+        .overlay(Capsule().stroke(Color(uiColor: SketchStyle.FloatingBadge.stroke).opacity(SketchStyle.FloatingBadge.capsuleStrokeAlpha),
+                                  lineWidth: SketchStyle.FloatingBadge.capsuleStrokeWidth))
+        .buttonStyle(.plain)
         .position(anchor)
     }
 
     private var inlineDistance: Bool {
         guard let edit else { return false }
-        return [.extrude, .cut, .join, .pushPull].contains(edit.op)
+        return isInlineDistanceOp(edit.op)
     }
 
     private func changeDistance(_ distance: Double) {
-        guard var cmd = edit, inlineDistance, distance.isFinite, !busy else { return }
-        cmd.amount = distance
-        if cmd.sketchId != 0 && cmd.face != 0 {
+        guard var cmd = edit, inlineDistance, distance.isFinite, !busy, !saving else { return }
+        // Face-anchored extrusion/join/cut arrows follow the signed direction:
+        // outward along the face normal adds material (.join), inward cuts into
+        // the body (.cut, IPAD-003). Explicit region .cut/.through/.pushPull keep
+        // the user's chosen op; core validates direction and refuses air cuts.
+        if cmd.face != 0, cmd.op == .join || cmd.op == .cut || cmd.op == .extrude {
             cmd.op = distance < 0 ? .cut : .join
         }
+        cmd.amount = distance
         edit = cmd
     }
 
@@ -3307,10 +4266,12 @@ struct ContentView: View {
     }
 
     private func startEdgeTool(_ op: Operation) {
-        guard currentBody > 0 else { failure = "请先选择实体"; return }
+        guard currentBody > 0, !busy, !saving else { failure = "请先选择实体"; return }
+        clearRegionForPair()
         pendingEdgeTool = op
         selection.kind = .edge
-        selection.ids.removeAll()
+        selection.multiple = true
+        selection.ids = []
         failure = nil
         message = ""
     }
@@ -3371,12 +4332,23 @@ struct ContentView: View {
     }
 
     private func begin(_ op: Operation) {
-        guard !busy else { return }
+        guard !busy, !saving else { return }
+        if draft == nil, op == .fillet || op == .chamfer {
+            let bodies = Set(selection.ids.map { $0.x })
+            guard selection.kind == .edge, !selection.ids.isEmpty, bodies.count == 1,
+                  let bodyValue = bodies.first, bodyValue > 0, UInt32(currentBody) == bodyValue,
+                  visibleBodies.contains(where: { $0.body == Int32(bodyValue) }) else {
+                failure = selection.kind != .edge || selection.ids.isEmpty
+                    ? "请先选择同一实体上的边，再使用" + op.label
+                    : "圆角和倒角只能选择同一实体的边"
+                return
+            }
+        }
+        resetModelPreviewState(clearPair: false)
         if pairMode { stopProfilePair(clearFailure: false) }
         pointMove = false
         moveStart = nil
         failure = nil
-        pendingEdgeTool = nil
         var cmd = ModelEdit(op: op, body: currentBody)
         if let d = draft {
             guard d.id != 0 else { failure = "请先用 Apple Pencil 绘制草图"; return }
@@ -3403,7 +4375,6 @@ struct ContentView: View {
                 cmd.face = Int32(d.support.y)
             }
             if op == .revolve { cmd.amount = 360 }
-            camera = Camera()
         } else {
             cmd.amount = [.rotate,.rotateEdge].contains(op) ? 45 : 1
             if op.directSolid { solidBounds = committed.mesh?.bodyBounds(cmd.body) }
@@ -3433,15 +4404,32 @@ struct ContentView: View {
             }
             if op == .circular { cmd.amount = 90; cmd.copies = 4 }
             if [.copy,.array].contains(op) { cmd.vector.x = 20 }
-            if [.fillet,.chamfer,.shell].contains(op) {
-                guard selection.ids.allSatisfy({ $0.x == UInt32(cmd.body) }) else { failure = "请选择同一实体上的元素"; return }
+            if op == .fillet || op == .chamfer {
+                guard selection.kind == .edge, !selection.ids.isEmpty,
+                      Set(selection.ids.map { $0.x }).count == 1,
+                      selection.ids.allSatisfy({ $0.x == UInt32(cmd.body) }) else {
+                    failure = "圆角和倒角只能选择同一实体的边"
+                    return
+                }
+                cmd.data = selection.ids.map { Double($0.y) }.sorted()
+            }
+            if op == .shell {
+                guard selection.kind == .face, !selection.ids.isEmpty,
+                      selection.ids.allSatisfy({ $0.x == UInt32(cmd.body) }) else {
+                    failure = "请先选择同一实体上的面进行抽壳"; return
+                }
                 cmd.data = selection.ids.map { Double($0.y) }.sorted()
             }
             if op.boolean {
-                cmd.face = committed.bodies.first { $0.body != cmd.body }?.body ?? 0
+                guard let other = visibleBodies.first(where: { $0.body != cmd.body }) else {
+                    failure = "布尔运算至少需要两个可见实体（隐藏实体不参与）"
+                    return
+                }
+                cmd.face = other.body
                 cmd.copies = 0
             }
         }
+        pendingEdgeTool = nil
         edit = cmd
     }
 
@@ -3455,6 +4443,7 @@ struct ContentView: View {
             pulling = false
             failure = nil
             if let command {
+                selection.multiple = false
                 selection.ids = []
                 target = command.body
                 edit = command
@@ -3467,17 +4456,18 @@ struct ContentView: View {
         dragCommand = command
         guard dragTask == nil else { return }
         // One OCCT job at a time: skip intermediate distances, keep the newest.
+        let baseRevision = committed.revision
         dragTask = Task { @MainActor in
             var previous: ModelEdit?
-            while !Task.isCancelled && pulling {
+            while !Task.isCancelled && pulling && committed.revision == baseRevision {
                 let latest = dragCommand
                 if let latest, latest != previous {
                     do {
-                        let result = try await session.apply(latest, revision: committed.revision, preview: true)
-                        guard !Task.isCancelled, pulling else { return }
-                        if let now = dragCommand, now.amount.sign == latest.amount.sign { dragState = result }
+                        let result = try await session.apply(latest, revision: baseRevision, preview: true)
+                        guard !Task.isCancelled, pulling, committed.revision == baseRevision else { return }
+                        if dragCommand == latest { dragState = result }
                     } catch {
-                        if !Task.isCancelled { dragState = nil }
+                        if !Task.isCancelled, dragCommand == latest { dragState = nil }
                     }
                 }
                 previous = latest
@@ -3487,10 +4477,10 @@ struct ContentView: View {
     }
 
     private func editFeature(_ item: ModelItem) {
-        guard let op = item.operation,
+        guard let op = item.operation, !busy, !saving,
               [Operation.extrude,.join,.cut,.chamfer,.fillet,.width,.height,.diameter,.pushPull].contains(op) else { return }
+        resetModelPreviewState(clearPair: true)
         showLibrary = false
-        preview = nil
         edit = ModelEdit(op: [.width,.height,.diameter].contains(op) ? op : .update,
                          face: item.feature, amount: item.amount)
     }
@@ -3538,8 +4528,9 @@ struct ContentView: View {
                 return
             }
             do {
-                let result = try await session.applySketch(command, previewOnly:true, baseRevision:committed.revision)
-                guard !Task.isCancelled, profileEdit == input,
+                let baseRevision = committed.revision
+                let result = try await session.applySketch(command, previewOnly:true, baseRevision:baseRevision)
+                guard !Task.isCancelled, profileEdit == input, committed.revision == baseRevision,
                       let preview = result.sketches.first(where:{ $0.id == active.id }) else { return }
                 profilePreview = preview
                 validatedEdit = input
@@ -3554,11 +4545,33 @@ struct ContentView: View {
         profileEdit = next
     }
 
+    /// Short (<=2 Han characters) rail titles; full names stay in menus and
+    /// accessibility labels.
+    private func profileRailTitle(_ tool: ProfileTool) -> String {
+        switch tool {
+        case .linearPattern: return "线阵"
+        case .circularPattern: return "环阵"
+        case .translate: return "平移"
+        case .trim: return "修剪"
+        case .offset: return "偏移"
+        case .rotate: return "旋转"
+        case .mirror: return "镜像"
+        }
+    }
+
+    private func trimToolLimitation(_ tool: ProfileTool, _ active: Draft) -> String? {
+        guard tool == .trim else { return nil }
+        let contour = active.picks.count == 1 ? active.picks.first?.contour : nil
+        return active.trimLimitation(contour: contour)
+    }
+
     private func sketchAction(_ tool:ProfileTool, _ symbol:String, _ active:Draft) -> some View {
-        SketchToolRow(title:tool == .offset ? "偏移边" : tool.title,systemImage:symbol,active:profileEdit?.tool == tool) {
+        SketchToolRow(title:profileRailTitle(tool),systemImage:symbol,active:profileEdit?.tool == tool) {
             activateSketchTool(ProfileEdit(tool))
         }.disabled(busy || dimensionPrompt || active.id == 0 || active.isEmpty ||
-                   (tool != .trim && active.picks.isEmpty))
+                   (tool != .trim && active.picks.isEmpty) || trimToolLimitation(tool, active) != nil)
+            .accessibilityLabel(tool.title)
+            .accessibilityHint(trimToolLimitation(tool, active) ?? tool.title)
     }
 
     private func startNumericShape(circle:Bool) {
@@ -3571,6 +4584,8 @@ struct ContentView: View {
     }
 
     private func activatePrimitive(_ tool: SketchPrimitive) {
+        guard !busy else { return }
+        dismissCanvasTools()
         switch tool {
         case .rectangle, .centerRectangle, .threeRectangle: rectangleMode = tool
         case .circle, .threeCircle: circleMode = tool
@@ -3579,7 +4594,6 @@ struct ContentView: View {
         case .polygon(let sides,let inner): polygonSides = sides; polygonInner = inner
         default: break
         }
-        dismissCanvasTools()
         draft?.picks.removeAll()
         draft?.splinePoint = nil
         failure = nil
@@ -3599,14 +4613,21 @@ struct ContentView: View {
         }.disabled(busy)
     }
 
+    /// One non-overlapping 44x44 menu label per rule: full-size hit target,
+    /// bottom-right secondary-option triangle, no 20x20 transparent overlay.
     @ViewBuilder private func variant<Options: View>(_ title:String, _ icon:String, _ detail:String,
-        active:Bool, activate:@escaping () -> Void, @ViewBuilder options:() -> Options) -> some View {
-        let row = ToolRailItem(title:title,systemImage:icon,active:active,more:true,detail:detail)
-        if active {
-            Menu { options() } label: { row }
-        } else {
-            Button(action:activate) { row }
+        label:String? = nil, active:Bool, @ViewBuilder options:() -> Options) -> some View {
+        Menu {
+            options()
+        } label: {
+            ToolRailItem(title: title, systemImage: icon, active: active, more: true)
         }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+        .accessibilityLabel(label ?? title)
+        .accessibilityHint(detail)
     }
 
     @ViewBuilder private func sketchActions(_ active:Draft) -> some View {
@@ -3614,35 +4635,30 @@ struct ContentView: View {
             dismissCanvasTools()
             draft?.picks.removeAll()
         } label: {
-            ToolRailItem(title: "直线 / 弧", systemImage: "scribble.variable",
-                         active: !sketchOverlayOpen && !splineTool && primitive == nil, detail: "自动识别")
+            ToolRailItem(title: "线弧", systemImage: "scribble.variable",
+                         active: !sketchOverlayOpen && !splineTool && primitive == nil)
         }.accessibilityLabel("直线、圆弧和圆").disabled(busy)
-        variant("样条曲线",splineModeKind.symbol,splineModeKind.title,active:splineTool,
-                activate:{ activateSpline(splineModeKind) }) { splineModeButtons() }.disabled(busy)
+        variant("样条",splineModeKind.symbol,splineModeKind.title,label:"样条曲线",active:splineTool) { splineModeButtons() }.disabled(busy)
         primitiveButton(.point, "点", "smallcircle.filled.circle")
-        variant("长方形","rectangle",numericShapePrompt && !numericCircle ? "输入宽高" : rectangleMode == .centerRectangle ? "中心" :
-                rectangleMode == .threeRectangle ? "三点" : "对角线",active:primitive == rectangleMode || (numericShapePrompt && !numericCircle),
-                activate:{ activatePrimitive(rectangleMode) }) {
+        variant("矩形","rectangle",numericShapePrompt && !numericCircle ? "输入宽高" : rectangleMode == .centerRectangle ? "中心" :
+                rectangleMode == .threeRectangle ? "三点" : "对角线",label:"长方形",active:primitive == rectangleMode || (numericShapePrompt && !numericCircle)) {
             Button("对角线") { activatePrimitive(.rectangle) }
             Button("中心") { activatePrimitive(.centerRectangle) }
             Button("三点") { activatePrimitive(.threeRectangle) }
             Button("输入宽高") { startNumericShape(circle:false) }
         }.disabled(busy)
         variant("圆","circle.circle",numericShapePrompt && numericCircle ? "输入直径" : circleMode == .threeCircle ? "三点" : "圆心",
-                active:primitive == circleMode || (numericShapePrompt && numericCircle),
-                activate:{ activatePrimitive(circleMode) }) {
+                active:primitive == circleMode || (numericShapePrompt && numericCircle)) {
             Button("圆心和半径") { activatePrimitive(.circle) }
             Button("三点圆") { activatePrimitive(.threeCircle) }
             Button("输入直径") { startNumericShape(circle:true) }
         }.disabled(busy)
-        variant("椭圆","oval",ellipseMode == .threeEllipse ? "三点" : "中心",active:primitive == ellipseMode,
-                activate:{ activatePrimitive(ellipseMode) }) {
+        variant("椭圆","oval",ellipseMode == .threeEllipse ? "三点" : "中心",active:primitive == ellipseMode) {
             Button("中心和包围框") { activatePrimitive(.ellipse) }
             Button("三点 · 中心、长轴、短轴") { activatePrimitive(.threeEllipse) }
         }.disabled(busy)
         let polygon = SketchPrimitive.polygon(polygonSides,incircle:polygonInner)
-        variant("多边形","pentagon",(polygonInner ? "内切圆" : "外接圆")+" · \(polygonSides) 边",active:primitive == polygon,
-                activate:{ activatePrimitive(polygon) }) {
+        variant("多角","pentagon",(polygonInner ? "内切圆" : "外接圆")+" · \(polygonSides) 边",label:"多边形",active:primitive == polygon) {
             ForEach([false,true],id:\.self) { inner in
                 Section(inner ? "内切圆" : "外接圆") {
                     ForEach(SketchPrimitive.polygonCounts,id:\.self) { n in
@@ -3651,8 +4667,7 @@ struct ContentView: View {
                 }
             }
         }.disabled(busy)
-        variant("槽","capsule",slotMode == .arcSlot ? "圆弧槽" : "中心到中心",active:primitive == slotMode,
-                activate:{ activatePrimitive(slotMode) }) {
+        variant("槽","capsule",slotMode == .arcSlot ? "圆弧槽" : "中心到中心",active:primitive == slotMode) {
             Button("直槽 · 中心到中心") { activatePrimitive(.slot) }
             Button("圆弧槽") { activatePrimitive(.arcSlot) }
         }.disabled(busy)
@@ -3669,8 +4684,8 @@ struct ContentView: View {
         sketchAction(.mirror,"arrow.left.and.right",active)
         variant("阵列", (patternMode == .circularPattern ? ToolIcon.arrayCircular : .arrayLinear).rawValue,
                 patternMode.title,
-                active:profileEdit?.tool == .linearPattern || profileEdit?.tool == .circularPattern,
-                activate:{ activateSketchTool(ProfileEdit(patternMode)) }) {
+                label:patternMode.title,
+                active:profileEdit?.tool == .linearPattern || profileEdit?.tool == .circularPattern) {
             patternChoices(active)
         }.disabled(!active.canStartPattern || busy || dimensionPrompt)
         constructionToggle(active)
@@ -3690,9 +4705,10 @@ struct ContentView: View {
     private func constructionToggle(_ active: Draft) -> some View {
         let targets = constructionContours(active)
         let on = !targets.isEmpty && targets.allSatisfy { active.profiles[$0].isConstruction }
-        return SketchToolRow(title: on ? "普通线" : "构造线", systemImage: "square.dashed", active: on) {
+        return SketchToolRow(title: on ? "普通" : "构造", systemImage: "square.dashed", active: on) {
             toggleConstruction(active)
         }.disabled(busy || dimensionPrompt || active.id == 0 || targets.isEmpty)
+            .accessibilityLabel(on ? "普通线" : "构造线")
     }
 
     private func toggleConstruction(_ d: Draft) {
@@ -3730,7 +4746,9 @@ struct ContentView: View {
         return Menu {
             ForEach([ProfileTool.trim,.offset,.translate,.rotate,.mirror],id:\.rawValue) { tool in
                 Button(tool.title) { activateSketchTool(ProfileEdit(tool)) }
-                    .disabled(dimensionPrompt || active.id == 0 || active.isEmpty || (tool != .trim && active.picks.isEmpty))
+                    .disabled(dimensionPrompt || active.id == 0 || active.isEmpty ||
+                              (tool != .trim && active.picks.isEmpty) || trimToolLimitation(tool, active) != nil)
+                    .accessibilityHint(trimToolLimitation(tool, active) ?? tool.title)
             }
             Button("延伸") { activatePrimitive(.extend) }.disabled(active.isEmpty)
             Button("圆角") { activatePrimitive(.fillet) }.disabled(active.isEmpty)
@@ -3741,203 +4759,182 @@ struct ContentView: View {
             Button(on ? "普通线" : "构造线") { toggleConstruction(active) }
                 .disabled(dimensionPrompt || active.id == 0 || targets.isEmpty)
         } label: {
-            ToolRailItem(title:"更多",systemImage:"ellipsis",active:!detail.isEmpty,more:true,detail:detail)
-        }.disabled(busy)
+            ToolRailItem(title:"更多",systemImage:"ellipsis",active:!detail.isEmpty,more:true)
+        }
+        .accessibilityHint(detail)
+        .disabled(busy)
     }
 
-    private func railHistory(_ active: Draft?, height: CGFloat) -> some View {
-        VStack(alignment:.leading,spacing:6) {
-            railGroup(alignment:.leading) {
-                SketchToolRow(title:"对象列表",systemImage:"square.stack.3d.up") {
-                    dismissCanvasTools()
-                    showLibrary = true
-                }
+    private func railHistory(_ active: Draft?) -> some View {
+        railGroup(alignment:.leading) {
+            SketchToolRow(title:"对象", systemImage:"square.stack.3d.up") {
+                dismissCanvasTools()
+                showLibrary = true
             }
-            HStack(spacing:6) {
-                ForEach([false,true],id:\.self) { redo in
-                    let available = redo ? committed.canRedo : committed.canUndo
-                    let allowed = active.map { d in
-                        !sketchOverlayOpen && (redo ? d.id != 0 || d.firstStrokeRedoID != nil : d.id != 0 && !d.profiles.isEmpty)
-                    } ?? true
-                    railGroup(alignment:.leading) {
-                        Button {
-                            if active != nil { undoSketch(redo:redo) }
-                            else { runModel(ModelEdit(op:redo ? .redo : .undo)) }
-                        } label: {
-                            Image(systemName:redo ? "arrow.uturn.forward.circle" : "arrow.uturn.backward.circle")
-                                .font(.system(size:23)).frame(width:44,height:height).contentShape(Rectangle())
-                        }.accessibilityLabel(redo ? "重做" : "撤销").disabled(busy || !available || !allowed)
-                    }
+            .accessibilityLabel("对象列表")
+            ForEach([false,true], id:\.self) { redo in
+                let available = redo ? committed.canRedo : committed.canUndo
+                let allowed = active.map { d in
+                    !sketchOverlayOpen && (redo ? d.id != 0 || d.firstStrokeRedoID != nil : d.id != 0 && !d.profiles.isEmpty)
+                } ?? true
+                Button {
+                    if active != nil { undoSketch(redo:redo) }
+                    else { runModel(ModelEdit(op:redo ? .redo : .undo)) }
+                } label: {
+                    ToolRailItem(title: redo ? "重做" : "撤销",
+                                 systemImage: redo ? "arrow.uturn.forward.circle" : "arrow.uturn.backward.circle")
                 }
+                .accessibilityLabel(redo ? "重做" : "撤销")
+                .disabled(busy || !available || !allowed)
             }
         }
     }
 
     private var leftRail: some View {
         GeometryReader { geo in
-            let empty = draft?.isEmpty == true
-            let compact = showingSketch && draft?.paused == false && geo.size.height < (empty ? 24 : 23)*44+32
-            let rows: CGFloat = showingSketch ? (draft?.paused == true ? 9 : (compact ? 15 : 24) + (empty ? 1 : 0)) : 18
-            let height = min(44,max(28,(geo.size.height-32)/rows))
-            VStack(alignment: .leading, spacing: 6) {
-                if showingSketch, let active = draft {
-                    railHistory(active,height:height)
-                    railGroup(alignment: .leading) {
-                        if active.paused {
-                            SketchToolRow(title: "继续绘制", systemImage: "pencil.tip", active: true) { resumeSketch() }
-                            SketchToolRow(title: "完成草图", systemImage: "checkmark") { completeSketch() }
-                        } else {
-                            SketchToolRow(title: "退出草图", systemImage: "checkmark") { dismissCanvasTools(); exitSketch() }
+            let compact = showingSketch && draft?.paused == false && geo.size.height < 680
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if showingSketch, let active = draft {
+                        railHistory(active)
+                        railGroup(alignment: .leading) {
+                            if active.paused {
+                                SketchToolRow(title: "继续", systemImage: "pencil.tip", active: true) { resumeSketch() }
+                                SketchToolRow(title: "完成", systemImage: "checkmark") { completeSketch() }
+                            } else {
+                                SketchToolRow(title: "退出", systemImage: "checkmark") { dismissCanvasTools(); exitSketch() }
+                            }
+                            if active.isEmpty {
+                                Menu { sketchPlaneButtons } label: {
+                                    ToolRailItem(title: "平面", systemImage: "square.on.square", active: true, more: true)
+                                }.accessibilityHint(active.planeLabel).disabled(sketchOverlayOpen)
+                            }
                         }
-                        if active.isEmpty {
-                            Menu { sketchPlaneButtons } label: {
-                                ToolRailItem(title: "草图平面", systemImage: "square.on.square", active:true, more:true, detail:active.planeLabel)
-                            }.disabled(sketchOverlayOpen)
+                        if !active.paused {
+                            railGroup(alignment: .leading) { sketchActions(active) }
                         }
-                    }
-                    if !active.paused {
-                        railGroup(alignment: .leading) { sketchActions(active) }
-                    }
-                    railGroup(alignment: .leading) {
-                        if compact {
-                            compactEdits(active)
-                        } else {
-                        if !active.paused { sketchEdits(active) }
-                        SketchToolRow(title: "标注尺寸", systemImage: "ruler") { dismissCanvasTools(); askDimension() }
-                            .disabled(active.paused || active.dimensionTarget == nil)
-                        if active.paused {
-                            if selectedRegion != nil, active.ready {
-                                SketchToolRow(title: "拉伸", systemImage: ToolIcon.extrude.rawValue, active: true) { begin(.extrude) }
+                        railGroup(alignment: .leading) {
+                            if compact {
+                                compactEdits(active)
+                            } else {
+                                if !active.paused { sketchEdits(active) }
+                                SketchToolRow(title: "标注", systemImage: "ruler") { dismissCanvasTools(); askDimension() }
+                                    .disabled(active.paused || active.dimensionTarget == nil)
+                                if active.paused, selectedRegion != nil, active.ready {
+                                    SketchToolRow(title: "拉伸", systemImage: ToolIcon.extrude.rawValue, active: true) { begin(.extrude) }
+                                    Menu {
+                                        Button("旋转成型") { begin(.revolve) }
+                                        if currentBody > 0 {
+                                            Divider()
+                                            Button("合并拉伸") { begin(.join) }
+                                            Button("定深切除") { begin(.cut) }
+                                            Button("贯穿切除") { begin(.through) }
+                                        }
+                                    } label: {
+                                        ToolRailItem(title: "成型", systemImage: "cube", more: true)
+                                    }
+                                }
+                            }
+                        }
+                        deleteTool(active)
+                    } else if free && edit == nil {
+                        railHistory(nil)
+                        railGroup(alignment: .leading) {
+                            if regionSketch != nil {
+                                SketchToolRow(title: "拉伸", systemImage: ToolIcon.extrude.rawValue, active: true) {
+                                    beginRegion(.extrude)
+                                }
                                 Menu {
-                                    Button("旋转成型") { begin(.revolve) }
+                                    Button("旋转成型") { beginRegion(.revolve) }
                                     if currentBody > 0 {
                                         Divider()
-                                        Button("合并拉伸") { begin(.join) }
-                                        Button("定深切除") { begin(.cut) }
-                                        Button("贯穿切除") { begin(.through) }
+                                        Button("合并拉伸") { beginRegion(.join) }
+                                        Button("定深切除") { beginRegion(.cut) }
+                                        Button("贯穿切除") { beginRegion(.through) }
                                     }
                                 } label: {
-                                    ToolRailItem(title: "更多成型", systemImage: "cube", more:true)
+                                    ToolRailItem(title: "成型", systemImage: "cube", more: true)
                                 }
-                            } else if active.ready {
-                                ToolRailItem(title: "选择区域", systemImage: "hand.tap")
-                            } else {
-                                ToolRailItem(title: "未闭合", systemImage: "lock.open")
-                            }
-                        } else if active.ready {
-                            ToolRailItem(title: "轮廓闭合", systemImage: "cube")
-                        } else {
-                            ToolRailItem(title: "未闭合", systemImage: "lock.open")
-                        }
-                        }
-                    }
-                    deleteTool(active)
-
-                } else if free && edit == nil {
-                    railHistory(nil,height:height)
-                    railGroup(alignment: .leading) {
-                        if regionSketch != nil {
-                            SketchToolRow(title: "拉伸", systemImage: ToolIcon.extrude.rawValue, active: true) {
-                                beginRegion(.extrude)
-                            }
-                            Menu {
-                                Button("旋转成型") { beginRegion(.revolve) }
-                                if currentBody > 0 {
-                                    Divider()
-                                    Button("合并拉伸") { beginRegion(.join) }
-                                    Button("定深切除") { beginRegion(.cut) }
-                                    Button("贯穿切除") { beginRegion(.through) }
-                                }
-                            } label: {
-                                ToolRailItem(title: "更多成型", systemImage: "cube", more:true)
-                            }
-                            SketchToolRow(title: "清除选择", systemImage: "xmark") {
-                                regionSketch = nil
-                                regionSketchID = nil
-                                regionProfile = 0
-                            }
-                        }
-                        if pairMode {
-                            SketchToolRow(title: "取消", systemImage: "xmark") { stopProfilePair() }
-                        } else {
-                            SketchToolRow(title: "放样", systemImage: "rectangle.stack") { startProfilePair() }
-                                .disabled(loftCandidateCount < 2)
-                            SketchToolRow(title:"扫掠",systemImage:ToolIcon.sweep.rawValue) {
-                                startProfilePair(.sweep)
-                            }.disabled(!sweepAvailable)
-                            if !sketchPlaneMode && !selection.ids.isEmpty && currentBody > 0 {
-                                SketchToolRow(title:"分割",systemImage:"rectangle.split.2x1") { begin(.split) }
-                                SketchToolRow(title:"偏移面",systemImage:ToolIcon.offsetFace.rawValue) { begin(.offsetFaces) }
-                                    .disabled(selection.kind != .face)
-                                SketchToolRow(title:"缩放",systemImage:"arrow.up.left.and.arrow.down.right") { begin(.scale) }
-                                SketchToolRow(title:"对齐",systemImage:"align.horizontal.center") { begin(.align) }
-                                    .disabled(committed.bodies.filter { $0.amount != 0 }.count < 2)
-                            }
-                        }
-                        SketchToolRow(title: "绘制草图", systemImage: "square.and.pencil", active: sketchPlaneMode) {
-                            if pairMode { stopProfilePair() }
-                            if !sketchPlaneMode { hoveredSketchPlane = nil }
-                            sketchPlaneMode = true
-                            pendingEdgeTool = nil
-                            failure = nil
-                            message = ""
-                        }
-                        if sketchPlaneMode {
-                            SketchToolRow(title: "取消", systemImage: "xmark") { sketchPlaneMode = false }
-                        }
-                        if selection.kind == .face, selection.ids.count == 1, currentBody > 0 {
-                            SketchToolRow(title: "推拉", systemImage: ToolIcon.pushPull.rawValue) {
-                                if let id = selection.ids.first {
-                                    pullFace(ModelEdit(op: .pushPull, body: Int32(id.x), face: Int32(id.y), amount: 1), finished: true)
+                                SketchToolRow(title: "取消", systemImage: "xmark") {
+                                    regionSketch = nil
+                                    regionSketchID = nil
+                                    regionProfile = 0
                                 }
                             }
-                            SketchToolRow(title: "抽壳", systemImage: ToolIcon.shell.rawValue) { begin(.shell) }
-                        }
-                        if let pending = pendingEdgeTool {
-                            SketchToolRow(title: pending == .fillet ? "圆角" : "倒角",
-                                systemImage: "checkmark.circle", active: true) {
-                                begin(pending)
+                            if !pairMode {
+                                SketchToolRow(title: "放样", systemImage: "rectangle.stack") { startProfilePair() }
+                                    .disabled(loftCandidateCount < 2)
+                                SketchToolRow(title: "扫掠", systemImage: ToolIcon.sweep.rawValue) {
+                                    startProfilePair(.sweep)
+                                }.disabled(!sweepAvailable)
+                                if !sketchPlaneMode && !selection.ids.isEmpty && currentBody > 0 {
+                                    SketchToolRow(title: "分割", systemImage: "rectangle.split.2x1") { begin(.split) }
+                                    SketchToolRow(title: "偏移", systemImage: ToolIcon.offsetFace.rawValue) { begin(.offsetFaces) }
+                                        .disabled(selection.kind != .face)
+                                    SketchToolRow(title: "缩放", systemImage: "arrow.up.left.and.arrow.down.right") { begin(.scale) }
+                                    SketchToolRow(title: "对齐", systemImage: "align.horizontal.center") { begin(.align) }
+                                        .disabled(committed.bodies.filter { $0.amount != 0 }.count < 2)
+                                }
                             }
-                                .disabled(selection.kind != .edge || selection.ids.isEmpty || currentBody <= 0)
-                            SketchToolRow(title: "取消", systemImage: "xmark") { pendingEdgeTool = nil }
-                        } else if selection.kind == .edge, !selection.ids.isEmpty, currentBody > 0 {
-                            SketchToolRow(title: "圆角", systemImage: ToolIcon.fillet.rawValue) { begin(.fillet) }
-                            SketchToolRow(title: "倒角", systemImage: ToolIcon.chamfer.rawValue) { begin(.chamfer) }
-                        } else if currentBody > 0 {
-                            Menu {
-                                Button("圆角…") { startEdgeTool(.fillet) }
-                                Button("倒角…") { startEdgeTool(.chamfer) }
-                            } label: { ToolRailItem(title: "圆角 / 倒角", systemImage: ToolIcon.fillet.rawValue, more:true) }
-                        }
-                        if currentBody > 0 {
-                            Menu {
-                                Button("绕所选直边旋转") { begin(.rotateEdge) }
-                                    .disabled(selection.kind != .edge || selection.ids.count != 1)
-                                Button("双点平移") {
-                                    begin(.move)
-                                    pointMove = true
+                            SketchToolRow(title: "草图", systemImage: "square.and.pencil", active: sketchPlaneMode) {
+                                if pairMode { stopProfilePair() }
+                                if !sketchPlaneMode { hoveredSketchPlane = nil }
+                                sketchPlaneMode = true
+                                pendingEdgeTool = nil
+                                failure = nil
+                                message = ""
+                            }
+                            if !sketchPlaneMode, selection.kind == .face, selection.ids.count == 1, currentBody > 0 {
+                                SketchToolRow(title: "推拉", systemImage: ToolIcon.pushPull.rawValue) {
+                                    if let id = selection.ids.first {
+                                        pullFace(ModelEdit(op: .pushPull, body: Int32(id.x), face: Int32(id.y), amount: 1), finished: true)
+                                    }
                                 }
-                                ForEach([Operation.move,.copy,.rotate,.mirror,.array,.circular], id: \.self) { op in
-                                    Button(op.label) { begin(op) }
+                                SketchToolRow(title: "抽壳", systemImage: ToolIcon.shell.rawValue) { begin(.shell) }
+                            }
+                            if pendingEdgeTool == nil, !sketchPlaneMode {
+                                if selection.kind == .edge, !selection.ids.isEmpty, currentBody > 0 {
+                                    SketchToolRow(title: "圆角", systemImage: ToolIcon.fillet.rawValue) { begin(.fillet) }
+                                    SketchToolRow(title: "倒角", systemImage: ToolIcon.chamfer.rawValue) { begin(.chamfer) }
+                                } else if currentBody > 0 {
+                                    Menu {
+                                        Button("圆角") { startEdgeTool(.fillet) }
+                                        Button("倒角") { startEdgeTool(.chamfer) }
+                                    } label: { ToolRailItem(title: "圆角", systemImage: ToolIcon.fillet.rawValue, more: true) }
                                 }
-                            } label: { ToolRailItem(title: "变换", systemImage: "move.3d", more:true) }
-                            if committed.bodies.count > 1 {
+                            }
+                            if currentBody > 0, !sketchPlaneMode {
                                 Menu {
-                                    ForEach([Operation.union,.subtract,.intersect], id: \.self) { op in
+                                    Button("绕所选直边旋转") { begin(.rotateEdge) }
+                                        .disabled(selection.kind != .edge || selection.ids.count != 1)
+                                    Button("双点平移") {
+                                        begin(.move)
+                                        pointMove = true
+                                    }
+                                    ForEach([Operation.move, .copy, .rotate, .mirror, .array, .circular], id: \.self) { op in
                                         Button(op.label) { begin(op) }
                                     }
-                                } label: { ToolRailItem(title: "布尔运算", systemImage: "circle.circle", more:true) }
+                                } label: { ToolRailItem(title: "变换", systemImage: "move.3d", more: true) }
+                                if visibleBodies.count > 1, !pairMode {
+                                    Menu {
+                                        ForEach([Operation.union, .subtract, .intersect], id: \.self) { op in
+                                            Button(op.label) { begin(op) }
+                                        }
+                                    } label: { ToolRailItem(title: "布尔", systemImage: "circle.circle", more: true) }
+                                }
                             }
                         }
+                        deleteTool(nil)
                     }
-                    deleteTool(nil)
-
                 }
-            }.padding(1).environment(\.railHeight,height)
+                .padding(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
-            .frame(width: 128)
-            .buttonStyle(.plain).menuIndicator(.hidden)
-            .foregroundStyle(.white)
+        .frame(width: 44)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .foregroundStyle(.white)
     }
 
     private var railGridText: String {
@@ -3983,34 +4980,10 @@ struct ContentView: View {
         }.buttonStyle(.plain).disabled(busy || sketchOverlayOpen)
     }
 
-    private func railLabel(_ title: String, symbol: String, detail: String = "", active: Bool = false) -> some View {
-        HStack(spacing: 7) {
-            VStack(alignment:.trailing, spacing:1) {
-                Text(title).font(.system(size:13, weight:.semibold))
-                if !detail.isEmpty { Text(detail).font(.system(size:10)).foregroundStyle(.secondary) }
-            }.lineLimit(1).minimumScaleFactor(0.8).shadow(color:.black,radius:3)
-            .frame(width:74,alignment:.trailing)
-            Group {
-                if let icon = ToolIcon(rawValue: symbol) {
-                    ToolIconView(icon: icon).frame(width: 20, height: 20)
-                } else if symbol == "magnet" {
-                    ZStack(alignment: .top) {
-                        Path { path in
-                            path.move(to: CGPoint(x: 4, y: 4))
-                            path.addLine(to: CGPoint(x: 4, y: 13))
-                            path.addArc(center: CGPoint(x: 11, y: 13), radius: 7,
-                                        startAngle: .degrees(180), endAngle: .zero, clockwise: true)
-                            path.addLine(to: CGPoint(x: 18, y: 4))
-                        }.stroke(lineWidth: 5).frame(width: 22, height: 23)
-                        Image(systemName: "bolt.fill").font(.system(size: 11)).foregroundStyle(.white)
-                    }
-                } else {
-                    Image(systemName:symbol).font(.system(size:18,weight:.medium))
-                }
-            }
-                .foregroundStyle(active ? Color.cyan : Color.white)
-                .frame(width:44,height:44)
-        }.contentShape(Rectangle())
+    private func railLabel(_ title: String, symbol: String, detail: String = "", active: Bool = false,
+                           more: Bool = false) -> some View {
+        ToolRailItem(title: title, systemImage: symbol, active: active, more: more)
+            .accessibilityHint(detail)
     }
 
     // Bound SwiftUI metadata depth at the group boundary. Expanding both
@@ -4032,17 +5005,10 @@ struct ContentView: View {
                 snapDefault = !snap
                 draft?.snap = !snap
             } label: {
-                railLabel("自动吸附", symbol:"magnet", detail:snap ? "开" : "关",active:snap)
+                railLabel("吸附", symbol: "scope", detail: snap ? "开" : "关", active: snap)
             }
             Button { grid.toggle() } label: {
-                HStack(spacing:7) {
-                    Text("网格").font(.system(size:13,weight:.semibold)).frame(width:74,alignment:.trailing)
-                    VStack(spacing:0) {
-                        Text(railGridText).monospacedDigit().minimumScaleFactor(0.6).lineLimit(1)
-                        Text("毫米")
-                    }.font(.system(size:11,weight:.semibold)).frame(width:44,height:44)
-                    .foregroundStyle(grid ? Color.white : Color.gray)
-                }.contentShape(Rectangle())
+                railLabel("网格", symbol: "grid", detail: railGridText, active: grid)
             }.accessibilityValue(grid ? "网格显示" : "网格隐藏")
             Menu {
                 Button("适配全部") { fitWorkspace() }
@@ -4062,79 +5028,83 @@ struct ContentView: View {
                         }
                     }
                 }
-            } label: { railLabel("视图",symbol:"cube") }
+            } label: { railLabel("视图", symbol: "cube", more: true) }
         }
     }
 
     private var displaySettings: some View {
         railGroup {
             Menu {
-                Toggle("显示网格",isOn:$grid)
+                Toggle("显示网格", isOn: $grid)
                 if showingSketch {
-                    Toggle("显示尺寸标注",isOn:Binding(get:{ draft?.showDimensions ?? false },set:{ draft?.showDimensions = $0 }))
+                    Toggle("显示尺寸标注", isOn: Binding(get: { draft?.showDimensions ?? false }, set: { draft?.showDimensions = $0 }))
                     Button("重置标注位置") {
                         draft?.labelOffsets.removeAll()
                         lastStableDraft?.labelOffsets.removeAll()
                     }.disabled(draft?.labelOffsets.isEmpty != false)
-                    Toggle("显示全部测量",isOn:Binding(get:{ draft?.showAllMeasurements ?? false },set:{ draft?.showAllMeasurements = $0 }))
-                    Toggle("显示约束",isOn:Binding(get:{ draft?.showRelations ?? false },set:{ draft?.showRelations = $0 }))
+                    Toggle("显示全部测量", isOn: Binding(get: { draft?.showAllMeasurements ?? false }, set: { draft?.showAllMeasurements = $0 }))
+                    Toggle("显示约束", isOn: Binding(get: { draft?.showRelations ?? false }, set: { draft?.showRelations = $0 }))
                 }
                 Section("三维着色器") {
-                    Picker("着色器模式",selection:$surfaceStyle) {
-                        ForEach(SurfaceStyle.allCases,id:\.self) { style in Text(style.name).tag(style) }
+                    Picker("着色器模式", selection: $surfaceStyle) {
+                        ForEach(SurfaceStyle.allCases, id: \.self) { style in Text(style.name).tag(style) }
                     }.pickerStyle(.inline)
-                    Toggle("显示边线",isOn:$visibleEdges)
-                    Toggle("显示隐藏边",isOn:$hiddenEdges)
+                    Toggle("显示边线", isOn: $visibleEdges)
+                    Toggle("显示隐藏边", isOn: $hiddenEdges)
                 }
             } label: {
-                railLabel("显示模式",symbol:"circle.lefthalf.filled",detail:surfaceStyle.name)
+                railLabel("显示", symbol: "circle.lefthalf.filled", detail: surfaceStyle.name, more: true)
             }
             Button { fitWorkspace() } label: {
-                railLabel("适配",symbol:"arrow.up.left.and.arrow.down.right")
+                railLabel("适配", symbol: "arrow.up.left.and.arrow.down.right")
             }
         }
     }
 
     private func relationSettings(_ active: Draft) -> some View {
-        VStack(spacing:6) {
-            railGroup {
-                Button {
-                    if showConstraintList { showConstraintList = false }
-                    else { dismissCanvasTools(); showConstraintList = true }
-                } label: {
-                    railLabel("约束设置",symbol:ToolIcon.constraint.rawValue,detail:"已添加 \(active.constraints.count)",active:showConstraintList)
-                }
+        railGroup {
+            Button {
+                if showConstraintList { showConstraintList = false }
+                else { dismissCanvasTools(); showConstraintList = true }
+            } label: {
+                railLabel("约束", symbol: ToolIcon.constraint.rawValue, detail: "已添加 \(active.constraints.count)", active: showConstraintList)
+                    .accessibilityLabel("约束列表")
             }
-            railGroup {
+            Menu {
                 ForEach(SketchConstraintKind.panelKinds, id: \.self) { kind in
                     let enabled = !sketchOverlayOpen && active.canAdd(kind)
                     Button { addConstraint(kind) } label: {
-                        HStack(spacing:7) {
-                            Text(kind.label).font(.system(size:13,weight:.semibold))
-                                .frame(width:74,alignment:.trailing)
-                            RelationIcon(kind:kind).frame(width:44,height:42)
-                        }.contentShape(Rectangle())
-                    }.disabled(!enabled).opacity(enabled ? 1 : 0.46)
+                        HStack(spacing: 10) {
+                            RelationIcon(kind: kind).frame(width: 24, height: 24)
+                            Text(kind.label)
+                        }
+                    }
+                    .disabled(!enabled)
                 }
+            } label: {
+                railLabel("添加", symbol: "plus.square.on.square", detail: "添加约束", more: true)
+                    .accessibilityLabel("添加约束")
             }
         }
     }
 
     private var rightRail: some View {
-        VStack(alignment:.trailing,spacing:5) {
+        VStack(alignment: .trailing, spacing: 5) {
             orientationControl
-            ScrollView(.vertical,showsIndicators:false) {
-                VStack(alignment:.trailing,spacing:6) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .trailing, spacing: 6) {
                     viewSettings
                     displaySettings
                     if showingSketch, let active = draft, !active.paused {
-                        Divider().frame(width:44)
                         relationSettings(active)
                     }
-                }.padding(1)
-            }.frame(maxHeight:showingSketch ? 730 : 232)
+                }
+                .padding(1)
+            }
+            .frame(width: 44)
+            .frame(maxHeight: 640)
         }
-        .frame(width:128,alignment:.trailing)
+        .frame(width: 96, alignment: .trailing)
         .buttonStyle(.plain).menuIndicator(.hidden)
         .foregroundStyle(.white)
         .disabled(busy)
@@ -4142,149 +5112,12 @@ struct ContentView: View {
 
     // MARK: Edit bar and canvas overlays
 
-    private func modelTooltipHeight(_ command: ModelEdit) -> CGFloat {
-        if pointMove && command.op == .move { return 82 }
-        switch command.op {
-        case .circular: return 425
-        case .rotate, .mirror, .mirrorCopy: return 380
-        case .array, .move, .copy: return 260
-        default: return 185
-        }
-    }
-
-    private func modelCalculator(_ target:ModelNumber,_ command:ModelEdit) -> some View {
-        GeometryReader { geo in
-            let mesh = viewportState.mesh ?? worldMesh
-            let anchor = moveAxes(mesh)?.center ?? (command.op.directSolid ? solidBodyAnchor(command,mesh) : distanceAnchor(command,mesh:mesh))
-            let n = Double(modelBuffer) ?? .nan
-            let valid = n.isFinite && (!command.op.directSolid || abs(n) <= 100000) && !(command.op == .scale && n <= 0) && (target.key != nil || ((2...50).contains(n) && n.rounded() == n))
-            DimensionPad(title:target.title,unit:target.unit,text:$modelBuffer,
-                         error:valid ? nil : target.key == nil ? "数量须为 2 至 50 的整数" : "请输入有效数值",
-                         cancel:{ modelNumber = nil }) {
-                guard valid, var updated = edit else { return }
-                if let key = target.key { updated[keyPath:key] = n }
-                else { updated.copies = Int32(n) }
-                modelNumber = nil
-                edit = updated
-            }.position(DimensionPad.position(anchor,in:geo.size,railInset:0))
-        }.disabled(busy)
-    }
-
-    private func splitPlane(_ cmd: ModelEdit,_ center: SIMD3<Double>,_ half: SIMD3<Double>,_ mesh: SceneMesh) -> some View {
-        let n = cmd.splitNormal
-        let ref = abs(n.z) < 0.95 ? SIMD3<Double>(0,0,1) : SIMD3<Double>(0,1,0)
-        let u = simd_normalize(simd_cross(ref,n)), v = simd_cross(n,u)
-        let extent = simd_length(half)*1.05
-        let color: Color = abs(cmd.amount) < simd_dot(simd_abs(n),half) && failure == nil ? .blue : .red
-        let path = Path { path in
-            for i in 0..<4 {
-                var point = center + n * cmd.amount
-                point += u * (i == 0 || i == 3 ? -extent : extent)
-                point += v * (i < 2 ? -extent : extent)
-                let p = camera.project(point,mesh:mesh,viewport:canvasSize)
-                if i == 0 { path.move(to:p) } else { path.addLine(to:p) }
-            }
-            path.closeSubpath()
-        }
-        return path.fill(color.opacity(0.15)).overlay(path.stroke(color,lineWidth:1.5)).allowsHitTesting(false)
-    }
-
     private func pickMateFace(_ hit: PickID) {
         guard var cmd = edit, cmd.op == .align, cmd.face > 0, cmd.data.isEmpty, !busy else { return }
         guard Int32(hit.x) != cmd.body else { failure = "请选择另一个实体的平面"; return }
         failure = nil
         cmd.data = [Double(hit.x),Double(cmd.face),Double(hit.y)]
         edit = cmd
-    }
-
-    private func solidValue(_ cmd: ModelEdit,_ title: String,_ unit: String,
-                            _ key: WritableKeyPath<ModelEdit,Double>) -> some View {
-        let value = cmd[keyPath:key]
-        return Button {
-            modelBuffer = String(value)
-            modelNumber = ModelNumber(title:title,unit:unit,key:key)
-        } label: {
-            Text((key == \.amount ? "" : title) + value.formatted(.number.precision(.fractionLength(0...3))) + unit)
-                .monospacedDigit()
-        }
-    }
-
-    @ViewBuilder private func solidModes(_ cmd: ModelEdit) -> some View {
-        if cmd.op == .split || cmd.op == .align {
-            Menu {
-                ForEach(0..<3,id:\.self) { axis in
-                    Button(["X","Y","Z"][axis]) {
-                        var next = cmd
-                        next.axis = Int32(axis)
-                        next.tilted = false
-                        if cmd.op == .align {
-                            guard let target = committed.bodies.first(where: { $0.body != cmd.body && $0.amount != 0 }) else { return }
-                            next.data = [next.data.first ?? Double(target.body)]
-                        }
-                        failure = nil
-                        edit = next
-                    }
-                }
-                if cmd.op == .split {
-                    Button("任意角度") { edit?.tilted = true }
-                } else if cmd.face > 0 {
-                    Button("重新拾取贴合面") { failure = nil; edit?.data = [] }
-                }
-            } label: {
-                if cmd.tilted { Image(systemName:"angle") }
-                else if cmd.op == .align && cmd.data.count != 1 { Image(systemName:"rectangle.on.rectangle") }
-                else { Text(["X","Y","Z"][Int(cmd.axis)]) }
-            }
-        }
-        if cmd.op == .scale {
-            Button {
-                var next = cmd
-                if !next.independent && next.factors == SIMD3<Double>(repeating:1) { next.factors = SIMD3(repeating:cmd.amount) }
-                next.independent.toggle()
-                edit = next
-            } label: { Image(systemName:cmd.independent ? "arrow.up.left.and.down.right.and.arrow.up.right.and.down.left" : "link") }
-                .accessibilityLabel(cmd.independent ? "等比缩放" : "分轴缩放")
-        }
-    }
-
-    private func solidControls(_ cmd: ModelEdit) -> some View {
-        let mesh = viewportState.mesh ?? worldMesh
-        let anchor = moveAxes(mesh)?.center ?? solidBodyAnchor(cmd,mesh)
-        let unit = cmd.op == .scale ? "×" : "mm"
-        return HStack(spacing:5) {
-            solidModes(cmd)
-            if cmd.op == .align {
-                if cmd.data.count == 1 {
-                    Menu {
-                        ForEach(committed.bodies.filter { $0.body != cmd.body && $0.amount != 0 }) { target in
-                            Button("实体 \(target.body)") { edit?.data = [Double(target.body)] }
-                        }
-                    } label: { Text("居中 → \(Int(cmd.data[0]))") }
-                } else {
-                    Button(cmd.data.isEmpty ? "点选目标平面" : "重选贴合面") { failure = nil; edit?.data = [] }
-                }
-            } else if cmd.independent {
-                VStack(spacing:3) {
-                    solidValue(cmd,"X",unit,\.factors.x)
-                    solidValue(cmd,"Y",unit,\.factors.y)
-                    solidValue(cmd,"Z",unit,\.factors.z)
-                }
-            } else {
-                VStack(spacing:3) {
-                    solidValue(cmd,cmd.op.label,unit,\.amount)
-                    if cmd.tilted {
-                        solidValue(cmd,"方位","°",\.azimuth)
-                        solidValue(cmd,"倾角","°",\.inclination)
-                    }
-                }
-            }
-            Button(action:cancelEditCommand) { Image(systemName:"xmark") }.accessibilityLabel("取消")
-            Button { runModel(cmd) } label: { Image(systemName:"checkmark") }
-                .accessibilityLabel("确认").disabled(failure != nil || preview == nil || validatedSolid != cmd)
-        }
-        .buttonStyle(.bordered).controlSize(.small).fixedSize().disabled(busy)
-        .position(x:max(150,min(canvasSize.width-150,anchor.x)),
-                  y:max(65,min(canvasSize.height-65,anchor.y > 205 ? anchor.y-140 : anchor.y+140)))
     }
 
     private func solidBodyAnchor(_ cmd: ModelEdit,_ mesh: SceneMesh) -> CGPoint {
@@ -4295,54 +5128,436 @@ struct ContentView: View {
         return camera.project(center,mesh:mesh,viewport:canvasSize)
     }
 
-    @ViewBuilder private var modelTooltip: some View {
-        if let activeEdit = edit, !inlineDistance {
-            let binding = Binding<ModelEdit>(
-                get: { edit ?? activeEdit },
-                set: { if edit != nil { edit = $0 } })
-            if let modelNumber {
-                modelCalculator(modelNumber,activeEdit)
-            } else if activeEdit.op.directSolid {
-                solidControls(activeEdit)
+    // MARK: - Canvas floating model and tool controls
+
+    private func modelIcon(_ name: String, active: Bool = false, disabled: Bool = false) -> some View {
+        Group {
+            if let icon = ToolIcon(rawValue: name) {
+                ToolIconView(icon: icon).frame(width: 22, height: 22)
             } else {
-                VStack(spacing: 10) {
-                    ScrollView {
-                        VStack(spacing: 10) {
-                            if activeEdit.op == .move && pointMove {
-                                Text(moveStart == nil ? "点选源实体顶点" : "点选目标顶点")
-                                Button("重选") { moveStart = nil; failure = nil }
-                            } else {
-                                EditFields(cmd:binding,bodies:committed.bodies) { title,unit,value,key in
-                                    modelBuffer = String(value)
-                                    modelNumber = ModelNumber(title:title,unit:unit,key:key)
-                                }
-                            }
-                            if activeEdit.sketchId != 0 {
-                                Menu {
-                                    Button("拉伸") { setRegionOp(.extrude) }
-                                    Button("旋转成型") { setRegionOp(.revolve) }
-                                    Divider()
-                                    Button("合并拉伸") { setRegionOp(.join) }.disabled(currentBody <= 0)
-                                    Button("定深切除") { setRegionOp(.cut) }.disabled(currentBody <= 0)
-                                    Button("贯穿切除") { setRegionOp(.through) }.disabled(currentBody <= 0)
-                                } label: {
-                                    Text("类型：" + activeEdit.op.label)
-                                }
-                            }
-                        }.frame(maxWidth:.infinity)
-                    }
-                    .frame(height:min(max(96,canvasSize.height - 185), modelTooltipHeight(activeEdit)))
-                    HStack {
-                        Button("取消") { cancelEditCommand() }
-                        Button("确认") { if let edit { runModel(edit) } }
-                            .disabled(activeEdit.op == .move && (pointMove || activeEdit.vector == .zero))
-                            .buttonStyle(.borderedProminent)
-                        if busy { ProgressView() }
-                    }
-                }.padding(14).frame(width:245)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-                    .disabled(busy)
+                Image(systemName: name)
+                    .font(.system(size: SketchStyle.FloatingBadge.iconFontSize, weight: .semibold))
             }
+        }
+        .foregroundStyle(Color(uiColor: active ? SketchStyle.FloatingBadge.activeForeground : SketchStyle.FloatingBadge.iconForeground))
+        .frame(width: SketchStyle.FloatingBadge.iconSize, height: SketchStyle.FloatingBadge.iconSize)
+        .background(Color(uiColor: disabled ? SketchStyle.FloatingBadge.disabledBackground : (active ? SketchStyle.FloatingBadge.activeBackground : SketchStyle.FloatingBadge.iconBackground)),
+                    in: RoundedRectangle(cornerRadius: SketchStyle.FloatingBadge.cornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: SketchStyle.FloatingBadge.cornerRadius)
+            .stroke(Color(uiColor: SketchStyle.FloatingBadge.stroke).opacity(SketchStyle.FloatingBadge.strokeAlpha),
+                    lineWidth: SketchStyle.FloatingBadge.strokeWidth))
+    }
+
+    private func floatingBarPosition(anchor: CGPoint, width: CGFloat = 320, in size: CGSize) -> CGPoint {
+        let halfW = width / 2
+        let minX = min(size.width / 2, max(64, 56 + halfW))
+        let maxX = max(minX, size.width - minX)
+        let minY: CGFloat = 72
+        let maxY = max(minY, size.height - 132)
+        let above = anchor.y - 84
+        let below = anchor.y + 84
+        let preferred = above >= minY ? above : (below <= maxY ? below : anchor.y)
+        return CGPoint(x: max(minX, min(maxX, anchor.x)), y: max(minY, min(maxY, preferred)))
+    }
+
+    private func modelControlAnchor(_ cmd: ModelEdit, _ mesh: SceneMesh) -> CGPoint {
+        if cmd.sketchId != 0 && !cmd.op.directSolid { return distanceAnchor(cmd, mesh: mesh) }
+        return moveAxes(mesh)?.center ?? solidBodyAnchor(cmd, mesh)
+    }
+
+    private func modelNumberButton(_ title: String, _ unit: String, _ value: Double,
+                                   _ key: WritableKeyPath<ModelEdit, Double>? = nil,
+                                   positiveOnly: Bool = false) -> some View {
+        Button {
+            modelBuffer = value.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never).precision(.fractionLength(0...6)))
+            modelNumber = ModelNumber(title: title, unit: unit, key: key, positiveOnly: positiveOnly)
+        } label: {
+            Text(title + " " + value.formatted(.number.grouping(.never).precision(.fractionLength(0...4))) + SketchStyle.canvasSuffix(unit))
+                .font(.system(size: SketchStyle.FloatingBadge.labelFontSize, weight: .medium)).monospacedDigit()
+                .foregroundStyle(Color(uiColor: SketchStyle.FloatingBadge.iconForeground))
+                .padding(.horizontal, 8)
+                .frame(minHeight: SketchStyle.FloatingBadge.iconSize)
+                .background(Color(uiColor: SketchStyle.FloatingBadge.iconBackground),
+                            in: RoundedRectangle(cornerRadius: SketchStyle.FloatingBadge.cornerRadius))
+                .overlay(RoundedRectangle(cornerRadius: SketchStyle.FloatingBadge.cornerRadius)
+                    .stroke(Color(uiColor: SketchStyle.FloatingBadge.stroke).opacity(SketchStyle.FloatingBadge.strokeAlpha),
+                            lineWidth: SketchStyle.FloatingBadge.strokeWidth))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+
+    private func modelControlToggle(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: on ? "checkmark.square" : "square")
+                Text(title)
+            }
+        }
+    }
+
+    @ViewBuilder private func modelParameterItems(_ cmd: ModelEdit) -> some View {
+        if cmd.op.directSolid {
+            Section("基准与缩放方式") {
+                if cmd.op == .split || cmd.op == .align {
+                    Menu {
+                        ForEach(0..<3, id: \.self) { axis in
+                            Button(["X", "Y", "Z"][axis]) {
+                                var next = cmd
+                                next.axis = Int32(axis)
+                                next.tilted = false
+                                if cmd.op == .align {
+                                    guard let body = committed.bodies.first(where: { $0.body != cmd.body && $0.amount != 0 }) else { return }
+                                    next.data = [next.data.first ?? Double(body.body)]
+                                }
+                                failure = nil
+                                edit = next
+                            }
+                        }
+                        if cmd.op == .split {
+                            Button("任意角度") { edit?.tilted = true }
+                        } else if cmd.face > 0 {
+                            Button("重新拾取贴合面") { failure = nil; edit?.data = [] }
+                        }
+                    } label: {
+                        Text("方向 " + (cmd.tilted ? "任意角度" : ["X", "Y", "Z"][Int(cmd.axis)]))
+                    }
+                }
+                if cmd.op == .align {
+                    if cmd.data.count == 1 {
+                        Menu("居中到实体 \(Int(cmd.data[0]))") {
+                            ForEach(committed.bodies.filter { $0.body != cmd.body && $0.amount != 0 }) { body in
+                                Button("实体 \(body.body)") { edit?.data = [Double(body.body)] }
+                            }
+                        }
+                    } else {
+                        Button(cmd.data.isEmpty ? "点选目标平面" : "重选贴合面") { failure = nil; edit?.data = [] }
+                    }
+                }
+                if cmd.op == .scale {
+                    Button(cmd.independent ? "切换为等比缩放" : "切换为分轴缩放") {
+                        var next = cmd
+                        if !next.independent && next.factors == SIMD3<Double>(repeating: 1) {
+                            next.factors = SIMD3(repeating: cmd.amount)
+                        }
+                        next.independent.toggle()
+                        edit = next
+                    }
+                }
+            }
+            Section("数值") {
+                if cmd.independent {
+                    modelNumberButton("X", "×", cmd.factors.x, \.factors.x, positiveOnly: true)
+                    modelNumberButton("Y", "×", cmd.factors.y, \.factors.y, positiveOnly: true)
+                    modelNumberButton("Z", "×", cmd.factors.z, \.factors.z, positiveOnly: true)
+                } else {
+                    let unit = cmd.op == .scale ? "×" : "mm"
+                    modelNumberButton(cmd.op.label, unit, cmd.amount, \.amount, positiveOnly: cmd.op == .scale)
+                }
+                if cmd.tilted {
+                    modelNumberButton("方位", "°", cmd.azimuth, \.azimuth)
+                    modelNumberButton("倾角", "°", cmd.inclination, \.inclination)
+                }
+            }
+        } else {
+            Group {
+                if cmd.op == .move && pointMove {
+                    Text(moveStart == nil ? "点选源实体顶点" : "点选目标顶点")
+                    Button("重选起点") { moveStart = nil; failure = nil }
+                } else if [.move, .copy, .array].contains(cmd.op) {
+                    modelNumberButton("X", "mm", cmd.vector.x, \.vector.x)
+                    modelNumberButton("Y", "mm", cmd.vector.y, \.vector.y)
+                    modelNumberButton("Z", "mm", cmd.vector.z, \.vector.z)
+                    if cmd.op == .array {
+                        modelNumberButton("数量", "", Double(cmd.copies), nil)
+                    }
+                } else if cmd.op == .circular {
+                    modelNumberButton("数量", "", Double(cmd.copies), nil)
+                    modelNumberButton("间隔", "°", cmd.amount, \.amount)
+                    Button("整圆均布") { edit?.amount = (cmd.amount < 0 ? -360.0 : 360.0) / Double(cmd.copies) }
+                    Button("反向") { edit?.amount.negate() }
+                } else if cmd.op.boolean {
+                    Text("目标实体 \(cmd.body)")
+                    Menu("工具实体：\(cmd.face)") {
+                        ForEach(committed.bodies.filter { $0.body != cmd.body && $0.amount != 0 }) { body in
+                            Button("实体 \(body.body)") { edit?.face = body.body }
+                        }
+                    }
+                    modelControlToggle("保留工具", cmd.copies != 0) {
+                        edit?.copies = cmd.copies != 0 ? 0 : 1
+                    }
+                } else if cmd.op == .through {
+                    Button(cmd.amount > 0 ? "方向：向内" : "方向：反向") { edit?.amount.negate() }
+                } else if cmd.op != .mirror && cmd.op != .mirrorCopy {
+                    let angle = [.rotate, .revolve, .rotateEdge].contains(cmd.op)
+                    modelNumberButton(angle ? "角度" : cmd.op.label, angle ? "°" : "mm", cmd.amount, \.amount)
+                    if [.extrude, .join, .pushPull, .rotateEdge, .rotate].contains(cmd.op) {
+                        Button("反向") { edit?.amount.negate() }
+                    }
+                }
+            }
+            if cmd.op == .mirror || cmd.op == .mirrorCopy {
+                modelControlToggle("保留原件", cmd.op == .mirrorCopy) {
+                    edit?.op = cmd.op == .mirrorCopy ? .mirror : .mirrorCopy
+                }
+            }
+            if [.rotate, .circular, .mirror, .mirrorCopy].contains(cmd.op) {
+                Section(cmd.op == .mirror || cmd.op == .mirrorCopy ? "平面法线" : "旋转轴") {
+                    Menu("轴 " + ["X", "Y", "Z"][Int(cmd.axis)]) {
+                        ForEach(0..<3, id: \.self) { i in
+                            Button(["X", "Y", "Z"][i]) { edit?.axis = Int32(i) }
+                        }
+                    }
+                    modelNumberButton("经过点 X", "mm", cmd.vector.x, \.vector.x)
+                    modelNumberButton("经过点 Y", "mm", cmd.vector.y, \.vector.y)
+                    modelNumberButton("经过点 Z", "mm", cmd.vector.z, \.vector.z)
+                }
+            }
+        }
+    }
+
+    private func modelParameterMenu(_ cmd: ModelEdit) -> some View {
+        Menu {
+            modelParameterItems(cmd)
+        } label: {
+            modelIcon("slider.horizontal.3")
+        }
+        .accessibilityLabel("参数与选项")
+    }
+
+    private func modelConfirmEnabled(_ cmd: ModelEdit) -> Bool {
+        guard !busy, !saving, failure == nil, preview != nil, previewedEdit == cmd, edit == cmd else { return false }
+        if cmd.op.directSolid { return validatedSolid == cmd }
+        if cmd.op == .move && (pointMove || cmd.vector == .zero) { return false }
+        if isInlineDistanceOp(cmd.op) && cmd.op != .through && cmd.amount == 0 { return false }
+        if cmd.op == .scale {
+            if !cmd.independent && cmd.amount <= 0 { return false }
+            if cmd.independent && (cmd.factors.x <= 0 || cmd.factors.y <= 0 || cmd.factors.z <= 0) { return false }
+        }
+        return true
+    }
+
+    private func modelFloatingControls(_ cmd: ModelEdit) -> some View {
+        let mesh = viewportState.mesh ?? worldMesh
+        let pos = floatingBarPosition(anchor: modelControlAnchor(cmd, mesh), width: 360, in: canvasSize)
+        let ok = modelConfirmEnabled(cmd)
+        return HStack(spacing: 6) {
+            Button(action: cancelEditCommand) { modelIcon("xmark") }
+                .accessibilityLabel("取消")
+            Button { runModel(cmd) } label: { modelIcon("checkmark", active: ok, disabled: !ok) }
+                .disabled(!ok || busy)
+                .accessibilityLabel("确认")
+            if cmd.sketchId != 0 {
+                Menu {
+                    Button("拉伸") { setRegionOp(.extrude) }
+                    Button("旋转成型") { setRegionOp(.revolve) }
+                    Button("合并拉伸") { setRegionOp(.join) }.disabled(currentBody <= 0)
+                    Button("定深切除") { setRegionOp(.cut) }.disabled(currentBody <= 0)
+                    Button("贯穿切除") { setRegionOp(.through) }.disabled(currentBody <= 0)
+                } label: {
+                    modelIcon(ToolIcon.extrude.rawValue, active: true)
+                }
+                .accessibilityLabel("成型类型：" + cmd.op.label)
+            }
+            modelParameterMenu(cmd)
+            if !(cmd.op.directSolid && cmd.independent) {
+                if [.move, .copy, .array].contains(cmd.op), !(cmd.op == .move && pointMove) {
+                    modelNumberButton("ΔX", "mm", cmd.vector.x, \.vector.x)
+                } else if cmd.op == .circular {
+                    modelNumberButton("数量", "", Double(cmd.copies), nil)
+                } else if !cmd.op.boolean && cmd.op != .through && cmd.op != .mirror && cmd.op != .mirrorCopy {
+                    let angle = [.rotate, .revolve, .rotateEdge].contains(cmd.op)
+                    let unit = cmd.op.directSolid && cmd.op == .scale ? "×" : (angle ? "°" : "mm")
+                    modelNumberButton(cmd.op.label, unit, cmd.amount, \.amount)
+                }
+            }
+            if cmd.op == .move && pointMove {
+                Button {
+                    moveStart = nil
+                    failure = nil
+                } label: {
+                    modelIcon("arrow.counterclockwise")
+                }
+                .accessibilityLabel("重选起点")
+            }
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .disabled(busy)
+        .position(pos)
+    }
+
+    private func modelPadValueNeedsPositive(_ target: ModelNumber, _ command: ModelEdit) -> Bool {
+        target.positiveOnly || [.width, .height, .diameter].contains(command.op)
+    }
+
+    private func modelPadValueValid(_ target: ModelNumber, _ command: ModelEdit, _ n: Double) -> Bool {
+        guard n.isFinite, abs(n) <= 100000 else { return false }
+        if target.key == nil { return (2...50).contains(n) && n.rounded() == n }
+        return !modelPadValueNeedsPositive(target, command) || n > 0
+    }
+
+    private func modelPadRule(_ target: ModelNumber, _ command: ModelEdit) -> SketchPadRule {
+        if target.key == nil { return .count(min: 2, max: 50) }
+        if modelPadValueNeedsPositive(target, command) { return .positive }
+        return .unrestricted
+    }
+
+    private func modelCalculator(_ target: ModelNumber, _ command: ModelEdit) -> some View {
+        let mesh = viewportState.mesh ?? worldMesh
+        let anchor = modelControlAnchor(command, mesh)
+        let n = Double(modelBuffer) ?? .nan
+        let valid = modelPadValueValid(target, command, n)
+        let ready = valid && failure == nil && preview != nil && previewedEdit == command
+        return DimensionPad(title: target.title, unit: target.unit, text: $modelBuffer,
+                            error: valid ? nil : (target.key == nil ? "数量须为 2 至 50 的整数" : (modelPadValueNeedsPositive(target, command) ? "数值须大于 0" : "请输入有效数值")),
+                            cancel: { modelNumber = nil },
+                            accept: {
+                                let liveValue = Double(modelBuffer) ?? .nan
+                                guard failure == nil, modelPadValueValid(target, command, liveValue),
+                                      var updated = edit, updated == command else { return }
+                                if let key = target.key { updated[keyPath: key] = liveValue }
+                                else { updated.copies = Int32(liveValue) }
+                                modelNumber = nil
+                                edit = updated
+                            },
+                            canAccept: ready,
+                            rule: modelPadRule(target, command))
+        .id(target.key)
+        .position(DimensionPad.position(anchor, in: canvasSize, railInset: 108))
+        .disabled(busy)
+    }
+
+    private func splitPlane(_ cmd: ModelEdit, _ center: SIMD3<Double>, _ half: SIMD3<Double>, _ mesh: SceneMesh) -> some View {
+        let n = cmd.splitNormal
+        let ref = abs(n.z) < 0.95 ? SIMD3<Double>(0, 0, 1) : SIMD3<Double>(0, 1, 0)
+        let u = simd_normalize(simd_cross(ref, n)), v = simd_cross(n, u)
+        let extent = simd_length(half) * 1.05
+        let ok = abs(cmd.amount) < simd_dot(simd_abs(n), half) && failure == nil
+        let color = Color(uiColor: ok ? SketchStyle.SplitPreview.plane : SketchStyle.SplitPreview.error)
+        let path = Path { path in
+            for i in 0..<4 {
+                var point = center + n * cmd.amount
+                point += u * (i == 0 || i == 3 ? -extent : extent)
+                point += v * (i < 2 ? -extent : extent)
+                let p = camera.project(point, mesh: mesh, viewport: canvasSize)
+                if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+            }
+            path.closeSubpath()
+        }
+        return path.fill(color.opacity(SketchStyle.SplitPreview.fillAlpha))
+            .overlay(path.stroke(color, lineWidth: SketchStyle.SplitPreview.width))
+            .allowsHitTesting(false)
+    }
+
+    private func setExtrusionType(_ op: Operation) {
+        guard edit != nil, !busy else { return }
+        modelNumber = nil
+        setRegionOp(op)
+    }
+
+    @ViewBuilder private func sketchPlaneToolControls() -> some View {
+        if sketchPlaneMode {
+            let mesh = viewportState.mesh ?? worldMesh
+            let origin = camera.project(.zero, mesh: mesh, viewport: canvasSize)
+            let minX: CGFloat = 110
+            let maxX = max(minX, canvasSize.width - 110)
+            let minY: CGFloat = 88
+            let maxY = max(minY, canvasSize.height - 140)
+            let pos = CGPoint(x: max(minX, min(maxX, origin.x)), y: max(minY, min(maxY, origin.y - 96)))
+            Button {
+                sketchPlaneMode = false
+                hoveredSketchPlane = nil
+            } label: {
+                modelIcon("xmark")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消草图平面选择")
+            .position(pos)
+        }
+    }
+
+    @ViewBuilder private func edgeToolControls() -> some View {
+        if draft == nil, edit == nil, !pairMode, !sketchPlaneMode, let pending = pendingEdgeTool {
+            let mesh = viewportState.mesh ?? worldMesh
+            let anchorWorld: SIMD3<Double> = {
+                guard let lines = mesh.buffers["segments"], let refs = mesh.buffers["edges"],
+                      lines.count % 24 == 0, refs.count == lines.count / 3 else { return mesh.center }
+                guard let last = selection.ids.last else { return mesh.center }
+                var anchor = mesh.center
+                var longest = -1.0
+                lines.withUnsafeBytes { raw in
+                    refs.withUnsafeBytes { keys in
+                        for i in 0..<(lines.count / 24) {
+                            let body = keys.loadUnaligned(fromByteOffset: i * 8, as: UInt32.self)
+                            let element = keys.loadUnaligned(fromByteOffset: i * 8 + 4, as: UInt32.self)
+                            guard last == PickID(body, element) else { continue }
+                            let base = i * 24
+                            func endpoint(_ offset: Int) -> SIMD3<Double> {
+                                func value(_ axis: Int) -> Double {
+                                    Double(raw.loadUnaligned(fromByteOffset: base + (offset + axis) * 4, as: Float.self))
+                                }
+                                return SIMD3(value(0), value(1), value(2))
+                            }
+                            let a = endpoint(0), b = endpoint(3)
+                            let length = simd_length_squared(b - a)
+                            if length > longest {
+                                longest = length
+                                anchor = (a + b) / 2
+                            }
+                        }
+                    }
+                }
+                return anchor
+            }()
+            let screen = camera.project(anchorWorld, mesh: mesh, viewport: canvasSize)
+            let pos = floatingBarPosition(anchor: CGPoint(x: screen.x, y: screen.y - 12), width: 160, in: canvasSize)
+            let ready = selection.kind == .edge && !selection.ids.isEmpty &&
+                Set(selection.ids.map { $0.x }).count == 1 && currentBody > 0 && !busy
+            HStack(spacing: 6) {
+                Button { clearSelectionAndResidualModes(clearEdgeTool: true) } label: { modelIcon("xmark") }
+                    .accessibilityLabel("取消" + pending.label + "工具")
+                Menu {
+                    Button("圆角") { pendingEdgeTool = .fillet }
+                    Button("倒角") { pendingEdgeTool = .chamfer }
+                } label: {
+                    modelIcon(pending == .fillet ? ToolIcon.fillet.rawValue : ToolIcon.chamfer.rawValue, active: true)
+                }
+                .accessibilityLabel("切换圆角/倒角")
+                Button { begin(pending) } label: { modelIcon("checkmark", active: ready, disabled: !ready) }
+                    .disabled(!ready)
+                    .accessibilityLabel("确认" + pending.label)
+            }
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .position(pos)
+        }
+    }
+
+    @ViewBuilder private func splineModeControls(_ active: Draft) -> some View {
+        if let first = active.selectedSplineEdges.first, active.profiles.indices.contains(first.contour) {
+            let profile = active.profiles[first.contour]
+            let samples = profile.splineSamples(edge: first.edge, steps: 32)
+            let full = profile.splineFullPoints(first.edge)
+            let knot = active.splinePoint.flatMap { full.indices.contains($0) ? full[$0] : nil }
+            let fallback: SketchUV? = samples.isEmpty ? nil : samples[samples.count / 2]
+            let base = active.canvasAnchor(canvasSize, point: knot ?? fallback)
+            let pos = floatingBarPosition(anchor: CGPoint(x: base.x, y: base.y - 18), width: 100, in: canvasSize)
+            Menu {
+                Section("绘制模式") {
+                    splineModeButtons()
+                }
+                Section("转换选中样条") {
+                    Button("转为拟合样条") { convertSelectedSplines(to: .fit) }
+                    Button("转为控制样条") { convertSelectedSplines(to: .control) }
+                }
+            } label: {
+                modelIcon(splineModeKind.symbol, active: true)
+            }
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .accessibilityLabel("样条模式")
+            .position(pos)
         }
     }
 
@@ -4393,7 +5608,7 @@ struct ContentView: View {
                 return action + " · 抬笔生效 · 从端点续画，空白起笔新建，点曲线编辑"
             }
             return active.hint.isEmpty
-                ? "Apple Pencil 绘制 · 点空白取消选择 · 「完成草图」进入 3D · 单指平移 · 双指旋转/缩放"
+                ? "Apple Pencil 绘制与点选 · 点空白清选择 · 「完成草图」进入 3D · 手指单指旋转 · 双指平移缩放"
                 : active.hint
         }
         if pulling { return "拖动平面推拉 · 抬笔后输入精确距离" }
@@ -4402,22 +5617,51 @@ struct ContentView: View {
             if edit?.sketchId == sketch.id {
                 return "沿蓝色箭头拖动 Apple Pencil 调整距离"
             }
-            return "已选草图区域「" + sketch.name + "」· 选择拉伸/成型，或「取消区域」"
+            return "已选草图区域「" + sketch.name + "」· 点附近浮动图标成型或点空白清除选择"
         }
         if regionSketchID != nil, draft == nil, edit == nil {
             return "已退出草图 · 点选 3D 中的闭合草图区域，再选择拉伸/成型"
         }
         if let pending = pendingEdgeTool {
-            return (pending == .fillet ? "圆角" : "倒角") + "工具 · 点选边（可多选），再点「确认」；或取消工具"
+            return (pending == .fillet ? "圆角" : "倒角") + "工具 · 点选边（可多选），用边上浮动图标确认或取消"
         }
         if free && selection.kind == .face && !selection.multiple && edit == nil && !pulling,
            viewportState.mesh != nil {
             return "用笔拖动平面推拉 · 正视时向上拉伸、向下切除"
         }
         if free, draft == nil, edit == nil, viewportState.mesh == nil {
-            return empty ? "空白世界 · 用 Apple Pencil 直接起笔，或从左侧「草图」选择平面" : "实体已隐藏 · 从左侧「对象」显示实体"
+            return empty ? "空白世界 · 点「草图」选择基准面绘制（Pencil 绘图，手指导航）" : "实体已隐藏 · 在「对象」中显示实体"
         }
         return nil
+    }
+
+    private var saveStatus: String {
+        if saving { return "保存中…" }
+        if recoveryFailed { return "自动保存失败" }
+        if empty && !hasUnpersistedDraft { return "" }
+        if file != nil && !dirty && !lastSaveFailed { return "已保存" }
+        if let recoveryRevision, recoveryRevision == committed.revision, !empty {
+            return "已自动保存副本"
+        }
+        return "未保存"
+    }
+
+    private var versionDisplay: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0.0.1"
+        let build = info?["CFBundleVersion"] as? String ?? "1"
+        return "Rad3D Beta \(short) (\(build))"
+    }
+
+    /// Target identity of a ModelEdit, excluding numeric values edited by the
+    /// calculator so live parameter previews never close the open pad.
+    private func modelEditTargetKey(_ e: ModelEdit?) -> String? {
+        guard let e else { return nil }
+        let dataKey = e.data.map { String(format: "%.4f", $0) }.joined(separator: ",")
+        return [String(e.op.rawValue), String(e.body), String(e.face), String(e.plane),
+                String(e.profile), String(e.axis), String(e.sketchId), String(e.contour),
+                String(e.sketchIdB), String(e.profileA), String(e.profileB),
+                e.tilted ? "1" : "0", e.independent ? "1" : "0", dataKey].joined(separator: "|")
     }
 
     private var headerDetail: String {
@@ -4451,7 +5695,7 @@ struct ContentView: View {
                                 Button("\(d) 位小数") { digits = d }
                             }
                         }
-                        Button("清空") { selection.ids.removeAll() }
+                        Button("清空") { clearSelectionAndResidualModes(clearEdgeTool: true) }
                     }
                     Text(selection.ids.prefix(4).map { "实体 \($0.x) · \(selection.kind.label) \($0.y)" }
                         .joined(separator: "，") + (selection.ids.count > 4 ? "…" : ""))
@@ -4519,11 +5763,13 @@ struct ContentView: View {
                             Text("实体 \(item.body)").font(.headline)
                             if item.amount == 0 { Text("已隐藏").font(.caption).foregroundStyle(.secondary) }
                             Spacer()
-                            Button("设为当前") { selection.ids = []; target = item.body }
+                            Button("设为当前") { selection.multiple = false; selection.ids = []; target = item.body }
                                 .buttonStyle(.bordered).controlSize(.small)
                             Button { runModel(ModelEdit(op: .visibility, body: item.body)) } label: {
                                 Image(systemName: item.amount == 0 ? "eye.slash" : "eye")
                             }.buttonStyle(.borderless)
+                                .accessibilityLabel(item.amount == 0 ? "显示实体" : "隐藏实体")
+                                .accessibilityValue("实体 \(item.body)")
                         }
                     }
                 }
@@ -4582,6 +5828,7 @@ struct ContentView: View {
     }
 
     private func dismissCanvasTools() {
+        resetModelPreviewState(clearPair: false)
         shapeField = nil
         if primitive != nil { draft?.hint = "" }
         primitive = nil
@@ -4603,11 +5850,12 @@ struct ContentView: View {
             DimensionPad(title:numericCircle ? "圆直径" : enteringHeight ? "矩形高" : "矩形宽",
                          unit:"mm",text:enteringHeight ? $numericShapeY : $numericShapeX,
                          error:valid ? nil : "尺寸须大于 0.001 mm",
-                         cancel:{ numericShapePrompt = false }) {
+                         cancel:{ numericShapePrompt = false },
+                         accept:{
                 guard valid else { return }
                 if numericCircle || enteringHeight { insertNumericShape() }
                 else { enteringHeight = true }
-            }.id(enteringHeight).position(DimensionPad.position(origin,in:geo.size))
+            }, canAccept:valid, rule:.positive).id(enteringHeight).position(DimensionPad.position(origin,in:geo.size))
         }
     }
 
@@ -4623,10 +5871,8 @@ struct ContentView: View {
                     Button("复位视图") { palette = false; camera = Camera() }
                 }
                 Button("清空选择") {
-                    palette = false
                     draft?.picks.removeAll()
-                    selectedRegion = nil
-                    selection.ids.removeAll()
+                    clearSelectionAndResidualModes(clearEdgeTool: true)
                 }
                 Button("关闭") { palette = false }
             }.padding()
@@ -4646,25 +5892,62 @@ struct ContentView: View {
                         Toggle("自动添加水平与竖直约束", isOn:Binding(get:{ draft?.automaticRelations ?? true }, set:{ draft?.automaticRelations = $0 }))
                         Toggle("显示约束标记",isOn:Binding(get:{ draft?.showRelations ?? true },set:{ draft?.showRelations = $0 }))
                         Text("中点需选一点和一条直线。对称需先选线段，再选对称轴。").font(.caption).foregroundStyle(.secondary)
+                        Text("绿色表示形状完全定义（仍可整体平移），当前未提供固定原点").font(.caption).foregroundStyle(.secondary)
+                        if active.analysisFailed == true || active.overConstrained == true || active.definitionState == .error {
+                            Text(constraintConflictSummary(active))
+                                .font(.caption)
+                                .foregroundStyle(Color(uiColor: SketchStyle.Geometry.error))
+                        }
+                        if let failure {
+                            Text("核心约束诊断：" + failure)
+                                .font(.caption)
+                                .foregroundStyle(Color(uiColor: SketchStyle.Geometry.error))
+                        }
                         Divider()
                         if active.constraints.isEmpty { Text("尚无约束").foregroundStyle(.secondary) }
+                        let violatedIDs = constraintViolationIDs(active)
                         ForEach(active.constraints) { constraint in
+                            let isViolated = violatedIDs.contains(constraint.id)
                             HStack {
                                 Text(constraint.kind.symbol).font(.title3).frame(width: 30)
                                 VStack(alignment: .leading) {
                                     Text(constraint.kind.label + " #\(constraint.id)").font(.headline)
                                     Text(constraintDetail(constraint, draft: active))
                                         .font(.caption).foregroundStyle(.secondary)
+                                    if isViolated {
+                                        Text("冲突 · 核心报告未满足或受牵连")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(Color(uiColor: SketchStyle.Geometry.error))
+                                    }
                                 }
                                 Spacer()
                                 if constraint.kind == .length || constraint.kind == .radius {
                                     Button {
                                         showConstraintList = false
                                         presentDimension(contour:constraint.contour, edge:constraint.edge)
-                                    } label: { Image(systemName:"pencil") }
+                                    } label: { Image(systemName:"pencil").frame(width: 28, height: 28).contentShape(Rectangle()) }
+                                    .buttonStyle(.plain)
                                     .accessibilityLabel("编辑尺寸")
                                 }
+                                Button { removeConstraint(constraint) } label: {
+                                    Image(systemName: "minus.circle")
+                                        .frame(width: 32, height: 32)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color(uiColor: SketchStyle.Geometry.error))
+                                .disabled(busy || active.id == 0)
+                                .accessibilityLabel(isViolated
+                                    ? "删除冲突约束 \(constraint.kind.label) #\(constraint.id)"
+                                    : "删除约束 \(constraint.kind.label) #\(constraint.id)")
                             }
+                            .padding(.horizontal, 6).padding(.vertical, 4)
+                            .background(isViolated
+                                ? Color(uiColor: SketchStyle.Geometry.error).opacity(0.14)
+                                : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8))
+                            .accessibilityElement(children: .contain)
+                            .accessibilityValue(isViolated ? "冲突约束" : "")
                         }
                     } else {
                         Text("当前没有活动草图").foregroundStyle(.secondary)
@@ -4673,6 +5956,23 @@ struct ContentView: View {
             }
             .frame(maxHeight:min(320,canvasSize.height * 0.45))
         }.padding().frame(width:310)
+    }
+
+    private func constraintConflictSummary(_ active: Draft) -> String {
+        let violated = active.violated ?? []
+        let ids = violated.map { "#\($0)" }.joined(separator: ", ")
+        if active.analysisFailed == true {
+            let all = active.constraints.map { "#\($0.id)" }.joined(separator: ", ")
+            return "约束分析失败：核心未能完成约束求解分析。当前约束 \(all)，请逐条移除最近添加的约束以恢复。"
+        }
+        if !ids.isEmpty {
+            return "约束冲突：核心定位到冲突或受牵连约束 \(ids)，请移除对应行并重试。"
+        }
+        return "约束过约束或冗余：核心未标出具体违反残差的约束，请移除最近添加的约束后重试。"
+    }
+
+    private func constraintViolationIDs(_ active: Draft) -> Set<Int32> {
+        Set((active.violated ?? []).compactMap { Int32(exactly: $0) })
     }
 
     private func constraintDetail(_ c: SketchConstraint, draft: Draft) -> String {
@@ -4735,17 +6035,14 @@ struct ContentView: View {
                           onDimensionTap: dimensionTapped, preview:profileEdit != nil ? profilePreview : dimensionPreview, moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:"几何已更新",clearPicks:false) },
                           editing:dimensionPrompt,revision:committed.revision,
-                          onBlank: { if !splineTool { dismissCanvasTools() } }, onToolTap: { pick, point in
+                          onToolTap: { pick, point in
                               if profileEdit?.tool == .rotate || profileEdit?.tool == .circularPattern {
                                   profileEdit?.u = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.u)
                                   profileEdit?.v = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.v)
                                   return
                               }
                               guard let pick else {
-                                  draft?.picks.removeAll()
-                                  draft?.hint = ""
-                                  selectedRegion = nil
-                                  dismissCanvasTools()
+                                  clearSketchBlankSelection()
                                   return
                               }
                               if var input = profileEdit, input.tool == .mirror {
@@ -4768,7 +6065,10 @@ struct ContentView: View {
                           }, toolActive:profileEdit != nil || canvasToolsOpen || dimensionPrompt || shapeField != nil, toolInput:profileEdit,
                           onHandle: { next in
                               if profileEdit?.tool == next.tool { profileEdit = next }
-                          }, primitive: primitive, projectionEdges: projectionEdges, showGrid: grid, splineMode: splineTool, splineKind: splineModeKind, onSplineStroke: splineStroke)
+                          }, primitive: primitive, projectionEdges: projectionEdges, showGrid: grid, splineMode: splineTool, splineKind: splineModeKind, onSplineStroke: splineStroke,
+                          onSolverMovePreview: { source, command in
+                              Rad3DCoreBridge.solveSketchPreviewIsolated(source, command: command)
+                          })
                     .disabled(busy)
                     .onAppear { startSketchEntryReveal() }
             } else {
@@ -4784,6 +6084,7 @@ struct ContentView: View {
                          sketchRegions: pickableSketches,
                          sweepSection: pairTool == .sweep ? pairPicks.first : nil,
                          pickingPair: pairMode,
+                         pickingEdges: pendingEdgeTool != nil && edit == nil,
                          onRegionTap: { sketch, index, point in
                              if pairMode {
                                  pairTap(sketch, index, point)
@@ -4791,7 +6092,8 @@ struct ContentView: View {
                              }
                              regionProfile = index
                              regionSketch = sketch
-                             selection.ids.removeAll()
+                             selection.multiple = false
+                             selection.ids = []
                              pendingEdgeTool = nil
                              failure = nil
                              // Shapr3D: tapping a closed profile immediately
@@ -4801,26 +6103,17 @@ struct ContentView: View {
                          },
                          onRegionMiss: {
                              if pairMode { return }
-                             if edit == nil, regionSketch != nil {
+                             selection.multiple = false
+                             selection.ids = []
+                             selectedRegion = nil
+                             if edit == nil {
                                  regionSketch = nil
                                  regionProfile = 0
+                                 regionPoint = nil
                              }
                          },
-                         onClearSelection: {
-                             guard !busy else { return }
-                             if pairMode {
-                                 clearProfilePairPicks()
-                                 return
-                             }
-                             if edit != nil { cancelEditCommand() }
-                             regionSketch = nil
-                             regionProfile = 0
-                             selectedRegion = nil
-                             pendingEdgeTool = nil
-                             palette = false
-                         },
-                         onBlankPen: (!pairMode && !sketchPlaneMode && viewportState.mesh == nil && regionSketchID == nil
-                                      && draft == nil && edit == nil && free && !busy) ? { newSketch(plane: 0) } : nil,
+                         onClearSelection: clearCanvasSelectionState,
+                         onBlankPen: nil,
                          pickSketchPlanes: sketchPlaneMode,
                          onPlaneHover: { hoveredSketchPlane = $0 },
                          onSketchPlane: { index in
@@ -4840,6 +6133,13 @@ struct ContentView: View {
                          onExtrudeDragStart: { extrudeDragBase = edit?.amount ?? 6 },
                          onExtrudeDrag: { delta in
                              changeDistance(extrudeDragBase + delta)
+                         },
+                         dedicatedEdgeTool: edit?.op == .fillet || edit?.op == .chamfer,
+                         allowsBlankWorldPenSketch: false,
+                         onSelectionNotice: { notice in failure = notice },
+                         onSelectionChange: { sel in
+                             syncSelectionToEdit(sel)
+                             dismissRegionCandidateForGeometrySelection()
                          })
                 if let cmd = edit, cmd.op == .split, let bounds = solidBounds {
                     splitPlane(cmd,bounds.center,bounds.half,mesh)
@@ -4877,7 +6177,7 @@ struct ContentView: View {
                 selectionToolsCard
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, 8)
-                    .padding(.horizontal, 130)
+                    .padding(.horizontal, 104)
             } else if edit != nil && !canvasToolsOpen {
                 AnyView(rightRail)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: leftHand ? .topLeading : .topTrailing)
@@ -4885,7 +6185,7 @@ struct ContentView: View {
                 selectionToolsCard
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, 8)
-                    .padding(.horizontal, 130)
+                    .padding(.horizontal, 104)
             }
 
             if numericShapePrompt, let active = draft {
@@ -4895,7 +6195,7 @@ struct ContentView: View {
                     .background(.regularMaterial, in:RoundedRectangle(cornerRadius:16))
                     .disabled(busy)
                     .frame(maxWidth:.infinity, maxHeight:.infinity, alignment:leftHand ? .topLeading : .topTrailing)
-                    .padding(.horizontal,showingSketch && canvasSize.width > 540 ? 114 : 12)
+                    .padding(.horizontal,showingSketch && canvasSize.width > 540 ? 60 : 12)
                     .padding(.vertical,12)
             } else if let input = profileEdit, let active = draft {
                 profilePanel(input, active).id(input.tool.rawValue + String(input.pattern?.id ?? -1))
@@ -4904,10 +6204,13 @@ struct ContentView: View {
             if inlineDistance, let cmd = edit {
                 ExtrusionDimension(anchor: distanceAnchor(cmd, mesh: committed.mesh ?? worldMesh),
                     size: canvasSize, amount: cmd.amount,
-                    removing: cmd.op == .cut || (cmd.op == .pushPull && cmd.amount < 0),
+                    removing: cmd.op == .cut || cmd.op == .through || (cmd.op == .pushPull && cmd.amount < 0),
                     error: failure, change: changeDistance,
-                    accept: { if let edit, edit.amount != 0 { runModel(edit) } },
-                    cancel: cancelEditCommand)
+                    accept: { if let edit, modelConfirmEnabled(edit) { runModel(edit) } },
+                    cancel: cancelEditCommand,
+                    selectType: cmd.sketchId != 0 ? setExtrusionType : nil,
+                    allowTargetOps: currentBody > 0,
+                    allowZeroAmount: cmd.op == .through)
                     .disabled(busy)
             }
             if let statusText {
@@ -4920,6 +6223,21 @@ struct ContentView: View {
                     .padding(.horizontal, 76).padding(.bottom, edit == nil ? 10 : 80)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .allowsHitTesting(false)
+            }
+            if let cmd = edit, !inlineDistance {
+                if let modelNumber {
+                    modelCalculator(modelNumber, cmd)
+                } else {
+                    modelFloatingControls(cmd)
+                }
+            }
+            if edit == nil {
+                sketchPlaneToolControls()
+                edgeToolControls()
+                if let active = draft, !active.paused, !pairMode, profileEdit == nil, !canvasToolsOpen,
+                   !sketchPlaneMode, !active.selectedSplineEdges.isEmpty {
+                    splineModeControls(active)
+                }
             }
         }
         .overlay {
@@ -4949,7 +6267,14 @@ struct ContentView: View {
                 fileMenu
                 settings
                 VStack(alignment: .leading) {
-                    Text(title).font(.headline).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+                        if !saveStatus.isEmpty {
+                            Text(saveStatus).font(.caption).lineLimit(1)
+                                .foregroundStyle(recoveryFailed ? Color.red : Color.secondary)
+                                .layoutPriority(1)
+                        }
+                    }
                     Text(headerDetail).font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -4965,9 +6290,6 @@ struct ContentView: View {
             Divider()
             canvas
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { canvasSize = $0 }
-                .overlay(alignment: leftHand ? .topTrailing : .topLeading) {
-                    modelTooltip.padding(modelNumber == nil && edit?.op.directSolid != true ? 12 : 0)
-                }
         }
         .preferredColorScheme(preferredScheme)
         .toolbar {
@@ -4977,15 +6299,70 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showLibrary) { objectLibrary }
-        .sheet(isPresented: $showProjects) { projectBrowser }
-        .onChange(of: draft?.id) { [previousID = draft?.id] id in
-            // The first stroke persists this same draft. Keep the Pencil tool
-            // active when the temporary ID becomes a document ID.
-            if splineTool || primitive != nil, previousID == 0, let id, id > 0 { return }
-            dismissCanvasTools()
+        .sheet(isPresented: $showProjects, onDismiss: drainPendingFileAction) { projectBrowser }
+        .sheet(isPresented: $showOpenSourceLicenses) { OpenSourceLicensesView() }
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item],
+                      allowsMultipleSelection: false, onCompletion: fileImporterResult)
+        .sheet(item: $exporting) { item in
+            ExportPicker(item: item) { result in
+                exporting = nil
+                Task { @MainActor in
+                    await finishExportToFiles(item: item, result: result)
+                }
+            }
         }
-        .onChange(of: draft?.paused) { _ in dismissCanvasTools() }
-        .onChange(of: edit) { modelNumber = nil; updateModelPreview($0) }
+        .alert("保存到本地工程", isPresented: $naming) {
+            TextField("工程名称", text: $name)
+            Button("取消", role: .cancel) {}
+            Button("保存") { save(name, updating: false) }
+        }
+        .alert("放弃未保存的建模更改？", isPresented: $discardWarning) {
+            Button("取消", role: .cancel) {
+                pendingTransition = nil
+                destination = nil
+            }
+            Button("放弃并继续", role: .destructive) {
+                let transition = pendingTransition
+                pendingTransition = nil
+                destination = nil
+                switch transition {
+                case .open(let url):
+                    switchProject(url)
+                case .importSTEP(let url):
+                    importStepNow(url)
+                case .trashCurrent:
+                    commitTrashProject(discardCurrent: true)
+                case nil:
+                    break
+                }
+            }
+        } message: {
+            Text("切换或继续操作前，当前尚未手动保存到本地文件的更改将不会写入原工程。可选择取消并保留当前草稿。")
+        }
+        .alert("重命名工程", isPresented: $projectRenamePrompt) {
+            TextField("工程名称", text: $projectRenameText)
+            Button("取消", role: .cancel) { projectRenameTarget = nil }
+            Button("重命名") { commitProjectRename() }
+        } message: {
+            Text("只重命名应用内的工程文件；同名工程不会被覆盖。")
+        }
+        .alert("移入回收站？", isPresented: $projectTrashPrompt) {
+            Button("取消", role: .cancel) { projectTrashTarget = nil }
+            Button("移入回收站", role: .destructive) { commitTrashProject() }
+        } message: {
+            Text("可在「项目管理」的回收站恢复。当前打开的工程若被移入，会关闭并新建空工程。")
+        }
+        .alert("导入 STEP 的装配关系可能丢失", isPresented: $stepImportNotice) {
+            Button("取消", role: .cancel) {}
+            Button("选择 STEP 文件") { importMode = .step; importingFile = true }
+        } message: {
+            Text("多实体将展开为独立实体；装配树、实例约束与 PMI 不保留。源文件只读取，不会覆盖。当前工程若有未保存修改，下一步会再次确认。")
+        }
+        // Canvas tool dismissal on sketch switch/resume runs synchronously inside
+        // newSketch/editSketch/completeSketch/resumeSketch; a deferred .onChange here
+        // would fire after the next await and close panels opened on the new draft.
+        .onChange(of: edit.map { modelEditTargetKey($0) ?? "" }) { _ in modelNumber = nil }
+        .onChange(of: edit) { updateModelPreview($0) }
         .onChange(of: selection.kind) { kind in
             if kind != .edge { pendingEdgeTool = nil }
         }
@@ -4998,18 +6375,21 @@ struct ContentView: View {
             Toggle("浅色外观", isOn: Binding(
                 get: { appTheme == "light" },
                 set: { appTheme = $0 ? "light" : "dark" }))
+            Divider()
+            Text(versionDisplay).font(.caption).foregroundStyle(.secondary)
+            Button("开源许可…") { showOpenSourceLicenses = true }
         } label: { Label("输入", systemImage: "pencil.tip.crop.circle") }
-        .disabled(pulling || busy || edit != nil || preview != nil)
+        .disabled(pulling || busy || saving || edit != nil || preview != nil)
     }
 
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
     private func waitForIdle(_ timeout: TimeInterval = 12) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if !busy { return true }
+            if !busy && !saving && !strokeDrainerRunning { return true }
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
-        return !busy
+        return !busy && !saving && !strokeDrainerRunning
     }
 
     private func writeUIFlowReport(_ text: String, run: UUID) {
@@ -5156,6 +6536,899 @@ struct ContentView: View {
         return g.inner && abs(g.degrees-25) < 1e-7 && abs(g.radius-15) < 1e-7 && g.center.distance(to:rim) < 1e-7
     }
 
+    private func verifyPreviewClearSelectionKeepsCommand() -> Bool {
+        guard !busy else { return false }
+        let savedEdit = edit
+        let savedSelection = selection
+        let savedPalette = palette
+        let savedPendingEdge = pendingEdgeTool
+        let savedRegion = selectedRegion
+        let savedRegionSketch = regionSketch
+        let savedRegionProfile = regionProfile
+        let savedPairTool = pairTool
+        let savedPairPicks = pairPicks
+        let savedPairPreview = pairPreview
+        let savedPairTask = pairTask
+        let savedPairBusy = pairBusy
+        let savedPreview = preview
+        let savedFailure = failure
+
+        defer {
+            edit = savedEdit
+            selection = savedSelection
+            palette = savedPalette
+            pendingEdgeTool = savedPendingEdge
+            selectedRegion = savedRegion
+            regionSketch = savedRegionSketch
+            regionProfile = savedRegionProfile
+            pairTool = savedPairTool
+            pairPicks = savedPairPicks
+            pairPreview = savedPairPreview
+            pairTask = savedPairTask
+            pairBusy = savedPairBusy
+            preview = savedPreview
+            failure = savedFailure
+        }
+
+        pairTool = nil
+        pairPicks = []
+        edit = ModelEdit(op: .extrude)
+        preview = savedPreview ?? PlateState()
+        selection.kind = .edge
+        selection.multiple = true
+        selection.ids = [PickID(1, 2)]
+        palette = true
+        pendingEdgeTool = .fillet
+        selectedRegion = 0
+        regionSketch = nil
+        clearCanvasSelectionState()
+        // Blank clear removes ids/multi-select/region residual, keeps dedicated
+        // edge tool and keeps uncommitted edit/preview.
+        guard edit != nil, selection.ids.isEmpty, !selection.multiple, !palette,
+              pendingEdgeTool == .fillet, selection.kind == .edge,
+              selectedRegion == nil, regionSketch == nil, preview != nil else { return false }
+
+        clearSelectionAndResidualModes(clearEdgeTool: true)
+        guard pendingEdgeTool == nil, selection.kind == .face, !selection.multiple, selection.ids.isEmpty else { return false }
+        pairTool = .loft
+        pairPicks = [ProfilePairPick(sketchID: 1, profile: 0, anchor: .zero)]
+        selection.ids = [PickID(1, 3)]
+        clearCanvasSelectionState()
+        guard pairTool == .loft, pairPicks.isEmpty, selection.ids.isEmpty, edit != nil else { return false }
+        return true
+    }
+
+    private func verifyStrokePersistenceQueue() async -> Bool {
+        guard !busy, !strokeDrainerRunning else { return false }
+        let savedSession = session
+        let savedCommitted = committed
+        let savedDraft = draft
+        let savedStable = lastStableDraft
+        let savedPreview = preview
+        let savedEdit = edit
+        let savedFailure = failure
+        let savedRecoveries = recoveries
+        let savedPending = pendingStroke
+        let savedPaths = Set(savedRecoveries.map(\.path))
+
+        func restore() async {
+            pendingStroke = nil
+            let deadline = Date().addingTimeInterval(3)
+            while strokeDrainerRunning && Date() < deadline {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            strokeDrainerRunning = false
+            busy = false
+            let tempSession = session
+            let leftovers = (try? await tempSession.snapshots()) ?? []
+            for url in leftovers where !savedPaths.contains(url.path) {
+                try? FileManager.default.removeItem(at: url)
+            }
+            session = savedSession
+            committed = savedCommitted
+            draft = savedDraft
+            lastStableDraft = savedStable
+            preview = savedPreview
+            edit = savedEdit
+            failure = savedFailure
+            recoveries = savedRecoveries
+            pendingStroke = savedPending
+        }
+
+        func sameProfiles(_ a: [SketchProfile]?, _ b: [SketchProfile]) -> Bool {
+            guard let a, a.count == b.count else { return false }
+            for (x, y) in zip(a, b) {
+                guard x.edgeCount == y.edgeCount,
+                      abs(x.start.u - y.start.u) < 1e-6, abs(x.start.v - y.start.v) < 1e-6,
+                      abs(x.end.u - y.end.u) < 1e-6, abs(x.end.v - y.end.v) < 1e-6 else { return false }
+            }
+            return true
+        }
+
+        session = PlateSession()
+        committed = PlateState()
+        draft = nil
+        lastStableDraft = nil
+        preview = nil
+        edit = nil
+        failure = nil
+        pendingStroke = nil
+
+        var base = makeDraft(plane: 0, sketches: [])
+        base.name = "笔画队列验证"
+        base.addSegment(from: SketchUV(u: 0, v: 0), to: SketchUV(u: 30, v: 0), through: nil)
+        draft = base
+        lastStableDraft = base
+        persistStroke(base)
+        guard await waitForIdle(), failure == nil, let baseDraft = draft, baseDraft.id > 0 else {
+            await restore()
+            return false
+        }
+        let baseID = baseDraft.id
+        let baseRevision = committed.revision
+
+        var d1 = baseDraft
+        d1.addSegment(from: SketchUV(u: 0, v: 20), to: SketchUV(u: 30, v: 20), through: nil)
+        var d2 = d1
+        d2.addSegment(from: SketchUV(u: 0, v: 40), to: SketchUV(u: 30, v: 40), through: nil)
+        let stepsBeforeCoalesce = await session.historyStats().steps
+        draft = d1
+        persistStroke(d1)
+        draft = d2
+        persistStroke(d2)
+        guard busy, strokeDrainerRunning, committed.revision == baseRevision,
+              await waitForIdle(), failure == nil else {
+            await restore()
+            return false
+        }
+        let stepsAfterCoalesce = await session.historyStats().steps
+        guard committed.revision == baseRevision + 1,
+              stepsAfterCoalesce == stepsBeforeCoalesce + 1,
+              sameProfiles(draft?.profiles, d2.profiles),
+              sameProfiles(lastStableDraft?.profiles, d2.profiles),
+              draft?.id == baseID, pendingStroke == nil else {
+            await restore()
+            return false
+        }
+
+        var d3 = d2
+        d3.addSegment(from: SketchUV(u: 0, v: 60), to: SketchUV(u: 30, v: 60), through: nil)
+        var d4 = d3
+        d4.addSegment(from: SketchUV(u: 0, v: 80), to: SketchUV(u: 30, v: 80), through: nil)
+        let revisionBeforeD3 = committed.revision
+        let stepsBeforeD3 = await session.historyStats().steps
+        draft = d3
+        persistStroke(d3)
+        await Task.yield()
+        guard busy, strokeDrainerRunning, pendingStroke == nil else {
+            await restore()
+            return false
+        }
+        draft = d4
+        persistStroke(d4)
+        guard await waitForIdle(), failure == nil else {
+            await restore()
+            return false
+        }
+        let stepsAfterD4 = await session.historyStats().steps
+        let storedD4 = committed.sketches.first(where: { $0.id == baseID })
+        guard committed.revision == revisionBeforeD3 + 2,
+              stepsAfterD4 == stepsBeforeD3 + 2,
+              sameProfiles(draft?.profiles, d4.profiles),
+              sameProfiles(lastStableDraft?.profiles, d4.profiles),
+              storedD4?.profiles.count == d4.profiles.count,
+              pendingStroke == nil else {
+            await restore()
+            return false
+        }
+
+        let revisionBeforeExternal = committed.revision
+        busy = true
+        var d5 = d4
+        d5.addSegment(from: SketchUV(u: 0, v: 100), to: SketchUV(u: 30, v: 100), through: nil)
+        draft = d5
+        persistStroke(d5)
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        guard strokeDrainerRunning, pendingStroke != nil,
+              committed.revision == revisionBeforeExternal else {
+            busy = false
+            await restore()
+            return false
+        }
+        busy = false
+        guard await waitForIdle(), failure == nil,
+              committed.revision == revisionBeforeExternal + 1,
+              sameProfiles(draft?.profiles, d5.profiles) else {
+            await restore()
+            return false
+        }
+
+        let revisionBeforeFail = committed.revision
+        var bad = d5
+        bad.name = "   "
+        bad.addSegment(from: SketchUV(u: 0, v: 120), to: SketchUV(u: 30, v: 120), through: nil)
+        draft = bad
+        persistStroke(bad)
+        guard await waitForIdle() else {
+            await restore()
+            return false
+        }
+        let rolledBack = failure != nil && !busy && !strokeDrainerRunning &&
+            pendingStroke == nil && committed.revision == revisionBeforeFail &&
+            draft?.id == baseID && sameProfiles(draft?.profiles, d5.profiles) &&
+            sameProfiles(lastStableDraft?.profiles, d5.profiles)
+
+        await restore()
+        return rolledBack
+    }
+
+    // MARK: - Beta state/session integration self-check helpers
+
+    private func waitForModelPreview(_ command: ModelEdit, timeout: TimeInterval = 8) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let task = previewTask { await task.value }
+            if edit == command, failure == nil, preview != nil, previewedEdit == command, previewTask == nil {
+                return true
+            }
+            if edit == command, failure != nil, preview == nil, previewedEdit == nil, previewTask == nil {
+                return false
+            }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return false
+    }
+
+    private func selfCheckPreviewAndCommit(_ command: ModelEdit) async -> Bool {
+        guard !busy, !saving else { return false }
+        failure = nil
+        modelNumber = nil
+        let beforeRevision = committed.revision
+        edit = command
+        updateModelPreview(command)
+        guard await waitForModelPreview(command) else { return false }
+        runModel(command)
+        guard await waitForIdle() else { return false }
+        return committed.revision != beforeRevision && edit == nil && failure == nil
+    }
+
+    private func calculatorModelSelfCheck() -> Bool {
+        let any = SketchPadRule.unrestricted
+        var precedence = SketchPadModel()
+        for key in ["2", "+", "3", "×", "4"] { _ = precedence.press(key, rule: any) }
+        guard precedence.previewValue == 14, precedence.canSubmit(rule: any),
+              precedence.press("OK", rule: any) == 14, precedence.entryText == "14" else {
+            return false
+        }
+        var leftAssoc = SketchPadModel()
+        for key in ["1", "0", "−", "3", "−", "2"] { _ = leftAssoc.press(key, rule: any) }
+        guard leftAssoc.press("OK", rule: any) == 5 else { return false }
+        var sign = SketchPadModel(entry: "12")
+        _ = sign.press("±", rule: any)
+        guard sign.entryText == "-12" else { return false }
+        _ = sign.press("⌫", rule: any)
+        guard sign.entryText == "-1" else { return false }
+        var restore = SketchPadModel()
+        for key in ["1", "2", "+"] { _ = restore.press(key, rule: any) }
+        _ = restore.press("⌫", rule: any)
+        guard restore.entryText == "12", restore.expression.isEmpty else { return false }
+        var dividedByZero = SketchPadModel()
+        for key in ["1", "2", "÷", "0"] { _ = dividedByZero.press(key, rule: any) }
+        guard dividedByZero.localError == "不能除以 0",
+              !dividedByZero.canSubmit(rule: any),
+              dividedByZero.press("OK", rule: any) == nil else { return false }
+        _ = dividedByZero.press("5", rule: any)
+        guard let recovered = dividedByZero.previewValue, abs(recovered - 2.4) < 1e-9,
+              dividedByZero.canSubmit(rule: any) else { return false }
+        var incomplete = SketchPadModel()
+        for key in ["1", "+"] { _ = incomplete.press(key, rule: any) }
+        guard !incomplete.canSubmit(rule: any),
+              incomplete.press("OK", rule: any) == nil,
+              incomplete.localError == "请输入完整算式" else { return false }
+        var empty = SketchPadModel()
+        guard !empty.canSubmit(rule: any), empty.press("OK", rule: any) == nil,
+              empty.localError == "请输入完整算式" else { return false }
+        guard any.validate(.nan) != nil, any.validate(.infinity) != nil,
+              SketchPadRule.positive.validate(0) != nil,
+              SketchPadRule.nonZero.validate(0) != nil,
+              SketchPadRule.count().validate(2.5) != nil,
+              SketchPadRule.count().validate(1) != nil,
+              SketchPadRule.count().validate(101) != nil,
+              SketchPadRule.count().validate(2) == nil,
+              SketchPadRule.count().validate(100) == nil,
+              SketchPadModel(entry: "nan").canSubmit(rule: any) == false,
+              SketchPadModel(entry: "2.5").canSubmit(rule: .count()) == false else { return false }
+        return true
+    }
+
+    /// State/session integration checks (not human Pencil acceptance). Runs on
+    /// temporary sessions/state and restores original session, state and disk
+    /// recovery/project directories before returning so subsequent Bambu/Gmsh
+    /// independent readback and crash-resume see the original sample unchanged.
+    private func verifyBetaPreviewAndHistory() async throws -> String {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.BetaPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        guard calculatorModelSelfCheck() else { throw fail("calculator model precedence/sign/backspace/invalid-input regression") }
+        let fm = FileManager.default
+        let savedSession = session
+        let savedCommitted = committed
+        let savedDraft = draft
+        let savedStable = lastStableDraft
+        let savedSelection = selection
+        let savedFile = file
+        let savedDiskRevision = diskRevision
+        let savedBaselineState = savedBaseline
+        let savedCamera = camera
+        let savedRecoveryRevision = recoveryRevision
+        let savedRecoveryFailed = recoveryFailed
+        let savedLastSaveFailed = lastSaveFailed
+        let savedMessage = message
+        let savedFailure = failure
+        let recDir = try await savedSession.recoveryDirectoryURL()
+        let projDir = try await savedSession.projectDirectoryURL()
+        let priorRecPaths = Set(((try? fm.contentsOfDirectory(at: recDir, includingPropertiesForKeys: nil)) ?? []).map(\.path))
+        let priorProjPaths = Set(((try? fm.contentsOfDirectory(at: projDir, includingPropertiesForKeys: nil)) ?? []).map(\.path))
+
+        func cleanNewDiskFiles() {
+            if let entries = try? fm.contentsOfDirectory(at: recDir, includingPropertiesForKeys: nil) {
+                for entry in entries where !priorRecPaths.contains(entry.path) {
+                    guard entry.lastPathComponent.hasSuffix(".rad3d") || entry.lastPathComponent.hasSuffix(".rad3d.bak") ||
+                          entry.lastPathComponent.hasSuffix(".lock") else { continue }
+                    if let values = try? entry.resourceValues(forKeys: [.isDirectoryKey]), values.isDirectory == true { continue }
+                    try? fm.removeItem(at: entry)
+                }
+            }
+            if let entries = try? fm.contentsOfDirectory(at: projDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                for entry in entries where !priorProjPaths.contains(entry.path) {
+                    guard entry.pathExtension == "rad3d", !entry.hasDirectoryPath else { continue }
+                    try? fm.removeItem(at: entry)
+                    try? fm.removeItem(at: URL(fileURLWithPath: entry.path + ".bak"))
+                    try? fm.removeItem(at: URL(fileURLWithPath: entry.path + ".lock"))
+                }
+            }
+        }
+
+        func restore() async {
+            previewTask?.cancel()
+            previewTask = nil
+            pairTask?.cancel()
+            pairTask = nil
+            dragTask?.cancel()
+            dragTask = nil
+            let active = session
+            await active.discard()
+            pendingStroke = nil
+            busy = false
+            saving = false
+            strokeDrainerRunning = false
+            resetTransientEditingState()
+            session = savedSession
+            await savedSession.discard()
+            committed = savedCommitted
+            draft = savedDraft
+            lastStableDraft = savedStable
+            selection = savedSelection
+            file = savedFile
+            diskRevision = savedDiskRevision
+            savedBaseline = savedBaselineState
+            camera = savedCamera
+            recoveryRevision = savedRecoveryRevision
+            recoveryFailed = savedRecoveryFailed
+            lastSaveFailed = savedLastSaveFailed
+            message = savedMessage
+            failure = savedFailure
+            cleanNewDiskFiles()
+        }
+        defer { cleanNewDiskFiles() }
+
+        do {
+            // A. Save status machine, manual save failure retention, recovery retry, undo-clean dirty.
+            session = PlateSession()
+            committed = PlateState()
+            file = nil; diskRevision = nil; savedBaseline = nil
+            recoveryRevision = nil; recoveryFailed = false; lastSaveFailed = false
+            edit = nil; preview = nil; previewedEdit = nil; draft = nil; lastStableDraft = nil
+            pendingStroke = nil; failure = nil; message = ""; saving = false; busy = false
+            guard !dirty, saveStatus.isEmpty else { throw fail("blank status not clean") }
+            let box0 = try await session.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 40, 30]), revision: 0)
+            committed = box0
+            guard dirty, saveStatus == "未保存" else { throw fail("unsaved status after first commit") }
+            await checkpoint(force: true)
+            guard !recoveryFailed, recoveryRevision == committed.revision, saveStatus == "已自动保存副本" else {
+                throw fail("auto-saved status missing")
+            }
+            saving = true
+            let savingLabel = saveStatus
+            saving = false
+            guard savingLabel == "保存中…" else { throw fail("saving status label") }
+            await session.failNextCheckpoint()
+            await checkpoint(force: true)
+            guard recoveryFailed, saveStatus == "自动保存失败" else { throw fail("checkpoint failure state") }
+            retryCheckpoint()
+            for _ in 0..<100 where recoveryFailed {
+                try await Task.sleep(nanoseconds: 30_000_000)
+            }
+            guard !recoveryFailed, saveStatus == "已自动保存副本" else { throw fail("checkpoint retry UI did not recover") }
+
+            save("beta-UI保存-\(UUID().uuidString.prefix(8))", updating: false)
+            guard await waitForIdle(), failure == nil, let savedURL = file, !dirty, saveStatus == "已保存" else {
+                throw fail("manual save did not reach saved status: \(failure ?? "none")")
+            }
+            guard let extFeature = committed.items.first(where: { $0.operation == .extrude })?.feature else {
+                throw fail("feature for update missing")
+            }
+            let modified = try await session.apply(ModelEdit(op: .update, face: extFeature, amount: 9), revision: committed.revision)
+            committed = modified
+            guard dirty, saveStatus != "已保存" else { throw fail("post-save edit not dirty") }
+            let undone = try await session.apply(ModelEdit(op: .undo), revision: modified.revision)
+            committed = undone
+            guard committed.revision != (diskRevision ?? 0), !dirty, saveStatus == "已保存" else {
+                throw fail("undo back to saved geometry still reported dirty")
+            }
+            // Real C++ stale-revision write failure: file, baseline and status must not be faked.
+            let correctDiskRevision = diskRevision
+            let baselineBeforeFail = savedBaseline
+            diskRevision = (correctDiskRevision ?? committed.revision) &+ 99
+            save(title, updating: true)
+            guard await waitForIdle(), failure != nil, file == savedURL, saveStatus != "已保存",
+                  savedBaseline?.volume == baselineBeforeFail?.volume,
+                  savedBaseline?.sketches == baselineBeforeFail?.sketches else {
+                throw fail("failed manual save overwrote file/status")
+            }
+            let (onDiskAfterFail, _) = try await PlateSession().load(savedURL)
+            guard abs(onDiskAfterFail.volume - committed.volume) < 1e-5 else {
+                throw fail("failed manual save altered on-disk file")
+            }
+            diskRevision = correctDiskRevision
+            failure = nil
+            lastSaveFailed = false
+            guard !dirty, saveStatus == "已保存" else { throw fail("restore clean diskRevision failed") }
+
+            // B. 50 rapid parameter changes settle on last input; cancel writes nothing.
+            session = PlateSession()
+            committed = try await session.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 40, 30]), revision: 0)
+            file = nil; savedBaseline = nil; draft = nil; lastStableDraft = nil
+            edit = nil; preview = nil; previewedEdit = nil; failure = nil
+            guard let top = committed.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) else {
+                throw fail("top face missing")
+            }
+            let baseCmd = ModelEdit(op: .pushPull, body: Int32(top.body), face: Int32(top.element), amount: 1)
+            for i in 1...50 {
+                var c = baseCmd
+                c.amount = Double(i) * 0.5
+                edit = c
+                updateModelPreview(c)
+            }
+            guard let lastCmd = edit else { throw fail("last rapid command missing") }
+            let ref = PlateSession()
+            let refBase = try await ref.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 40, 30]), revision: 0)
+            let expectedLast = try await ref.apply(lastCmd, revision: refBase.revision, preview: true)
+            guard await waitForModelPreview(lastCmd), let p50 = preview,
+                  abs(p50.volume - expectedLast.volume) < 1e-3 else {
+                throw fail("50 rapid previews settled on stale value: \(preview?.volume ?? -1) vs \(expectedLast.volume)")
+            }
+            let stepsBeforeCancel = await session.historyStats().steps
+            let volumeBeforeCancel = committed.volume
+            let revisionBeforeCancel = committed.revision
+            cancelEditCommand()
+            let stepsAfterCancel = await session.historyStats().steps
+            guard preview == nil, previewedEdit == nil, edit == nil,
+                  committed.revision == revisionBeforeCancel, abs(committed.volume - volumeBeforeCancel) < 1e-9,
+                  stepsAfterCancel == stepsBeforeCancel else {
+                throw fail("cancel after rapid preview altered formal state")
+            }
+
+            // C. In-flight cancel and tool switch cannot resurrect old previews.
+            edit = baseCmd
+            updateModelPreview(baseCmd)
+            let stale1 = previewTask
+            cancelEditCommand()
+            if let stale1 { _ = await stale1.value }
+            try await Task.sleep(nanoseconds: 250_000_000)
+            guard preview == nil, previewedEdit == nil, committed.revision == revisionBeforeCancel else {
+                throw fail("cancelled preview resurrected")
+            }
+            edit = baseCmd
+            updateModelPreview(baseCmd)
+            let stale2 = previewTask
+            begin(.rotate)
+            guard let rotateCmd = edit, rotateCmd.op == .rotate else { throw fail("tool switch to rotate failed") }
+            updateModelPreview(rotateCmd)
+            if let stale2 { _ = await stale2.value }
+            guard await waitForModelPreview(rotateCmd), previewedEdit?.op == .rotate,
+                  abs(committed.volume - volumeBeforeCancel) < 1e-6 else {
+                throw fail("old preview overwrote tool switch preview")
+            }
+            cancelEditCommand()
+            guard preview == nil, previewedEdit == nil, edit == nil else { throw fail("rotate cancel left preview") }
+
+            // D. Invalid preview confirm guard; .through at zero; valid commit +1 undo.
+            guard let mesh = committed.mesh, let lines = mesh.buffers["segments"], let refs = mesh.buffers["edges"] else {
+                throw fail("box mesh buffers missing")
+            }
+            var verticalEdges = Set<UInt32>()
+            for i in 0..<(refs.count / 8) {
+                func coord(_ j: Int) -> Float { lines.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 24 + j * 4, as: Float.self) } }
+                if abs(coord(2) - coord(5)) > 5.99 {
+                    verticalEdges.insert(refs.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i * 8 + 4, as: UInt32.self) })
+                }
+            }
+            guard verticalEdges.count >= 4 else { throw fail("vertical edges missing") }
+            let badFillet = ModelEdit(op: .fillet, body: Int32(top.body), amount: 100,
+                                      data: verticalEdges.sorted().map { Double($0) })
+            edit = badFillet
+            updateModelPreview(badFillet)
+            _ = await waitForModelPreview(badFillet)
+            let badSteps = await session.historyStats().steps
+            runModel(badFillet)
+            let badStepsAfterRun = await session.historyStats().steps
+            guard preview == nil, previewedEdit == nil, failure != nil, edit == badFillet,
+                  !modelConfirmEnabled(badFillet), !busy,
+                  badStepsAfterRun == badSteps,
+                  abs(committed.volume - volumeBeforeCancel) < 1e-5 else {
+                throw fail("invalid preview was confirmable or committed")
+            }
+            cancelEditCommand()
+            guard edit == nil else { throw fail("cancel after invalid preview failed") }
+            let goodPush = ModelEdit(op: .pushPull, body: Int32(top.body), face: Int32(top.element), amount: 2)
+            edit = goodPush
+            updateModelPreview(goodPush)
+            guard await waitForModelPreview(goodPush), modelConfirmEnabled(goodPush) else {
+                throw fail("valid push preview after failure not confirmable")
+            }
+            let beforeGoodSteps = await session.historyStats().steps
+            runModel(goodPush)
+            let goodIdle = await waitForIdle()
+            let afterGoodSteps = await session.historyStats().steps
+            guard goodIdle, failure == nil, afterGoodSteps == beforeGoodSteps + 1,
+                  abs(committed.volume - (volumeBeforeCancel + 40 * 30 * 2)) < 1e-3 else {
+                throw fail("valid push did not commit with exactly one undo")
+            }
+
+            let volumeBeforeThrough = committed.volume
+            let boxHeight = volumeBeforeThrough / (40.0 * 30.0)
+            guard boxHeight > 1 else { throw fail("unexpected box height before through") }
+            var circle = Draft()
+            circle.name = "贯穿零距离验证"
+            circle.plane = SketchPlane(origin: [0, 0, boxHeight], normal: [0, 0, 1], right: [1, 0, 0])
+            circle.addCircle(center: SketchUV(u: 12, v: 10), radius: 3)
+            let circleState = try await session.applySketch(.put(circle))
+            guard let circleSnap = circleState.sketches.first(where: { $0.name == circle.name }) else {
+                throw fail("through circle sketch missing")
+            }
+            committed = circleState
+            let stepsBeforeThrough = await session.historyStats().steps
+            let throughZero = ModelEdit(op: .through, body: Int32(top.body), sketchId: circleSnap.id, contour: 0, amount: 0)
+            regionSketch = circleSnap
+            regionProfile = 0
+            edit = throughZero
+            updateModelPreview(throughZero)
+            guard await waitForModelPreview(throughZero), modelConfirmEnabled(throughZero), throughZero.amount == 0 else {
+                throw fail("through amount=0 preview/confirm blocked: \(failure ?? "none")")
+            }
+            runModel(throughZero)
+            let throughIdle = await waitForIdle()
+            let afterThroughSteps = await session.historyStats().steps
+            guard throughIdle, failure == nil,
+                  abs(committed.volume - (volumeBeforeThrough - 9 * Double.pi * boxHeight)) < 1e-3,
+                  afterThroughSteps == stepsBeforeThrough + 1 else {
+                throw fail("through amount=0 commit volume/history wrong: \(committed.volume)")
+            }
+
+            // E. Calculator stays open on amount preview changes, closes on target change.
+            guard modelEditTargetKey(baseCmd) != nil else { throw fail("target key nil") }
+            var amountChanged = baseCmd
+            amountChanged.amount = 4.5
+            guard modelEditTargetKey(baseCmd) == modelEditTargetKey(amountChanged) else { throw fail("amount changed target key") }
+            var bodyChanged = baseCmd
+            bodyChanged.body += 1
+            guard modelEditTargetKey(baseCmd) != modelEditTargetKey(bodyChanged) else { throw fail("body did not change target key") }
+            edit = baseCmd
+            updateModelPreview(baseCmd)
+            guard await waitForModelPreview(baseCmd) else { throw fail("base push preview for pad failed") }
+            modelBuffer = "2"
+            modelNumber = ModelNumber(title: "距离", unit: "mm", key: \.amount)
+            try await Task.sleep(nanoseconds: 80_000_000)
+            guard modelNumber != nil else { throw fail("modelNumber closed immediately on open") }
+            edit?.amount = 2.5
+            updateModelPreview(edit)
+            try await Task.sleep(nanoseconds: 120_000_000)
+            guard modelNumber != nil else { throw fail("modelNumber closed on parameter preview change") }
+            edit?.axis = 1
+            try await Task.sleep(nanoseconds: 100_000_000)
+            guard modelNumber == nil else { throw fail("modelNumber did not close on target change") }
+            cancelEditCommand()
+
+            // F. Independent session: redo branch invalidation and 30 mixed undo/redo.
+            let h = PlateSession()
+            let hBase = try await h.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 20, 20]), revision: 0)
+            guard let hFeature = hBase.items.first(where: { $0.operation == .extrude })?.feature else { throw fail("h feature") }
+            let hA = try await h.apply(ModelEdit(op: .update, face: hFeature, amount: 8), revision: hBase.revision)
+            let hB = try await h.apply(ModelEdit(op: .update, face: hFeature, amount: 10), revision: hA.revision)
+            let hUndo = try await h.apply(ModelEdit(op: .undo), revision: hB.revision)
+            let canRedoBranch = await h.canRedoNow()
+            guard abs(hUndo.volume - hA.volume) < 1e-5, canRedoBranch else { throw fail("branch undo did not enable redo") }
+            let hC = try await h.apply(ModelEdit(op: .update, face: hFeature, amount: 12), revision: hUndo.revision)
+            let canRedoAfterC = await h.canRedoNow()
+            guard !canRedoAfterC else { throw fail("new edit after undo kept redo branch") }
+            do { _ = try await h.apply(ModelEdit(op: .redo), revision: hC.revision) } catch { }
+            let canRedoAfterAttempt = await h.canRedoNow()
+            let volumeAfterRedoAttempt = try await h.currentVolume()
+            guard !canRedoAfterAttempt, abs(volumeAfterRedoAttempt - hC.volume) < 1e-6 else {
+                throw fail("redo after branch cleared changed C geometry")
+            }
+
+            let m = PlateSession()
+            let mStartSteps = await m.historyStats().steps
+            var volumes: [Double] = [0]
+            var mLast = PlateState()
+            var feature1ID: Int32 = 0
+            var mRev: UInt64 = 0
+            for k in 1...30 {
+                let next: PlateState
+                if k == 1 {
+                    var d = Draft(); d.name = "混合圆1"; d.addCircle(center: SketchUV(u: 50, v: 0), radius: 8)
+                    next = try await m.applySketch(.put(d), baseRevision: mRev)
+                    feature1ID = next.sketches.first(where: { $0.name == "混合圆1" })?.id ?? 0
+                } else if k == 2 {
+                    next = try await m.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 40, 30]), revision: mRev)
+                } else if k == 3 {
+                    var d = Draft(); d.name = "混合圆2"; d.addCircle(center: SketchUV(u: 80, v: 0), radius: 4)
+                    next = try await m.applySketch(.put(d), baseRevision: mRev)
+                } else if k % 2 == 0 {
+                    guard let topM = mLast.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) else {
+                        throw fail("mixed pushPull top missing at k=\(k)")
+                    }
+                    next = try await m.apply(ModelEdit(op: .pushPull, body: Int32(topM.body), face: Int32(topM.element), amount: 0.25), revision: mRev)
+                } else {
+                    next = try await m.applySketch(.dimension(feature1ID, contour: 0, edge: 0, value: 6.0 + Double(k) * 0.2), baseRevision: mRev)
+                }
+                mRev = next.revision
+                mLast = next
+                volumes.append(next.volume)
+                let stepsNow = await m.historyStats().steps
+                guard stepsNow == mStartSteps + k, feature1ID != 0 || k == 1 else {
+                    throw fail("mixed commit \(k) history steps mismatch: \(stepsNow)")
+                }
+            }
+            guard volumes.count == 31 else { throw fail("mixed volume log count") }
+            var cursor = mLast
+            // historySteps() is past.size()+future.size(), so total stack depth
+            // stays mStartSteps+30 across undo/redo; verify undo/redo availability flags.
+            for step in 1...30 {
+                cursor = try await m.apply(ModelEdit(op: .undo), revision: cursor.revision)
+                let expectedV = volumes[30 - step]
+                let stepsNow = await m.historyStats().steps
+                let canU = await m.canUndoNow(), canR = await m.canRedoNow()
+                guard abs(cursor.volume - expectedV) < 0.01, stepsNow == mStartSteps + 30,
+                      canR, canU == (step < 30) else {
+                    throw fail("mixed undo \(step) mismatch: \(cursor.volume) vs \(expectedV), steps \(stepsNow), canU=\(canU), canR=\(canR)")
+                }
+            }
+            for step in 1...30 {
+                cursor = try await m.apply(ModelEdit(op: .redo), revision: cursor.revision)
+                let stepsNow = await m.historyStats().steps
+                let canU = await m.canUndoNow(), canR = await m.canRedoNow()
+                guard stepsNow == mStartSteps + 30, canU, canR == (step < 30) else {
+                    throw fail("mixed redo \(step) stack/canUndo mismatch: steps \(stepsNow), canU=\(canU), canR=\(canR)")
+                }
+                let expectedV = volumes[step]
+                guard abs(cursor.volume - expectedV) < 0.01 else {
+                    throw fail("mixed redo \(step) mismatch: \(cursor.volume) vs \(expectedV)")
+                }
+            }
+            guard abs(cursor.volume - volumes[30]) < 0.01 else { throw fail("final redo volume mismatch") }
+
+            // G. Preview is never written to manual save or recovery; lifecycle notifications do not commit.
+            let ps = PlateSession()
+            let psBase = try await ps.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 25, 20]), revision: 0)
+            guard let psTop = psBase.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) else { throw fail("ps top") }
+            let psPreviewCmd = ModelEdit(op: .pushPull, body: Int32(psTop.body), face: Int32(psTop.element), amount: 5)
+            let psPreviewState = try await ps.apply(psPreviewCmd, revision: psBase.revision, preview: true)
+            guard psPreviewState.volume > psBase.volume + 100 else { throw fail("ps preview not larger") }
+            let psSaveFile = projDir.appendingPathComponent("beta-preview-not-saved-\(UUID().uuidString.prefix(8)).rad3d")
+            _ = try await ps.save(to: psSaveFile, diskRevision: nil)
+            let (psReopened, _) = try await PlateSession().load(psSaveFile)
+            guard abs(psReopened.volume - psBase.volume) < 1e-5 else { throw fail("preview leaked into manual save") }
+            let psSnaps = try await ps.checkpoint("beta-preview-not-recovery", force: true)
+            guard let psSnap = psSnaps.first else { throw fail("ps checkpoint missing") }
+            let (psRecovered, _) = try await PlateSession().load(psSnap)
+            guard abs(psRecovered.volume - psBase.volume) < 1e-5 else { throw fail("preview leaked into recovery snapshot") }
+            session = ps
+            committed = psBase
+            edit = psPreviewCmd
+            updateModelPreview(psPreviewCmd)
+            guard await waitForModelPreview(psPreviewCmd) else { throw fail("UI preview for lifecycle check missing") }
+            let psSteps = await ps.historyStats().steps
+            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+            try await Task.sleep(nanoseconds: 80_000_000)
+            let psVolumeAfterLifecycle = try await ps.currentVolume()
+            let psStepsAfterLifecycle = await ps.historyStats().steps
+            guard edit != nil, preview != nil, committed.revision == psBase.revision,
+                  abs(psVolumeAfterLifecycle - psBase.volume) < 1e-6,
+                  psStepsAfterLifecycle == psSteps else {
+                throw fail("background/foreground committed preview")
+            }
+            cancelEditCommand()
+
+            // H. Loading another project clears every transient residual and undo stack.
+            let targetSaver = PlateSession()
+            let targetBuilt = try await targetSaver.apply(ModelEdit(op: .extrude, amount: 4, data: [0, 0, 12, 10]), revision: 0)
+            let targetURL = projDir.appendingPathComponent("beta-switch-target-\(UUID().uuidString.prefix(8)).rad3d")
+            _ = try await targetSaver.save(to: targetURL, diskRevision: nil)
+            pairTool = .loft
+            pairPicks = [ProfilePairPick(sketchID: 1, profile: 0, anchor: .zero)]
+            pairPreview = PlateState(volume: 999)
+            selection.kind = .face
+            selection.multiple = true
+            selection.ids = [PickID(1, 2)]
+            pendingEdgeTool = .fillet
+            selectedRegion = 0
+            edit = psPreviewCmd
+            preview = PlateState(volume: 123)
+            modelNumber = ModelNumber(title: "测试", unit: "mm", key: \.amount)
+            dimensionPrompt = true
+            try await loadProject(targetURL)
+            let loadedCanUndo = await session.canUndoNow()
+            let loadedSteps = await session.historyStats().steps
+            guard edit == nil, preview == nil, previewedEdit == nil, pairPreview == nil, pairTool == nil,
+                  pairPicks.isEmpty, selection.ids.isEmpty, !selection.multiple, pendingEdgeTool == nil,
+                  regionSketch == nil, selectedRegion == nil, modelNumber == nil, !dimensionPrompt,
+                  draft == nil, file?.path == targetURL.path, committed.bodies.count == 1,
+                  abs(committed.volume - targetBuilt.volume) < 1e-5,
+                  !dirty, saveStatus == "已保存",
+                  !loadedCanUndo, loadedSteps == 0 else {
+                throw fail("loadProject left transient residual or undo history")
+            }
+
+            // I. Camera yaw/tilt stable across exitSketch/region extrusion; blank keeps sketch & history.
+            var sk = Draft()
+            sk.name = "相机与空白验证"
+            let corners = [SketchUV(u: 0, v: 0), SketchUV(u: 25, v: 0), SketchUV(u: 25, v: 18), SketchUV(u: 0, v: 18), SketchUV(u: 0, v: 0)]
+            for (a, b) in zip(corners, corners.dropFirst()) { sk.addSegment(from: a, to: b, through: nil) }
+            let skState = try await session.applySketch(.put(sk))
+            committed = skState
+            guard let skSnap = skState.sketches.first(where: { $0.name == sk.name }) else { throw fail("camera sketch missing") }
+            draft = Draft(snapshot: skSnap)
+            lastStableDraft = draft
+            camera.yaw = 0.42; camera.tilt = -0.77
+            let yaw0 = camera.yaw, tilt0 = camera.tilt
+            exitSketch()
+            guard draft == nil, camera.yaw == yaw0, camera.tilt == tilt0 else { throw fail("exitSketch reset camera or missed draft exit") }
+            draft = Draft(snapshot: skSnap)
+            draft?.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
+            lastStableDraft = draft
+            selection.multiple = true
+            selection.ids = [PickID(3, 4)]
+            let blankRev = committed.revision
+            let blankSteps = await session.historyStats().steps
+            clearCanvasSelectionState()
+            clearSketchBlankSelection()
+            let blankStepsAfter = await session.historyStats().steps
+            guard draft != nil, draft?.picks.isEmpty == true, selection.ids.isEmpty, !selection.multiple,
+                  committed.revision == blankRev, blankStepsAfter == blankSteps else {
+                throw fail("blank clear exited sketch or wrote history")
+            }
+            exitSketch()
+            regionSketch = skSnap
+            regionSketchID = skSnap.id
+            regionProfile = 0
+            beginRegion(.extrude, sketch: skSnap)
+            changeDistance(4)
+            let regionPreviewCmd = edit ?? ModelEdit(op: .extrude)
+            guard await waitForModelPreview(regionPreviewCmd), camera.yaw == yaw0, camera.tilt == tilt0 else {
+                throw fail("region extrusion preview changed camera direction: \(failure ?? "none")")
+            }
+            cancelEditCommand()
+
+            // J. Cross-body / empty fillet guards and real constraint removal/undo/failure paths.
+            draft = nil; lastStableDraft = nil
+            pendingEdgeTool = .fillet
+            selection.kind = .edge
+            selection.ids = [PickID(1, 10), PickID(2, 11)]
+            let guardSteps = await session.historyStats().steps
+            let guardVolume = committed.volume
+            begin(.fillet)
+            let guardStepsAfter = await session.historyStats().steps
+            guard edit == nil, failure != nil, pendingEdgeTool == .fillet,
+                  committed.volume == guardVolume, guardStepsAfter == guardSteps else {
+                throw fail("cross-body fillet was not refused atomically")
+            }
+            selection.ids = []
+            begin(.chamfer)
+            guard edit == nil, failure != nil, pendingEdgeTool == .fillet else { throw fail("empty edge chamfer enabled") }
+            pendingEdgeTool = nil
+            failure = nil
+            clearSelectionAndResidualModes(clearEdgeTool: true)
+
+            let cs = PlateSession()
+            var rect = Draft()
+            rect.name = "约束删除集成"
+            let rp = [SketchUV(u: 0, v: 0), SketchUV(u: 40, v: 0), SketchUV(u: 40, v: 20), SketchUV(u: 0, v: 20), SketchUV(u: 0, v: 0)]
+            for (a, b) in zip(rp, rp.dropFirst()) { rect.addSegment(from: a, to: b, through: nil) }
+            let rectPut = try await cs.applySketch(.put(rect))
+            guard let rectSnap0 = rectPut.sketches.first else { throw fail("constraint rect missing") }
+            let withC = try await cs.applySketch(
+                .addConstraint(rectSnap0.id, SketchConstraint(id: 0, kind: .length, contour: 0, edge: 0, value: 40)),
+                baseRevision: rectPut.revision)
+            guard let withCSnap = withC.sketches.first(where: { $0.id == rectSnap0.id }),
+                  let cid = withCSnap.constraints.first(where: { $0.kind == .length })?.id else {
+                throw fail("length constraint missing")
+            }
+            session = cs
+            committed = withC
+            draft = Draft(snapshot: withCSnap)
+            lastStableDraft = draft
+            showConstraintList = true
+            failure = nil
+            let cStepsBefore = await cs.historyStats().steps
+            let cIdsBefore = Set(withCSnap.constraints.map(\.id))
+            removeConstraint(SketchConstraint(id: cid, kind: .length, contour: 0, edge: 0, value: 40))
+            let removeIdle = await waitForIdle()
+            let cStepsAfterRemove = await cs.historyStats().steps
+            guard removeIdle, failure == nil, showConstraintList,
+                  draft?.constraints.contains(where: { $0.id == cid }) == false,
+                  cStepsAfterRemove == cStepsBefore + 1 else {
+                throw fail("removeConstraint did not remove once or closed panel: \(failure ?? "none")")
+            }
+            undoSketch()
+            guard await waitForIdle(), failure == nil,
+                  draft?.constraints.contains(where: { $0.id == cid }) == true else {
+                throw fail("undo did not restore removed constraint")
+            }
+            let cStepsAfterUndo = await cs.historyStats().steps
+            let badConstraint = SketchConstraint(id: 999_999, kind: .length, contour: 0, edge: 0, value: 40)
+            removeConstraint(badConstraint)
+            let badRemoveIdle = await waitForIdle()
+            let cStepsAfterBad = await cs.historyStats().steps
+            guard badRemoveIdle, failure != nil,
+                  Set(draft?.constraints.map(\.id) ?? []) == cIdsBefore,
+                  cStepsAfterBad == cStepsAfterUndo else {
+                throw fail("failed constraint removal altered sketch or hid failure")
+            }
+            failure = nil
+            var conflictProbe = draft ?? Draft()
+            conflictProbe.overConstrained = true
+            conflictProbe.analysisFailed = false
+            conflictProbe.violated = [Int(cid)]
+            let conflictSummary = constraintConflictSummary(conflictProbe)
+            guard conflictSummary.contains("约束"), conflictSummary.contains("#\(cid)"),
+                  constraintViolationIDs(conflictProbe).contains(cid) else {
+                throw fail("conflict summary or localization missing core violated id")
+            }
+            conflictProbe.overConstrained = false
+            conflictProbe.analysisFailed = true
+            guard constraintConflictSummary(conflictProbe).contains("分析失败") else { throw fail("analysis failure summary empty") }
+
+            // Rail short titles (all <=2 Han characters, non-empty).
+            let railTitles = ["线弧","样条","点","矩形","圆","椭圆","多角","槽","投影","修剪","偏移","延伸","圆角",
+                              "平移","旋转","镜像","阵列","构造","普通","对象","删除","撤销","重做","继续","完成","退出",
+                              "平面","标注","拉伸","成型","取消","放样","扫掠","分割","缩放","对齐","草图","推拉","抽壳",
+                              "变换","布尔","吸附","网格","视图","显示","适配","约束","添加","更多","线阵","环阵"]
+            guard railTitles.allSatisfy({ !$0.isEmpty && $0.count <= 2 }),
+                  ProfileTool.allCases.allSatisfy({ let t = profileRailTitle($0); return !t.isEmpty && t.count <= 2 }),
+                  !versionDisplay.isEmpty, versionDisplay.hasPrefix("Rad3D Beta ") else {
+                throw fail("rail short title or version display contract failed")
+            }
+        } catch {
+            await restore()
+            throw error
+        }
+        await restore()
+        // Verify the original C recovery snapshot is still first and loadable.
+        let afterRecoveries = try await savedSession.snapshots()
+        guard let first = afterRecoveries.first else { throw fail("original recovery missing after restore") }
+        let (checkOriginal, _) = try await PlateSession().load(first)
+        let expectedOriginal = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi) * 7 / 6
+        guard abs(checkOriginal.volume - expectedOriginal) < 0.05 else {
+            throw fail("original C recovery changed: \(checkOriginal.volume)")
+        }
+
+        return "betaPreview50=1 previewCancel=1 toolSwitchPreview=1 confirmGuard=1 throughZero=1 modelPadStaysOpen=1 calculatorModel=1 redoBranch=1 undo30Mixed=1 previewNotSaved=1 backgroundSafe=1 switchClean=1 undoStackReset=1 cameraStable=1 blankKeepsSketch=1 edgeGuard=1 cutStaysCut=1 saveStatusMachine=1 manualSaveFailKeep=1 undoCleanDirty=1 recoveryRetryUI=1 constraintRemove=1 constraintFailureKeep=1 constraintNote=1 titlesShort=1 versionText=1"
+    }
+
     private func uiFlowSelfCheck(_ run: UUID) async {
         func fail(_ message: String) -> NSError {
             NSError(domain: "Rad3D.UIFlow", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
@@ -5186,14 +7459,24 @@ struct ContentView: View {
                       saved.profiles.first?.isCircle == circle, let url = recoveries.first else {
                     throw fail("numeric first shape or recovery missing")
                 }
+                let nonEmptySketches = committed.sketches
                 let (restored,_) = try await PlateSession().load(url)
-                guard restored.bodies.isEmpty, restored.sketches == committed.sketches else {
+                guard restored.bodies.isEmpty, restored.sketches == nonEmptySketches else {
                     throw fail("sketch-only recovery changed the sketch")
                 }
                 undoSketch()
+                // Empty document must keep the previous non-empty recovery copy.
                 guard await waitForIdle(), failure == nil, committed.sketches.isEmpty,
-                      !FileManager.default.fileExists(atPath:url.path) else {
-                    throw fail("empty undo kept stale recovery")
+                      FileManager.default.fileExists(atPath:url.path) else {
+                    throw fail("empty undo deleted last non-empty recovery")
+                }
+                let (keptRecovery, _) = try await PlateSession().load(url)
+                guard keptRecovery.sketches == nonEmptySketches else {
+                    throw fail("retained non-empty recovery content changed")
+                }
+                await checkpoint(force: true)
+                guard await waitForIdle(), failure == nil, recoveryFailed == false else {
+                    throw fail("checkpoint on empty after undo failed")
                 }
             }
             session = PlateSession()
@@ -5267,6 +7550,15 @@ struct ContentView: View {
                 throw fail("dimension prompt was not prepared")
             }
             dimensionText = "100"
+            let stepsBeforeDebounce = await session.historyStats().steps
+            applyDimension()
+            let debounceIdle = await waitForIdle()
+            let stepsAfterDebounce = await session.historyStats().steps
+            guard debounceIdle, stepsAfterDebounce == stepsBeforeDebounce else {
+                throw fail("dimension committed before preview settled")
+            }
+            await previewMeasure()
+            guard measureCanAccept else { throw fail("dimension preview did not validate 100") }
             applyDimension()
             dimensionPrompt = false
             pendingDimension = nil
@@ -5283,7 +7575,7 @@ struct ContentView: View {
             }
             selectView(.top)
             begin(.extrude)
-            guard let command = edit else { throw fail("extrude command was not prepared") }
+            guard let command = edit, await waitForModelPreview(command) else { throw fail("extrude command was not previewed") }
             runModel(command)
             guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
                   let firstSketch = committed.sketches.first(where: { $0.id == firstID }),
@@ -5353,9 +7645,22 @@ struct ContentView: View {
             }
             draft?.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
             guard let target = draft?.dimensionTarget else { throw fail("dimension target missing") }
-            pendingDimension = DimensionPrompt(title: target.title, value: 100,
-                                               contour: target.contour, edge: target.edge)
+            dimensionTapped(contour: target.contour, edge: target.edge)
+            guard dimensionPrompt else { throw fail("dimension tap did not open prompt") }
             dimensionText = "120"
+            applyDimension()
+            guard dimensionPrompt else { throw fail("second dimension skipped preview guard") }
+            var validated120 = false
+            for _ in 0..<4 where !validated120 {
+                await previewMeasure()
+                validated120 = measureCanAccept
+                if !validated120, dimensionError != nil || !dimensionPrompt { break }
+            }
+            guard validated120, measureCanAccept else {
+                throw fail("dimension preview did not validate 120 err=\(dimensionError ?? "nil") " +
+                           "dimPrompt=\(dimensionPrompt) hasPending=\(pendingDimension != nil) " +
+                           "closeStack=\(Self.dimCloseStack)")
+            }
             applyDimension()
             pendingDimension = nil
             guard await waitForIdle(), failure == nil,
@@ -5377,6 +7682,35 @@ struct ContentView: View {
             guard SketchSurface.verifySlotHandles() else { throw fail("slot handles") }
             guard try await verifySlotHistory(numericBase) else { throw fail("slot history") }
             guard SketchSurface.verifyLabels() else { throw fail("dimension labels") }
+            guard SketchSurface.verifySplineModeConversion() else { throw fail("spline mode conversion") }
+            do {
+                let savedDraft = draft
+                let savedSplineTool = splineTool
+                let savedSplineMode = splineModeRaw
+                let savedPrimitive = primitive
+                var splineDraft = Draft(plane: 0)
+                _ = splineDraft.applySplineStroke(mode: .fit, stroke: [
+                    SketchUV(u: -20, v: -5), SketchUV(u: -6, v: 12),
+                    SketchUV(u: 8, v: -10), SketchUV(u: 22, v: 4)])
+                splineDraft.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
+                draft = splineDraft
+                splineModeRaw = SketchSplineMode.fit.rawValue
+                activateSpline(.control)
+                let keptPicks = draft?.picks == splineDraft.picks
+                convertSelectedSplines(to: .control)
+                let converted = draft.map {
+                    $0.profiles[0].splineMode(edge: 0) == .control && $0.picks == splineDraft.picks
+                } ?? false
+                draft = savedDraft
+                splineTool = savedSplineTool
+                splineModeRaw = savedSplineMode
+                primitive = savedPrimitive
+                guard keptPicks, converted else { throw fail("spline mode conversion selection") }
+            }
+            guard SketchSurface.verifyBlankTap() else { throw fail("blank tap selection") }
+            guard LabelInputSelfTest.run() else { throw fail("label input pencil filter") }
+            guard verifyPreviewClearSelectionKeepsCommand() else { throw fail("preview blank selection clear") }
+            guard await verifyStrokePersistenceQueue() else { throw fail("stroke persistence queue") }
             guard SketchSurface.verifyRectangleHandles() else { throw fail("rectangle handles") }
             guard try await verifyRectangleHistory(numericBase) else { throw fail("rectangle history") }
             guard try await verifyPolygonHistory(numericBase) else { throw fail("polygon history") }
@@ -5407,10 +7741,27 @@ struct ContentView: View {
                   saved.profiles.count == 10, saved.profiles[0].standalonePoint == true,
                   saved.profiles[4].guideIsIncircle == false, saved.profiles[3].ellipse == SketchEllipse(x:20,y:10), saved.profiles[3].chain.isEmpty else { throw fail("primitive preview") }
             var extensionTest = Draft()
+            extensionTest.name = "共享延伸自检"
             extensionTest.addSegment(from:zero,to:SketchUV(u:5,v:0),through:nil)
             extensionTest.addSegment(from:SketchUV(u:20,v:-10),to:far,through:nil)
-            guard extensionTest.extendLine(at:SketchPick(kind:.vertex,contour:0,index:1)),
-                  extensionTest.profiles[0].end == SketchUV(u:20,v:0) else { throw fail("extend line") }
+            let extSession = PlateSession()
+            let extPut = try await extSession.applySketch(.put(extensionTest))
+            guard let extSnap = extPut.sketches.first(where: { $0.name == extensionTest.name }),
+                  let extCmd = Draft(snapshot: extSnap).extendCommand(
+                      at: SketchPick(kind: .vertex, contour: 0, index: 1)) else {
+                throw fail("shared extend command build")
+            }
+            let extDone = try await extSession.applySketch(extCmd)
+            guard let extDoneSnap = extDone.sketches.first(where: { $0.id == extSnap.id }),
+                  abs(Draft(snapshot: extDoneSnap).profiles[0].end.u - 20) < 1e-5,
+                  abs(Draft(snapshot: extDoneSnap).profiles[0].end.v) < 1e-5 else {
+                throw fail("shared extend end endpoint")
+            }
+            let extUndone = try await extSession.apply(ModelEdit(op: .undo), revision: extDone.revision)
+            guard let extUndoSnap = extUndone.sketches.first(where: { $0.id == extSnap.id }),
+                  abs(Draft(snapshot: extUndoSnap).profiles[0].end.u - 5) < 1e-5 else {
+                throw fail("shared extend one-undo restore")
+            }
             guard let numericRect = Self.numericShape(numericBase, isCircle: false, x: 80, y: 50),
                   numericRect.ready, numericRect.profiles.count == 1,
                   numericRect.profiles[0].edgeCount == 4,
@@ -5735,8 +8086,72 @@ struct ContentView: View {
                 }
             }
             splineTool = false
+            let previewSession = PlateSession()
+            let solidBase = try await previewSession.sample()
+            var rectDraft = Draft()
+            rectDraft.name = "轻量预览验证"
+            rectDraft.addSegment(from: SketchUV(u: 0, v: 0), to: SketchUV(u: 30, v: 0), through: nil)
+            rectDraft.addSegment(from: SketchUV(u: 30, v: 0), to: SketchUV(u: 30, v: 18), through: nil)
+            rectDraft.addSegment(from: SketchUV(u: 30, v: 18), to: SketchUV(u: 0, v: 18), through: nil)
+            rectDraft.addSegment(from: SketchUV(u: 0, v: 18), to: SketchUV(u: 0, v: 0), through: nil)
+            let rectBase = try await previewSession.applySketch(.put(rectDraft), baseRevision: solidBase.revision)
+            guard let rectSnap = rectBase.sketches.first(where: { $0.name == "轻量预览验证" }),
+                  rectBase.mesh != nil, !rectBase.bodies.isEmpty else {
+                throw fail("lightweight preview setup")
+            }
+            var workDraft = Draft(snapshot: rectSnap)
+            workDraft.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
+            var moveInput = ProfileEdit(.translate)
+            moveInput.u = "4"
+            guard let moveCommand = moveInput.command(workDraft) else { throw fail("lightweight preview command") }
+            let lightPreview = try await previewSession.applySketch(moveCommand, previewOnly: true,
+                                                                     baseRevision: rectBase.revision)
+            let committedMove = try await previewSession.applySketch(moveCommand, baseRevision: rectBase.revision)
+            guard lightPreview.mesh == nil, lightPreview.items.isEmpty, lightPreview.volume == 0,
+                  lightPreview.revision == committedMove.revision,
+                  lightPreview.sketches == committedMove.sketches else {
+                throw fail("lightweight preview did not match committed result")
+            }
+            let expectedNext = try await previewSession.applySketch(moveCommand, previewOnly: true,
+                                                                    baseRevision: committedMove.revision)
+            let cancelledPreview = Task { () -> Bool in
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                do {
+                    _ = try await previewSession.applySketch(moveCommand, previewOnly: true,
+                                                             baseRevision: committedMove.revision)
+                    return false
+                } catch is CancellationError {
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            cancelledPreview.cancel()
+            guard await cancelledPreview.value else { throw fail("cancelled preview did not cancel") }
+            let afterCancelPreview = try await previewSession.applySketch(moveCommand, previewOnly: true,
+                                                                         baseRevision: committedMove.revision)
+            let committedAfterCancel = try await previewSession.applySketch(moveCommand,
+                                                                           baseRevision: committedMove.revision)
+            guard afterCancelPreview.revision == expectedNext.revision,
+                  afterCancelPreview.sketches == expectedNext.sketches,
+                  committedAfterCancel.revision == expectedNext.revision,
+                  committedAfterCancel.sketches == expectedNext.sketches else {
+                throw fail("cancelled preview altered session state")
+            }
+            let licenseText = OpenSourceLicenses.pageText
+            for needle in ["Open CASCADE Technology", "Open CASCADE SAS", "8.0.2",
+                           "GNU Lesser General Public License", "GNU LESSER GENERAL PUBLIC LICENSE",
+                           "Open CASCADE exception (version 1.0)",
+                           "https://codeload.github.com/Open-Cascade-SAS/OCCT/tar.gz/83f9abe9477af36e4ca218e1468068aed052779f",
+                           "Copyright (C) 2015 THL A29 Limited, a Tencent company, and Milo Yip.",
+                           "Permission is hereby granted, free of charge",
+                           "Mozilla Public License Version 2.0",
+                           "Exhibit A"] {
+                guard licenseText.contains(needle) else { throw fail("open source license missing: " + needle) }
+            }
             writeUIFlowReport("PASS ui-flow sketches=\(committed.sketches.count) objects=copy/rename/visibility/delete " +
-                              "numericFirst=ok emptyRecovery=ok firstStrokeUndo=ok entryOriginCentre=ok viewRealign=ok constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok primitives=ok polygonEdit=ok rectangleEdit=ok slotEdit=ok labelDrag=ok threePoint=ok ellipse=ok arcSlot=ok loft=ok sweep=ok spline=ok controlMultiSpan=ok newSplineContinuation=ok delete=ok", run: run)
+                              "numericFirst=ok emptyRecovery=ok firstStrokeUndo=ok entryOriginCentre=ok viewRealign=ok constraints=4 dimension=100->120 rebuild=ok undo=ok viewCube=ok numericShapes=ok primitives=ok polygonEdit=ok rectangleEdit=ok slotEdit=ok labelDrag=ok blankTap=ok labelInput=ok previewClear=ok strokeQueue=ok threePoint=ok ellipse=ok arcSlot=ok loft=ok sweep=ok spline=ok controlMultiSpan=ok newSplineContinuation=ok delete=ok " +
+                              "betaMeasureDebounce=1 betaEmptyRecoveryKeep=1 betaBlankClearState=1", run: run)
         } catch {
             writeUIFlowReport("FAIL ui-flow \(error.localizedDescription)", run: run)
         }
@@ -5813,7 +8228,12 @@ struct ContentView: View {
             cancelEditCommand()
             guard preview == nil, committed.revision == frozenRevision else { throw fail("cancel preview") }
             beginRegion(.extrude)
-            runModel(extrude)
+            guard let commitExtrude = edit, commitExtrude.sketchId == extrude.sketchId else {
+                throw fail("second extrude command mismatch")
+            }
+            updateModelPreview(commitExtrude)
+            guard await waitForModelPreview(commitExtrude) else { throw fail("extrude preview before commit missing") }
+            runModel(commitExtrude)
             cancelEditCommand()
             guard busy, edit != nil else { throw fail("cancel unlocked a model commit") }
             guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
@@ -5878,20 +8298,44 @@ struct ContentView: View {
             }
             regionSketch = pickedHole
             regionProfile = pickedProfile
-            beginRegion(.extrude)
+            beginRegion(.cut)
             let baseRevision = committed.revision
+            let yawBeforeEdit = camera.yaw, tiltBeforeEdit = camera.tilt
+            // Explicit region .cut keeps .cut and removes depth |amount| along
+            // -normal into the target regardless of signed slider direction.
+            for distance in [2.0, -2.0] {
+                changeDistance(distance)
+                guard let test = edit, test.op == .cut,
+                      test.body == Int32(body), inlineDistance else { throw fail("cut op changed") }
+                let result = try await session.apply(test, revision: baseRevision, preview: true)
+                guard abs(result.volume - (24000 - 2 * 25 * Double.pi)) < 0.05,
+                      committed.revision == baseRevision else { throw fail("cut preview volume") }
+            }
+            // Face-anchored signed extrusion (IPAD-003): negative direction cuts
+            // into the face, positive direction joins material.
+            edit = ModelEdit(op: .join, body: Int32(body), face: Int32(top.element),
+                             sketchId: pickedHole.id, contour: pickedProfile, amount: 2)
             for distance in [2.0, -2.0] {
                 changeDistance(distance)
                 guard let test = edit, test.op == (distance < 0 ? .cut : .join),
-                      test.body == Int32(body), inlineDistance else { throw fail("wrong extrusion direction") }
+                      test.body == Int32(body), inlineDistance else { throw fail("signed extrusion direction") }
                 let result = try await session.apply(test, revision: baseRevision, preview: true)
                 guard abs(result.volume - (24000 + distance * 25 * Double.pi)) < 0.05,
                       committed.revision == baseRevision else { throw fail("signed extrusion volume") }
             }
+            edit = ModelEdit(op: .join, body: Int32(body), sketchId: pickedHole.id,
+                             contour: pickedProfile, amount: 2)
+            setRegionOp(.join)
+            changeDistance(2)
+            guard let joinTest = edit, joinTest.op == .join else { throw fail("join op not preserved") }
+            let joinPreview = try await session.apply(joinTest, revision: baseRevision, preview: true)
+            guard abs(joinPreview.volume - (24000 + 2 * 25 * Double.pi)) < 0.05 else { throw fail("join preview volume") }
             cancelEditCommand()
+            guard camera.yaw == yawBeforeEdit, camera.tilt == tiltBeforeEdit else { throw fail("extrude preview reset camera") }
             beginRegion(.through)
-            guard let cutCommand = edit, cutCommand.sketchId == storedHole.id else {
-                throw fail("through command was not prepared from 3D region")
+            guard let cutCommand = edit, cutCommand.sketchId == storedHole.id,
+                  await waitForModelPreview(cutCommand) else {
+                throw fail("through command was not previewed")
             }
             runModel(cutCommand)
             let expectedHole = 6 * (4000 - 25 * Double.pi)
@@ -5927,13 +8371,17 @@ struct ContentView: View {
                   turned.items.contains(where: { $0.operation == .rotateEdge && abs($0.amount-90)<1e-6 })
             else { throw fail("edge rotation preview") }
             cancelEditCommand()
-            selection.ids = edgeIDs.sorted().map { PickID(body, $0) }
+            startEdgeTool(.fillet)
+            for edge in edgeIDs.sorted() { selection.canvasTap((PickID(body, edge), .edge), pencil:true) }
+            guard selection.ids.count == 4, selection.multiple else { throw fail("edge multi-select") }
             begin(.fillet)
             guard var fillet = edit, fillet.data.count == 4 else {
                 throw fail("fillet command did not receive four edges")
             }
             fillet.amount = 3
             edit = fillet
+            updateModelPreview(fillet)
+            guard await waitForModelPreview(fillet) else { throw fail("fillet preview missing before commit") }
             runModel(fillet)
             let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
             guard await waitForIdle(), failure == nil, committed.bodies.count == 1,
@@ -6001,13 +8449,22 @@ struct ContentView: View {
             let beforeInvalid = committed
             let invalid = ModelEdit(op: .fillet, body: Int32(body), amount: 100,
                                     data: edgeIDs.sorted().map { Double($0) })
+            edit = invalid
+            updateModelPreview(invalid)
+            _ = await waitForModelPreview(invalid)
+            let stepsBeforeInvalid = await session.historyStats().steps
             runModel(invalid)
-            guard await waitForIdle(), failure != nil,
+            let invalidIdle = await waitForIdle()
+            let stepsAfterInvalidRun = await session.historyStats().steps
+            guard invalidIdle, failure != nil,
                   committed.revision == beforeInvalid.revision,
                   committed.items.count == beforeInvalid.items.count,
-                  abs(committed.volume - expected) < 0.05 else {
+                  abs(committed.volume - expected) < 0.05,
+                  stepsAfterInvalidRun == stepsBeforeInvalid,
+                  edit == invalid else {
                 throw fail("over-large fillet was not safely refused: \(failure ?? "no error")")
             }
+            cancelEditCommand()
             failure = nil
 
             // 11. A valid edit auto-checkpoints; a new session can recover and
@@ -6018,6 +8475,9 @@ struct ContentView: View {
             let push = ModelEdit(op: .pushPull, body: Int32(pullFace.body),
                                  face: Int32(pullFace.element), amount: 1)
             let saveStart = Date()
+            edit = push
+            updateModelPreview(push)
+            guard await waitForModelPreview(push) else { throw fail("C push preview missing") }
             runModel(push)
             let raisedExpected = expected * 7 / 6
             guard await waitForIdle(), failure == nil,
@@ -6041,11 +8501,18 @@ struct ContentView: View {
                 throw fail("C recovered export missing")
             }
 
+            let betaModelSuffix: String
+            do {
+                betaModelSuffix = try await verifyBetaPreviewAndHistory()
+            } catch {
+                writeGeneralModelingReport("FAIL generalModeling beta integration: \(error.localizedDescription)", run: run)
+                return
+            }
             writeGeneralModelingReport(
                 "PASS generalModeling freeBlank=1 extrude=1 liveExtrude=1 signedExtrude=1 pointMove=1 axisMove=1 rotateEdge=1 cancelPreview=1 fixedCamera=1 faceSketch=1 through=1 fillet=1 " +
                 "measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 " +
                 "invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 " +
-                "autoSaveSeconds=\(String(format: "%.3f", autoSaveSeconds)) volume=\(expected)", run: run)
+                "autoSaveSeconds=\(String(format: "%.3f", autoSaveSeconds)) volume=\(expected) " + betaModelSuffix, run: run)
         } catch {
             writeGeneralModelingReport("FAIL generalModeling \(error.localizedDescription)", run: run)
         }
@@ -6071,7 +8538,7 @@ struct ContentView: View {
             failure = nil
             target = 0
             selection = Selection()
-            guard let fixture = Bundle.main.url(forResource: "inch-plate", withExtension: "step") else {
+            guard let fixture = SelfTestFixture.url(named: "inch-plate", ext: "step") else {
                 throw fail("bundled inch-plate.step missing")
             }
             let sourceBefore = try Data(contentsOf: fixture)
@@ -6105,8 +8572,8 @@ struct ContentView: View {
 
             // Copy the original body 60 mm to the right and cut a 20 x 5 slot
             // through the copy only.
-            runModel(ModelEdit(op: .copy, body: 1, vector: SIMD3(60, 0, 0)))
-            guard await waitForIdle(), failure == nil, committed.bodies.count == 2,
+            guard await selfCheckPreviewAndCommit(ModelEdit(op: .copy, body: 1, vector: SIMD3(60, 0, 0))),
+                  failure == nil, committed.bodies.count == 2,
                   abs(committed.volume - 2 * plate) < 0.05 else {
                 throw fail("STEP body copy failed: \(failure ?? "\(committed.volume)")")
             }
@@ -6138,7 +8605,7 @@ struct ContentView: View {
             guard let cut = edit, cut.sketchId == storedSlot.id else {
                 throw fail("slot through command was not prepared")
             }
-            runModel(cut)
+            guard await selfCheckPreviewAndCommit(cut) else { throw fail("slot through preview/commit failed") }
             let slotVolume = 20 * 5 * 6.35
             guard await waitForIdle(), failure == nil,
                   abs(committed.volume - (2 * plate - slotVolume)) < 0.05 else {
@@ -6167,7 +8634,7 @@ struct ContentView: View {
 
             // A two-solid inch STEP expands into two independent bodies, with
             // each solid's placement and millimetre size preserved.
-            guard let pairFixture = Bundle.main.url(forResource: "inch-pair", withExtension: "step") else {
+            guard let pairFixture = SelfTestFixture.url(named: "inch-pair", ext: "step") else {
                 throw fail("bundled inch-pair.step missing")
             }
             let pairBefore = try Data(contentsOf: pairFixture)
@@ -6269,8 +8736,8 @@ struct ContentView: View {
             }
             begin(.extrude)
             guard let extrude = edit else { throw fail("undo-depth extrude missing") }
-            runModel(extrude)
-            guard await waitForIdle(), failure == nil, abs(committed.volume - 24000) < 0.05 else {
+            guard await selfCheckPreviewAndCommit(extrude),
+                  failure == nil, abs(committed.volume - 24000) < 0.05 else {
                 throw fail("undo-depth base extrude failed: \(failure ?? "\(committed.volume)")")
             }
             let editingStart = Date()
@@ -6280,7 +8747,9 @@ struct ContentView: View {
                 }
                 let push = ModelEdit(op: .pushPull, body: Int32(top.body),
                                      face: Int32(top.element), amount: 1)
-                runModel(push)
+                guard await selfCheckPreviewAndCommit(push) else {
+                    throw fail("undo-depth push preview/commit failed at \(step): \(failure ?? "none")")
+                }
                 let expected = 80 * 50 * (6 + Double(step))
                 guard await waitForIdle(), failure == nil,
                       abs(committed.volume - expected) < 0.1 else {
@@ -6339,7 +8808,7 @@ struct ContentView: View {
             failure = nil
             target = 0
             selection = Selection()
-            guard let fixture = Bundle.main.url(forResource: "inch-plate", withExtension: "step") else {
+            guard let fixture = SelfTestFixture.url(named: "inch-plate", ext: "step") else {
                 throw fail("bundled inch-plate.step missing")
             }
             let importStart = Date()
@@ -6567,7 +9036,7 @@ struct ContentView: View {
                   recognitionSamples.count == count, commitSamples.count == count else {
                 throw fail("unexpected latency sample counts")
             }
-            writeInputLatencyReport(
+            let prefixBody =
                 "PASS inputLatency strokes=\(count) previewSamples=\(updateSamples.count) " +
                 "updateP50ms=\(String(format: "%.2f", probePercentile(updateSamples, 0.50))) " +
                 "updateP95ms=\(String(format: "%.2f", probePercentile(updateSamples, 0.95))) " +
@@ -6575,8 +9044,257 @@ struct ContentView: View {
                 "recognizeP95ms=\(String(format: "%.2f", probePercentile(recognitionSamples, 0.95))) " +
                 "commitP50ms=\(String(format: "%.2f", probePercentile(commitSamples, 0.50))) " +
                 "commitP95ms=\(String(format: "%.2f", probePercentile(commitSamples, 0.95))) " +
-                "feedbackTargetMs=30 previewTargetMs=50 cutMeasured=0 syntheticOnly=1", run: run)
+                "feedbackTargetMs=30 previewTargetMs=50 cutMeasured=1 syntheticOnly=1"
+
+            // IPAD-015 end-to-end probes (kept separate from the CPU-only metrics
+            // above). Boundary: CPU timestamp immediately before applying the
+            // input/commit to the first subsequent real MTKView draw submission
+            // (PlateView.draw after cmd.commit()/present). This includes OCCT
+            // preview/commit CPU time where applicable, SwiftUI state update and
+            // Metal buffer upload/draw submission, but NOT display scanout photon
+            // latency and NOT UIKit touch-IC delivery (inputSource=synthetic-event).
+            let targetN = 100
+            let maxAttempts = 150
+            func nearestRank(_ values: [Double], _ p: Double) -> Double {
+                let sorted = values.sorted()
+                guard !sorted.isEmpty else { return 0 }
+                let idx = max(0, min(sorted.count - 1, Int(ceil(p * Double(sorted.count))) - 1))
+                return sorted[idx]
+            }
+            func f3(_ value: Double) -> String { String(format: "%.3f", value) }
+            func waitDraw(after seq: UInt64, meshID: UUID?, previewID: UUID? = nil,
+                          timeoutSeconds: TimeInterval = 2.0) async -> TimeInterval? {
+                let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeoutSeconds * 1_000_000_000)
+                while DispatchTime.now().uptimeNanoseconds < deadline {
+                    if let hit = ViewportFrameProbe.firstDraw(after: seq, meshID: meshID, previewID: previewID) {
+                        return hit.stamp
+                    }
+                    try? await Task.sleep(nanoseconds: 500_000)
+                }
+                return nil
+            }
+
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            showOpenSourceLicenses = false
+            sketchPlaneMode = false
+            edit = nil
+            preview = nil
+            previewedEdit = nil
+            pairPreview = nil
+            draft = nil
+            lastStableDraft = nil
+            busy = false
+            failure = nil
+            selection = Selection()
+            session = PlateSession()
+            let basePlate = ModelEdit(op: .extrude, amount: 6, data: [0, 0, 80, 50])
+            let baseState = try await session.apply(basePlate, revision: 0)
+            guard abs(baseState.volume - 24000) < 0.05 else {
+                throw fail("E2E base plate volume wrong: \(baseState.volume)")
+            }
+            committed = baseState
+            camera = Camera()
+            ViewportFrameProbe.begin()
+            defer { ViewportFrameProbe.active = false }
+
+            // Warm-up: prove the real 3D Metal viewport is mounted and drawing.
+            let warmSeq = ViewportFrameProbe.drawCount
+            camera.yaw += 0.05
+            guard await waitDraw(after: warmSeq, meshID: nil) != nil else {
+                throw fail("MTKView did not draw during E2E viewport warm-up")
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+
+            // A. Synthetic input event -> next real MTKView draw submission.
+            var inputSamples: [Double] = []
+            var inputAttempts = 0
+            while inputSamples.count < targetN && inputAttempts < maxAttempts {
+                inputAttempts += 1
+                // startSeq and t0 are captured in one synchronous MainActor turn,
+                // so any draw with seq > startSeq was submitted after this input.
+                let startSeq = ViewportFrameProbe.drawCount
+                let t0 = Date().timeIntervalSinceReferenceDate
+                camera.offset = CGSize(width: CGFloat((inputAttempts % 21) - 10) * 1.5,
+                                       height: CGFloat(inputAttempts % 13) * 1.2)
+                if let stamp = await waitDraw(after: startSeq, meshID: nil) {
+                    let ms = (stamp - t0) * 1000
+                    if ms >= 0 { inputSamples.append(ms) }
+                }
+            }
+            guard inputSamples.count >= targetN else {
+                throw fail("inputFrame collected only \(inputSamples.count) valid samples")
+            }
+
+            // B. Continuous pushPull drag preview -> preview mesh draw frame.
+            guard let baseTop = baseState.mesh?.metrics.first(where: {
+                $0.kind == 0 && $0.nz > 0.99 && $0.z > 5.5
+            }) else { throw fail("base top face missing for drag preview") }
+            let baseRevForPreview = await session.currentRevision()
+            let formalVolBefore = try await session.currentVolume()
+            let formalStepsBefore = (await session.historyStats()).steps
+            let committedRevBefore = committed.revision
+            edit = nil
+            preview = nil
+            camera.offset = .zero
+            var dragSamples: [Double] = []
+            var dragAttempts = 0
+            while dragSamples.count < targetN && dragAttempts < maxAttempts {
+                dragAttempts += 1
+                // Unique positive extension per attempt so candidate cache never
+                // serves a repeated command and geometry stays well within limits.
+                let amount = 0.5 + Double(dragAttempts % 50) * 0.05 + Double(dragAttempts / 50) * 0.01
+                let cmd = ModelEdit(op: .pushPull, body: Int32(baseTop.body),
+                                    face: Int32(baseTop.element), amount: amount)
+                let startSeq = ViewportFrameProbe.drawCount
+                let t0 = Date().timeIntervalSinceReferenceDate
+                do {
+                    let result = try await session.apply(cmd, revision: baseRevForPreview, preview: true)
+                    // edit stays nil so onChange(of: edit) never cancels/races us;
+                    // shown = preview and viewportState.id becomes result.id.
+                    preview = result
+                    if let stamp = await waitDraw(after: startSeq, meshID: result.id, previewID: nil) {
+                        let ms = (stamp - t0) * 1000
+                        if ms >= 0 { dragSamples.append(ms) }
+                    }
+                } catch {
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                }
+            }
+            preview = nil
+            previewedEdit = nil
+            edit = nil
+            await session.discard()
+            let formalVolAfter = try await session.currentVolume()
+            let formalRevAfter = await session.currentRevision()
+            let formalStepsAfter = (await session.historyStats()).steps
+            guard abs(formalVolAfter - formalVolBefore) < 1e-6,
+                  formalRevAfter == baseRevForPreview,
+                  formalStepsAfter == formalStepsBefore,
+                  committed.revision == committedRevBefore,
+                  abs(committed.volume - formalVolBefore) < 1e-6 else {
+                throw fail("drag preview mutated formal document")
+            }
+            guard dragSamples.count >= targetN else {
+                throw fail("dragPreview collected only \(dragSamples.count) valid samples")
+            }
+
+            // C. Through-cut formal commit -> new model mesh drawn. Each sample
+            // cuts an identical clean 80x50x6 base plate and undoes back to base
+            // (undo excluded from timing), so OCCT boolean cost is not skewed by
+            // accumulating 100 holes.
+            let baseVolume = baseState.volume
+            guard let cutTop = baseState.mesh?.metrics.first(where: {
+                $0.kind == 0 && $0.nz > 0.99 && $0.z > 5.5
+            }) else { throw fail("base top face missing for cut") }
+            var cutSamples: [Double] = []
+            var cutAttempts = 0
+            var lastCutIssue = "none"
+            while cutSamples.count < targetN && cutAttempts < maxAttempts {
+                cutAttempts += 1
+                let cx = 24.0 + Double(cutAttempts % 8) * 4.0
+                let cy = 16.0 + Double((cutAttempts / 8) % 7) * 3.0
+                let cutCmd = ModelEdit(op: .through, body: Int32(cutTop.body), face: Int32(cutTop.element),
+                                       plane: 3, profile: 1, data: [cx, cy, 8])
+                do {
+                    let revNow = await session.currentRevision()
+                    let volNow = try await session.currentVolume()
+                    guard abs(volNow - baseVolume) < 1e-4 else {
+                        throw fail("pre-cut base volume drifted: \(volNow) vs \(baseVolume)")
+                    }
+                    let startSeq = ViewportFrameProbe.drawCount
+                    let t0 = Date().timeIntervalSinceReferenceDate
+                    let cutState = try await session.apply(cutCmd, revision: revNow)
+                    // Show the committed state directly (no extra checkpoint I/O
+                    // inside the measured interval).
+                    preview = nil
+                    edit = nil
+                    draft = nil
+                    committed = cutState
+                    let stamp = await waitDraw(after: startSeq, meshID: cutState.id, previewID: nil)
+                    let postCommitVol = try await session.currentVolume()
+                    let cutValid = abs(postCommitVol - cutState.volume) < 1e-4 &&
+                        cutState.volume < baseVolume - 200 && cutState.volume > baseVolume - 400
+                    if let stamp, cutValid {
+                        let ms = (stamp - t0) * 1000
+                        if ms >= 0 { cutSamples.append(ms) }
+                    } else if !cutValid {
+                        lastCutIssue = "cut volume unexpected: \(cutState.volume)"
+                    } else {
+                        lastCutIssue = "draw timeout"
+                    }
+                    // Restore clean base via real undo (not timed).
+                    let undoRev = await session.currentRevision()
+                    let undone = try await session.apply(ModelEdit(op: .undo), revision: undoRev)
+                    guard abs(undone.volume - baseVolume) < 1e-4 else {
+                        throw fail("cut undo volume mismatch: \(undone.volume) vs \(baseVolume)")
+                    }
+                    committed = undone
+                } catch let error as NSError where error.domain == "Rad3D.InputLatency" {
+                    throw error
+                } catch {
+                    lastCutIssue = error.localizedDescription
+                    // Best-effort recovery back to the clean base if a commit failed midway.
+                    let recoveredVol = (try? await session.currentVolume()) ?? Double.nan
+                    if !recoveredVol.isFinite || abs(recoveredVol - baseVolume) > 1e-4 {
+                        for _ in 0..<4 {
+                            guard await session.canUndoNow() else { break }
+                            let r = await session.currentRevision()
+                            guard let u = try? await session.apply(ModelEdit(op: .undo), revision: r) else { break }
+                            committed = u
+                            let v = (try? await session.currentVolume()) ?? Double.nan
+                            if v.isFinite, abs(v - baseVolume) < 1e-4 { break }
+                        }
+                    }
+                    let checkVol = (try? await session.currentVolume()) ?? Double.nan
+                    if !checkVol.isFinite || abs(checkVol - baseVolume) > 1e-4 {
+                        let fresh = PlateSession()
+                        if let freshBase = try? await fresh.apply(basePlate, revision: 0) {
+                            session = fresh
+                            committed = freshBase
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+            }
+            preview = nil
+            edit = nil
+            ViewportFrameProbe.active = false
+            guard cutSamples.count >= targetN else {
+                throw fail("cutVisible collected only \(cutSamples.count) samples (last issue: \(lastCutIssue))")
+            }
+
+            let inputP50 = nearestRank(inputSamples, 0.50)
+            let inputP95 = nearestRank(inputSamples, 0.95)
+            let dragP50 = nearestRank(dragSamples, 0.50)
+            let dragP95 = nearestRank(dragSamples, 0.95)
+            let cutP50 = nearestRank(cutSamples, 0.50)
+            let cutP95 = nearestRank(cutSamples, 0.95)
+            let inputP95Ok = inputP95 <= 30.0 ? 1 : 0
+            let dragP95Ok = dragP95 <= 50.0 ? 1 : 0
+            let cutP95Ok = cutP95 <= 300.0 ? 1 : 0
+            let e2eSamples100 = inputSamples.count >= 100 && dragSamples.count >= 100 && cutSamples.count >= 100 ? 1 : 0
+            guard inputP95Ok == 1, dragP95Ok == 1, cutP95Ok == 1, e2eSamples100 == 1 else {
+                writeInputLatencyReport(
+                    "FAIL inputLatency thresholds inputP95Ms=\(f3(inputP95)) dragPreviewP95Ms=\(f3(dragP95)) " +
+                    "cutVisibleP95Ms=\(f3(cutP95)) inputP95Ok=\(inputP95Ok) dragP95Ok=\(dragP95Ok) " +
+                    "cutP95Ok=\(cutP95Ok) e2eSamples100=\(e2eSamples100)", run: run)
+                return
+            }
+            writeInputLatencyReport(
+                prefixBody + " " +
+                "inputFrameN=\(inputSamples.count) inputFrameP50Ms=\(f3(inputP50)) " +
+                "inputFrameP95Ms=\(f3(inputP95)) inputFrameMaxMs=\(f3(inputSamples.max() ?? 0)) " +
+                "dragPreviewN=\(dragSamples.count) dragPreviewP50Ms=\(f3(dragP50)) " +
+                "dragPreviewP95Ms=\(f3(dragP95)) dragPreviewMaxMs=\(f3(dragSamples.max() ?? 0)) " +
+                "cutVisibleN=\(cutSamples.count) cutVisibleP50Ms=\(f3(cutP50)) " +
+                "cutVisibleP95Ms=\(f3(cutP95)) cutVisibleMaxMs=\(f3(cutSamples.max() ?? 0)) " +
+                "inputP95Ok=\(inputP95Ok) dragP95Ok=\(dragP95Ok) cutP95Ok=\(cutP95Ok) e2eSamples100=\(e2eSamples100) " +
+                "e2eBoundary=cpuToDrawFrame cutVisibleBoundary=drawFrame inputSource=synthetic-event percentileRule=nearestRank",
+                run: run)
         } catch {
+            ViewportFrameProbe.active = false
             writeInputLatencyReport("FAIL inputLatency \(error.localizedDescription)", run: run)
         }
     }
@@ -6687,7 +9405,7 @@ struct ContentView: View {
             failure = nil
             target = 0
             selection = Selection()
-            guard let fixture = Bundle.main.url(forResource: "inch-plate", withExtension: "step") else {
+            guard let fixture = SelfTestFixture.url(named: "inch-plate", ext: "step") else {
                 throw fail("bundled inch-plate.step missing")
             }
             let plate = 50.8 * 25.4 * 6.35
@@ -6699,8 +9417,8 @@ struct ContentView: View {
             let afterImport = residentMemoryMB()
             var peak = afterImport
             for index in 1...11 {
-                runModel(ModelEdit(op: .copy, body: 1, vector: SIMD3(Double(index) * 60, 0, 0)))
-                guard await waitForIdle(), failure == nil, committed.bodies.count == index + 1,
+                guard await selfCheckPreviewAndCommit(ModelEdit(op: .copy, body: 1, vector: SIMD3(Double(index) * 60, 0, 0))),
+                      failure == nil, committed.bodies.count == index + 1,
                       abs(committed.volume - plate * Double(index + 1)) < 0.05 else {
                     throw fail("12-body copy \(index) failed: \(failure ?? "\(committed.bodies.count)")")
                 }
@@ -6745,144 +9463,927 @@ struct ContentView: View {
             NSError(domain: "Rad3D.Soak", code: 1,
                     userInfo: [NSLocalizedDescriptionKey: message])
         }
-        var idleWasDisabled = UIApplication.shared.isIdleTimerDisabled
+        func cleanMessage(_ text: String) -> String {
+            text.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+        }
+        func f1s(_ v: Double) -> String { String(format: "%.1f", v.isFinite ? v : 0) }
+        func f2(_ v: Double) -> String { String(format: "%.2f", v.isFinite ? v : 0) }
+        func f3(_ v: Double) -> String { String(format: "%.3f", v.isFinite ? v : 0) }
+        let idleWasDisabled = UIApplication.shared.isIdleTimerDisabled
+        ViewportFrameProbe.active = false
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = idleWasDisabled
+            ViewportFrameProbe.active = false
+        }
         do {
-            let configured = Double(ProcessInfo.processInfo.environment["RAD3D_SOAK_SECONDS"] ?? "") ?? 1800
-            let seconds = max(5, min(3600, configured))
+            var configured = Double(ProcessInfo.processInfo.environment["RAD3D_SOAK_SECONDS"] ?? "") ?? 1800
+            if !configured.isFinite { configured = 1800 }
+            let duration = min(3600, max(5, configured))
             free = true
             showLibrary = false
             showConstraintList = false
             edit = nil
             preview = nil
+            previewedEdit = nil
             committed = PlateState()
             session = PlateSession()
+            let workSession = session
             busy = false
             failure = nil
             target = 0
             selection = Selection()
-            guard let fixture = Bundle.main.url(forResource: "inch-plate", withExtension: "step") else {
+            draft = nil
+            lastStableDraft = nil
+            guard let fixture = SelfTestFixture.url(named: "inch-plate", ext: "step") else {
                 throw fail("bundled inch-plate.step missing")
             }
             let plate = 50.8 * 25.4 * 6.35
-            let state = try await session.importStep(from: fixture)
-            committed = state
-            draft = nil
-            lastStableDraft = nil
+            let imported = try await workSession.importStep(from: fixture)
+            var cursor = imported
             for index in 1...11 {
-                runModel(ModelEdit(op: .copy, body: 1, vector: SIMD3(Double(index) * 60, 0, 0)))
-                guard await waitForIdle(), failure == nil, committed.bodies.count == index + 1 else {
-                    throw fail("soak copy \(index) failed: \(failure ?? "\(committed.bodies.count)")")
-                }
+                let rev = await workSession.currentRevision()
+                cursor = try await workSession.apply(
+                    ModelEdit(op: .copy, body: 1, vector: SIMD3(Double(index) * 60, 0, 0)), revision: rev)
             }
+            committed = cursor
             let baseVolume = plate * 12
-            guard abs(committed.volume - baseVolume) < 0.05 else {
-                throw fail("soak baseline volume mismatch: \(committed.volume)")
+            guard cursor.bodies.count == 12, abs(cursor.volume - baseVolume) < 0.05 else {
+                throw fail("soak baseline volume mismatch: \(cursor.volume)")
             }
+            UIApplication.shared.isIdleTimerDisabled = true
             let baseline = residentMemoryMB()
             let footprintBaseline = memoryFootprintMB()
-            let historyBaseline = await session.historyStats()
+            let historyBaseline = await workSession.historyStats()
             var peak = baseline
             var footprintPeak = footprintBaseline
-            let memoryInterval = max(5.0, min(30.0, seconds / 6.0))
             var lastSample = Date()
             let started = Date()
-            let deadline = started.addingTimeInterval(seconds)
-            // Keep the test device awake; restore the prior setting afterwards.
-            idleWasDisabled = UIApplication.shared.isIdleTimerDisabled
-            UIApplication.shared.isIdleTimerDisabled = true
+            // Keep the test device awake; restored by defer on every exit.
             var cycles = 0
             var offset = 0
+            var checkpoints = 0
+            var recoveryChecks = 0
             var maxAutoSaveSeconds = 0.0
+            var maxAutoSaveWriteSeconds = 0.0
+            var maxCommitToSaveStartSeconds = 0.0
+            var lastCheckpoint = Date().addingTimeInterval(-10)
+            var pendingCommitDone: Date?
+            var lastSnapshotPath = ""
+            var lastSavedVolume = cursor.volume
+            var lastSavedBodies = cursor.bodies.count
+            var lastSavedURL: URL?
             let topArea = 50.8 * 25.4
-            while Date() < deadline {
-                guard cycles >= 0,
-                      let top = committed.mesh?.metrics.first(where: {
-                          $0.kind == 0 && $0.nz > 0.99 && $0.body == 1
-                      }) else {
-                    throw fail("soak top face missing at edit \(cycles)")
-                }
+            while Date().timeIntervalSince(started) < duration {
+                guard let top = committed.mesh?.metrics.first(where: {
+                    $0.kind == 0 && $0.nz > 0.99 && $0.body == 1
+                }) else { throw fail("soak top face missing at edit \(cycles)") }
                 let sign = cycles % 2 == 0 ? 1.0 : -1.0
                 let command = ModelEdit(op: .pushPull, body: Int32(top.body),
                                         face: Int32(top.element), amount: sign)
-                let opStart = Date()
-                runModel(command)
-                let idle = await waitForIdle()
-                let opSeconds = Date().timeIntervalSince(opStart)
-                maxAutoSaveSeconds = max(maxAutoSaveSeconds, opSeconds)
-                guard idle, failure == nil else {
-                    throw fail("soak edit \(cycles) failed: \(failure ?? "timeout")")
-                }
+                let rev = await workSession.currentRevision()
+                let st = try await workSession.apply(command, revision: rev)
+                committed = st
+                edit = nil
+                preview = nil
+                let commitDone = Date()
+                if pendingCommitDone == nil { pendingCommitDone = commitDone }
                 offset += sign > 0 ? 1 : -1
                 let expected = baseVolume + topArea * Double(offset)
-                guard abs(committed.volume - expected) < 0.1 else {
-                    throw fail("soak volume mismatch at edit \(cycles): \(committed.volume) vs \(expected)")
+                guard abs(st.volume - expected) < 0.1 else {
+                    throw fail("soak volume mismatch at edit \(cycles): \(st.volume) vs \(expected)")
                 }
                 cycles += 1
+                let sampleNow = Date()
+                peak = max(peak, residentMemoryMB())
+                footprintPeak = max(footprintPeak, memoryFootprintMB())
+                // Throttle real forced checkpoints to roughly one write per 0.6 s.
+                if sampleNow.timeIntervalSince(lastCheckpoint) >= 0.6 {
+                    let saveStart = Date()
+                    let commitToStart = pendingCommitDone.map { saveStart.timeIntervalSince($0) } ?? 0
+                    maxCommitToSaveStartSeconds = max(maxCommitToSaveStartSeconds, commitToStart)
+                    let writeStart = Date()
+                    let snaps = try await workSession.checkpoint("自动保存", force: true)
+                    let writeSeconds = Date().timeIntervalSince(writeStart)
+                    maxAutoSaveWriteSeconds = max(maxAutoSaveWriteSeconds, writeSeconds)
+                    let totalAutoSave = max(writeSeconds, commitToStart + writeSeconds)
+                    maxAutoSaveSeconds = max(maxAutoSaveSeconds, totalAutoSave)
+                    guard let newest = snaps.first, newest.path != lastSnapshotPath else {
+                        throw fail("forced checkpoint did not write a fresh recovery file")
+                    }
+                    guard snaps.count <= 20 else {
+                        throw fail("recovery snapshot count unbounded: \(snaps.count)")
+                    }
+                    lastSnapshotPath = newest.path
+                    lastSavedVolume = st.volume
+                    lastSavedBodies = st.bodies.count
+                    lastSavedURL = newest
+                    lastCheckpoint = Date()
+                    pendingCommitDone = nil
+                    checkpoints += 1
+                    // Periodic independent readback of the on-disk recovery copy.
+                    if checkpoints % 50 == 0 {
+                        let rs = PlateSession()
+                        let (recovered, _) = try await rs.load(newest)
+                        guard abs(recovered.volume - lastSavedVolume) < 0.05,
+                              recovered.bodies.count == lastSavedBodies else {
+                            throw fail("recovery readback mismatch at checkpoint \(checkpoints): \(recovered.volume) vs \(lastSavedVolume)")
+                        }
+                        recoveryChecks += 1
+                    }
+                }
                 let now = Date()
-                if now.timeIntervalSince(lastSample) >= memoryInterval || now >= deadline {
+                if now.timeIntervalSince(lastSample) >= 5 {
                     let mb = residentMemoryMB()
                     let footprint = memoryFootprintMB()
-                    let history = await session.historyStats()
+                    let history = await workSession.historyStats()
                     peak = max(peak, mb)
                     footprintPeak = max(footprintPeak, footprint)
                     lastSample = now
                     writeSoakProgress(
-                        "progress elapsed=\(String(format: "%.0f", now.timeIntervalSince(started))) " +
-                        "edits=\(cycles) residentMB=\(String(format: "%.1f", mb)) " +
-                        "physFootprintMB=\(String(format: "%.1f", footprint)) " +
+                        "progress elapsed=\(f1s(now.timeIntervalSince(started))) edits=\(cycles) " +
+                        "residentMB=\(f1s(mb)) physFootprintMB=\(f1s(footprint)) " +
                         "historySteps=\(history.steps) historyBytes=\(history.bytes) " +
-                        "maxAutoSaveSeconds=\(String(format: "%.3f", maxAutoSaveSeconds))", run: run)
+                        "maxAutoSaveSeconds=\(f3(maxAutoSaveSeconds)) " +
+                        "maxAutoSaveWriteSeconds=\(f3(maxAutoSaveWriteSeconds))", run: run)
                 }
-                let remaining = 2.0 - Date().timeIntervalSince(opStart)
+                let remaining = 0.3 - Date().timeIntervalSince(commitDone)
                 if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
             }
-            UIApplication.shared.isIdleTimerDisabled = idleWasDisabled
-            guard cycles >= 5 else { throw fail("too few soak edits: \(cycles)") }
+            if let lastURL = lastSavedURL {
+                let rs = PlateSession()
+                let (recovered, _) = try await rs.load(lastURL)
+                guard abs(recovered.volume - lastSavedVolume) < 0.05,
+                      recovered.bodies.count == lastSavedBodies else {
+                    throw fail("final recovery readback mismatch: \(recovered.volume) vs \(lastSavedVolume)")
+                }
+                let snaps = try await workSession.snapshots()
+                guard snaps.count <= 20 else { throw fail("final snapshot count unbounded") }
+                recoveryChecks += 1
+            }
+            // Real 30-step volume ladder then exact 30 undo / 30 redo verification.
+            var ladder: [Double] = [committed.volume]
+            cursor = committed
+            for step in 1...30 {
+                guard let top = cursor.mesh?.metrics.first(where: {
+                    $0.kind == 0 && $0.nz > 0.99 && $0.body == 1
+                }) else { throw fail("soak ladder top face missing at \(step)") }
+                cursor = try await workSession.apply(
+                    ModelEdit(op: .pushPull, body: Int32(top.body), face: Int32(top.element), amount: 1),
+                    revision: cursor.revision)
+                committed = cursor
+                ladder.append(cursor.volume)
+            }
+            guard ladder.count == 31 else { throw fail("ladder size mismatch") }
+            var undo30 = 0
+            var redo30 = 0
+            for step in 1...30 {
+                cursor = try await workSession.apply(ModelEdit(op: .undo), revision: cursor.revision)
+                committed = cursor
+                guard abs(cursor.volume - ladder[30 - step]) < 0.05 else {
+                    throw fail("soak undo \(step) volume mismatch: \(cursor.volume) vs \(ladder[30 - step])")
+                }
+            }
+            guard await workSession.canRedoNow() else { throw fail("soak no redo after 30 undos") }
+            undo30 = 1
+            for step in 1...30 {
+                cursor = try await workSession.apply(ModelEdit(op: .redo), revision: cursor.revision)
+                committed = cursor
+                guard abs(cursor.volume - ladder[step]) < 0.05 else {
+                    throw fail("soak redo \(step) volume mismatch: \(cursor.volume) vs \(ladder[step])")
+                }
+            }
+            redo30 = 1
             let endVolume = committed.volume
             let endMemory = residentMemoryMB()
             let endFootprint = memoryFootprintMB()
-            let endHistory = await session.historyStats()
+            let endHistory = await workSession.historyStats()
             peak = max(peak, endMemory)
             footprintPeak = max(footprintPeak, endFootprint)
-            var undo30 = 0
-            if cycles >= 30 {
-                for _ in 1...30 {
-                    runModel(ModelEdit(op: .undo))
-                    guard await waitForIdle(), failure == nil else {
-                        throw fail("soak undo-30 failed: \(failure ?? "timeout")")
-                    }
-                }
-                guard committed.canRedo else { throw fail("soak no redo after 30 undos") }
-                for _ in 1...30 {
-                    runModel(ModelEdit(op: .redo))
-                    guard await waitForIdle(), failure == nil else {
-                        throw fail("soak redo-30 failed: \(failure ?? "timeout")")
-                    }
-                }
-                guard abs(committed.volume - endVolume) < 0.1 else {
-                    throw fail("soak redo-30 volume mismatch: \(committed.volume) vs \(endVolume)")
-                }
-                undo30 = 1
-            }
+            let autoSaveUnder5 = (maxAutoSaveSeconds < 5 && maxAutoSaveWriteSeconds < 5 &&
+                                  maxCommitToSaveStartSeconds < 5) ? 1 : 0
             let elapsed = Date().timeIntervalSince(started)
+            guard autoSaveUnder5 == 1, undo30 == 1, redo30 == 1, elapsed >= duration else {
+                throw fail("soak final gates failed: autoSaveUnder5=\(autoSaveUnder5) maxAutoSave=\(f3(maxAutoSaveSeconds)) elapsed=\(f3(elapsed)) duration=\(f3(duration))")
+            }
             writeSoakReport(
-                "PASS soak seconds=\(String(format: "%.1f", elapsed)) edits=\(cycles) " +
-                "volume=\(String(format: "%.3f", committed.volume)) " +
-                "residentBaselineMB=\(String(format: "%.1f", baseline)) " +
-                "residentPeakMB=\(String(format: "%.1f", peak)) " +
-                "residentEndMB=\(String(format: "%.1f", endMemory)) " +
-                "physFootprintBaselineMB=\(String(format: "%.1f", footprintBaseline)) " +
-                "physFootprintPeakMB=\(String(format: "%.1f", footprintPeak)) " +
-                "physFootprintEndMB=\(String(format: "%.1f", endFootprint)) " +
+                "PASS soak seconds=\(f2(elapsed)) edits=\(cycles) " +
+                "volume=\(f3(endVolume)) " +
+                "residentBaselineMB=\(f2(baseline)) residentPeakMB=\(f2(peak)) residentEndMB=\(f2(endMemory)) " +
+                "physFootprintBaselineMB=\(f2(footprintBaseline)) physFootprintPeakMB=\(f2(footprintPeak)) physFootprintEndMB=\(f2(endFootprint)) " +
                 "historyBaselineSteps=\(historyBaseline.steps) historyEndSteps=\(endHistory.steps) " +
-                "historyEndBytes=\(endHistory.bytes) " +
-                "maxAutoSaveSeconds=\(String(format: "%.3f", maxAutoSaveSeconds)) " +
-                "autoSaveUnder5=\(maxAutoSaveSeconds < 5 ? 1 : 0) " +
-                "undo30=\(undo30) redo30=\(undo30) bodies=12 smallMeshes=1", run: run)
+                "historyBaselineBytes=\(historyBaseline.bytes) historyEndBytes=\(endHistory.bytes) " +
+                "maxAutoSaveSeconds=\(f3(maxAutoSaveSeconds)) maxAutoSaveWriteSeconds=\(f3(maxAutoSaveWriteSeconds)) " +
+                "maxCommitToSaveStartSeconds=\(f3(maxCommitToSaveStartSeconds)) " +
+                "autoSaveUnder5=\(autoSaveUnder5) undo30=\(undo30) redo30=\(redo30) " +
+                "checkpoints=\(checkpoints) recoveryChecks=\(recoveryChecks) bodies=12 smallMeshes=1", run: run)
         } catch {
+            writeSoakReport("FAIL soak \(cleanMessage(error.localizedDescription))", run: run)
+        }
+    }
+
+    /// IPAD-016 mixed modeling soak: rotates sketch/dimension/constraint,
+    /// pushPull/extrude/cut/through, fillet/chamfer/shell (with preview precheck),
+    /// multi-body copy/visibility, exact undo/redo, slot save + independent load,
+    /// STEP/STL export with STEP readback, expected rejections, simulated
+    /// lifecycle notifications and forced real checkpoints. Reports only to
+    /// tmp/mixed-soak-<uuid>.txt; progress goes to tmp/soak-progress-<uuid>.txt.
+    private func mixedSoakSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.MixedSoak", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        func cleanMessage(_ text: String) -> String {
+            text.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+        }
+        func f1(_ v: Double) -> String { String(format: "%.1f", v.isFinite ? v : 0) }
+        func f2(_ v: Double) -> String { String(format: "%.2f", v.isFinite ? v : 0) }
+        func f3(_ v: Double) -> String { String(format: "%.3f", v.isFinite ? v : 0) }
+        func topFace(_ state: PlateState, _ bodyID: Int32) -> Rad3DMetric? {
+            state.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 && $0.body == UInt32(bodyID) })
+        }
+        func commitEdit(_ s: PlateSession, _ cmd: ModelEdit) async throws -> PlateState {
+            let rev = await s.currentRevision()
+            return try await s.apply(cmd, revision: rev)
+        }
+        func undoBack(_ s: PlateSession, _ targetVolume: Double, _ targetBodies: Int) async throws -> PlateState {
+            var cursor: PlateState? = nil
+            for _ in 0..<10 {
+                let r = await s.currentRevision()
+                let next = try await s.apply(ModelEdit(op: .undo), revision: r)
+                cursor = next
+                if abs(next.volume - targetVolume) < 0.05 && next.bodies.count == targetBodies {
+                    return next
+                }
+            }
+            let got = cursor?.volume ?? -1
+            throw NSError(domain: "Rad3D.MixedSoak", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "undoBack failed target=\(targetVolume) got=\(got)"])
+        }
+        func fileSize(_ url: URL) -> UInt64 {
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            return (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+        }
+        func exportRoundTrip(_ s: PlateSession, _ expectedVolume: Double, _ expectedBodies: Int) async throws -> Bool {
+            let fm = FileManager.default
+            var dirs: [URL] = []
+            defer { for d in dirs { try? fm.removeItem(at: d) } }
+            let stepURL = try await s.export("mixed-soak-model", format: "step")
+            dirs.append(stepURL.deletingLastPathComponent())
+            let stlURL = try await s.export("mixed-soak-model", format: "stl")
+            dirs.append(stlURL.deletingLastPathComponent())
+            guard fileSize(stepURL) > 1000, fileSize(stlURL) > 1000 else {
+                throw fail("exported STEP/STL file empty")
+            }
+            let importer = PlateSession()
+            let imported = try await importer.importStep(from: stepURL)
+            guard imported.bodies.count == expectedBodies,
+                  abs(imported.volume - expectedVolume) < max(0.5, expectedVolume * 1e-4) else {
+                throw fail("STEP readback mismatch: volume \(imported.volume) vs \(expectedVolume), bodies \(imported.bodies.count) vs \(expectedBodies)")
+            }
+            return true
+        }
+
+        let mixedReportURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixed-soak-\(run.uuidString).txt")
+        func writeMixedReport(_ text: String) {
+            try? text.write(to: mixedReportURL, atomically: true, encoding: .utf8)
+        }
+
+        let idleWasDisabled = UIApplication.shared.isIdleTimerDisabled
+        ViewportFrameProbe.active = false
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
             UIApplication.shared.isIdleTimerDisabled = idleWasDisabled
             ViewportFrameProbe.active = false
-            writeSoakReport("FAIL soak \(error.localizedDescription)", run: run)
+        }
+
+        do {
+            var configured = Double(ProcessInfo.processInfo.environment["RAD3D_SOAK_SECONDS"] ?? "") ?? 1800
+            if !configured.isFinite { configured = 1800 }
+            let duration = min(3600, max(5, configured))
+            free = true
+            showLibrary = false
+            showConstraintList = false
+            edit = nil
+            preview = nil
+            previewedEdit = nil
+            committed = PlateState()
+            session = PlateSession()
+            let workSession = session
+            busy = false
+            failure = nil
+            target = 0
+            selection = Selection()
+            draft = nil
+            lastStableDraft = nil
+            let projectDir = try await workSession.projectDirectoryURL()
+            let slotURLs = (0..<4).map { projectDir.appendingPathComponent("mixed-slot-\($0).rad3d") }
+            var slotDiskRevisions: [UInt64?] = [nil, nil, nil, nil]
+
+            // Fixed base topology: main plate body + one parametric sketch extrusion body.
+            var committedState = try await commitEdit(workSession, ModelEdit(op: .extrude, amount: 6, data: [0, 0, 80, 50]))
+            guard let mainBody = committedState.bodies.first?.body, abs(committedState.volume - 24000) < 0.05 else {
+                throw fail("mixed base plate build failed")
+            }
+            let mainBodyID = mainBody
+            var paramDraft = Draft(plane: 0)
+            paramDraft.name = "soak-param-rect"
+            let rectPts = [SketchUV(u: 300, v: 300), SketchUV(u: 320, v: 300), SketchUV(u: 320, v: 314),
+                           SketchUV(u: 300, v: 314), SketchUV(u: 300, v: 300)]
+            for (a, b) in zip(rectPts, rectPts.dropFirst()) {
+                paramDraft.addSegment(from: a, to: b, through: nil)
+            }
+            guard paramDraft.ready else { throw fail("param rectangle draft not closed") }
+            committedState = try await workSession.applySketch(.put(paramDraft), baseRevision: await workSession.currentRevision())
+            guard let paramSketch = committedState.sketches.first(where: { $0.name == "soak-param-rect" })?.id else {
+                throw fail("param sketch missing after put")
+            }
+            let paramSketchID = paramSketch
+            let bodiesBeforeParam = committedState.bodies.count
+            committedState = try await commitEdit(workSession,
+                ModelEdit(op: .extrude, sketchId: paramSketchID, contour: 0, amount: 4))
+            guard committedState.bodies.count == bodiesBeforeParam + 1,
+                  let paramBody = committedState.bodies.first(where: { $0.body != mainBodyID })?.body else {
+                throw fail("param sketch extrusion body missing")
+            }
+            let paramBodyID = paramBody
+            var auxDraft = Draft(plane: 0)
+            auxDraft.name = "soak-aux-circle"
+            auxDraft.addCircle(center: SketchUV(u: -120, v: 120), radius: 6)
+            committedState = try await workSession.applySketch(.put(auxDraft), baseRevision: await workSession.currentRevision())
+            guard let auxSketch = committedState.sketches.first(where: { $0.name == "soak-aux-circle" })?.id else {
+                throw fail("aux circle sketch missing")
+            }
+            let auxSketchID = auxSketch
+            let baseBodiesCount = committedState.bodies.count
+            committed = committedState
+            target = mainBodyID
+            try await Task.sleep(nanoseconds: 100_000_000)
+            committedState = committed
+            guard committed.bodies.count == baseBodiesCount else { throw fail("base bodies changed after warm-up") }
+
+            let baseline = residentMemoryMB()
+            let footprintBaseline = memoryFootprintMB()
+            let historyBaseline = await workSession.historyStats()
+            var residentPeak = baseline
+            var footprintPeak = footprintBaseline
+            var memorySamples: [(t: TimeInterval, footprint: Double, resident: Double)] = []
+
+            let started = Date()
+            var lastAutoSave = started.addingTimeInterval(-10)
+            var lastRecoveryCheck = started
+            var lastSlotSave = started
+            var lastExport = started
+            var lastReject = started
+            var lastLifecycle = started
+            var lastMemory = started
+            var lastProgress = started
+
+            var cycles = 0
+            var edits = 0
+            var paramWidth = 20.0
+            var pullOffset = 0.0
+            var paramPullOffset = 0.0
+            var auxRadius = 6.0
+            var reopenCursor = 0
+            var rejectCursor = 0
+            var reopens = 0
+            var exportReadbacks = 0
+            var expectedRejects = 0
+            var lifecycleNotifications = 0
+            var recoveryChecks = 0
+            var checkpoints = 0
+            var maxAutoSaveSeconds = 0.0
+            var maxAutoSaveWriteSeconds = 0.0
+            var maxCommitToSaveStartSeconds = 0.0
+            var pendingCommitDone: Date?
+            var lastSavedVolume = committedState.volume
+            var lastSavedBodies = committedState.bodies.count
+            var lastSavedURL: URL?
+
+            while Date().timeIntervalSince(started) < duration {
+                let poolSlot = cycles % 12
+                switch poolSlot {
+                case 0, 10:
+                    guard let top = topFace(committed, mainBodyID) else { throw fail("main top face missing") }
+                    let volBefore = committed.volume
+                    let bodiesBefore = committed.bodies.count
+                    let delta = pullOffset >= 0.25 ? -0.5 : 0.5
+                    pullOffset += delta
+                    let st = try await commitEdit(workSession,
+                        ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: delta))
+                    committed = st
+                    edits += 1
+                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    guard st.bodies.count == bodiesBefore,
+                          abs(st.volume - (volBefore + top.size * delta)) < max(0.1, top.size * 0.002) else {
+                        throw fail("pushPull volume mismatch slot \(poolSlot): \(st.volume) vs \(volBefore)")
+                    }
+
+                case 1:
+                    // Driving dimension on the sketch referenced by an extrusion body.
+                    guard let paramTop = topFace(committed, paramBodyID) else {
+                        throw fail("param body missing before dimension")
+                    }
+                    let volBefore = committed.volume
+                    let bodiesBefore = committed.bodies.count
+                    let prevW = paramWidth
+                    let nextW = prevW > 20 ? 18.0 : 22.0
+                    // Slot 11 also pushes the param extrusion thickness by ±0.3,
+                    // so expected area delta is width change × 14 mm × live thickness.
+                    let expectedDelta = (nextW - prevW) * 14.0 * Double(paramTop.z)
+                    let r = await workSession.currentRevision()
+                    let st = try await workSession.applySketch(.dimension(paramSketchID, contour: 0, edge: 0, value: nextW),
+                                                               baseRevision: r)
+                    committed = st
+                    paramWidth = nextW
+                    edits += 1
+                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    guard st.bodies.count == bodiesBefore, st.bodies.contains(where: { $0.body == paramBodyID }),
+                          abs((st.volume - volBefore) - expectedDelta) < max(0.05, abs(expectedDelta) * 0.002) else {
+                        throw fail("dimension rebuild lost or mis-sized param body: delta=\(st.volume - volBefore), expected=\(expectedDelta), thickness=\(paramTop.z), width \(prevW)->\(nextW)")
+                    }
+
+                case 2:
+                    guard let top = topFace(committed, mainBodyID) else { throw fail("main top face missing for through") }
+                    let volBefore = committed.volume
+                    let bodiesBefore = committed.bodies.count
+                    let cx = 24.0 + Double(cycles % 8) * 4.0
+                    let cy = 16.0 + Double((cycles / 8) % 7) * 3.0
+                    let st = try await commitEdit(workSession,
+                        ModelEdit(op: .through, body: mainBodyID, face: Int32(top.element), plane: 3, profile: 1, data: [cx, cy, 8]))
+                    committed = st
+                    edits += 1
+                    // Built-in profile 1 receives diameter 8 mm (radius 4 mm); the
+                    // full cut removes π·4²·thickness, not the older >500 mm³ guess.
+                    let expectedRemoved = Double.pi * 4.0 * 4.0 * top.z
+                    let removed = volBefore - st.volume
+                    guard abs(removed - expectedRemoved) < max(0.5, expectedRemoved * 0.01),
+                          st.bodies.count == bodiesBefore else {
+                        throw fail("through cut removed \(removed) mm³, expected \(expectedRemoved) mm³: \(st.volume) from \(volBefore)")
+                    }
+                    committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+
+                case 3:
+                    guard let top = topFace(committed, mainBodyID) else { throw fail("main top face missing for blind cut") }
+                    let volBefore = committed.volume
+                    let bodiesBefore = committed.bodies.count
+                    let cx = 28.0 + Double(cycles % 6) * 4.0
+                    let cy = 20.0 + Double((cycles / 6) % 4) * 3.0
+                    let st = try await commitEdit(workSession,
+                        ModelEdit(op: .cut, body: mainBodyID, face: Int32(top.element), plane: 3, profile: 1, amount: 2.5, data: [cx, cy, 10]))
+                    committed = st
+                    edits += 1
+                    guard st.volume < volBefore - 100, st.volume > volBefore - 400, st.bodies.count == bodiesBefore else {
+                        throw fail("blind cut volume out of range: \(st.volume) from \(volBefore)")
+                    }
+                    committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+
+                case 4, 5:
+                    // Fillet (4) / chamfer (5) with preview precheck on live edge IDs.
+                    let op: Operation = poolSlot == 4 ? .fillet : .chamfer
+                    let edges = (committed.mesh?.metrics ?? []).filter { $0.kind == 1 && $0.body == UInt32(mainBodyID) }
+                    let volBefore = committed.volume
+                    let bodiesBefore = committed.bodies.count
+                    var chosen: ModelEdit?
+                    if !edges.isEmpty {
+                        await workSession.discard()
+                        for offset in 0..<min(8, edges.count) {
+                            let e = edges[(cycles + offset * 3) % edges.count]
+                            let candidateCmd = ModelEdit(op: op, body: mainBodyID, amount: 0.8, data: [Double(e.element)])
+                            let r = await workSession.currentRevision()
+                            if let pv = try? await workSession.apply(candidateCmd, revision: r, preview: true),
+                               abs(pv.volume - volBefore) > 1e-3, pv.bodies.count == bodiesBefore {
+                                chosen = candidateCmd
+                                break
+                            }
+                        }
+                        await workSession.discard()
+                    }
+                    if let chosen {
+                        let st = try await commitEdit(workSession, chosen)
+                        committed = st
+                        edits += 1
+                        if pendingCommitDone == nil { pendingCommitDone = Date() }
+                        guard st.bodies.count == bodiesBefore, abs(st.volume - volBefore) > 1e-3 else {
+                            throw fail("\(op) commit changed topology unexpectedly")
+                        }
+                        committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                    } else {
+                        // Topology-dependent target not valid right now: fall back to a real pushPull.
+                        guard let top = topFace(committed, mainBodyID) else { throw fail("fallback top missing") }
+                        let st = try await commitEdit(workSession,
+                            ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: 0.2))
+                        committed = st
+                        edits += 1
+                        if pendingCommitDone == nil { pendingCommitDone = Date() }
+                        committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                    }
+
+                case 6:
+                    // Shell on a dynamically chosen face, preview prechecked, then reverted.
+                    let faces = (committed.mesh?.metrics ?? []).filter { $0.kind == 0 && $0.body == UInt32(mainBodyID) }
+                        .sorted { abs($0.nz) > abs($1.nz) }
+                    let volBefore = committed.volume
+                    let bodiesBefore = committed.bodies.count
+                    var shellCmd: ModelEdit?
+                    if !faces.isEmpty {
+                        await workSession.discard()
+                        for f in faces.prefix(4) {
+                            let candidateCmd = ModelEdit(op: .shell, body: mainBodyID, amount: 0.8, data: [Double(f.element)])
+                            let r = await workSession.currentRevision()
+                            if let pv = try? await workSession.apply(candidateCmd, revision: r, preview: true),
+                               pv.volume < volBefore - 10, pv.bodies.count == bodiesBefore {
+                                shellCmd = candidateCmd
+                                break
+                            }
+                        }
+                        await workSession.discard()
+                    }
+                    if let shellCmd {
+                        let st = try await commitEdit(workSession, shellCmd)
+                        committed = st
+                        edits += 1
+                        if pendingCommitDone == nil { pendingCommitDone = Date() }
+                        guard st.volume < volBefore - 10 else { throw fail("shell commit did not thin body") }
+                        committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                    } else {
+                        guard let top = topFace(committed, mainBodyID) else { throw fail("shell fallback top missing") }
+                        let st = try await commitEdit(workSession,
+                            ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: 0.2))
+                        committed = st
+                        edits += 1
+                        if pendingCommitDone == nil { pendingCommitDone = Date() }
+                        committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                    }
+
+                case 7:
+                    // Sketch constraint add/remove and in-place sketch edit + rebuild.
+                    let currentSketch = committed.sketches.first(where: { $0.id == paramSketchID })
+                    let existingHeightConstraint = currentSketch?.constraints.first(where: {
+                        $0.kind == .length && $0.contour == 0 && $0.edge == 1
+                    })
+                    if let existing = existingHeightConstraint {
+                        let r = await workSession.currentRevision()
+                        let st = try await workSession.applySketch(.removeConstraint(paramSketchID, constraint: existing.id), baseRevision: r)
+                        committed = st
+                        guard st.sketches.first(where: { $0.id == paramSketchID })?.constraints.contains(where: { $0.id == existing.id }) == false else {
+                            throw fail("constraint remove did not take effect")
+                        }
+                    } else {
+                        let r = await workSession.currentRevision()
+                        let st = try await workSession.applySketch(
+                            .addConstraint(paramSketchID, SketchConstraint(id: 0, kind: .length, contour: 0, edge: 1, value: 14)),
+                            baseRevision: r)
+                        committed = st
+                        guard st.sketches.first(where: { $0.id == paramSketchID })?.constraints.contains(where: {
+                            $0.kind == .length && $0.contour == 0 && $0.edge == 1
+                        }) == true else { throw fail("constraint add did not take effect") }
+                    }
+                    edits += 1
+                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    if cycles % 2 == 1 {
+                        var d = Draft(plane: 0)
+                        d.id = auxSketchID
+                        d.name = "soak-aux-circle"
+                        auxRadius = auxRadius > 5.6 ? 5.5 : 6.0
+                        d.addCircle(center: SketchUV(u: -120, v: 120), radius: auxRadius)
+                        let r = await workSession.currentRevision()
+                        let st = try await workSession.applySketch(.put(d), baseRevision: r)
+                        committed = st
+                        guard st.sketches.first(where: { $0.id == auxSketchID })?.profiles.first?.radius ?? 0 > 5 else {
+                            throw fail("aux circle put edit lost")
+                        }
+                        edits += 1
+                    } else {
+                        let r = await workSession.currentRevision()
+                        committed = try await workSession.applySketch(.rebuild(paramSketchID), baseRevision: r)
+                        guard committed.bodies.contains(where: { $0.body == paramBodyID }) else {
+                            throw fail("sketch rebuild dropped param body")
+                        }
+                    }
+
+                case 8:
+                    // Multi-body copy, visibility toggle off/on, then revert to baseline body set.
+                    let volBefore = committed.volume
+                    let bodiesBefore = committed.bodies.count
+                    let knownIDs = Set(committed.bodies.map { $0.body })
+                    let copied = try await commitEdit(workSession,
+                        ModelEdit(op: .copy, body: mainBodyID, vector: SIMD3(-140, 0, 0)))
+                    committed = copied
+                    edits += 1
+                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    guard copied.bodies.count == bodiesBefore + 1,
+                          let newBodyID = copied.bodies.first(where: { !knownIDs.contains($0.body) })?.body else {
+                        throw fail("copy did not create one distinct new body")
+                    }
+                    let hidden = try await commitEdit(workSession, ModelEdit(op: .visibility, body: newBodyID))
+                    committed = hidden
+                    guard abs(hidden.bodies.first(where: { $0.body == newBodyID })?.amount ?? 1) < 0.5 else {
+                        throw fail("visibility toggle did not hide copied body")
+                    }
+                    let shown = try await commitEdit(workSession, ModelEdit(op: .visibility, body: newBodyID))
+                    committed = shown
+                    guard abs(shown.bodies.first(where: { $0.body == newBodyID })?.amount ?? 0) > 0.5 else {
+                        throw fail("visibility toggle did not restore copied body")
+                    }
+                    committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                    guard Set(committed.bodies.map { $0.body }) == knownIDs else {
+                        throw fail("copy undo did not restore original body IDs")
+                    }
+
+                case 9:
+                    // Inline extrusion of a new separate body, then undo back.
+                    let volBefore = committed.volume
+                    let bodiesBefore = committed.bodies.count
+                    let st = try await commitEdit(workSession, ModelEdit(op: .extrude, amount: 3, data: [300, -100, 10, 8]))
+                    committed = st
+                    edits += 1
+                    guard st.bodies.count == bodiesBefore + 1, st.volume > volBefore + 150 else {
+                        throw fail("separate body extrude failed")
+                    }
+                    committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+
+                default:
+                    // Secondary body pushPull keeps multi-body parametric edits active.
+                    guard let top = topFace(committed, paramBodyID) else { throw fail("param top missing for pushPull") }
+                    let volBefore = committed.volume
+                    let bodiesBefore = committed.bodies.count
+                    let delta = paramPullOffset >= 0.2 ? -0.3 : 0.3
+                    paramPullOffset += delta
+                    let st = try await commitEdit(workSession,
+                        ModelEdit(op: .pushPull, body: paramBodyID, face: Int32(top.element), amount: delta))
+                    committed = st
+                    edits += 1
+                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    guard st.bodies.count == bodiesBefore,
+                          abs(st.volume - (volBefore + top.size * delta)) < max(0.1, top.size * 0.01) else {
+                        throw fail("param body pushPull volume mismatch: \(st.volume) vs \(volBefore)")
+                    }
+                }
+                preview = nil
+                edit = nil
+                cycles += 1
+
+                let now = Date()
+                // Throttled real forced checkpoint: separate write time and commit->save start latency.
+                if now.timeIntervalSince(lastAutoSave) >= 0.8 {
+                    let saveStart = Date()
+                    let commitToStart = pendingCommitDone.map { saveStart.timeIntervalSince($0) } ?? 0
+                    maxCommitToSaveStartSeconds = max(maxCommitToSaveStartSeconds, commitToStart)
+                    let writeStart = Date()
+                    let snaps = try await workSession.checkpoint("自动保存", force: true)
+                    let writeSeconds = Date().timeIntervalSince(writeStart)
+                    maxAutoSaveWriteSeconds = max(maxAutoSaveWriteSeconds, writeSeconds)
+                    maxAutoSaveSeconds = max(maxAutoSaveSeconds, writeSeconds, commitToStart + writeSeconds)
+                    guard let newest = snaps.first, snaps.count <= 20 else {
+                        throw fail("mixed checkpoint missing or snapshots unbounded: \(snaps.count)")
+                    }
+                    lastSavedVolume = committed.volume
+                    lastSavedBodies = committed.bodies.count
+                    lastSavedURL = newest
+                    lastAutoSave = Date()
+                    pendingCommitDone = nil
+                    checkpoints += 1
+                }
+
+                // Recovery spot check against the exact last checkpoint state.
+                if now.timeIntervalSince(lastRecoveryCheck) >= 8, let savedURL = lastSavedURL {
+                    let snaps = try await workSession.snapshots()
+                    guard snaps.count <= 20, snaps.contains(where: { $0.path == savedURL.path }) else {
+                        throw fail("recovery snapshots missing or unbounded: \(snaps.count)")
+                    }
+                    let rs = PlateSession()
+                    let (recovered, _) = try await rs.load(savedURL)
+                    guard abs(recovered.volume - lastSavedVolume) < 0.05,
+                          recovered.bodies.count == lastSavedBodies else {
+                        throw fail("mixed recovery readback mismatch: \(recovered.volume) vs \(lastSavedVolume)")
+                    }
+                    recoveryChecks += 1
+                    lastRecoveryCheck = now
+                }
+
+                // Fixed 4-slot save with proper diskRevision + independent reopen verification.
+                if now.timeIntervalSince(lastSlotSave) >= 4 {
+                    let slotIndex = reopenCursor % 4
+                    reopenCursor += 1
+                    let savedVol = try await workSession.currentVolume()
+                    let savedBodies = committed.bodies.count
+                    let slotURL = try await workSession.save(to: slotURLs[slotIndex], diskRevision: slotDiskRevisions[slotIndex])
+                    slotDiskRevisions[slotIndex] = await workSession.currentRevision()
+                    let rs = PlateSession()
+                    let (reopened, _) = try await rs.load(slotURL)
+                    let undoEmpty = await rs.canUndoNow() == false
+                    guard abs(reopened.volume - savedVol) < 0.05, reopened.bodies.count == savedBodies, undoEmpty else {
+                        throw fail("slot \(slotIndex) reopen mismatch: vol \(reopened.volume)/\(savedVol) bodies \(reopened.bodies.count)/\(savedBodies) undoEmpty=\(undoEmpty)")
+                    }
+                    reopens += 1
+                    lastSlotSave = now
+                }
+
+                // STEP/STL export + independent STEP readback.
+                if now.timeIntervalSince(lastExport) >= 9 {
+                    for item in committed.bodies where item.amount == 0 {
+                        committed = try await commitEdit(workSession, ModelEdit(op: .visibility, body: item.body))
+                    }
+                    let volNow = try await workSession.currentVolume()
+                    let bodyCountNow = committed.bodies.count
+                    _ = try await exportRoundTrip(workSession, volNow, bodyCountNow)
+                    exportReadbacks += 1
+                    lastExport = now
+                }
+
+                // Expected failures must be refused without touching formal geometry/history.
+                if now.timeIntervalSince(lastReject) >= 5 {
+                    guard let top = topFace(committed, mainBodyID) else { throw fail("reject top face missing") }
+                    let volBefore = try await workSession.currentVolume()
+                    let revBefore = await workSession.currentRevision()
+                    let stepsBefore = await workSession.historyStats().steps
+                    let badCmd: ModelEdit
+                    switch rejectCursor % 3 {
+                    case 0:
+                        let edgeID = (committed.mesh?.metrics ?? []).first(where: { $0.kind == 1 && $0.body == UInt32(mainBodyID) })?.element ?? top.element
+                        badCmd = ModelEdit(op: .fillet, body: mainBodyID, amount: 500, data: [Double(edgeID)])
+                    case 1:
+                        badCmd = ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: -500)
+                    default:
+                        badCmd = ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: Double.nan)
+                    }
+                    rejectCursor += 1
+                    var rejected = false
+                    do {
+                        _ = try await workSession.apply(badCmd, revision: revBefore, preview: true)
+                    } catch {
+                        rejected = true
+                    }
+                    await workSession.discard()
+                    let volAfter = try await workSession.currentVolume()
+                    let revAfter = await workSession.currentRevision()
+                    let stepsAfter = await workSession.historyStats().steps
+                    guard rejected, abs(volAfter - volBefore) < 1e-6, revAfter == revBefore, stepsAfter == stepsBefore else {
+                        throw fail("expected rejection failed: rejected=\(rejected) volDelta=\(volAfter - volBefore) revDelta=\(revAfter - revBefore) stepDelta=\(stepsAfter - stepsBefore)")
+                    }
+                    expectedRejects += 1
+                    lastReject = now
+                }
+
+                // Simulated background/foreground notifications: preview must not auto-commit.
+                if now.timeIntervalSince(lastLifecycle) >= 15 {
+                    guard let top = topFace(committed, mainBodyID) else { throw fail("lifecycle top face missing") }
+                    let volBefore = try await workSession.currentVolume()
+                    let revBefore = await workSession.currentRevision()
+                    let stepsBefore = await workSession.historyStats().steps
+                    let pvCmd = ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: 3)
+                    let pv = try await workSession.apply(pvCmd, revision: revBefore, preview: true)
+                    preview = pv
+                    let center = NotificationCenter.default
+                    center.post(name: UIApplication.willResignActiveNotification, object: nil)
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                    center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                    center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                    center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    lifecycleNotifications += 4
+                    let volAfter = try await workSession.currentVolume()
+                    let revAfter = await workSession.currentRevision()
+                    let stepsAfter = await workSession.historyStats().steps
+                    guard abs(volAfter - volBefore) < 1e-6, revAfter == revBefore, stepsAfter == stepsBefore,
+                          preview?.id == pv.id else {
+                        throw fail("lifecycle notification committed or dropped preview")
+                    }
+                    preview = nil
+                    await workSession.discard()
+                    lastLifecycle = now
+                }
+
+                // Periodic memory sampling and ~4 s progress snapshot.
+                if now.timeIntervalSince(lastMemory) >= 2 {
+                    let mb = residentMemoryMB()
+                    let fp = memoryFootprintMB()
+                    residentPeak = max(residentPeak, mb)
+                    footprintPeak = max(footprintPeak, fp)
+                    memorySamples.append((now.timeIntervalSince(started), fp, mb))
+                    lastMemory = now
+                }
+                if now.timeIntervalSince(lastProgress) >= 4 {
+                    let h = await workSession.historyStats()
+                    writeSoakProgress(
+                        "elapsed=\(f1(now.timeIntervalSince(started))) cycles=\(cycles) residentMB=\(f1(residentMemoryMB())) " +
+                        "footprintMB=\(f1(memoryFootprintMB())) maxAutoSave=\(f3(maxAutoSaveSeconds)) ops=\(edits) " +
+                        "historySteps=\(h.steps) reopens=\(reopens) expectedRejects=\(expectedRejects)", run: run)
+                    lastProgress = now
+                }
+
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+
+            preview = nil
+            edit = nil
+            await workSession.discard()
+            guard committed.bodies.count == baseBodiesCount,
+                  committed.bodies.allSatisfy({ $0.amount != 0 }) else {
+                throw fail("end-of-loop body set or visibility drifted: \(committed.bodies.count) vs \(baseBodiesCount)")
+            }
+
+            // Final 30-step pushPull ladder + exact 30 undo / 30 redo verification.
+            var cursor = committed
+            var ladder: [Double] = [cursor.volume]
+            for step in 1...30 {
+                guard let top = topFace(cursor, mainBodyID) else { throw fail("final ladder top missing") }
+                cursor = try await workSession.apply(
+                    ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: 1),
+                    revision: cursor.revision)
+                committed = cursor
+                ladder.append(cursor.volume)
+                guard abs(ladder[step] - ladder[step - 1] - top.size) < max(0.1, top.size * 0.01) else {
+                    throw fail("ladder step \(step) delta mismatch")
+                }
+            }
+            var undo30 = 0
+            var redo30 = 0
+            for step in 1...30 {
+                cursor = try await workSession.apply(ModelEdit(op: .undo), revision: cursor.revision)
+                committed = cursor
+                guard abs(cursor.volume - ladder[30 - step]) < 0.05 else {
+                    throw fail("mixed undo \(step) volume mismatch: \(cursor.volume) vs \(ladder[30 - step])")
+                }
+            }
+            guard await workSession.canRedoNow() else { throw fail("no redo available after 30 undos") }
+            undo30 = 1
+            for step in 1...30 {
+                cursor = try await workSession.apply(ModelEdit(op: .redo), revision: cursor.revision)
+                committed = cursor
+                guard abs(cursor.volume - ladder[step]) < 0.05 else {
+                    throw fail("mixed redo \(step) volume mismatch: \(cursor.volume) vs \(ladder[step])")
+                }
+            }
+            redo30 = 1
+
+            // Final forced checkpoint and recovery verification.
+            let finalSnaps = try await workSession.checkpoint("最终恢复", force: true)
+            guard let finalSnap = finalSnaps.first, finalSnaps.count <= 20 else {
+                throw fail("final checkpoint failed or unbounded")
+            }
+            let lastCommitToSave = maxCommitToSaveStartSeconds
+            let fs = PlateSession()
+            let (finalRecovered, _) = try await fs.load(finalSnap)
+            guard abs(finalRecovered.volume - cursor.volume) < 0.05,
+                  finalRecovered.bodies.count == cursor.bodies.count else {
+                throw fail("final recovery snapshot readback mismatch")
+            }
+
+            let endMemory = residentMemoryMB()
+            let endFootprint = memoryFootprintMB()
+            residentPeak = max(residentPeak, endMemory)
+            footprintPeak = max(footprintPeak, endFootprint)
+            let elapsed = Date().timeIntervalSince(started)
+            memorySamples.append((elapsed, endFootprint, endMemory))
+            let historyEnd = await workSession.historyStats()
+
+            // Memory plateau: last-25% time window mean vs 25%-50% time window mean.
+            func meanFootprint(_ values: [Double]) -> Double {
+                guard !values.isEmpty else { return 0 }
+                return values.reduce(0, +) / Double(values.count)
+            }
+            let lateWindow = memorySamples.filter { $0.t >= 0.75 * elapsed }.map { $0.footprint }
+            let midWindow = memorySamples.filter { $0.t >= 0.25 * elapsed && $0.t < 0.50 * elapsed }.map { $0.footprint }
+            let quarterCount = max(1, memorySamples.count / 4)
+            let lateMean = lateWindow.isEmpty
+                ? meanFootprint(memorySamples.suffix(quarterCount).map { $0.footprint })
+                : meanFootprint(lateWindow)
+            let midMean = midWindow.isEmpty
+                ? meanFootprint(memorySamples.prefix(quarterCount).map { $0.footprint })
+                : meanFootprint(midWindow)
+            let plateauLimit = max(40.0, midMean * 0.25)
+            let footprintPlateauOk = (lateMean - midMean) <= plateauLimit ? 1 : 0
+            let memoryEndDeltaMB = endFootprint - footprintBaseline
+            let autoSaveUnder5 = (maxAutoSaveSeconds < 5 && maxAutoSaveWriteSeconds < 5 && lastCommitToSave < 5) ? 1 : 0
+
+            guard autoSaveUnder5 == 1, undo30 == 1, redo30 == 1, footprintPlateauOk == 1,
+                  elapsed >= duration, edits > 0, reopens > 0, exportReadbacks > 0,
+                  expectedRejects >= 3, lifecycleNotifications >= 4, checkpoints > 0, recoveryChecks > 0 else {
+                throw fail("final gates not met: autoSave=\(autoSaveUnder5) undo30=\(undo30) redo30=\(redo30) footprintPlateau=\(footprintPlateauOk) elapsed=\(f2(elapsed))/\(f2(duration)) reopens=\(reopens) exports=\(exportReadbacks) rejects=\(expectedRejects) lifecycle=\(lifecycleNotifications) recoveryChecks=\(recoveryChecks)")
+            }
+
+            writeMixedReport(
+                "PASS mixedSoak seconds=\(f2(elapsed)) edits=\(edits) cycles=\(cycles) " +
+                "autoSaveUnder5=\(autoSaveUnder5) undo30=\(undo30) redo30=\(redo30) " +
+                "residentBaselineMB=\(f2(baseline)) residentPeakMB=\(f2(residentPeak)) residentEndMB=\(f2(endMemory)) " +
+                "physFootprintBaselineMB=\(f2(footprintBaseline)) physFootprintPeakMB=\(f2(footprintPeak)) physFootprintEndMB=\(f2(endFootprint)) " +
+                "historyBaselineSteps=\(historyBaseline.steps) historyEndSteps=\(historyEnd.steps) historyEndBytes=\(historyEnd.bytes) " +
+                "maxAutoSaveSeconds=\(f3(maxAutoSaveSeconds)) maxAutoSaveWriteSeconds=\(f3(maxAutoSaveWriteSeconds)) maxCommitToSaveStartSeconds=\(f3(lastCommitToSave)) " +
+                "expectedRejects=\(expectedRejects) reopens=\(reopens) exportReadbacks=\(exportReadbacks) " +
+                "lifecycleNotifications=\(lifecycleNotifications) lifecycle=simulated-notifications " +
+                "memoryEndDeltaMB=\(f2(memoryEndDeltaMB)) footprintPlateauOk=\(footprintPlateauOk) " +
+                "footprintMidMeanMB=\(f2(midMean)) footprintLateMeanMB=\(f2(lateMean)) " +
+                "checkpoints=\(checkpoints) recoveryChecks=\(recoveryChecks) bodies=\(committed.bodies.count)")
+        } catch {
+            writeMixedReport("FAIL mixedSoak \(cleanMessage(error.localizedDescription))")
         }
     }
 #endif
@@ -6898,7 +10399,126 @@ struct ContentView: View {
         catch { failure = error.localizedDescription }
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         let process = ProcessInfo.processInfo
+        if process.arguments.contains("--show-open-source-licenses") {
+            showOpenSourceLicenses = true
+            return
+        }
+        if process.arguments.contains("--show-pattern-icon") {
+            var d = Draft(plane: 0)
+            d.name = "草图 01"
+            d.addSegment(from: SketchUV(u: 5, v: 8), to: SketchUV(u: 65, v: 8), through: nil)
+            d.addSegment(from: SketchUV(u: 65, v: 8), to: SketchUV(u: 65, v: 42), through: nil)
+            d.addSegment(from: SketchUV(u: 65, v: 42), to: SketchUV(u: 5, v: 42), through: nil)
+            d.addSegment(from: SketchUV(u: 5, v: 42), to: SketchUV(u: 5, v: 8), through: nil)
+            do {
+                let state = try await session.applySketch(.put(d))
+                if let sketch = state.sketches.first { d.apply(sketch) }
+                d.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
+                d.fitToContent(canvas: canvasSize)
+                committed = state
+                draft = d
+                lastStableDraft = d
+                patternMode = .circularPattern
+                if process.arguments.contains("--activate-pattern") {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    profileEdit = ProfileEdit(.circularPattern)
+                }
+            } catch { failure = error.localizedDescription }
+            return
+        }
+        if process.arguments.contains("--show-ellipse-pad") {
+            var d = Draft(plane: 0)
+            d.name = "草图 01"
+            if let oval = SketchPrimitive.ellipse.profile(from: SketchUV(u: 30, v: 25),
+                                                         to: SketchUV(u: 39.1875, v: 31.25)) {
+                d.profiles = [oval]
+                d.profiles[0].ellipse = SketchEllipse(x: 9.1875, y: 6.25, angle: 0)
+                d.profiles[0].start = SketchUV(u: 30, v: 25)
+            }
+            do {
+                let state = try await session.applySketch(.put(d))
+                if let sketch = state.sketches.first { d.apply(sketch) }
+                d.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
+                d.fitToContent(canvas: canvasSize)
+                committed = state
+                draft = d
+                lastStableDraft = d
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                shapeField = .ellipse(.major)
+            } catch { failure = error.localizedDescription }
+            return
+        }
         if process.arguments.contains("--show-planes") { sketchPlaneMode = true }
+        if process.arguments.contains("--show-edge-tool") {
+            do {
+                committed = try await session.sample()
+                draft = nil
+                lastStableDraft = nil
+                camera = Camera(tilt: -0.95)
+                if let firstBody = committed.bodies.first(where: { $0.amount != 0 }) {
+                    target = firstBody.body
+                    var edgeIDs = [PickID]()
+                    if let mesh = committed.mesh, let lines = mesh.buffers["segments"], let refs = mesh.buffers["edges"],
+                       lines.count % 24 == 0, refs.count == lines.count / 3 {
+                        refs.withUnsafeBytes { raw in
+                            for i in 0..<(lines.count / 24) {
+                                let body = raw.loadUnaligned(fromByteOffset: i * 8, as: UInt32.self)
+                                let element = raw.loadUnaligned(fromByteOffset: i * 8 + 4, as: UInt32.self)
+                                guard body == UInt32(firstBody.body) else { continue }
+                                let id = PickID(body, element)
+                                if !edgeIDs.contains(id) { edgeIDs.append(id) }
+                            }
+                        }
+                    }
+                    selection.kind = .edge
+                    selection.multiple = true
+                    selection.ids = Array(edgeIDs.prefix(3))
+                    pendingEdgeTool = .fillet
+                }
+            } catch { failure = error.localizedDescription }
+            return
+        }
+        if process.arguments.contains("--show-model-move") || process.arguments.contains("--show-model-pad") {
+            do {
+                committed = try await session.sample()
+                draft = nil
+                lastStableDraft = nil
+                camera = Camera(tilt: -0.95)
+                if let firstBody = committed.bodies.first(where: { $0.amount != 0 }) {
+                    target = firstBody.body
+                    selection.kind = .body
+                    selection.multiple = false
+                    selection.ids = [PickID(UInt32(firstBody.body), 0)]
+                    var cmd = ModelEdit(op: .move, body: firstBody.body)
+                    cmd.vector = SIMD3<Double>(12, 0, 0)
+                    edit = cmd
+                    if process.arguments.contains("--show-model-pad") {
+                        try await Task.sleep(nanoseconds: 450_000_000)
+                        modelBuffer = "12.5"
+                        modelNumber = ModelNumber(title: "X", unit: "mm", key: \.vector.x)
+                    }
+                }
+            } catch { failure = error.localizedDescription }
+            return
+        }
+        if process.arguments.contains("--show-selected-spline") {
+            var d = Draft(plane: 0)
+            d.name = "样条模式验证"
+            _ = d.applySplineStroke(mode: .fit, stroke: [
+                SketchUV(u: -30, v: -12), SketchUV(u: -10, v: 16),
+                SketchUV(u: 14, v: -10), SketchUV(u: 34, v: 12)])
+            do {
+                let state = try await session.applySketch(.put(d))
+                if let sketch = state.sketches.first { d.apply(sketch) }
+                d.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
+                d.fitToContent(canvas: canvasSize)
+                d.scale *= 0.8
+                committed = state
+                draft = d
+                lastStableDraft = d
+            } catch { failure = error.localizedDescription }
+            return
+        }
         if process.arguments.contains("--show-plane-entry") {
             sketchPlaneMode = true
             Task { @MainActor in
@@ -6907,6 +10527,35 @@ struct ContentView: View {
                 sketchPlaneMode = false
                 beginSketchEntry(plane: 0)
             }
+            return
+        }
+        if process.arguments.contains("--show-rotated-dimensions") {
+            var d = Draft(plane: 0)
+            d.name = "旋转标注验证"
+            d.addSegment(from: SketchUV(u: -42, v: -24), to: SketchUV(u: 18, v: -24),
+                         through: nil, automatic: .horizontal)
+            d.constraints.append(SketchConstraint(id: d.nextConstraintID, kind: .length,
+                                                  contour: 0, edge: 0, value: 60))
+            d.addCircle(center: SketchUV(u: 32, v: 20), radius: 11)
+            d.addSegment(from: SketchUV(u: -40, v: 22), to: SketchUV(u: -12, v: 40), through: nil)
+            do {
+                let state = try await session.applySketch(.put(d))
+                if let sketch = state.sketches.first(where: { $0.name == d.name }) {
+                    d.apply(sketch)
+                }
+                d.fitToContent(canvas: canvasSize)
+                d.rotation = 0.52
+                d.showRelations = true
+                d.showDimensions = true
+                d.showAllMeasurements = true
+                d.labelOffsets[DimensionKey.edge(0, 0, .length)] =
+                    d.labelVector(CGPoint(x: 30, y: -72), canvas: canvasSize)
+                d.labelOffsets[DimensionKey.edge(1, 0, .radius)] =
+                    d.labelVector(CGPoint(x: 64, y: 36), canvas: canvasSize)
+                committed = state
+                draft = d
+                lastStableDraft = d
+            } catch { failure = error.localizedDescription }
             return
         }
         if process.arguments.contains("--show-live-arc") {
@@ -7075,7 +10724,10 @@ struct ContentView: View {
             d.hint = "直线 / 弧自动识别"
             draft = d
             lastStableDraft = d
-            if process.arguments.contains("--show-constraint-list") { showConstraintList = true }
+            if process.arguments.contains("--show-constraint-list") {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                showConstraintList = true
+            }
             return
         }
         if process.arguments.contains("--show-sketch-rotated") {
@@ -7207,6 +10859,11 @@ struct ContentView: View {
             await soakSelfCheck(run)
             return
         }
+        if process.arguments.contains("--verify-mixed-soak") {
+            guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
+            await mixedSoakSelfCheck(run)
+            return
+        }
         if process.arguments.contains("--verify-frame-rate-large") {
             guard let token = process.environment["RAD3D_RUN_ID"], let run = UUID(uuidString: token) else { return }
             await frameRateLargeSelfCheck(run)
@@ -7235,7 +10892,7 @@ struct ContentView: View {
             let result = FileManager.default.temporaryDirectory
                 .appendingPathComponent("file-delivery-\(run.uuidString).txt")
             do { try await session.verifyFileDelivery().write(to: result, atomically: true, encoding: .utf8) }
-            catch { try? "FAIL \(error.localizedDescription)".write(to: result, atomically: true, encoding: .utf8) }
+            catch { try? "FAIL fileDelivery \(error.localizedDescription)".write(to: result, atomically: true, encoding: .utf8) }
             return
         }
         if process.arguments.contains("--verify-reopen") {

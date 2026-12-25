@@ -22,6 +22,12 @@ struct Geometry {
         for (const auto& segment : chain) segments.push_back(segment);
         return static_cast<uint32_t>(profiles.size() - 1);
     }
+
+    uint32_t addEllipse(rad_uv center, double x, double y, double angle) {
+        const uint32_t first = static_cast<uint32_t>(segments.size());
+        profiles.push_back({center, 0, first, 0, x, y, angle});
+        return static_cast<uint32_t>(profiles.size() - 1);
+    }
 };
 
 rad_segment_view line(rad_uv end) {
@@ -243,12 +249,138 @@ void testMeasure() {
           "null measure");
 }
 
+void testEllipsePick() {
+    const double pi = std::acos(-1.0);
+    Geometry g;
+    g.add({0, 0}, 0, {line({40, 0}), line({40, 30})});
+    const uint32_t e0 = g.addEllipse({120, 40}, 14, 6, 0.45);
+    const uint32_t e1 = g.addEllipse({-80, 60}, 5, 11, -0.7);
+    rad_hit_config c = config();
+
+    auto ellipsePoint = [](rad_uv center, double x, double y, double angle, double t) {
+        const double u = x * std::cos(t), v = y * std::sin(t);
+        return rad_uv{center.u + u * std::cos(angle) - v * std::sin(angle),
+                      center.v + u * std::sin(angle) + v * std::cos(angle)};
+    };
+    auto referenceDistance = [&](rad_uv center, double x, double y, double angle, rad_uv target) {
+        double best = 1e300;
+        for (int i = 0; i < 400000; ++i) {
+            const rad_uv p = ellipsePoint(center, x, y, angle, 2 * pi * i / 400000.0);
+            best = std::min(best, std::hypot(p.u - target.u, p.v - target.v));
+        }
+        return best;
+    };
+
+    const rad_uv e0Major = ellipsePoint({120, 40}, 14, 6, 0.45, 0.0);
+    pick(g, c, e0Major, RAD_HIT_CIRCLE, e0, 0, "ellipse major vertex on curve");
+    pick(g, c, {120, 40}, RAD_HIT_CIRCLE, e0, 0, "ellipse centre vertex");
+    pick(g, c, ellipsePoint({120, 40}, 14, 6, 0.45, 0.9), RAD_HIT_CIRCLE, e0, 0,
+         "rotated ellipse oblique curve");
+    const rad_uv e1MinorTop = ellipsePoint({-80, 60}, 5, 11, -0.7, pi / 2);
+    pick(g, c, e1MinorTop, RAD_HIT_CIRCLE, e1, 0, "x<y ellipse local minor endpoint");
+
+    rad_hit_config noVertices = c;
+    noVertices.include_vertices = 0;
+    miss(g, noVertices, {120, 40}, "ellipse centre without vertices outside curve tolerance");
+    pick(g, noVertices, ellipsePoint({120, 40}, 14, 6, 0.45, 1.1), RAD_HIT_CIRCLE, e0, 0,
+         "ellipse curve without vertices");
+
+    // Exact distance cross-check against dense polyline sampling across both
+    // semi-axis orderings, axis endpoints and interior/exterior targets.
+    rad_hit_config wide = c;
+    wide.include_vertices = 0;
+    wide.tolerance = 1e7;
+    const auto checkDistance = [&](uint32_t contour, double x, double y, double angle,
+                                  rad_uv center, rad_uv target, const char* what) {
+        rad_hit hit{};
+        const rad_uv view = viewOf(wide, target);
+        const int found = rad_pick_v1(&wide, g.profiles.data(), static_cast<uint32_t>(g.profiles.size()),
+                                      g.segments.data(), static_cast<uint32_t>(g.segments.size()),
+                                      view.u, view.v, &hit);
+        const double expected = referenceDistance(center, x, y, angle, target);
+        const std::string detail = std::string(what) + " [found=" + std::to_string(found) +
+            " kind=" + std::to_string(hit.pick.kind) + " contour=" + std::to_string(hit.pick.contour) +
+            " wantContour=" + std::to_string(contour) + " dist=" + std::to_string(hit.distance) +
+            " ref=" + std::to_string(expected) + "]";
+        check(found == 1 && hit.pick.kind == RAD_HIT_CIRCLE && hit.pick.contour == contour,
+              detail.c_str());
+        check(std::abs(hit.distance - expected) < 2e-4, detail.c_str());
+    };
+    checkDistance(e0, 14, 6, 0.45, {120, 40}, {120, 40}, "ellipse centre distance is semi-axis");
+    checkDistance(e0, 14, 6, 0.45, {120, 40}, ellipsePoint({120, 40}, 14, 6, 0.45, 2.1),
+                  "ellipse exact curve point has zero distance");
+    checkDistance(e0, 14, 6, 0.45, {120, 40}, {150, 62}, "ellipse exterior target distance");
+    checkDistance(e1, 5, 11, -0.7, {-80, 60}, {-62, 88}, "x<y ellipse exterior target distance");
+    checkDistance(e1, 5, 11, -0.7, {-80, 60}, {-76, 55}, "x<y ellipse interior target distance");
+
+    // Priorities: a closer straight edge beats a farther ellipse curve and vice
+    // versa; an off-curve target has its nearest ellipse curve point chosen.
+    Geometry mixed;
+    mixed.addEllipse({0, 0}, 10, 4, 0);
+    mixed.add({10.3, -20}, 0, {line({10.3, 20})});
+    pick(mixed, c, {10.2, 0}, RAD_HIT_EDGE, 1, 0, "closer line edge beats ellipse curve");
+    pick(mixed, c, {10.05, 0}, RAD_HIT_CIRCLE, 0, 0, "closer ellipse curve beats line edge");
+
+    Geometry circleOverlap;
+    circleOverlap.addEllipse({0, 0}, 12, 8, 0);
+    circleOverlap.add({0, 0}, 10, {});
+    pick(circleOverlap, c, {10, 0}, RAD_HIT_CIRCLE, 1, 0, "circle circumference beats inner ellipse point");
+    pick(circleOverlap, c, {12, 0}, RAD_HIT_CIRCLE, 0, 0, "ellipse major rim beats concentric circle");
+
+    rad_measure m{};
+    check(rad_measure_v1(g.profiles.data(), static_cast<uint32_t>(g.profiles.size()),
+                         g.segments.data(), static_cast<uint32_t>(g.segments.size()),
+                         {RAD_HIT_CIRCLE, e0, 0}, &m) == 0,
+          "ellipse circumference has no circle measurement");
+    check(rad_measure_v1(g.profiles.data(), static_cast<uint32_t>(g.profiles.size()),
+                         g.segments.data(), static_cast<uint32_t>(g.segments.size()),
+                         {RAD_HIT_CIRCLE, e0, 3}, &m) == 0,
+          "ellipse centre pick has no circle measurement");
+
+    const rad_uv sampleView = viewOf(c, e0Major);
+    auto expectInvalid = [&](const char* what) {
+        rad_hit hit{};
+        check(rad_pick_v1(&c, g.profiles.data(), static_cast<uint32_t>(g.profiles.size()),
+                          g.segments.data(), static_cast<uint32_t>(g.segments.size()),
+                          sampleView.u, sampleView.v, &hit) == -1, what);
+    };
+    const size_t savedIndex = e0;
+    rad_profile_view saved = g.profiles[savedIndex];
+    g.profiles[savedIndex].ellipse_x = -14;
+    expectInvalid("negative ellipse semi-axis rejected");
+    g.profiles[savedIndex] = saved;
+    g.profiles[savedIndex].ellipse_y = 0;
+    expectInvalid("zero ellipse semi-axis rejected");
+    g.profiles[savedIndex] = saved;
+    g.profiles[savedIndex].ellipse_x = 0;
+    g.profiles[savedIndex].ellipse_y = 0;
+    g.profiles[savedIndex].ellipse_angle = 0.4;
+    expectInvalid("ellipse angle without semi-axes rejected");
+    g.profiles[savedIndex] = saved;
+    g.profiles[savedIndex].ellipse_angle = NAN;
+    expectInvalid("NaN ellipse angle rejected");
+    g.profiles[savedIndex] = saved;
+    g.profiles[savedIndex].radius = 3;
+    expectInvalid("ellipse with non-zero circle radius rejected");
+    g.profiles[savedIndex] = saved;
+    g.profiles[savedIndex].first_segment = 0;
+    g.profiles[savedIndex].segment_count = 1;
+    expectInvalid("ellipse with segments rejected");
+    g.profiles[savedIndex] = saved;
+
+    check(g.profiles[0].ellipse_x == 0 && g.profiles[0].ellipse_y == 0 &&
+              g.profiles[0].ellipse_angle == 0,
+          "aggregate profile init leaves non-ellipse fields zeroed");
+    pick(g, c, {20, 0}, RAD_HIT_EDGE, 0, 0, "non-ellipse profile behavior unchanged");
+}
+
 } // namespace
 
 int main() try {
     testGeometry();
     testBoundaries();
     testMeasure();
+    testEllipsePick();
     std::cout << "PASS selection geometry and priority\n";
     std::cout << "PASS selection toggle and boundaries\n";
     std::cout << "PASS measurement values and annotation anchors\n";

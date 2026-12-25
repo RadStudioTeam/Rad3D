@@ -13,12 +13,18 @@ enum { RAD_HIT_VERTEX = 1, RAD_HIT_EDGE = 2, RAD_HIT_CIRCLE = 3 };
 enum { RAD_SEGMENT_ARC = 1, RAD_SEGMENT_RESTART = 2 };
 
 // Segment indices are relative to one contiguous segment array. A profile
-// with radius > 0 is a full circle and owns no segments.
+// with radius > 0 is a full circle and owns no segments. An ellipse has
+// radius == 0 and segment_count == 0 and carries ellipse_x/ellipse_y (the two
+// semi-axes in mm, positive) and ellipse_angle (radians); all three ellipse
+// fields are zero on non-ellipse profiles. ellipse_angle alone being non-zero
+// with non-positive semi-axes is invalid. Ellipse picks use RAD_HIT_CIRCLE at
+// index 0 (circumference and centre vertex), matching the iPad baseline.
 typedef struct {
     rad_uv start;
     double radius;
     uint32_t first_segment;
     uint32_t segment_count;
+    double ellipse_x, ellipse_y, ellipse_angle;
 } rad_profile_view;
 
 // end is chain[i].end; through/restart are read only when their flag is set.

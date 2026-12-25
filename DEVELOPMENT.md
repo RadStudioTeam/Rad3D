@@ -1,5 +1,7 @@
 # Rad3D 开发与操作指南
 
+> **产品范围说明（2026-12-24）**：当前对外版本为 **Beta 0.0.1，即将上线**，Rad3D 仅面向 **iPad 与 Android 平板**，不提供桌面产品版本、安装包或下载入口。本文中出现的桌面工程与阶段性验证内容仅为仓库内历史工程归档，不构成产品发布或支持承诺；版本状态见 [CHANGELOG](CHANGELOG.md) 与 [STATUS](STATUS.md)，版权与第三方许可证见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)。
+
 [返回项目首页](README.md)
 
 [开发者与 Agent 入口](AGENTS.md) · [平板输入、图元与约束开发规则](docs/06-interaction-rules.md)
@@ -16,7 +18,7 @@ Rad3D 的目标是 iPadOS 16+、仅 iPad 的 SwiftUI/UIKit/Metal 应用，经 Ob
 
 - **左右浮动工具栏**：草图模式左侧为退出/平面/自动直线弧/尺寸/拉伸/成型/撤销/对象，右侧为视角立方体、六向视图、标注/吸附开关和约束面板；三维模式为草图/推拉/圆角/倒角/抽壳/变换/布尔/对象。设置中可切换左右手布局。
 - **可点击视角立方体**：顶/底/前/后/左/右正视方向，点按可见面或使用「六个方向」；三维视口、网格和草图画布为统一深色主题。
-- **草图约束与标注**：「直线/弧」默认按落笔点到当前点的两点直线绘制并实时显示长度（mm）；路径去抖后若明显偏离弦线，且圆弧拟合显著优于直线才识别为弧，闭合环才识别为圆。拟合弧直接使用同一圆上的起点、中点和终点，端点不做独立网格吸附（靠近已有顶点时整段平移），保证弧与手绘轨迹一致。吸附直线自动加水平/竖直约束，圆自动加半径约束；选中端点/边/圆后使用水平、竖直、重合、等长、平行、垂直、同心、相切；画布就地绘制长度/半径尺寸线，每条完成直线/圆都有可点按的尺寸标签，直接点按即可新增/修改约束并驱动几何。被拉伸特征引用的草图尺寸可在同一撤销步骤内重建实体；约束面板可查看并移除约束。
+- **草图约束与标注**：「直线/弧」默认按落笔点到当前点的两点直线绘制并实时显示长度（mm）；路径去抖后若明显偏离弦线，且圆弧拟合显著优于直线才识别为弧，闭合环才识别为圆。拟合弧直接使用同一圆上的起点、中点和终点，端点不做独立网格吸附（靠近已有顶点时整段平移），保证弧与手绘轨迹一致。吸附直线自动加水平/竖直约束，圆自动加半径约束；选中端点/边/圆后使用水平、竖直、重合、等长、平行、垂直、同心、相切；画布就地绘制长度/半径尺寸线；点按尺寸标注可修改驱动约束并驱动几何。只有带驱动约束的尺寸默认常显；自由测读仅在选中图元或用户打开「显示全部测量」时出现（口径同 `docs/06-interaction-rules.md`）。被拉伸特征引用的草图尺寸可在同一撤销步骤内重建实体；约束面板可查看并移除约束。
 - **独立草图对象**：每个草图都有独立 id、名称、平面、轮廓和约束，可从「对象」面板编辑、复制、重命名、显隐、删除、新建；退出草图后可见线框保留叠加在三维画布上，已用于成型（拉伸/切除）的草图不能单独删除。核心 C ABI 新增 `rad3d_sketches_json`、`rad3d_sketch_next`、`rad3d_sketch_form`，由 `geometry.sketch_api` 与 iPad `--verify-ui-flow` 自检覆盖。
 - 仍支持 Apple Pencil 平面推拉、六向拾取/测量、自由草图拉伸/切除/圆角等既有工具，以及本地保存、重开、恢复副本和 STEP/STL 导出。产品入口只有通用建模：新建工程从空白 XY 草图开始，可用草图/约束/尺寸、拉伸/合并/切除/贯穿/旋转、圆角/倒角/抽壳、推拉、变换/布尔、对象与特征历史；**安装板 A/B/C 只作验收样件，不是预置模板，安装板向导已从产品 UI 移除**（仅保留为自动测试夹具，见 [方向纠正报告](docs/reports/ipad-general-modeling-direction.md)）。
 
@@ -24,7 +26,7 @@ Rad3D 的目标是 iPadOS 16+、仅 iPad 的 SwiftUI/UIKit/Metal 应用，经 Ob
 
 ```sh
 cmake --build build/mac --target rad3d_verify -j 4
-ctest --test-dir build/mac --output-on-failure   # M4 基线 34/34
+ctest --test-dir build/mac --output-on-failure   # 当前主机基线 36/36
 ./scripts/build-ipad.sh iphonesimulator
 ./scripts/build-ipad.sh iphoneos
 ./scripts/test-ipad.sh
@@ -228,4 +230,14 @@ ctest --preset windows-release
 
 ## 1.0.0 发布与便携包
 
-`.\scripts\release-windows.ps1` 会执行配置/Release 构建/全量 CTest，并把主程序、全部 OCCT 运行库 DLL、示例插件、便携 `Rad3D.cmd`、文档、样例（3MF/BMP/工程）与 `SHA256SUMS.txt` 组装到 `dist/Rad3D-1.0.0-windows-x64/`，打包为 `dist/Rad3D-1.0.0-windows-x64.zip`。解压后双击包内 `Rad3D.cmd` 即可运行（无需仓库或 `.deps`）。发布检查清单、真实平台声明与所有已知限制见 [docs/releases/1.0.0.md](docs/releases/1.0.0.md) 与 [S9 最终报告](docs/reports/s9-windows.md)；**Android/iPad 不在 Windows 开发包范围**；历史版本 1.0.0 未附许可证文件。当前源码许可见 [MPL-2.0](LICENSE)，后续发布仍需核查第三方组件的再分发条件。
+`.\scripts\release-windows.ps1` 会执行配置/Release 构建/全量 CTest，并按白名单把产物组装到 `dist/Rad3D-1.0.0-windows-x64/`，打包为 `dist/Rad3D-1.0.0-windows-x64.zip`。解压后双击包内 `Rad3D.cmd` 即可运行（无需仓库或 `.deps`）。发布检查清单、真实平台声明与所有已知限制见仓库内 [docs/releases/1.0.0.md](docs/releases/1.0.0.md) 与 [S9 最终报告](docs/reports/s9-windows.md)；**Android/iPad 不在 Windows 开发包范围**。
+
+便携包白名单内容（不再打入内部报告、`DEVELOPMENT.md`、`STATUS.md`、`AGENTS.md`、仓库根 `README.md`、`docs/brand` 或插件源码）：
+
+- 运行必需文件：`Rad3D.exe`、`rad3d_example_plugin.dll`、OCCT 运行库 DLL（`Library/bin` 下全部 `*.dll`，含 `TK*.dll`）以及脚本生成的 ASCII 启动器 `Rad3D.cmd`。
+- 许可证与第三方声明：仓库根 `LICENSE`（MPL-2.0 全文）与整个 `licenses/` 目录（`OCCT-LGPL-2.1.txt`、`OCCT_LGPL_EXCEPTION.txt`、`rapidjson.txt`、`THIRD_PARTY_NOTICES.md`）。
+- 纯文本说明：脚本生成的 `README.txt`（纯文本，不含 Markdown 链接，说明启动方式、目录构成、许可证位置与实际复制成功的样例文件）。
+- 实际存在的样例：`samples/` 下仅复制构建目录中实际存在的样例（`example-bracket.3mf`、`thumbnail-sample.bmp`、`sample-mounting-plate.rad3d`）；若三者均不存在则不保留空 `samples/` 目录。
+- 完整性清单：覆盖包内全部文件（不含清单自身）的递归 `SHA256SUMS.txt`（相对路径统一用 `/` 分隔并按路径排序，格式 `<sha256>  <相对路径>`）。
+
+脚本在打包前对包内所有 `.md` 文件做相对链接闭包检查（跳过 `http://`/`https://`/`mailto:` 与页内锚点，剥离 `#anchor` 片段后按所在目录解析），发现指向不存在文件的相对路径即抛错终止。当前发布包已附 `LICENSE` 与 `licenses/` 第三方许可材料；正式发布前仍建议由法务复核第三方组件再分发与许可合规条件。

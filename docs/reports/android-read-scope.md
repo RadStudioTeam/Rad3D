@@ -2,6 +2,20 @@
 
 2026-12-22 · [移动端交付计划](../07-mobile-delivery-plan.md) · [Android 说明](../../apps/android/README.md) · [当前状态](../../STATUS.md)
 
+> **2026-12-24 现行行为更新（取代下文 `refusedArc` 拒绝打开与整草图 `reshape` 的描述）**
+>
+> 第一批数据安全修复已落地并在 Android 15 / API 35 / arm64-v8a AVD 实测通过：
+>
+> ```text
+> PASS m2 readScope=1 arbitraryName=1 otherSketch=1 selectById=1 arcReadOnly=1 preserveMixed=1 readOnlyRef=1 readOnlyConstrained=1
+> ```
+>
+> - **白名单收紧**：只有全部由普通直线段组成、无圆弧/`through`/`restart`/样条/椭圆/独立点/构造线/`guideIsIncircle` 的轮廓才进入可编辑或只读直线视图（椭圆在快照中 `radius==0` 且 `chain` 为空，旧代码会把它误当孤点漏画甚至改写）。显式 `selectSketch(id)` 切到非纯直线草图返回 `false` 并设置 `lastError`，当前已加载视图保持不变。
+> - **含非纯直线草图的工程不再拒绝打开**：纯圆或纯椭圆工程 `openEngine` 成功并返回**只读空视图**（`sketchId=0`、不画任何替代点/边、`beginDrag`/`undo` 被拒绝并给出只读原因），草图数据原样保留；保存重开后圆心/半径、椭圆半轴等参数不变（`arcReadOnly=1`）。混合工程优先选中第一张可编辑纯直线草图，对该草图移动和撤销前后，其它椭圆/构造草图的 `profiles` JSON 逐字不变（`preserveMixed=1`）。
+> - **提交改用批量 `movePoints` 替代 `reshape`**：拖拽提交通过共享 C ABI `rad3d_sketch_next` 的 `{"action":"movePoints","id":...,"points":[...]}` 只提交坐标发生变化的顶点（`rad3d_jni.cpp` 的 `buildMovePointsJson`）。核心逐点调用 `constraints::editPoint` 并在一次 `replaceSketch` 中落盘：一次拖拽一步撤销、不改草图名称/可见性/`construction`/`ellipse`/约束等其它字段，也不触碰其它草图；无点移动时不发命令、不推进 revision、不增加撤销步数。提交与撤销都先构造好新 `SketchView` 再替换 `Engine` 状态，失败保留旧状态。
+>
+> 本次验证命令：`bash scripts/build-android.sh app`、`bash scripts/test-android.sh`（全部 M2/M3/M4/UI 探针通过）。以下为 2026-12-22 原始记录。
+
 ## 结论
 
 按计划“先修复读写范围，再开放工具”，本轮修掉了 Android JNI 写死 `M2 Android` 草图和 `name` 的限制，新增最小 JNI 探针并在 Android 15 / API 35 arm64 模拟器上通过：

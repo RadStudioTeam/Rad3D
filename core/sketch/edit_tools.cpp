@@ -21,11 +21,12 @@
 #include <numbers>
 #include <set>
 #include <map>
+#include <limits>
 #include <stdexcept>
 
 namespace rad3d::sketch_tools {
 namespace {
-constexpr double eps=1e-7, tau=2*std::numbers::pi;
+constexpr double eps=1e-7, kCloseOffsetEps=1e-6, tau=2*std::numbers::pi;
 void require(bool ok,const char* message) {
     if (!ok) throw std::invalid_argument(message);
 }
@@ -34,6 +35,8 @@ UV uv(gp_Pnt2d p) { return {p.X(),p.Y()}; }
 UV uv(gp_Pnt p) { return {p.X(),p.Y()}; }
 using Curve=occ::handle<Geom2d_Curve>;
 Curve curve(const Profile& p,int i) {
+    require(!p.ellipse,"椭圆暂不支持该曲线编辑，请使用删除或重绘");
+    require(!p.standalonePoint,"独立点不支持曲线编辑");
     if (p.radius>0) {
         require(i==0,"圆的索引无效");
         return new Geom2d_Circle(gp_Ax2d(xy(p.start),gp_Dir2d(1,0)),p.radius);
@@ -102,8 +105,10 @@ std::vector<std::pair<double,double>> keepIntervals(const Sketch& source,int ci,
 bool trim(Sketch& sketch,const Sketch& source,int ci,const Hits& hits,bool stroke) {
     const auto& p=source.profiles.at(ci);
     const bool circle=p.radius>0;
+    require(!p.ellipse,"椭圆暂不支持修剪，请使用删除或重绘");
+    require(!p.standalonePoint,"独立点请直接使用删除");
     require(std::none_of(p.chain.begin(),p.chain.end(),[](const Segment& s){return s.splineLike();}),
-            "样条暂不支持修剪，请使用删除");
+            "样条暂不支持修剪，请编辑控制点、删除或重绘");
     struct Piece { UV start; Segment segment; int old; };
     std::vector<Piece> pieces;
     const int n=circle ? 1 : int(p.chain.size());
@@ -216,7 +221,10 @@ Profile offset(const Profile& p,double distance) {
     require(std::abs(distance)>eps,"偏移距离不能为零");
     require(std::none_of(p.chain.begin(),p.chain.end(),[](const Segment& s){return s.splineLike();}),
             "样条暂不支持偏移");
-    if (p.radius>0) return Profile::circle(p.start,p.radius+distance);
+    if (p.radius>0) {
+        require(p.radius+distance>kCloseOffsetEps,"圆偏移后半径必须大于零");
+        return Profile::circle(p.start,p.radius+distance);
+    }
     require(std::none_of(p.chain.begin(),p.chain.end(),[](auto& s){return bool(s.restart);}),
             "请先连接断开的轮廓");
     if (p.chain.size()==1) {
@@ -288,8 +296,11 @@ template<class Transform> Profile transformed(Profile copy,Transform transform) 
     return copy;
 }
 
-std::vector<Profile> instances(const Sketch& sketch,const SketchPattern& p) {
+bool sameProfile(const Profile& a,const Profile& b);
+
+std::vector<Profile> instances(const Sketch& sketch,const SketchPattern& p,int replacingCount=-1) {
     const int size=instanceSize(p);
+    const int replacing=replacingCount<0?size:replacingCount;
     require(p.first>=0 && p.first<=int(sketch.profiles.size()) && p.first+size<=1000,"阵列范围无效");
     std::set<int> unique;
     for (int source:p.sources)
@@ -323,7 +334,17 @@ std::vector<Profile> instances(const Sketch& sketch,const SketchPattern& p) {
         for (int source:p.sources) {
             const auto& item=sketch.profiles[source];
             auto copy=transformed(item,transform);
-            if (copy.radius>0) require(xy(copy.start).Distance(xy(item.start))>eps,"副本与原圆重合");
+            bool overlap=false;
+            for (size_t i=0;i<sketch.profiles.size()&&!overlap;++i) {
+                const int index=static_cast<int>(i);
+                if (index>=p.first && index<p.first+replacing) continue;
+                if (sameProfile(copy,sketch.profiles[i])) overlap=true;
+            }
+            for (const auto& prior:result) {
+                if (overlap) break;
+                if (sameProfile(copy,prior)) overlap=true;
+            }
+            require(!overlap,"阵列副本与已有轮廓重合");
             result.push_back(std::move(copy));
         }
     }
@@ -368,7 +389,7 @@ void pattern(Sketch& s,const Request& r,const std::set<int>& indices) {
     }
     const int delta=instanceSize(p)-old;
     require(int(s.profiles.size())+delta<=1000,"阵列数量超限");
-    auto items=instances(s,p);
+    auto items=instances(s,p,old);
     const int end=p.first+old;
     if (old) {
         auto shift=[&](int& i){ if (i>=end) i+=delta; };
@@ -414,7 +435,7 @@ void syncPatterns(Sketch& s,const Sketch* previous) {
     }
 }
 
-void apply(Sketch& sketch,const Request& req) {
+void applyImpl(Sketch& sketch,const Request& req) {
     const bool rotate=req.action=="rotate";
     const bool single=req.action=="offsetEdge";
     require(rotate || single || req.action=="trim" || req.action=="mirror" || req.action=="offset" ||
@@ -450,6 +471,7 @@ void apply(Sketch& sketch,const Request& req) {
             }
         }
         bool moved=false;
+        std::vector<Profile> mirroredCopies;
         auto transform=[&](UV q)->UV {
             const double angle=rotate ? a : 2*a;
             const double x=q.u-req.point.u, y=(q.v-req.point.v)*(rotate?1:-1);
@@ -467,20 +489,95 @@ void apply(Sketch& sketch,const Request& req) {
                     copy=Profile{copy.from(req.edge),{segment}};
                 }
             }
-            if (single || req.action=="offset") copy=offset(copy,req.value);
-            else {
-                auto start=transform(copy.start);
-                const bool shifted=xy(start).Distance(xy(copy.start))>eps;
-                if (!rotate && copy.radius>0) require(shifted,"副本与原圆重合");
-                moved=moved || shifted || copy.ellipse || !copy.chain.empty();
-                copy=transformed(std::move(copy),transform);
+            if (single || req.action=="offset") {
+                copy=offset(copy,req.value);
+                sketch.profiles.push_back(std::move(copy));
+            } else if (rotate) {
+                auto transformedCopy=transformed(std::move(copy),transform);
+                moved=moved || !sameProfile(transformedCopy,sketch.profiles[index]);
+                sketch.profiles[index]=std::move(transformedCopy);
+            } else {
+                auto mirrored=transformed(std::move(copy),transform);
+                // sameProfile is vertex-order sensitive (reflection reverses winding
+                // and shifts the start vertex), so also reject boundary coincidence
+                // or crossing with existing contours via shared region analysis.
+                auto coincides=[&](const Profile& a,const Profile& b) {
+                    if (sameProfile(a,b)) return true;
+                    if (a.construction || b.construction || a.standalonePoint || b.standalonePoint ||
+                        !a.closed() || !b.closed()) return false;
+                    return !regions::analyze({a,b}).ok();
+                };
+                for (const auto& existing:sketch.profiles)
+                    require(!coincides(mirrored,existing),"镜像副本与原轮廓重合");
+                for (const auto& added:mirroredCopies)
+                    require(!coincides(mirrored,added),"镜像副本相互重合");
+                for (const auto& issue:regions::analyze({mirrored}).issues)
+                    require(issue.kind!=regions::IssueKind::SelfIntersection,"镜像结果自相交，已取消镜像");
+                mirroredCopies.push_back(std::move(mirrored));
             }
-            if (rotate) sketch.profiles[index]=std::move(copy);
-            else sketch.profiles.push_back(std::move(copy));
         }
+        for (auto& item:mirroredCopies) sketch.profiles.push_back(std::move(item));
         require(!rotate || moved,"旋转后轮廓未变化");
     }
     sketch.validate();
     require(constraints::check(sketch).ok(),"编辑与已有约束冲突");
+}
+
+void apply(Sketch& sketch,const Request& req) {
+    // Stage every multi-step edit on a private copy so any mid-operation
+    // rejection (pattern split, constraint conflict, invalid trim, ...) leaves
+    // the caller's sketch 100% untouched.
+    Sketch staged=sketch;
+    applyImpl(staged,req);
+    sketch=std::move(staged);
+}
+
+void extendLine(Sketch& sketch,int contour,int edge,bool extendEnd) {
+    require(contour>=0 && contour<int(sketch.profiles.size()),"延伸目标轮廓不存在");
+    const Profile& source=sketch.profiles[static_cast<size_t>(contour)];
+    require(source.radius<=0 && !source.ellipse && !source.standalonePoint,"仅直线段支持延伸");
+    require(edge>=0 && edge<int(source.chain.size()),"延伸边编号无效");
+    const Segment& seg=source.chain[static_cast<size_t>(edge)];
+    require(!seg.through && !seg.splineLike(),"圆弧或样条暂不支持延伸，请使用直线段");
+    const UV a=source.from(static_cast<size_t>(edge)), b=seg.end;
+    gp_Vec2d dir(xy(a),xy(b));
+    require(dir.Magnitude()>1e-7,"退化直线段无法延伸");
+    const double length=dir.Magnitude();
+    dir.Normalize();
+    if (!extendEnd) dir.Reverse();
+    constexpr double kMaxReach=10000.0;
+    const Curve ray=GC_MakeSegment2d(xy(a),gp_Pnt2d(xy(a).X()+dir.X()*(length+kMaxReach),
+                                                   xy(a).Y()+dir.Y()*(length+kMaxReach))).Value();
+    double bestT=-1.0;
+    for (const auto& other:sketch.profiles) {
+        if (other.standalonePoint || other.ellipse || other.radius>0) continue;
+        for (size_t j=0;j<other.chain.size();++j) {
+            const auto& target=other.chain[j];
+            if (target.through || target.splineLike()) continue;
+            // Never treat the segment itself as its own target.
+            if (&other==&source && static_cast<int>(j)==edge) continue;
+            const Curve tc=curve(other,static_cast<int>(j));
+            Geom2dAPI_InterCurveCurve inter(ray,tc,1e-7);
+            require(!inter.NbSegments(),"延伸方向存在共线重叠目标边，无法唯一确定交点");
+            for (int k=1;k<=inter.NbPoints();++k) {
+                const gp_Pnt2d hit=inter.Point(k);
+                Geom2dAPI_ProjectPointOnCurve proj(hit,ray);
+                if (!proj.NbPoints()) continue;
+                const double t=proj.LowerDistanceParameter();
+                const bool ahead=extendEnd ? (t>length+1e-6) : (t>1e-6 && t<length+kMaxReach);
+                if (ahead && (bestT<0 || t<bestT)) bestT=t;
+            }
+        }
+    }
+    require(bestT>0,"延伸方向 10000 mm 内未找到相交直线目标");
+    const UV next{xy(a).X()+dir.X()*bestT, xy(a).Y()+dir.Y()*bestT};
+    Sketch staged=sketch;
+    Profile& dst=staged.profiles[static_cast<size_t>(contour)];
+    if (extendEnd) dst.chain[static_cast<size_t>(edge)].end=next;
+    else dst.setVertex(dst.vertexFromPoint(static_cast<size_t>(edge),false),next);
+    staged.validate();
+    const auto checked=constraints::check(staged);
+    require(checked.ok(),"延伸结果与已有约束冲突，已取消延伸");
+    sketch=std::move(staged);
 }
 }

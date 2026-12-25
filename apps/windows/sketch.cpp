@@ -38,7 +38,7 @@ double value(HWND h) {
     return d;
 }
 double distance(UV a,UV b) { return std::hypot(a.u-b.u,a.v-b.v); }
-bool profileHasGeometry(const Profile& p) { return p.radius>0 || !p.chain.empty(); }
+bool profileHasGeometry(const Profile& p) { return p.radius>0 || p.ellipse.has_value() || !p.chain.empty(); }
 std::wstring widen(const std::string& s) { return std::wstring(s.begin(),s.end()); }
 std::wstring idList(const std::vector<int>& ids) {
     std::wstring result;
@@ -79,6 +79,7 @@ std::wstring issueText(const regions::Issue& issue) {
 }
 std::wstring contourLabel(const Profile& p,int i) {
     if (p.radius>0) return ui::fmt(L"轮廓 {} · 圆",i+1);
+    if (p.ellipse) return ui::fmt(L"轮廓 {} · 椭圆",i+1);
     if (p.closed()) return ui::fmt(L"轮廓 {} · 闭合链",i+1);
     if (p.chain.empty()) return ui::fmt(L"轮廓 {} · 仅起点",i+1);
     return ui::fmt(L"轮廓 {} · 开放链",i+1);
@@ -110,6 +111,12 @@ std::wstring constraintLabel(const Sketch& s,const Constraint& c) {
         return isCircle(c.a.contour)&&isCircle(c.b.contour)
             ? ui::fmt(L"#{} 相切 · 轮廓{} 圆 ↔ 轮廓{} 圆",c.id,c.a.contour+1,c.b.contour+1)
             : ui::fmt(L"#{} 相切 · 轮廓{} 线{} ↔ 轮廓{} 圆",c.id,c.a.contour+1,c.edge+1,c.b.contour+1);
+    case K::Midpoint:
+        return ui::fmt(L"#{} 中点 · 轮廓{} 线{} ↔ 轮廓{} 顶点{}",c.id,
+            c.a.contour+1,c.edge+1,c.b.contour+1,c.b.vertex+1);
+    case K::Symmetry:
+        return ui::fmt(L"#{} {} · 轮廓{} 线{} ↔ 轮廓{} 线{}",c.id,ui::tr(constraints::kindName(c.kind)),
+            c.a.contour+1,c.edge+1,c.b.contour+1,c.edgeB+1);
     default: return ui::fmt(L"#{} 约束",c.id);
     }
 }
@@ -478,7 +485,7 @@ void Panel::sketchMouse(int x,int y,bool click) try {
             if (distance(pos,q)<range) { range=distance(pos,q); best=pos; }
         };
         for (const auto& profile:working->profiles) {
-            if (profile.radius>0) { snap(profile.start); continue; }
+            if (profile.radius>0 || profile.ellipse) { snap(profile.start); continue; }
             UV a=profile.start;
             if (profile.chain.empty()) snap(a);
             for (const auto& edge:profile.chain) {
@@ -557,7 +564,9 @@ void Panel::updateConstraints(int pos) {
         SendMessageW(item(ConstraintList),LB_ADDSTRING,0,LPARAM(text.c_str()));
     }
     int count=int(working->constraints.size());
-    auto heading=ui::fmt(L"几何约束（{} 条）· 剩余自由度 {}",count,analysis.remainingDof);
+    auto heading=analysis.analysisFailed
+        ? ui::fmt(L"几何约束（{} 条）· 约束分析失败",count)
+        : ui::fmt(L"几何约束（{} 条）· 剩余自由度 {}",count,analysis.remainingDof);
     if (!analysis.violated.empty()) heading+=ui::fmt(L" · 未满足 {}",idList(analysis.violated));
     heading+=ui::tr(L" · 先选对象再点按钮");
     SetWindowTextW(item(ConstraintLabel),heading.c_str());

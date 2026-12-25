@@ -11,6 +11,12 @@ add_library(rad3d_interaction STATIC core/interaction/drag.cpp core/interaction/
 target_include_directories(rad3d_interaction PUBLIC core/include)
 target_compile_features(rad3d_interaction PUBLIC cxx_std_20)
 set_target_properties(rad3d_interaction PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Aggregate initializers omit trailing fields that C++ value-initializes by rule;
+# keep all other -Wall -Wextra diagnostics enabled. Target-local so ExternalProject
+# OCCT builds are not rebuilt when warning flags change.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  target_compile_options(rad3d_interaction PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   find_path(RAPIDJSON_INCLUDE_DIR rapidjson/document.h REQUIRED)
   add_executable(rad3d_replay tests/interaction_replay.cpp)
@@ -77,6 +83,9 @@ target_include_directories(rad3d_core SYSTEM PRIVATE "${OpenCASCADE_INCLUDE_DIR}
 target_include_directories(rad3d_core SYSTEM PRIVATE "${RAPIDJSON_INCLUDE_DIR}")
 target_link_libraries(rad3d_core PRIVATE TKPrim TKBO TKFillet TKOffset TKDESTEP TKDESTL TKMesh ZLIB::ZLIB)
 target_compile_features(rad3d_core PUBLIC cxx_std_20)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  target_compile_options(rad3d_core PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
 if(RAD3D_ANDROID_CLIENT)
   if(NOT ANDROID)
     message(FATAL_ERROR "RAD3D_ANDROID_CLIENT requires the Android NDK toolchain")
@@ -172,4 +181,19 @@ set_tests_properties(viewer.windows PROPERTIES TIMEOUT 120
     RAD3D_STEP_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/inch-plate.step"
     RAD3D_STEP_PAIR_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/inch-pair.step")
   add_test(NAME geometry.step_import COMMAND rad3d_step_import_test)
+  foreach(beta_suite IN ITEMS beta_geometry beta_storage beta_sketch beta_c_api)
+    add_executable(rad3d_${beta_suite}_test tests/${beta_suite}.cpp)
+    target_link_libraries(rad3d_${beta_suite}_test PRIVATE Rad3D::Core rad3d_interaction)
+    target_include_directories(rad3d_${beta_suite}_test SYSTEM PRIVATE
+      "${OpenCASCADE_INCLUDE_DIR}" "${RAPIDJSON_INCLUDE_DIR}")
+    target_compile_definitions(rad3d_${beta_suite}_test PRIVATE
+      RAD3D_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+      RAD3D_STEP_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/inch-plate.step"
+      RAD3D_STEP_PAIR_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples/inch-pair.step")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      target_compile_options(rad3d_${beta_suite}_test PRIVATE
+        -Wall -Wextra -Wno-missing-field-initializers)
+    endif()
+    add_test(NAME geometry.${beta_suite} COMMAND rad3d_${beta_suite}_test)
+  endforeach()
 endif()

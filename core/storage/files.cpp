@@ -9,10 +9,12 @@
 #include <fstream>
 #include <sstream>
 #include <random>
+#include <atomic>
 #include <algorithm>
 #include <cerrno>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string_view>
 #ifdef _WIN32
@@ -20,15 +22,17 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#elif defined(__APPLE__)
+#else
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 #endif
 
 namespace rad3d::files {
 namespace {
-constexpr int kSchema=21;
+constexpr int kSchema=22;
 bool extendedTool(const ToolParams& t) {
     return ((t.kind==ToolKind::Scale || t.kind==ToolKind::Split) &&
             (t.vector.x || t.vector.y || t.vector.z)) ||
@@ -55,36 +59,114 @@ std::string read(const Path& path) {
     in.read(bytes.data(),std::streamsize(n));
     return bytes;
 }
-// Stage on the same volume. Never truncate an existing destination in place.
-void replace(const Path& path,const std::string& bytes) {
-    check(!bytes.empty() && bytes.size()<=archive::limit);
-    auto temp=path.parent_path()/("rad3d-"+std::to_string(std::random_device{}())+".tmp");
-#ifdef _WIN32
-    HANDLE f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    if (f==INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot create staging file");
-    DWORD written=0;
-    bool ok=WriteFile(f,bytes.data(),DWORD(bytes.size()),&written,nullptr)
-        && written==bytes.size() && FlushFileBuffers(f);
-    CloseHandle(f);
-    if (!ok || !MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(temp.c_str());
-        throw std::runtime_error("Cannot commit file");
+#ifndef _WIN32
+void syncParentDirectory(const Path& parent) noexcept {
+    int flags=O_RDONLY;
+#ifdef O_DIRECTORY
+    flags|=O_DIRECTORY;
+#endif
+#ifdef O_CLOEXEC
+    flags|=O_CLOEXEC;
+#endif
+    int fd=::open(parent.c_str(),flags);
+    if (fd>=0) {
+        (void)::fsync(fd);
+        (void)::close(fd);
     }
-#else
-    if (!std::filesystem::create_directory(temp)) throw std::runtime_error("Staging failed");
-    auto file=temp/"data";
+}
+#endif
+
+// Stage on the same volume/directory. Never truncate an existing destination in place.
+// The temporary file is uniquely created with exclusive access, fully written and
+// flushed/fsynced before atomic rename; any failure removes only our own temp file.
+void replace(const Path& path,const std::string& bytes) {
+    check(!bytes.empty() && bytes.size()<=archive::limit,"payload size");
+    auto parent=path.parent_path();
+    if (parent.empty()) parent=Path(".");
+    if (path.filename().empty() || path.filename()=="." || path.filename()=="..")
+        throw std::runtime_error("Invalid destination file path");
+    static std::atomic<unsigned long long> sequence{0};
+#ifdef _WIN32
+    Path temp;
+    HANDLE f=INVALID_HANDLE_VALUE;
+    for (int attempt=0;attempt<64;++attempt) {
+        const auto serial=sequence.fetch_add(1,std::memory_order_relaxed);
+        std::string name="rad3d-tmp-"+std::to_string(GetCurrentProcessId())+"-"+
+                         std::to_string(serial)+"-"+std::to_string(std::random_device{}())+".tmp";
+        temp=parent/Path(name.begin(),name.end());
+        f=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if (f!=INVALID_HANDLE_VALUE) break;
+        if (GetLastError()!=ERROR_FILE_EXISTS && GetLastError()!=ERROR_ALREADY_EXISTS)
+            throw std::runtime_error("Cannot create staging file");
+    }
+    if (f==INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot allocate unique staging file");
+    bool ok=false;
     try {
-        std::ofstream out(file,std::ios::binary);
-        out.exceptions(std::ios::failbit|std::ios::badbit);
-        out.write(bytes.data(),bytes.size());
-        out.close();
-        std::filesystem::rename(file,path);
+        size_t offset=0;
+        ok=true;
+        while (offset<bytes.size()) {
+            DWORD written=0;
+            const DWORD chunk=static_cast<DWORD>(std::min(bytes.size()-offset,size_t(1u<<20)));
+            if (!WriteFile(f,bytes.data()+offset,chunk,&written,nullptr) || written==0) { ok=false; break; }
+            offset+=written;
+        }
+        if (ok && !FlushFileBuffers(f)) ok=false;
+        if (!CloseHandle(f)) ok=false;
+        f=INVALID_HANDLE_VALUE;
+        if (!ok || !MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(temp.c_str());
+            throw std::runtime_error("Cannot commit file");
+        }
     } catch (...) {
-        std::filesystem::remove(file);
-        std::filesystem::remove(temp);
+        if (f!=INVALID_HANDLE_VALUE) CloseHandle(f);
+        DeleteFileW(temp.c_str());
         throw;
     }
-    std::filesystem::remove(temp);
+#else
+    Path temp;
+    int fd=-1;
+    for (int attempt=0;attempt<64;++attempt) {
+        const auto serial=sequence.fetch_add(1,std::memory_order_relaxed);
+        const auto pid=static_cast<unsigned long long>(::getpid());
+        std::string name="rad3d-tmp-"+std::to_string(pid)+"-"+std::to_string(serial)+"-"+
+                         std::to_string(static_cast<unsigned long long>(std::random_device{}()))+".tmp";
+        temp=parent/Path(name.begin(),name.end());
+        fd=::open(temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+        if (fd>=0) break;
+        if (errno!=EEXIST)
+            throw std::runtime_error("无法创建临时写入文件（目标目录可能只读或不存在）: "+
+                                     std::string(std::strerror(errno)));
+    }
+    if (fd<0) throw std::runtime_error("无法分配唯一的临时写入文件");
+    bool closed=false;
+    try {
+        size_t offset=0;
+        while (offset<bytes.size()) {
+            const ssize_t n=::write(fd,bytes.data()+offset,bytes.size()-offset);
+            if (n<0) {
+                if (errno==EINTR) continue;
+                throw std::runtime_error("写入临时文件失败: "+std::string(std::strerror(errno)));
+            }
+            if (n==0) throw std::runtime_error("写入临时文件时发生短写（0 字节）");
+            offset+=static_cast<size_t>(n);
+        }
+        int synced=::fsync(fd);
+        while (synced!=0 && errno==EINTR) synced=::fsync(fd);
+        if (synced!=0)
+            throw std::runtime_error("临时文件 fsync 失败: "+std::string(std::strerror(errno)));
+        if (::close(fd)!=0) {
+            closed=true;
+            throw std::runtime_error("关闭临时文件失败: "+std::string(std::strerror(errno)));
+        }
+        closed=true;
+        if (::rename(temp.c_str(),path.c_str())!=0)
+            throw std::runtime_error("原子替换目标文件失败: "+std::string(std::strerror(errno)));
+        syncParentDirectory(parent);
+    } catch (...) {
+        if (!closed) (void)::close(fd);
+        (void)::unlink(temp.c_str());
+        throw;
+    }
 #endif
 }
 Path backupPath(const Path& path) {
@@ -351,7 +433,7 @@ int rangedInt(const rapidjson::Value& obj,const char* key,int low,int high) {
 double finiteValue(const rapidjson::Value& v) {
     check(v.IsNumber(),"number field");
     const double d=v.GetDouble();
-    check(std::isfinite(d),"finite number");
+    check(std::isfinite(d)&&std::abs(d)<=1e12,"finite bounded number");
     return d;
 }
 double numberField(const rapidjson::Value& obj,const char* key) {
@@ -517,6 +599,14 @@ std::string encodeSketch(const Sketch& s) {
     return buf.GetString();
 }
 
+bool stringEquals(const rapidjson::Value& value,const char* literal) {
+    if (!value.IsString()) return false;
+    return std::string_view(value.GetString(),value.GetStringLength())==literal;
+}
+void requireStringFlags(const rapidjson::Value& flags) {
+    check(flags.IsArray(),"requiredFeatures array");
+    for (const auto& item:flags.GetArray()) check(item.IsString(),"requiredFeatures string item");
+}
 void checkFeatures(const rapidjson::Value& obj) {
     check(obj.IsObject());
     if (obj.HasMember("requiredFeatures"))
@@ -529,48 +619,54 @@ struct Header {
     std::uint64_t revision=0;
 };
 Header header(const rapidjson::Document& json) {
-    check(!json.HasParseError() && json.IsObject() && member(json,"units")=="mm");
+    check(!json.HasParseError() && json.IsObject(),"manifest object");
+    check(stringEquals(member(json,"units"),"mm"),"units");
     Header h;
     h.schema=integer(json,"schemaVersion");
-    check(h.schema>=1 && h.schema<=kSchema);
+    check(h.schema>=1 && h.schema<=kSchema,"schemaVersion range");
     if (h.schema>=11) {
         const auto& flags=member(json,"requiredFeatures");
-        check(flags.IsArray() && flags.Size()>=1 && flags.Size()<=rapidjson::SizeType(h.schema-7) &&
-              flags[0]==(h.schema==21 ? "sketch-construction-v1" : h.schema==20 ? "sketch-ellipse-v1" : h.schema==19 ? "sketch-point-v1" : h.schema==18 ? "sketch-relations-v1" : h.schema>=15 ? "sketch-spline-v1" : h.schema==14 ? "advanced-solid-edits-v1" : h.schema==13 ? "solid-edits-v1" : h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
+        requireStringFlags(flags);
+        check(flags.Size()>=1 && flags.Size()<=rapidjson::SizeType(h.schema-7) &&
+              stringEquals(flags[0],h.schema==22 ? "sketch-guide-v1" : h.schema==21 ? "sketch-construction-v1" : h.schema==20 ? "sketch-ellipse-v1" : h.schema==19 ? "sketch-point-v1" : h.schema==18 ? "sketch-relations-v1" : h.schema>=15 ? "sketch-spline-v1" : h.schema==14 ? "advanced-solid-edits-v1" : h.schema==13 ? "solid-edits-v1" : h.schema==12 ? "sweep-feature-v1" : "loft-feature-v1"),"missing profile feature");
         rapidjson::SizeType at=1;
-        if (h.schema>=21 && at<flags.Size() && flags[at]=="sketch-ellipse-v1") ++at;
-        if (h.schema>=20 && at<flags.Size() && flags[at]=="sketch-point-v1") ++at;
-        if (h.schema>=19 && at<flags.Size() && flags[at]=="sketch-relations-v1") ++at;
-        if (h.schema>=18 && at<flags.Size() && flags[at]=="sketch-spline-v1") ++at;
-        if (h.schema>=16 && at<flags.Size() && flags[at]=="sketch-spline-modes-v1") ++at;
-        if (h.schema==17 || (h.schema>=18 && at<flags.Size() && flags[at]=="control-bspline-v1")) {
-            check(at<flags.Size() && flags[at]=="control-bspline-v1","missing control B-spline feature");
+        if (h.schema>=22 && at<flags.Size() && stringEquals(flags[at],"sketch-construction-v1")) ++at;
+        if (h.schema>=21 && at<flags.Size() && stringEquals(flags[at],"sketch-ellipse-v1")) ++at;
+        if (h.schema>=20 && at<flags.Size() && stringEquals(flags[at],"sketch-point-v1")) ++at;
+        if (h.schema>=19 && at<flags.Size() && stringEquals(flags[at],"sketch-relations-v1")) ++at;
+        if (h.schema>=18 && at<flags.Size() && stringEquals(flags[at],"sketch-spline-v1")) ++at;
+        if (h.schema>=16 && at<flags.Size() && stringEquals(flags[at],"sketch-spline-modes-v1")) ++at;
+        if (h.schema==17 || (h.schema>=18 && at<flags.Size() && stringEquals(flags[at],"control-bspline-v1"))) {
+            check(at<flags.Size() && stringEquals(flags[at],"control-bspline-v1"),"missing control B-spline feature");
             ++at;
         }
-        if (h.schema>=15 && at<flags.Size() && flags[at]=="advanced-solid-edits-v1") ++at;
-        if (h.schema>=15 && at<flags.Size() && flags[at]=="solid-edits-v1") ++at;
-        if (h.schema>=13 && at<flags.Size() && flags[at]=="sweep-feature-v1") ++at;
-        if (h.schema>=12 && at<flags.Size() && flags[at]=="loft-feature-v1") ++at;
-        if (at<flags.Size() && flags[at]=="sketch-support-v1") ++at;
-        if (at<flags.Size() && flags[at]=="sketch-cell-v1") ++at;
-        if (at<flags.Size() && flags[at]=="sketch-patterns-v1") ++at;
+        if (h.schema>=15 && at<flags.Size() && stringEquals(flags[at],"advanced-solid-edits-v1")) ++at;
+        if (h.schema>=15 && at<flags.Size() && stringEquals(flags[at],"solid-edits-v1")) ++at;
+        if (h.schema>=13 && at<flags.Size() && stringEquals(flags[at],"sweep-feature-v1")) ++at;
+        if (h.schema>=12 && at<flags.Size() && stringEquals(flags[at],"loft-feature-v1")) ++at;
+        if (at<flags.Size() && stringEquals(flags[at],"sketch-support-v1")) ++at;
+        if (at<flags.Size() && stringEquals(flags[at],"sketch-cell-v1")) ++at;
+        if (at<flags.Size() && stringEquals(flags[at],"sketch-patterns-v1")) ++at;
         check(at==flags.Size(),"unknown or out-of-order profile feature");
     } else if (h.schema==10) {
         const auto& flags=member(json,"requiredFeatures");
-        check(flags.IsArray() && flags.Size()>=1 && flags.Size()<=3 &&
-              flags[0]=="sketch-support-v1","missing support feature");
+        requireStringFlags(flags);
+        check(flags.Size()>=1 && flags.Size()<=3 &&
+              stringEquals(flags[0],"sketch-support-v1"),"missing support feature");
         rapidjson::SizeType at=1;
-        if (at<flags.Size() && flags[at]=="sketch-cell-v1") ++at;
-        if (at<flags.Size() && flags[at]=="sketch-patterns-v1") ++at;
+        if (at<flags.Size() && stringEquals(flags[at],"sketch-cell-v1")) ++at;
+        if (at<flags.Size() && stringEquals(flags[at],"sketch-patterns-v1")) ++at;
         check(at==flags.Size(),"unknown or out-of-order cell feature");
     } else if (h.schema==9) {
         const auto& flags=member(json,"requiredFeatures");
-        check(flags.IsArray() && (flags.Size()==1 || flags.Size()==2) &&
-              flags[0]=="sketch-cell-v1" && (flags.Size()==1 || flags[1]=="sketch-patterns-v1"),
+        requireStringFlags(flags);
+        check((flags.Size()==1 || flags.Size()==2) &&
+              stringEquals(flags[0],"sketch-cell-v1") && (flags.Size()==1 || stringEquals(flags[1],"sketch-patterns-v1")),
               "missing or unknown cell feature");
     } else if (h.schema==8) {
         const auto& flags=member(json,"requiredFeatures");
-        check(flags.IsArray() && flags.Size()==1 && flags[0]=="sketch-patterns-v1",
+        requireStringFlags(flags);
+        check(flags.Size()==1 && stringEquals(flags[0],"sketch-patterns-v1"),
               "missing or unknown pattern feature");
     } else checkFeatures(json);
     // Feature history only exists in schema 6+; a v5 (or older) manifest that
@@ -626,12 +722,13 @@ Header header(const rapidjson::Document& json) {
     return h;
 }
 rapidjson::Document manifest(const std::string& bytes) {
-    check(bytes.size()<=32*1024*1024);
+    check(!bytes.empty() && bytes.size()<=32*1024*1024,"manifest size");
     rapidjson::Document json;
     // Full precision keeps feature extents, tool values (radians) and edge
     // fingerprints bit-exact across a save/open round trip.
     json.Parse<rapidjson::kParseValidateEncodingFlag|rapidjson::kParseIterativeFlag|
                rapidjson::kParseFullPrecisionFlag>(bytes.data(),bytes.size());
+    check(!json.HasParseError() && json.IsObject(),"manifest JSON parse");
     return json;
 }
 
@@ -706,7 +803,8 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
     check(!json.HasParseError());
     checkFeatures(json);
     auto number=[](const rapidjson::Value& a) {
-        check(a.IsNumber() && std::isfinite(a.GetDouble()));
+        check(a.IsNumber() && std::isfinite(a.GetDouble()) && std::abs(a.GetDouble())<=1e12,
+              "sketch number finite and bounded");
         return a.GetDouble();
     };
     auto xyz=[&](const char* key) {
@@ -726,7 +824,8 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
         checkFeatures(profile);
         Profile p{uv(member(profile,"start")),{},number(member(profile,"radius"))};
         if (profile.HasMember("guideIsIncircle")) {
-            check(profile["guideIsIncircle"].IsBool());
+            check(schema>=22 && profile["guideIsIncircle"].IsBool(),
+                  "guideIsIncircle before schema 22");
             p.guideIsIncircle=profile["guideIsIncircle"].GetBool();
         }
         if (profile.HasMember("construction")) {
@@ -751,20 +850,28 @@ Sketch readSketch(const rapidjson::Value& record,const std::string& bytes,int sc
             if (e.HasMember("restart")) seg.restart=uv(e["restart"]);
             if (e.HasMember("spline")) {
                 auto& knots=member(e,"spline");
-                check(knots.IsArray() && knots.Size()>=1 && knots.Size()<=64);
+                check(schema>=15 && knots.IsArray() && knots.Size()>=1 && knots.Size()<=64,
+                      "spline knots before schema 15 or invalid");
                 for (auto& knot:knots.GetArray()) seg.spline.push_back(uv(knot));
             }
             if (e.HasMember("splineKind")) {
                 check(e["splineKind"].IsString());
                 const std::string_view kind(e["splineKind"].GetString(),e["splineKind"].GetStringLength());
-                if (kind=="fit") seg.splineKind=SplineKind::Fit;
-                else if (kind=="control") seg.splineKind=SplineKind::Control;
-                else if (kind=="control4") seg.splineKind=SplineKind::ControlBSpline;
-                else check(false,"invalid spline kind");
+                if (kind=="fit") {
+                    check(schema>=16,"fit spline before schema 16");
+                    seg.splineKind=SplineKind::Fit;
+                } else if (kind=="control") {
+                    check(schema>=16,"control spline before schema 16");
+                    seg.splineKind=SplineKind::Control;
+                } else if (kind=="control4") {
+                    check(schema>=17,"control B-spline before schema 17");
+                    seg.splineKind=SplineKind::ControlBSpline;
+                } else check(false,"invalid spline kind");
             }
             if (e.HasMember("splineHandles")) {
                 auto& handles=member(e,"splineHandles");
-                check(handles.IsArray() && handles.Size()<=140);
+                check(schema>=16 && handles.IsArray() && handles.Size()<=140,
+                      "spline handles before schema 16 or invalid");
                 for (auto& handle:handles.GetArray()) seg.splineHandles.push_back(uv(handle));
             }
             p.chain.push_back(seg);
@@ -1129,7 +1236,9 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     const bool advanced=std::ranges::any_of(doc.featureHistory().list,[](const auto& f){return extendedTool(f.tool);});
     auto hasSpline=[](const Sketch& s){
         return std::ranges::any_of(s.profiles,[](const Profile& p){
-            return std::ranges::any_of(p.chain,[](const Segment& e){return e.splineLike();});
+            return std::ranges::any_of(p.chain,[](const Segment& e){
+                return e.splineLike() || !e.splineHandles.empty();
+            });
         });
     };
     const bool splines=std::ranges::any_of(doc.sketches(),hasSpline) ||
@@ -1137,7 +1246,7 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     auto hasSplineModes=[](const Sketch& s){
         return std::ranges::any_of(s.profiles,[](const Profile& p){
             return std::ranges::any_of(p.chain,[](const Segment& e){
-                return e.splineKind != SplineKind::Interpolating;
+                return e.splineKind != SplineKind::Interpolating || !e.splineHandles.empty();
             });
         });
     };
@@ -1170,8 +1279,14 @@ std::string serialize(const Document& doc, const std::vector<double>& plate) {
     };
     const bool construction=std::ranges::any_of(doc.sketches(),hasConstruction) ||
                             std::ranges::any_of(doc.featureHistory().baseSketches,hasConstruction);
-    json.Key("schemaVersion"); json.Int(construction ? kSchema : ellipses ? 20 : points ? 19 : relations ? 18 : control4 ? 17 : splineModes ? 16 : splines ? 15 : advanced ? 14 : edits ? 13 : sweeps ? 12 : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
+    auto hasGuide=[](const Sketch& s) {
+        return std::ranges::any_of(s.profiles,[](const Profile& p){ return p.guideIsIncircle.has_value(); });
+    };
+    const bool guide=std::ranges::any_of(doc.sketches(),hasGuide) ||
+                     std::ranges::any_of(doc.featureHistory().baseSketches,hasGuide);
+    json.Key("schemaVersion"); json.Int(guide ? kSchema : construction ? 21 : ellipses ? 20 : points ? 19 : relations ? 18 : control4 ? 17 : splineModes ? 16 : splines ? 15 : advanced ? 14 : edits ? 13 : sweeps ? 12 : lofts ? 11 : supports ? 10 : cells ? 9 : linked ? 8 : 7);
     json.Key("requiredFeatures"); json.StartArray();
+    if (guide) json.String("sketch-guide-v1");
     if (construction) json.String("sketch-construction-v1");
     if (ellipses) json.String("sketch-ellipse-v1");
     if (points) json.String("sketch-point-v1");
@@ -1310,7 +1425,7 @@ FileInfo inspect(const Path& path) {
         if (ec) throw std::runtime_error("Cannot read file size");
         auto entries=archive::unpack(read(path));
         auto it=entries.find("manifest.json");
-        check(it!=entries.end());
+        check(it!=entries.end(),"missing manifest.json");
         auto json=manifest(it->second);
         auto h=header(json);
         info.schemaVersion=h.schema;
@@ -1320,17 +1435,117 @@ FileInfo inspect(const Path& path) {
     } catch (const std::exception& error) {
         info.valid=false;
         info.error=error.what();
+    } catch (...) {
+        info.valid=false;
+        info.error="无法解析 .rad3d 工程（未知异常）";
     }
     return info;
 }
 
-SaveReceipt save(const Document& doc,const Path& path,const SaveOptions& options) {
+namespace {
+// Cross-check persisted feature references against the data model restored by
+// open(). Attached history replays on top of the document, so every reference
+// must resolve in the current bodies/sketches. Detached history keeps its
+// frozen recipe after direct edits that may legitimately have removed the
+// referenced objects; those ids remain real when they were in the base
+// snapshot, were produced earlier in the recipe, or sit below the monotonic id
+// high-water mark. Unknown ids (e.g. a tampered 999) are rejected in both modes.
+void validateFeatureReferences(const Document& doc) {
+    const auto& h=doc.featureHistory();
+    if (h.list.empty()) return;
+    int maxBaseBody=0, maxBaseSketch=0, maxFeature=0;
+    for (const auto& b:h.baseBodies) maxBaseBody=std::max(maxBaseBody,b.id);
+    for (const auto& s:h.baseSketches) maxBaseSketch=std::max(maxBaseSketch,s.id);
+    for (const auto& f:h.list) maxFeature=std::max(maxFeature,f.id);
+    check(h.baseNextId>maxBaseBody,"featureHistory base nextId below base body ids");
+    check(h.baseNextSketchId>maxBaseSketch,"featureHistory base nextSketchId below base sketch ids");
+    check(h.nextFeatureId>maxFeature,"featureHistory nextFeatureId below feature ids");
+
+    std::vector<int> currentBodies, currentSketches, baseBodies, baseSketches, earlierResults;
+    for (const auto& b:doc.bodies()) currentBodies.push_back(b.id);
+    for (const auto& s:doc.sketches()) currentSketches.push_back(s.id);
+    for (const auto& b:h.baseBodies) baseBodies.push_back(b.id);
+    for (const auto& s:h.baseSketches) baseSketches.push_back(s.id);
+    const int bodyHighWater=std::max(doc.nextBodyId(),h.baseNextId);
+    const int sketchHighWater=std::max(doc.nextSketchId(),h.baseNextSketchId);
+    auto invalid=[&](const Feature& f,const std::string& what) {
+        throw std::runtime_error("Invalid or unsupported file: featureHistory feature #"+
+                                 std::to_string(f.id)+" "+what);
+    };
+    auto sketchExists=[&](const Feature& f,const char* field,int id) {
+        if (id<=0) invalid(f,std::string(field)+" must be positive");
+        if (!h.detached) {
+            if (std::ranges::find(currentSketches,id)==currentSketches.end())
+                invalid(f,std::string(field)+" references missing sketch #"+std::to_string(id));
+        } else if (id>=sketchHighWater) {
+            invalid(f,std::string(field)+" references missing sketch #"+std::to_string(id));
+        }
+    };
+    auto bodyExists=[&](const Feature& f,const char* field,int id) {
+        if (id<=0) invalid(f,std::string(field)+" must be positive");
+        if (!h.detached) {
+            if (std::ranges::find(currentBodies,id)==currentBodies.end())
+                invalid(f,std::string(field)+" references missing body #"+std::to_string(id));
+        } else if (id>=bodyHighWater) {
+            invalid(f,std::string(field)+" references missing body #"+std::to_string(id));
+        }
+    };
+    auto targetExists=[&](const Feature& f,int id) {
+        if (id<=0) invalid(f,"targetBodyId must be positive");
+        if (!h.detached) {
+            if (std::ranges::find(currentBodies,id)==currentBodies.end())
+                invalid(f,"targetBodyId references missing body #"+std::to_string(id));
+            return;
+        }
+        const bool known=std::ranges::find(baseBodies,id)!=baseBodies.end() ||
+                         std::ranges::find(currentBodies,id)!=currentBodies.end() ||
+                         std::ranges::find(earlierResults,id)!=earlierResults.end();
+        if (!known || id>=bodyHighWater)
+            invalid(f,"targetBodyId references missing body #"+std::to_string(id));
+    };
+    for (const auto& f:h.list) {
+        // Broken recipes are stored only as rebuild diagnostics; they may
+        // legitimately point at a result that was never produced, so only
+        // healthy features receive the strict reference checks.
+        if (!f.broken) {
+            switch (f.kind) {
+            case FeatureKind::SketchForm:
+                sketchExists(f,"sketchId",f.sketchId);
+                if (f.operation==FeatureOp::NewBody) {
+                    if (f.targetBodyId!=0)
+                        invalid(f,"new_body targetBodyId must be 0");
+                } else targetExists(f,f.targetBodyId);
+                bodyExists(f,"resultBodyId",f.resultBodyId);
+                break;
+            case FeatureKind::Loft:
+            case FeatureKind::Sweep:
+                sketchExists(f,"sketchId",f.sketchId);
+                sketchExists(f,"sketchIdB",f.sketchIdB);
+                bodyExists(f,"resultBodyId",f.resultBodyId);
+                break;
+            case FeatureKind::ToolApply:
+                // ToolApply does not consume sketchId; historical projects and
+                // the round-trip compatibility fixtures may carry a non-default
+                // value in this unused field. Only validate active references.
+                targetExists(f,f.targetBodyId);
+                bodyExists(f,"resultBodyId",f.resultBodyId);
+                break;
+            }
+        }
+        if (f.resultBodyId>0) earlierResults.push_back(f.resultBodyId);
+    }
+}
+
+SaveReceipt saveImpl(const Document& doc,const Path& path,const SaveOptions& options) {
     auto bytes=serialize(doc,options.plate);
     auto parent=path.parent_path();
-    if (parent.empty()) parent=L".";
+    if (parent.empty()) parent=Path(".");
     std::error_code ec;
-    if (!std::filesystem::exists(parent,ec) || ec)
+    if (!std::filesystem::is_directory(parent,ec) || ec)
         throw std::runtime_error("Destination directory does not exist");
+    if (std::filesystem::is_directory(path,ec) && !ec)
+        throw std::runtime_error("Destination path is a directory");
+    ec.clear();
     SaveLock lock(path);
     bool exists=std::filesystem::exists(path,ec);
     if (ec) throw std::runtime_error("Cannot inspect destination");
@@ -1356,14 +1571,10 @@ SaveReceipt save(const Document& doc,const Path& path,const SaveOptions& options
     return {doc.revision(),doc.documentId(),backupWritten};
 }
 
-void writeAtomic(const Path& path,const std::string& bytes) {
-    replace(path,bytes);
-}
-
-Document open(const Path& path,int* version,std::vector<double>* plate) {
+Document openImpl(const Path& path,int* version,std::vector<double>* plate) {
     auto entries=archive::unpack(read(path));
     auto it=entries.find("manifest.json");
-    check(it!=entries.end());
+    check(it!=entries.end(),"missing manifest.json");
     auto json=manifest(it->second);
     auto h=header(json);
     int schema=h.schema;
@@ -1371,32 +1582,34 @@ Document open(const Path& path,int* version,std::vector<double>* plate) {
     int serial=1;
     if (schema>=2) {
         auto& records=member(json,"sketches");
-        check(records.IsArray() && records.Size()<=4096);
+        check(records.IsArray() && records.Size()<=4096,"sketches array");
         serial=integer(json,"nextSketchId");
         for (auto& record:records.GetArray()) {
             checkFeatures(record);
-            sketches.push_back(readSketch(record,entries.at(sketchEntry(integer(record,"id"))),schema));
+            const int sketchId=integer(record,"id");
+            check(sketchId>0,"sketch id");
+            sketches.push_back(readSketch(record,entryValue(entries,sketchEntry(sketchId)),schema));
         }
     }
     auto& objects=member(json,"objects");
-    check(objects.IsArray() && objects.Size()<=4096);
+    check(objects.IsArray() && objects.Size()<=4096,"objects array");
     const bool hasHistory=schema>=6 && json.HasMember("featureHistory");
     const size_t fixedEntries=objects.Size()+sketches.size()+1;
-    check(entries.size()>=fixedEntries);
+    check(entries.size()>=fixedEntries,"archive entry count");
     FeatureHistory history;
     if (hasHistory)
         history=readFeatureHistory(json["featureHistory"],entries,entries.size()-fixedEntries,schema);
     else
-        check(fixedEntries==entries.size());
+        check(fixedEntries==entries.size(),"archive entry count");
     Document::Bodies bodies;
     for (const auto& obj:objects.GetArray()) {
         checkFeatures(obj);
         int id=integer(obj,"id");
         auto& mesh=member(obj,"mesh");
         auto& visible=member(obj,"visible");
-        check(mesh.IsBool() && visible.IsBool() && id>0);
+        check(mesh.IsBool() && visible.IsBool() && id>0,"object metadata");
         auto name=decode(member(obj,"name"));
-        std::istringstream in(entries.at(entry(id,mesh.GetBool())));
+        std::istringstream in(entryValue(entries,entry(id,mesh.GetBool())));
         auto value=mesh.GetBool() ? Solid::readMesh(in) : Solid::readBrep(in);
         Body body{id,std::move(name),std::move(value),visible.GetBool()};
         // v1..v6 had no appearance metadata: objects always open with the
@@ -1412,20 +1625,60 @@ Document open(const Path& path,int* version,std::vector<double>* plate) {
     }
     auto result=Document::restore(std::move(bodies),integer(json,"nextId"),std::move(sketches),serial,
                                   std::move(h.documentId),h.revision);
-    if (hasHistory) result.setFeatureHistory(std::move(history));
-    if (plate) {
-        plate->clear();
-        if (json.HasMember("mountingPlateMM")) {
-            const auto& values=json["mountingPlateMM"];
-            check(values.IsArray() && (values.Size()==3 || values.Size()==6 || values.Size()==7));
-            for (const auto& v : values.GetArray()) {
-                check(v.IsNumber() && v.GetDouble()>=0.001 && v.GetDouble()<=100000);
-                plate->push_back(v.GetDouble());
-            }
+    if (hasHistory) {
+        result.setFeatureHistory(std::move(history));
+        validateFeatureReferences(result);
+    }
+    if (plate) plate->clear();
+    if (json.HasMember("mountingPlateMM")) {
+        const auto& values=json["mountingPlateMM"];
+        check(values.IsArray() && (values.Size()==3 || values.Size()==6 || values.Size()==7),
+              "mountingPlateMM array");
+        for (const auto& v : values.GetArray()) {
+            check(v.IsNumber() && std::isfinite(v.GetDouble()) &&
+                  v.GetDouble()>=0.001 && v.GetDouble()<=100000,"mountingPlateMM value");
+            if (plate) plate->push_back(v.GetDouble());
         }
     }
     if (version) *version=schema;
     return result;
+}
+} // namespace
+
+SaveReceipt save(const Document& doc,const Path& path,const SaveOptions& options) {
+    try {
+        return saveImpl(doc,path,options);
+    } catch (const std::runtime_error&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw std::runtime_error(std::string("保存 .rad3d 工程失败: ")+error.what());
+    } catch (...) {
+        throw std::runtime_error("保存 .rad3d 工程失败: 未知序列化或写盘异常");
+    }
+}
+
+void writeAtomic(const Path& path,const std::string& bytes) {
+    try {
+        replace(path,bytes);
+    } catch (const std::runtime_error&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw std::runtime_error(std::string("原子写入文件失败: ")+error.what());
+    } catch (...) {
+        throw std::runtime_error("原子写入文件失败: 未知异常");
+    }
+}
+
+Document open(const Path& path,int* version,std::vector<double>* plate) {
+    try {
+        return openImpl(path,version,plate);
+    } catch (const std::runtime_error&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw std::runtime_error(std::string("打开 .rad3d 工程失败: ")+error.what());
+    } catch (...) {
+        throw std::runtime_error("打开 .rad3d 工程失败: 未知格式或解析异常");
+    }
 }
 
 int importFile(Document& doc,const Path& path,double scale) {

@@ -144,61 +144,61 @@ final class PencilArcTracker {
     }
 }
 
-struct EditFields: View {
-    @Binding var cmd: ModelEdit
-    let bodies: [ModelItem]
-    let open: (String, String, Double, (WritableKeyPath<ModelEdit,Double>)?) -> Void
-    private func number(_ label:String,_ key:WritableKeyPath<ModelEdit,Double>) -> some View {
-        let value = cmd[keyPath:key]
-        let angle = label.contains("°")
-        return Button {
-            open(label == "°" || label == "mm" ? cmd.op.label : label,angle ? "°" : "mm",value,key)
-        } label: {
-            Text(label+"  "+value.formatted(.number.grouping(.never).precision(.fractionLength(0...4))))
-                .monospacedDigit().frame(minWidth:120,minHeight:32)
-        }.buttonStyle(.bordered)
+extension PencilStroke {
+    /// Runs the shared stroke recognizer on the complete stroke and keeps the
+    /// recognizer's start/end anchors (for lines these already exclude a single
+    /// isolated lift-off outlier sample that `recognize` drops internally).
+    static func recognizeDetailed(_ raw: [CGPoint]) -> (stroke: PencilStroke, start: CGPoint, end: CGPoint)? {
+        guard raw.count >= 2 else { return nil }
+        let points = raw.map { rad_uv(u: Double($0.x), v: Double($0.y)) }
+        var stroke = rad_stroke()
+        guard rad_recognize_stroke_v1(points, UInt32(points.count), &stroke) == 1,
+              let converted = convert(stroke) else { return nil }
+        return (converted,
+                CGPoint(x: stroke.start.u, y: stroke.start.v),
+                CGPoint(x: stroke.end.u, y: stroke.end.v))
     }
-    private var quantity: some View {
-        Button("数量 \(cmd.copies)") { open("数量","",Double(cmd.copies),nil) }.buttonStyle(.bordered)
+}
+
+extension Rad3DCoreBridge {
+    /// Evaluates a sketch command on an independent candidate session derived
+    /// from `self` at `baseRevision`. Never mutates `self` or throws; returns
+    /// the solved draft for `command.id` on success.
+    func solveSketchPreview(_ command: SketchCommand, baseRevision: UInt64) -> Draft? {
+        guard let data = try? JSONEncoder().encode(command),
+              let json = String(data: data, encoding: .utf8),
+              let candidate = try? sketchCommand(json, revision: baseRevision),
+              let text = try? candidate.sketchesJSON(),
+              let snapshots = try? JSONDecoder().decode([SketchSnapshot].self, from: Data(text.utf8)),
+              let snapshot = snapshots.first(where: { $0.id == command.id }) else { return nil }
+        return Draft(snapshot: snapshot)
     }
-    var body: some View {
-        Text(cmd.op == .pushPull ? (cmd.amount < 0 ? "切除" : "拉伸") : cmd.op.label).bold()
-        if [.move,.copy,.array].contains(cmd.op) {
-            number("X",\.vector.x); number("Y",\.vector.y); number("Z",\.vector.z)
-            if cmd.op == .array { quantity }
-        } else if cmd.op == .circular {
-            quantity
-            number("间隔 °",\.amount)
-            Button("整圆均布") { cmd.amount = (cmd.amount < 0 ? -360.0 : 360.0) / Double(cmd.copies) }
-            Button("反向") { cmd.amount.negate() }
-        } else if cmd.op.boolean {
-            Text("目标 \(cmd.body)")
-            Picker("工具",selection:$cmd.face) {
-                ForEach(bodies.filter { $0.body != cmd.body }) { b in Text("实体 \(b.body)").tag(b.body) }
-            }
-            Toggle("保留工具",isOn:Binding(get:{cmd.copies != 0},set:{cmd.copies = $0 ? 1 : 0})).toggleStyle(.button)
-            Text("合并旧历史为基体，可撤销").foregroundStyle(.secondary)
-        } else if cmd.op == .through {
-            Button(cmd.amount > 0 ? "向内" : "反向") { cmd.amount.negate() }
-        } else if cmd.op != .mirror && cmd.op != .mirrorCopy {
-            let angle = [.rotate,.revolve,.rotateEdge].contains(cmd.op)
-            number(angle ? "°" : "mm",\.amount)
-            Slider(value:Binding(get:{ min(angle ? 360 : 100,max(0.1,abs(cmd.amount))) },
-                                 set:{ cmd.amount = cmd.amount < 0 ? -$0 : $0 }),
-                   in:0.1...(angle ? 360 : 100),step:0.1).frame(width:145)
-            if [.extrude,.join,.pushPull,.rotateEdge,.rotate].contains(cmd.op) { Button("反向") { cmd.amount.negate() } }
-        }
-        if cmd.op == .mirror || cmd.op == .mirrorCopy {
-            Toggle("保留原件", isOn: Binding(get: { cmd.op == .mirrorCopy },
-                set: { cmd.op = $0 ? .mirrorCopy : .mirror })).toggleStyle(.button)
-        }
-        if [.rotate, .circular, .mirror, .mirrorCopy].contains(cmd.op) {
-            Text(cmd.op == .mirror || cmd.op == .mirrorCopy ? "平面法线" : "旋转轴")
-            Picker("轴",selection:$cmd.axis) {
-                ForEach(0..<3,id:\.self) { i in Text(["X","Y","Z"][i]).tag(Int32(i)) }
-            }.pickerStyle(.segmented).frame(width:135)
-            Text("经过点 (mm)")
-            number("X",\.vector.x); number("Y",\.vector.y); number("Z",\.vector.z)
-        }
+
+    /// Solves a drag target without requiring synchronous access to the actor
+    /// that owns the document bridge. The source draft (geometry, plane and
+    /// constraints) is staged into a fresh local session with an unbound plane
+    /// copy, solved by the shared solver, and transplanted back onto `source` so
+    /// `id`, `support`, `planeIndex` and selection remain those of the document.
+    static func solveSketchPreviewIsolated(_ source: Draft, command: SketchCommand) -> Draft? {
+        let seed = Rad3DCoreBridge()
+        var put = SketchCommand.put(source)
+        put.id = 0
+        put.support = nil
+        guard let putData = try? JSONEncoder().encode(put),
+              let putJSON = String(data: putData, encoding: .utf8),
+              let staged = try? seed.sketchCommand(putJSON, revision: seed.revision()),
+              let text = try? staged.sketchesJSON(),
+              let snapshots = try? JSONDecoder().decode([SketchSnapshot].self, from: Data(text.utf8)),
+              snapshots.count == 1, let stagedSnapshot = snapshots.first else { return nil }
+        var local = command
+        local.id = stagedSnapshot.id
+        guard let solved = staged.solveSketchPreview(local, baseRevision: staged.revision()) else { return nil }
+        var result = source
+        result.profiles = solved.profiles
+        result.constraints = solved.constraints
+        result.remainingDof = solved.remainingDof
+        result.overConstrained = solved.overConstrained
+        result.analysisFailed = solved.analysisFailed
+        return result
     }
 }

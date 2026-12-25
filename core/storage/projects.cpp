@@ -28,6 +28,11 @@
 namespace rad3d::projects {
 namespace {
 constexpr std::size_t maxNameChars=120;
+// APFS limits a single filename to 255 UTF-8 bytes (and may decompose Latin
+// accents to NFD). 240 UTF-8 bytes still allows 80 CJK ideographs while keeping
+// "<name>.rad3d" and its sidecars safely below the filesystem limit; longer
+// names are rejected cleanly instead of failing mid-write or truncating silently.
+constexpr std::size_t maxNameUtf8Bytes=240;
 
 bool isTrimSpace(wchar_t c) {
     return c==L' ' || c==L'\t' || c==L'\r' || c==L'\n' || c==L'\f' || c==L'\v' ||
@@ -274,12 +279,16 @@ void moveFile(const files::Path& from,const files::Path& to) {
 #ifdef _WIN32
     if (!MoveFileExW(from.c_str(),to.c_str(),0)) {
         std::error_code error(static_cast<int>(GetLastError()),std::system_category());
-        throw std::runtime_error("Cannot move project file: "+error.message());
+        throw std::runtime_error("移动或重命名工程失败: "+error.message());
     }
 #else
     std::error_code error;
     std::filesystem::rename(from,to,error);
-    if (error) throw std::runtime_error("Cannot move project file: "+error.message());
+    if (error) {
+        if (error==std::errc::filename_too_long)
+            throw std::runtime_error("移动或重命名工程失败: 文件名超出文件系统长度上限");
+        throw std::runtime_error("移动或重命名工程失败: "+error.message());
+    }
 #endif
 }
 
@@ -401,23 +410,27 @@ std::vector<Project> Library::list() const {
     std::error_code error;
     if (!std::filesystem::is_directory(folder,error) || error) return items;
     forEachChild(folder,[&](const files::Path& entry) {
-        if (!isRegular(entry) || !isProjectFile(entry)) return;
-        auto path=folder/entry.filename();
-        Project item;
-        item.name=path.stem().wstring();
-        item.path=path;
-        auto info=files::inspect(path);
-        item.valid=info.valid;
-        item.schemaVersion=info.schemaVersion;
-        item.revision=info.revision;
-        item.bytes=info.bytes;
-        item.error=info.error;
-        std::error_code timeError;
-        auto writeTime=std::filesystem::last_write_time(path,timeError);
-        item.modifiedUnix=timeError ? 0 : toUnix(writeTime);
-        item.backupAvailable=files::inspect(backupFor(path)).valid;
-        item.hasThumbnail=hasThumbnail(path);
-        items.push_back(std::move(item));
+        try {
+            if (!isRegular(entry) || !isProjectFile(entry)) return;
+            auto path=folder/entry.filename();
+            Project item;
+            item.name=path.stem().wstring();
+            item.path=path;
+            auto info=files::inspect(path);
+            item.valid=info.valid;
+            item.schemaVersion=info.schemaVersion;
+            item.revision=info.revision;
+            item.bytes=info.bytes;
+            item.error=info.error;
+            std::error_code timeError;
+            auto writeTime=std::filesystem::last_write_time(path,timeError);
+            item.modifiedUnix=timeError ? 0 : toUnix(writeTime);
+            item.backupAvailable=files::inspect(backupFor(path)).valid;
+            item.hasThumbnail=hasThumbnail(path);
+            items.push_back(std::move(item));
+        } catch (const std::exception&) {
+            // Skip entries whose names/metadata cannot be represented safely.
+        }
     });
     std::sort(items.begin(),items.end(),[](const Project& a,const Project& b) {
         if (a.modifiedUnix!=b.modifiedUnix) return a.modifiedUnix>b.modifiedUnix;
@@ -434,28 +447,32 @@ std::vector<TrashEntry> Library::trash() const {
     std::error_code error;
     if (!std::filesystem::is_directory(directory,error) || error) return items;
     forEachChild(directory,[&](const files::Path& entry) {
-        if (!isRegular(entry)) return;
-        if (!sameName(entry.extension().wstring(),L".json")) return;
-        std::wstring name;
-        std::int64_t deletedAt=0;
-        if (!readSidecar(entry,name,deletedAt)) return;
-        auto projectPath=directory/(entry.stem().wstring()+L".rad3d");
-        auto backupPath=backupFor(projectPath);
-        bool mainExists=isRegular(projectPath);
-        bool backupExists=isRegular(backupPath);
-        if (!mainExists && !backupExists) return;
-        TrashEntry item;
-        item.name=name;
-        item.path=projectPath;
-        item.deletedUnix=deletedAt;
-        item.bytes=0;
-        std::error_code sizeError;
-        auto payload=mainExists ? projectPath : backupPath;
-        auto size=std::filesystem::file_size(payload,sizeError);
-        if (!sizeError) item.bytes=size;
-        item.backupAvailable=files::inspect(backupPath).valid;
-        item.hasThumbnail=hasThumbnail(projectPath);
-        items.push_back(std::move(item));
+        try {
+            if (!isRegular(entry)) return;
+            if (!sameName(entry.extension().wstring(),L".json")) return;
+            std::wstring name;
+            std::int64_t deletedAt=0;
+            if (!readSidecar(entry,name,deletedAt)) return;
+            auto projectPath=directory/(entry.stem().wstring()+L".rad3d");
+            auto backupPath=backupFor(projectPath);
+            bool mainExists=isRegular(projectPath);
+            bool backupExists=isRegular(backupPath);
+            if (!mainExists && !backupExists) return;
+            TrashEntry item;
+            item.name=name;
+            item.path=projectPath;
+            item.deletedUnix=deletedAt;
+            item.bytes=0;
+            std::error_code sizeError;
+            auto payload=mainExists ? projectPath : backupPath;
+            auto size=std::filesystem::file_size(payload,sizeError);
+            if (!sizeError) item.bytes=size;
+            item.backupAvailable=files::inspect(backupPath).valid;
+            item.hasThumbnail=hasThumbnail(projectPath);
+            items.push_back(std::move(item));
+        } catch (const std::exception&) {
+            // Ignore malformed individual trash sidecars/entries.
+        }
     });
     std::sort(items.begin(),items.end(),[](const TrashEntry& a,const TrashEntry& b) {
         if (a.deletedUnix!=b.deletedUnix) return a.deletedUnix>b.deletedUnix;
@@ -744,6 +761,70 @@ Document Library::open(const files::Path& source,int* version,bool* usedBackup) 
     throw std::runtime_error("Cannot open project: "+mainError);
 }
 
+void Library::permanentDelete(const files::Path& trashPath) const {
+    if (trashPath.empty())
+        throw std::invalid_argument("Permanent delete: empty trash path");
+    const auto directory=trashDir(folder);
+    auto mainPath=trashPath;
+    if (sameName(trashPath.extension().wstring(),L".json")) {
+        const auto stem=trashPath.stem().wstring();
+        if (stem.empty() || stem==L"." || stem==L".." || stem.find(L'/')!=std::wstring::npos ||
+            stem.find(L'\\')!=std::wstring::npos)
+            throw std::runtime_error("Invalid trash entry for permanent delete");
+        mainPath=trashPath.parent_path()/(stem+L".rad3d");
+    }
+    if (!sameName(mainPath.extension().wstring(),L".rad3d") || mainPath.stem().empty())
+        throw std::runtime_error("Invalid trash entry for permanent delete");
+    if (mainPath.filename().wstring()!=mainPath.stem().wstring()+L".rad3d" &&
+        compareNames(mainPath.filename().wstring(),mainPath.stem().wstring()+L".rad3d")!=0)
+        throw std::runtime_error("Invalid trash entry filename");
+    // Canonical parent must be the trash directory itself, never the active
+    // library root, a parent directory or a symlink pointing elsewhere.
+    if (!samePath(mainPath.parent_path(),directory) || samePath(mainPath.parent_path(),folder))
+        throw std::runtime_error("Permanent delete refused: path is not inside the library trash");
+    std::error_code ec;
+    if (std::filesystem::is_directory(mainPath,ec) || ec)
+        throw std::runtime_error("Permanent delete refused: target is not a regular project file");
+    ec.clear();
+    if (!std::filesystem::is_regular_file(mainPath,ec) || ec)
+        throw std::runtime_error("Permanent delete refused: trashed project file does not exist");
+    ec.clear();
+    std::filesystem::remove(mainPath,ec);
+    if (ec) throw std::runtime_error("永久删除回收站工程失败: "+ec.message());
+    auto removeQuiet=[](const files::Path& target) {
+        std::error_code cleanup;
+        if (!std::filesystem::is_directory(target,cleanup))
+            std::filesystem::remove(target,cleanup);
+    };
+    removeQuiet(backupFor(mainPath));
+    removeQuiet(thumbnailFor(mainPath));
+    removeQuiet(directory/(mainPath.stem().wstring()+L".json"));
+}
+
+void Library::emptyTrash() const {
+    const auto directory=trashDir(folder);
+    std::error_code ec;
+    if (!std::filesystem::is_directory(directory,ec) || ec) return;
+    std::vector<files::Path> payloads;
+    forEachChild(directory,[&](const files::Path& entry) {
+        std::error_code entryError;
+        if (!std::filesystem::is_regular_file(entry,entryError) || entryError) return;
+        if (sameName(entry.extension().wstring(),L".rad3d"))
+            payloads.push_back(directory/entry.filename());
+    });
+    for (const auto& path:payloads) permanentDelete(path);
+    // Also clear orphaned sidecars left directly in trash without a payload.
+    forEachChild(directory,[&](const files::Path& entry) {
+        std::error_code entryError;
+        if (!std::filesystem::is_regular_file(entry,entryError) || entryError) return;
+        if (!sameName(entry.extension().wstring(),L".json")) return;
+        const auto sidecarPath=directory/entry.filename();
+        if (!samePath(sidecarPath.parent_path(),directory)) return;
+        std::error_code cleanup;
+        std::filesystem::remove(sidecarPath,cleanup);
+    });
+}
+
 files::Path defaultDataRoot() {
 #ifdef _WIN32
     DWORD required=GetEnvironmentVariableW(L"LOCALAPPDATA",nullptr,0);
@@ -822,6 +903,7 @@ bool validName(const std::wstring& raw) {
         if (++characters>maxNameChars) return false;
     }
     if (characters==0 || isReservedName(name)) return false;
+    if (toUtf8(name).size()>maxNameUtf8Bytes) return false;
     return true;
 }
 

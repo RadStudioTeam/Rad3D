@@ -59,6 +59,15 @@ public:
     // Opens a project; when the main file is unreadable a valid backup is used
     // and usedBackup is set. Never overwrites either file.
     Document open(const files::Path& source,int* version=nullptr,bool* usedBackup=nullptr) const;
+    // Permanently deletes one entry that must live directly inside trashDir(root)
+    // (either its .rad3d payload or .json sidecar path). Removes the payload,
+    // .bak, .thumb.bmp and sidecar metadata. Throws std::invalid_argument or
+    // std::runtime_error for paths outside the trash folder (including active
+    // projects) and leaves such files untouched.
+    void permanentDelete(const files::Path& trashPath) const;
+    // Permanently empties trashDir(root) payloads and their sidecars without
+    // modifying any active project file in root.
+    void emptyTrash() const;
 private:
     files::Path folder;
 };

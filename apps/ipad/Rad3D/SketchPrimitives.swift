@@ -28,7 +28,7 @@ enum SketchPrimitive: Equatable {
         case .polygon(let n, let inner): return "正\(n)边形 · 从中心拖到" + (inner ? "边中点" : "顶点")
         case .slot: return "拖出槽的中心线，再点按确定槽宽"
         case .project: return "点按紫色参考边，投影到当前草图"
-        case .extend: return "点按开放直线的端点，延伸至最近的直线或圆"
+        case .extend: return "点按开放直线的端点，延伸至最近的直线"
         case .fillet: return "从两条相邻直线的公共顶点拖动，调整圆角"
         }
     }
@@ -118,38 +118,20 @@ extension Draft {
         return found
     }
 
-    mutating func extendLine(at hit: SketchPick) -> Bool {
-        guard hit.kind == .vertex, profiles.indices.contains(hit.contour), !isInstance(hit.contour) else { return false }
+    /// Shared JSON command descriptor for extending an open straight contour
+    /// endpoint to the nearest intersecting straight boundary. Vertex convention:
+    /// `hit.index == 0` for start, `p.chain.count` for end.
+    func extendCommand(at hit: SketchPick) -> SketchCommand? {
+        guard hit.kind == .vertex, profiles.indices.contains(hit.contour), !isInstance(hit.contour) else { return nil }
         let p = profiles[hit.contour]
-        guard !p.closed, !p.chain.isEmpty, hit.index == 0 || hit.index == p.chain.count else { return false }
-        let i = hit.index == 0 ? 0 : p.chain.count-1
-        guard p.isStraight(i) else { return false }
-        let q = p.vertex(hit.index), a = hit.index == 0 ? p.to(i) : p.from(i)
-        let length = a.distance(to:q)
-        guard length > 1e-7 else { return false }
-        let x = (q.u-a.u)/length, y = (q.v-a.v)/length
-        var best = Double.infinity
-        func consider(_ t: Double) { if t > 1e-6 && t < best { best = t } }
-        for other in profiles {
-            if other.isCircle {
-                let u = other.start.u-q.u, v = other.start.v-q.v
-                let z = u*x+v*y, cross = u*y-v*x
-                let h = other.radius*other.radius-cross*cross
-                if h >= 0 { consider(z-sqrt(h)); consider(z+sqrt(h)) }
-            }
-            for j in other.chain.indices where other.isStraight(j) {
-                let b = other.from(j), c = other.to(j)
-                let u = c.u-b.u, v = c.v-b.v, det = x*v-y*u
-                guard abs(det) > 1e-10 else { continue }
-                let s = ((b.u-q.u)*y-(b.v-q.v)*x)/det
-                if s >= -1e-8 && s <= 1+1e-8 { consider(((b.u-q.u)*v-(b.v-q.v)*u)/det) }
-            }
-        }
-        guard best.isFinite else { return false }
-        let end = SketchUV(u:q.u+x*best,v:q.v+y*best)
-        if hit.index == 0 { profiles[hit.contour].start = end }
-        else { profiles[hit.contour].chain[i].end = end }
-        return true
+        guard !p.closed, p.standalonePoint != true, !p.chain.isEmpty,
+              hit.index == 0 || hit.index == p.chain.count else { return nil }
+        let edge = hit.index == 0 ? 0 : p.chain.count - 1
+        guard p.isStraight(edge) else { return nil }
+        var command = SketchCommand(action: "extend", id: id)
+        command.contours = [hit.contour]
+        command.vertex = hit.index
+        return command
     }
 
     mutating func roundCorner(at hit: SketchPick, drag: SketchUV) -> Double? {

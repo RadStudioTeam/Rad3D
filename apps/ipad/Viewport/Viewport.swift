@@ -7,9 +7,37 @@ import MetalKit
 enum ViewportFrameProbe {
     static var active = false
     static var stamps: [TimeInterval] = []
-    static func begin() { stamps = []; active = true }
-    static func record() { if active { stamps.append(Date().timeIntervalSinceReferenceDate) } }
+    /// Test-only monotonic draw sequence (reset by begin()). Zero effect when inactive.
+    static private(set) var drawCount: UInt64 = 0
+    /// Bounded ring of recent draw submissions: (sequence, referenceDate stamp,
+    /// committed mesh identity, preview buffer identity). Only filled while active.
+    static private(set) var drawLog: [(seq: UInt64, stamp: TimeInterval, meshID: UUID?, previewID: UUID?)] = []
+    static func begin() {
+        stamps = []
+        drawCount = 0
+        drawLog = []
+        active = true
+    }
+    static func record() { record(meshID: nil, previewID: nil) }
+    static func record(meshID: UUID?, previewID: UUID?) {
+        guard active else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        stamps.append(now)
+        drawCount &+= 1
+        drawLog.append((drawCount, now, meshID, previewID))
+        if drawLog.count > 512 { drawLog.removeFirst(drawLog.count - 512) }
+    }
     static func finish() -> [TimeInterval] { active = false; return stamps }
+    /// First draw submitted strictly after `seq` matching the optional mesh/preview IDs.
+    static func firstDraw(after seq: UInt64, meshID: UUID? = nil, previewID: UUID? = nil)
+        -> (seq: UInt64, stamp: TimeInterval)? {
+        for entry in drawLog where entry.seq > seq {
+            if let meshID, entry.meshID != meshID { continue }
+            if let previewID, entry.previewID != previewID { continue }
+            return (entry.seq, entry.stamp)
+        }
+        return nil
+    }
 }
 #endif
 
@@ -58,6 +86,92 @@ struct Selection {
         didSet { if !multiple { ids = Array(ids.suffix(1)) } }
     }
     var ids: [PickID] = []
+
+    // PickKind raw values (face=0, edge=1, vertex=2, body=3) differ from the
+    // RAD_SEL3D_* C ABI enums. Always convert explicitly with switch.
+    static func cKind(_ kind: PickKind) -> UInt32 {
+        switch kind {
+        case .face: return RAD_SEL3D_FACE
+        case .edge: return RAD_SEL3D_EDGE
+        case .vertex: return RAD_SEL3D_VERTEX
+        case .body: return RAD_SEL3D_BODY
+        }
+    }
+
+    static func pickKind(forCKind cKind: UInt32) -> PickKind? {
+        switch cKind {
+        case RAD_SEL3D_FACE: return .face
+        case RAD_SEL3D_EDGE: return .edge
+        case RAD_SEL3D_VERTEX: return .vertex
+        case RAD_SEL3D_BODY: return .body
+        default: return nil // RAD_SEL3D_NONE and RAD_SEL3D_REGION have no PickKind.
+        }
+    }
+
+    /// Single shared policy entry backed by core `rad_selection3d_apply_v2`.
+    /// `hitKind` must be `RAD_SEL3D_NONE` only for a real blank-space miss
+    /// (never inferred from `body == 0` or `element == 0`). Returns the policy
+    /// output after applying it in strict `kind -> multiple -> ids` order, or
+    /// `nil` when the C call fails (atomic: `self` is left untouched).
+    mutating func applyPolicy(hitKind: UInt32, hitBody: UInt32 = 0, hitElement: UInt32 = 0,
+                              pointer: UInt32, event: UInt32,
+                              edgeTool: Bool = false, regionPick: Bool = false,
+                              planePick: Bool = false, multiFace: Bool = false) -> rad_selection3d_output? {
+        var input = rad_selection3d_input()
+        input.hit.body = hitBody
+        input.hit.element = hitElement
+        input.hit.kind = hitKind
+        input.pointer = pointer
+        input.event = event
+        input.edge_tool = edgeTool ? 1 : 0
+        input.region_pick = regionPick ? 1 : 0
+        input.plane_pick = planePick ? 1 : 0
+        input.multi_face = multiFace ? 1 : 0
+        input.multiple = multiple ? 1 : 0
+        input.count = UInt32(ids.count)
+        input.selection_kind = Selection.cKind(kind)
+
+        let currentKind = Selection.cKind(kind)
+        let itemKind = currentKind == RAD_SEL3D_REGION ? RAD_SEL3D_EDGE : currentKind
+        let inItems = ids.map { rad_selection3d_item(body: $0.x, element: $0.y, kind: itemKind) }
+        let capacity = max(UInt32(ids.count) + 64, 128)
+        var outItems = [rad_selection3d_item](repeating: rad_selection3d_item(body: 0, element: 0, kind: 0),
+                                              count: Int(capacity))
+        var out = rad_selection3d_output()
+        let ok: Int32 = inItems.withUnsafeBufferPointer { inBuffer in
+            outItems.withUnsafeMutableBufferPointer { outBuffer in
+                withUnsafePointer(to: &input) { inputPointer in
+                    withUnsafeMutablePointer(to: &out) { outPointer in
+                        rad_selection3d_apply_v2(inBuffer.baseAddress, outBuffer.baseAddress,
+                                                 capacity, inputPointer, outPointer)
+                    }
+                }
+            }
+        }
+        guard ok == 1 else { return nil }
+
+        let nextKind: PickKind
+        if let mapped = Selection.pickKind(forCKind: out.selection_kind) {
+            nextKind = mapped
+        } else if edgeTool {
+            // Keep `.edge` alive on CLEAR/toggle-empty so external observers do
+            // not drop the dedicated edge tool when kind leaves `.edge`.
+            nextKind = .edge
+        } else {
+            nextKind = kind
+        }
+        if kind != nextKind { kind = nextKind }
+        multiple = out.multiple != 0
+        if out.selection_kind == RAD_SEL3D_REGION {
+            // Region highlight is owned by the platform region callback, not by
+            // solid subshape IDs in `selection.ids`.
+            ids = []
+        } else {
+            ids = (0..<Int(out.count)).map { PickID(outItems[$0].body, outItems[$0].element) }
+        }
+        return out
+    }
+
     mutating func tap(_ id: PickID) {
         if kind == .body {
             let body = PickID(id.x, 0)
@@ -79,19 +193,79 @@ struct Selection {
         ids = (0..<Int(count)).map { PickID(items[$0].body, items[$0].element) }
     }
 
+    /// Pure smart-pick candidate priority: nearest vertex within its tighter
+    /// radius > nearest edge > face under the ray; all zero-elements is blank.
+    /// GPU subshape IDs from `pick` have `element != 0` iff they hit.
+    static func smartPriority(vertex: PickID, edge: PickID, face: PickID) -> (id: PickID, kind: PickKind, cKind: UInt32)? {
+        if vertex.y != 0 { return (vertex, .vertex, RAD_SEL3D_VERTEX) }
+        if edge.y != 0 { return (edge, .edge, RAD_SEL3D_EDGE) }
+        if face.y != 0 { return (face, .face, RAD_SEL3D_FACE) }
+        return nil
+    }
+
+    /// Legacy tuple wrapper sharing the v2 policy path. In this tuple API
+    /// `.zero` is the historical "no hit" sentinel; product code with an
+    /// explicit resolved kind calls `applyPolicy` directly instead.
     mutating func canvasTap(_ hit: (PickID, PickKind), pencil: Bool, twice: Bool = false) {
         let (id, target) = hit
-        guard id != .zero else { ids.removeAll(); return }
-        guard pencil else { return }
-        if twice { selectBody(id.x); return }
-        if kind != target { kind = target }
-        tap(id)
+        let hitKind = id == .zero ? RAD_SEL3D_NONE : Selection.cKind(target)
+        _ = applyPolicy(hitKind: hitKind, hitBody: id.x, hitElement: id.y,
+                        pointer: pencil ? RAD_POINTER3D_PEN : RAD_POINTER3D_FINGER,
+                        event: twice ? RAD_EVT3D_DOUBLE_TAP : RAD_EVT3D_TAP,
+                        edgeTool: false, regionPick: false, planePick: false,
+                        multiFace: multiple)
     }
 
     mutating func selectBody(_ body: UInt32) {
         if kind != .body { kind = .body }
         multiple = false
         ids = [PickID(body, 0)]
+    }
+}
+
+/// Pan recognizer that stays in `.possible` until the touch travels at least
+/// `minimumDistance` points. Pencil pan slop is otherwise tiny, letting hand
+/// jitter on a double tap start a face pull or handle drag. Releases below the
+/// threshold never enter `.began` and leave selection/preview untouched.
+final class ThresholdPanGestureRecognizer: UIPanGestureRecognizer {
+    var minimumDistance: CGFloat = 6
+    var resetHandler: (() -> Void)?
+    private var startLocation: CGPoint?
+    private var thresholdMet = false
+
+    override func reset() {
+        super.reset()
+        startLocation = nil
+        thresholdMet = false
+        resetHandler?()
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        if startLocation == nil, let touch = touches.first {
+            startLocation = touch.location(in: view)
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if thresholdMet {
+            super.touchesMoved(touches, with: event)
+            return
+        }
+        guard let start = startLocation, let location = touches.first?.location(in: view),
+              hypot(location.x - start.x, location.y - start.y) >= minimumDistance else { return }
+        thresholdMet = true
+        super.touchesMoved(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        // Below threshold UIKit is still in .possible and fails cleanly here
+        // without sending any target action for .failed.
+        super.touchesEnded(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
     }
 }
 
@@ -410,6 +584,7 @@ struct Viewport: UIViewRepresentable {
     var sketchRegions: [SketchSnapshot] = []
     var sweepSection: ProfilePairPick?
     var pickingPair = false
+    var pickingEdges = false
     var onRegionTap: ((SketchSnapshot, Int, SketchUV) -> Void)?
     var onRegionMiss: (() -> Void)?
     var onClearSelection: (() -> Void)?
@@ -427,6 +602,10 @@ struct Viewport: UIViewRepresentable {
     var onExtrudeCancel: (() -> Void)?
     var onExtrudeDragStart: (() -> Void)?
     var onExtrudeDrag: ((Double) -> Void)?
+    var dedicatedEdgeTool: Bool = false
+    var allowsBlankWorldPenSketch: Bool = false
+    var onSelectionNotice: ((String?) -> Void)? = nil
+    var onSelectionChange: ((Selection) -> Void)? = nil
 
     func makeUIView(context: Context) -> PlateView {
         let view = PlateView(frame: .zero, device: MTLCreateSystemDefaultDevice())
@@ -445,12 +624,14 @@ struct Viewport: UIViewRepresentable {
         view.hiddenEdges = hiddenEdges
         view.allowPull = allowPull
         view.onPull = onPull
+        view.onInvalidEdgeBody = { onFailure("圆角和倒角只能选择同一实体的边") }
         view.onInvalidFace = { onFailure("推拉只支持平面，请避开圆柱面或圆角") }
         view.setPreview(pullPreview,id:pullPreviewID)
         view.onShortcut = onShortcut
         view.sketchRegions = sketchRegions
         view.sweepSection = sweepSection
         view.pickingPair = pickingPair
+        view.pickingEdges = pickingEdges
         view.onRegionTap = onRegionTap
         view.onRegionMiss = onRegionMiss
         view.onClearSelection = onClearSelection
@@ -468,6 +649,10 @@ struct Viewport: UIViewRepresentable {
         view.onExtrudeCancel = onExtrudeCancel
         view.onExtrudeDragStart = onExtrudeDragStart
         view.onExtrudeDrag = onExtrudeDrag
+        view.dedicatedEdgeTool = dedicatedEdgeTool
+        view.allowsBlankWorldPenSketch = allowsBlankWorldPenSketch
+        view.onSelectionNotice = onSelectionNotice
+        view.onSelectionChange = onSelectionChange
         let selected = mesh.measurement(selection, digits: 1)
         view.accessibilityValue = selected.isEmpty ? "未选择" : selected
         view.setNeedsDisplay()
@@ -476,10 +661,12 @@ struct Viewport: UIViewRepresentable {
 
 final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteractionDelegate {
     var onShortcut: ((Bool) -> Void)?
+    var onInvalidEdgeBody: (() -> Void)?
     var onInvalidFace: (() -> Void)?
     var sketchRegions: [SketchSnapshot] = []
     var sweepSection: ProfilePairPick?
     var pickingPair = false
+    var pickingEdges = false
     var onRegionTap: ((SketchSnapshot, Int, SketchUV) -> Void)?
     var onRegionMiss: (() -> Void)?
     var onClearSelection: (() -> Void)?
@@ -506,8 +693,43 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var onExtrudeCancel: (() -> Void)?
     var onExtrudeDragStart: (() -> Void)?
     var onExtrudeDrag: ((Double) -> Void)?
+    var dedicatedEdgeTool = false
+    var allowsBlankWorldPenSketch = false {
+        didSet { blankPen?.isEnabled = allowsBlankWorldPenSketch }
+    }
+    var onSelectionNotice: ((String?) -> Void)?
+    var onSelectionChange: ((Selection) -> Void)?
+    static let crossBodyMessage = "圆角和倒角只能选择同一实体的边"
+    private var crossBodyNoticeActive = false
     private weak var facePan: UIPanGestureRecognizer?
     private weak var blankPen: UIPanGestureRecognizer?
+    private weak var cameraPan: UIPanGestureRecognizer?
+    private weak var cameraPinch: UIPinchGestureRecognizer?
+    private weak var penTap: UITapGestureRecognizer?
+    private weak var doubleTap: UITapGestureRecognizer?
+    private weak var fingerTap: UITapGestureRecognizer?
+    private weak var hoverGesture: UIGestureRecognizer?
+    /// Mirrors every `require(toFail:)` installed in `prepare` as (dependent, prerequisite).
+    private var failureRequirements: [(from: String, to: String)] = []
+    private var lastPencilTapEndTime: TimeInterval = -1000
+    private var lastPencilTapEndPoint = CGPoint.zero
+    private var pencilDownPoint: CGPoint?
+    private var pencilTouchMoved = false
+
+    var isPencilModelDragActive: Bool {
+        if dragging != nil { return true }
+        if let pan = facePan, pan.state == .began || pan.state == .changed { return true }
+        if let extrude = extrudePan, extrude.state == .began || extrude.state == .changed { return true }
+        if activeKnob != nil, extrudeDrag != nil { return true }
+        return false
+    }
+
+    private func isOtherModelDragActive(than recognizer: UIGestureRecognizer) -> Bool {
+        if dragging != nil { return true }
+        if let pan = facePan, pan !== recognizer, pan.state == .began || pan.state == .changed { return true }
+        if let extrude = extrudePan, extrude !== recognizer, extrude.state == .began || extrude.state == .changed { return true }
+        return false
+    }
     private var activeKnob: MoveHandles.Knob?
     private weak var extrudePan: UIPanGestureRecognizer?
     private var extrudeDrag: FaceDrag?
@@ -538,8 +760,70 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         else { previewBuffers = nil }
     }
 
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    private func require(_ gesture: UIGestureRecognizer, toFail other: UIGestureRecognizer,
+                         name: String, otherName: String) {
+        gesture.require(toFail: other)
+        failureRequirements.append((from: name, to: otherName))
+    }
+
+    /// Apple Pencil double-tap protection window: a second pen contact within
+    /// 0.35 s and 24 pt of a light (non-dragging) pen tap is a double tap, never a
+    /// fresh pull-drag start.
+    private func isInDoubleTapWindow(at location: CGPoint) -> Bool {
+        let elapsed = CACurrentMediaTime() - lastPencilTapEndTime
+        guard elapsed >= 0, elapsed < 0.35 else { return false }
+        return hypot(location.x - lastPencilTapEndPoint.x, location.y - lastPencilTapEndPoint.y) < 24
+    }
+
+    private func isNavigationGesture(_ gesture: UIGestureRecognizer) -> Bool {
+        gesture === cameraPan || gesture === cameraPinch || gesture === fingerTap
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === facePan {
+            guard allowPull, selection?.wrappedValue.kind == .face,
+                  selection?.wrappedValue.multiple == false,
+                  !isOtherModelDragActive(than: gestureRecognizer),
+                  !isInDoubleTapWindow(at: penDown) else { return false }
+            return true
+        }
         if gestureRecognizer === extrudePan {
+            return !isOtherModelDragActive(than: gestureRecognizer)
+        }
+        if gestureRecognizer === cameraPan || gestureRecognizer === cameraPinch {
+            return !isPencilModelDragActive
+        }
+        if gestureRecognizer === blankPen {
+            // Even explicit opt-in never hijacks regions, handles or solid geometry.
+            let start = gestureRecognizer.location(in: self)
+            guard allowsBlankWorldPenSketch, moveHandles == nil,
+                  hitSketchRegion(at: start) == nil,
+                  smartPick(start).0.y == 0 else { return false }
+            return true
+        }
+        if gestureRecognizer === penTap || gestureRecognizer === doubleTap {
+            return dragging == nil
+        }
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // Touch types are separated at recognizer admission (plus allowedTouchTypes)
+        // rather than cached global state, so a prior Pencil stroke can never make
+        // a later finger contact look like a Pencil.
+        if gestureRecognizer === cameraPan || gestureRecognizer === cameraPinch ||
+            gestureRecognizer === fingerTap {
+            return touch.type == .direct
+        }
+        if gestureRecognizer === facePan {
+            guard touch.type == .pencil, allowPull,
+                  selection?.wrappedValue.kind == .face,
+                  selection?.wrappedValue.multiple == false else { return false }
+            penDown = touch.preciseLocation(in: self)
+            return true
+        }
+        if gestureRecognizer === extrudePan {
+            guard touch.type == .pencil, !isOtherModelDragActive(than: gestureRecognizer) else { return false }
             let extrudeDragStart = touch.preciseLocation(in: self)
             activeKnob = moveHandles?.hit(extrudeDragStart)
             extrudeDrag = nil
@@ -548,15 +832,55 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             prepareExtrusion(at:extrudeDragStart,normal:normal,camera:camera)
             return true
         }
-        guard gestureRecognizer === facePan else { return true }
-        guard allowPull, touch.type == .pencil, selection?.wrappedValue.kind == .face,
-              selection?.wrappedValue.multiple == false else { return false }
-        penDown = touch.preciseLocation(in:self)
+        if gestureRecognizer === penTap || gestureRecognizer === doubleTap ||
+            gestureRecognizer === blankPen || gestureRecognizer === hoverGesture {
+            return touch.type == .pencil
+        }
         return true
     }
 
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        for touch in touches where touch.type == .pencil {
+            pencilDownPoint = touch.preciseLocation(in: self)
+            pencilTouchMoved = false
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesMoved(touches, with: event)
+        for touch in touches where touch.type == .pencil {
+            if let start = pencilDownPoint {
+                let p = touch.preciseLocation(in: self)
+                if hypot(p.x - start.x, p.y - start.y) > 6 { pencilTouchMoved = true }
+            }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        for touch in touches where touch.type == .pencil {
+            if pencilTouchMoved {
+                lastPencilTapEndTime = -1000
+            } else {
+                lastPencilTapEndTime = CACurrentMediaTime()
+                lastPencilTapEndPoint = touch.preciseLocation(in: self)
+            }
+            pencilDownPoint = nil
+            pencilTouchMoved = false
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        lastPencilTapEndTime = -1000
+        pencilDownPoint = nil
+        pencilTouchMoved = false
+    }
+
     private func showGuide(_ d: FaceDrag, _ amount: Double) {
-        let color: UIColor = amount < 0 ? .systemOrange : .systemBlue
+        let badge = SketchStyle.FloatingBadge.self
+        let color: UIColor = amount < 0 ? badge.cutBorder : badge.stretchBorder
         let tip = CGPoint(x:d.origin.x + d.axis.x*amount*d.pointsPerMM,
                           y:d.origin.y + d.axis.y*amount*d.pointsPerMM)
         let path = UIBezierPath()
@@ -577,9 +901,12 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         guide.strokeColor = color.cgColor
         guide.isHidden = false
         CATransaction.commit()
-        dimension.text = (amount < 0 ? "切除  " : "拉伸  ") + String(format:"%+.1f mm",amount)
-        dimension.backgroundColor = color
-        dimension.center = CGPoint(x:max(85,min(bounds.width-85,tip.x)),y:max(24,min(bounds.height-24,tip.y-55)))
+        dimension.text = (amount < 0 ? "切除  " : "拉伸  ") + String(format:"%+.1f",amount)
+        dimension.layer.borderColor = color.cgColor
+        let halfWidth = badge.labelMaxWidth / 2
+        let halfHeight = badge.labelHeight / 2
+        dimension.center = CGPoint(x:max(halfWidth + 8, min(bounds.width - halfWidth - 8, tip.x)),
+                                   y:max(halfHeight + 6, min(bounds.height - halfHeight - 6, tip.y - halfHeight - 22)))
         dimension.isHidden = false
     }
 
@@ -699,67 +1026,90 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             occludedDepth = device.makeDepthStencilState(descriptor: d)
             NotificationCenter.default.addObserver(self,selector:#selector(interruptPull),
                 name:UIApplication.willResignActiveNotification,object:nil)
-            let pull = UIPanGestureRecognizer(target:self,action:#selector(pullFace))
+            let pull = ThresholdPanGestureRecognizer(target:self,action:#selector(pullFace))
+            pull.minimumDistance = 6
             pull.maximumNumberOfTouches = 1
             pull.allowedTouchTypes = [NSNumber(value:UITouch.TouchType.pencil.rawValue)]
             pull.delegate = self
             facePan = pull
             addGestureRecognizer(pull)
-            // Shapr3D: start sketching with the pen on the blank world. The
-            // current pen-down starts an XY sketch; the user then draws.
+            // Blank-world pen sketching is disabled by default: blank pen/finger
+            // taps clear selection and never auto-create an XY sketch. Sketch
+            // entry goes through the Sketch tool -> plane/face choice.
             let startPen = UIPanGestureRecognizer(target: self, action: #selector(startBlankSketch(_:)))
             startPen.maximumNumberOfTouches = 1
             startPen.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
             startPen.delegate = self
             startPen.cancelsTouchesInView = false
+            startPen.isEnabled = allowsBlankWorldPenSketch
             addGestureRecognizer(startPen)
             blankPen = startPen
-            let extrude = UIPanGestureRecognizer(target: self, action: #selector(dragExtrude(_:)))
+            let extrude = ThresholdPanGestureRecognizer(target: self, action: #selector(dragExtrude(_:)))
+            extrude.minimumDistance = 6
             extrude.maximumNumberOfTouches = 1
             extrude.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
             extrude.delegate = self
             extrude.cancelsTouchesInView = false
+            extrude.resetHandler = { [weak self] in
+                self?.activeKnob = nil
+                self?.extrudeDrag = nil
+            }
             addGestureRecognizer(extrude)
             extrudePan = extrude
-            guide.fillColor = UIColor.white.cgColor
-            guide.lineWidth = 3
+            guide.fillColor = SketchStyle.FloatingBadge.stroke.cgColor
+            guide.lineWidth = SketchStyle.Geometry.width
             guide.isHidden = true
             layer.addSublayer(guide)
-            dimension.frame = CGRect(x:0,y:0,width:158,height:38)
+            let badge = SketchStyle.FloatingBadge.self
+            dimension.frame = CGRect(x: 0, y: 0, width: badge.labelMaxWidth, height: badge.labelHeight)
             dimension.textAlignment = .center
-            dimension.textColor = .white
-            dimension.font = .monospacedDigitSystemFont(ofSize:16,weight:.semibold)
-            dimension.layer.cornerRadius = 11
+            dimension.textColor = badge.labelForeground
+            dimension.backgroundColor = badge.labelBackground
+            dimension.font = .monospacedDigitSystemFont(ofSize: badge.labelFontSize, weight: .semibold)
+            dimension.layer.cornerRadius = badge.cornerRadius
+            dimension.layer.borderWidth = badge.borderWidth
             dimension.clipsToBounds = true
             dimension.isHidden = true
             addSubview(dimension)
+            // Finger navigation: single-finger rotate, two-finger pan/pinch,
+            // single-finger blank tap clears. Never triggered by Pencil touches.
             let drag = UIPanGestureRecognizer(target: self, action: #selector(moveCamera))
             drag.maximumNumberOfTouches = 2
+            drag.delegate = self
+            cameraPan = drag
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(magnify))
             pinch.delegate = self
+            cameraPinch = pinch
             let tap = UITapGestureRecognizer(target: self, action: #selector(clearIfBlank))
-            tap.require(toFail: drag)
+            tap.delegate = self
+            tap.cancelsTouchesInView = false
+            fingerTap = tap
             for recognizer in [drag, pinch, tap] {
                 recognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
                 addGestureRecognizer(recognizer)
             }
+            // Pencil selection: `pen` depends on `twice` failing so a double tap
+            // never emits a stray single-tap selection/toggle. `twice` and `pull`
+            // have no require(toFail:) edges (pull uses >=6pt threshold plus the
+            // double-tap time/position window), keeping the graph acyclic.
             let pen = UITapGestureRecognizer(target: self, action: #selector(selectAtTap))
-            // Shapr3D: tap twice on a face selects the whole body. Sketching on
-            // a selected face is done from the Sketch menu instead.
+            pen.delegate = self
+            pen.cancelsTouchesInView = false
+            penTap = pen
             let twice = UITapGestureRecognizer(target: self, action: #selector(selectBodyAtDoubleTap))
             twice.numberOfTapsRequired = 2
             twice.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
             twice.cancelsTouchesInView = false
-            twice.require(toFail: pull)
-            twice.require(toFail: drag)
-            pen.require(toFail: pull)
-            pen.require(toFail: twice)
+            twice.delegate = self
+            doubleTap = twice
+            require(pen, toFail: twice, name: "pen", otherName: "twice")
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(preselect))
+            hover.delegate = self
+            hoverGesture = hover
             for recognizer in [pen,hover] {
                 recognizer.allowedTouchTypes = [NSNumber(value:UITouch.TouchType.pencil.rawValue)]
                 addGestureRecognizer(recognizer)
             }
-            twice.delegate = self
             addGestureRecognizer(twice)
             let pencil = UIPencilInteraction()
             pencil.delegate = self
@@ -846,7 +1196,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         if squeeze.phase == .ended { onShortcut?(true) }
     }
     @objc private func startBlankSketch(_ gesture: UIPanGestureRecognizer) {
-        guard gesture.state == .began, let onBlankPen,
+        guard allowsBlankWorldPenSketch, blankPen?.isEnabled == true,
+              gesture.state == .began, let onBlankPen,
               selection?.wrappedValue.ids.isEmpty == true else { return }
         onBlankPen()
     }
@@ -886,7 +1237,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             showPlaneHover(active ? planeTarget(at:hover.location(in:self)) : nil)
             return
         }
-        guard dragging == nil, previewBuffers == nil else { hoverID = .zero; return }
+        guard !isPencilModelDragActive, previewBuffers == nil else { hoverID = .zero; setNeedsDisplay(); return }
         if hover.state == .changed || hover.state == .began {
             let now = CACurrentMediaTime()
             guard now-lastHover > 1/30.0 else { return }
@@ -898,10 +1249,12 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === blankPen || other === blankPen { return true }
-        if gestureRecognizer === extrudePan || other === extrudePan { return true }
-        return gestureRecognizer is UIPinchGestureRecognizer &&
-            (other as? UIPanGestureRecognizer)?.maximumNumberOfTouches == 2
+        // Model drags (face pull, extrude arrow, move knob) and Pencil taps never
+        // share recognition with camera navigation or other model gestures.
+        if isPencilModelDragActive { return false }
+        if gestureRecognizer === cameraPan && other === cameraPinch { return true }
+        if gestureRecognizer === cameraPinch && other === cameraPan { return true }
+        return false
     }
 
     @objc private func moveCamera(_ g: UIPanGestureRecognizer) {
@@ -912,13 +1265,13 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             g.setTranslation(.zero, in: self)
         }
         guard g.state == .changed, fingers == dragTouches,
-              dragging == nil, var c = camera?.wrappedValue else { return }
+              !isPencilModelDragActive, var c = camera?.wrappedValue else { return }
         c.drag(g.translation(in: self), fingers: fingers)
         camera?.wrappedValue = c
     }
 
     @objc private func magnify(_ g: UIPinchGestureRecognizer) {
-        guard dragging == nil, g.numberOfTouches == 2, var c = camera?.wrappedValue, g.state == .changed else { g.scale = 1; return }
+        guard !isPencilModelDragActive, g.numberOfTouches == 2, var c = camera?.wrappedValue, g.state == .changed else { g.scale = 1; return }
         let a = g.location(in: self)
         c.zoom(g.scale, around: CGSize(width: a.x - bounds.midX, height: a.y - bounds.midY))
         g.scale = 1
@@ -992,6 +1345,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             case .cancelled, .failed:
                 onMoveAxis?(knob.index, 0)
             default: break
+            }
+            if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+                activeKnob = nil
             }
             return
         }
@@ -1101,46 +1457,240 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     /// Automatic local picking: a tap near a vertex picks the vertex, otherwise
     /// near an edge picks the edge, otherwise the face under the tap. There is
     /// no face/edge/vertex mode switch. A Pencil double tap selects the body.
-    private func smartPick(_ point: CGPoint, from viewpoint: Camera? = nil) -> (PickID, PickKind) {
+    func smartPick(_ point: CGPoint, from viewpoint: Camera? = nil) -> (PickID, PickKind) {
         // Vertices get a tighter tolerance than edges so a tap near the middle
-        // of an edge selects the edge, not the nearest endpoint.
+        // of an edge selects the edge, not the nearest endpoint. GPU subshape
+        // picks always have element != 0 on a hit and return .zero on a miss.
         let vertex = pick(point, edge: false, vertex: true, from: viewpoint, radiusPixels: 12)
-        if vertex != .zero { return (PickID(vertex.x, vertex.y), .vertex) }
+        if vertex.y != 0 { return (PickID(vertex.x, vertex.y), .vertex) }
         let edge = pick(point, edge: true, from: viewpoint, radiusPixels: 10)
-        if edge != .zero { return (PickID(edge.x, edge.y), .edge) }
+        if edge.y != 0 { return (PickID(edge.x, edge.y), .edge) }
         let face = pick(point, edge: false, from: viewpoint)
+        if face.y == 0 { return (.zero, .face) }
         return (PickID(face.x, face.y), .face)
     }
 
-    private func clearCanvasSelection() {
-        selection?.wrappedValue.ids.removeAll()
-        onClearSelection?()
+    /// Resolved semantic hit passed to the shared v2 policy. `cKind` is the
+    /// explicit RAD_SEL3D_* kind: blank iff `cKind == RAD_SEL3D_NONE` (never
+    /// inferred from `id == .zero`, since body 0 and region profile 0 are valid).
+    struct ResolvedHit {
+        var id: PickID = .zero
+        var cKind: UInt32 = RAD_SEL3D_NONE
+        var region: (SketchSnapshot, Int, SketchUV)? = nil
+
+        static var blank: ResolvedHit { ResolvedHit() }
+        static func element(_ id: PickID, _ cKind: UInt32) -> ResolvedHit {
+            ResolvedHit(id: id, cKind: cKind, region: nil)
+        }
+    }
+
+    private func smartResolvedHit(at point: CGPoint) -> ResolvedHit {
+        let sp = smartPick(point)
+        guard sp.0.y != 0 else { return .blank }
+        return ResolvedHit(id: sp.0, cKind: Selection.cKind(sp.1), region: nil)
+    }
+
+    /// Hit priority before policy: dedicated plane target -> dedicated edge
+    /// tool edge/geometry -> projected closed region -> smart vertex/edge/face.
+    /// Checking `hitSketchRegion` before `smartPick` ensures a tap inside a
+    /// closed profile lying on a solid face picks the region, not the face.
+    func resolveSelectionHit(at point: CGPoint, planePick: Bool, edgeTool: Bool,
+                             regionPick: Bool) -> ResolvedHit {
+        if planePick {
+            switch planeTarget(at: point) {
+            case .base(let index):
+                return .element(PickID(0, UInt32(index + 1)), RAD_SEL3D_FACE)
+            case .face(let id):
+                return .element(id, RAD_SEL3D_FACE)
+            case nil:
+                return .blank
+            }
+        }
+        if edgeTool {
+            let edge = pick(point, edge: true, radiusPixels: 10)
+            if edge.y != 0 { return .element(edge, RAD_SEL3D_EDGE) }
+            // Non-edge geometry is NOT blank: policy returns KEEP_TOOL_SELECTION
+            // so a stray tap on a face/vertex keeps the tool and its edges.
+            let vertex = pick(point, edge: false, vertex: true, radiusPixels: 12)
+            if vertex.y != 0 { return .element(vertex, RAD_SEL3D_VERTEX) }
+            let face = pick(point, edge: false)
+            if face.y != 0 { return .element(face, RAD_SEL3D_FACE) }
+            return .blank
+        }
+        if regionPick {
+            if let region = hitSketchRegion(at: point) {
+                let id = PickID(UInt32(bitPattern: region.0.id), UInt32(region.1))
+                return ResolvedHit(id: id, cKind: RAD_SEL3D_REGION, region: region)
+            }
+            // Non-region geometry falls through to normal smart selection; a
+            // visible sketch never swallows an outside face/edge/vertex tap.
+            return smartResolvedHit(at: point)
+        }
+        return smartResolvedHit(at: point)
+    }
+
+    private func normalizeClearedSelection(edgeTool: Bool) {
+        guard let selection else { return }
+        // Strict order: kind -> multiple -> ids.
+        if edgeTool, selection.wrappedValue.kind != .edge {
+            selection.wrappedValue.kind = .edge
+        }
+        selection.wrappedValue.multiple = false
+        selection.wrappedValue.ids = []
+    }
+
+    private func clearCrossBodyNoticeIfNeeded() {
+        guard crossBodyNoticeActive else { return }
+        crossBodyNoticeActive = false
+        onSelectionNotice?(nil)
+    }
+
+    private func lookupRegion(for id: PickID) -> (SketchSnapshot, Int, SketchUV)? {
+        let sketchId = Int32(bitPattern: id.x)
+        let profileIndex = Int(id.y)
+        guard let sketch = sketchRegions.first(where: { $0.id == sketchId }),
+              sketch.profiles.indices.contains(profileIndex) else { return nil }
+        let uv = sketch.profiles[profileIndex].samplePoints.first ?? SketchUV(u: 0, v: 0)
+        return (sketch, profileIndex, uv)
+    }
+
+    /// Shared semantic selection entry used by Pencil tap, Pencil double tap,
+    /// finger tap, and self-checks. Resolves hits from the screen point and
+    /// dispatches through `applyResolvedSelection` -> `Selection.applyPolicy`.
+    @discardableResult
+    func processSelectionEvent(at point: CGPoint, pointer: UInt32, event: UInt32) -> rad_selection3d_output? {
+        guard selection != nil, dragging == nil else { return nil }
+        let edgeTool = pickingEdges || dedicatedEdgeTool
+        let planePick = pickSketchPlanes
+        // Double tap always resolves and selects the whole body. Region
+        // interception is only for ordinary single taps and explicit pair
+        // picking, so a visible sketch can never steal a body double tap.
+        let regionPick = !sketchRegions.isEmpty &&
+            !(event == RAD_EVT3D_DOUBLE_TAP && !pickingPair)
+        let isPen = pointer == RAD_POINTER3D_PEN
+
+        if isPen, event == RAD_EVT3D_TAP, !planePick, !edgeTool {
+            if let onMateFace {
+                let face = pick(point, edge: false)
+                if face.y != 0 {
+                    onMateFace(face)
+                    return nil
+                }
+            } else if let onMovePoint {
+                onMovePoint(pick(point, edge: false, vertex: true, radiusPixels: 12))
+                return nil
+            }
+        }
+
+        let hit = resolveSelectionHit(at: point, planePick: planePick,
+                                      edgeTool: edgeTool, regionPick: regionPick)
+        // Handle-axis and mate-target modes only clear selection on blank; they
+        // never convert an ordinary geometry tap into a new selection.
+        if !planePick, (moveHandles != nil || onMateFace != nil), hit.cKind != RAD_SEL3D_NONE {
+            return nil
+        }
+        return applyResolvedSelection(at: point, hit: hit, pointer: pointer, event: event,
+                                      edgeTool: edgeTool, regionPick: regionPick, planePick: planePick)
+    }
+
+    /// Applies the shared v2 policy to an already-resolved hit and performs only
+    /// the platform side effect named by `out.action`. Zero model writes, zero
+    /// undo records, never creates/exits a sketch, never starts pull previews.
+    @discardableResult
+    func applyResolvedSelection(at point: CGPoint, hit: ResolvedHit,
+                                pointer: UInt32, event: UInt32,
+                                edgeTool: Bool, regionPick: Bool,
+                                planePick: Bool) -> rad_selection3d_output? {
+        guard let selection else { return nil }
+        let multiFace = selection.wrappedValue.multiple && !edgeTool
+        guard let out = selection.wrappedValue.applyPolicy(
+            hitKind: hit.cKind, hitBody: hit.id.x, hitElement: hit.id.y,
+            pointer: pointer, event: event,
+            edgeTool: edgeTool, regionPick: regionPick, planePick: planePick,
+            multiFace: multiFace
+        ) else {
+            // Policy returned 0: atomic no-op; leave selection, tools and hints alone.
+            return nil
+        }
+
+        if pointer == RAD_POINTER3D_PEN, !planePick { hoverID = .zero }
+
+        switch out.action {
+        case RAD_ACT3D_CLEAR:
+            // Selection and residual multiple flag clear, but edge/plane tools
+            // and sketch mode are never exited by Viewport.
+            hoverID = .zero
+            normalizeClearedSelection(edgeTool: edgeTool)
+            onClearSelection?()
+            normalizeClearedSelection(edgeTool: edgeTool)
+            if planePick { showPlaneHover(nil) }
+            clearCrossBodyNoticeIfNeeded()
+            setNeedsDisplay()
+
+        case RAD_ACT3D_SELECT, RAD_ACT3D_TOGGLE, RAD_ACT3D_SELECT_BODY:
+            clearCrossBodyNoticeIfNeeded()
+            announceSelection()
+            onSelectionChange?(selection.wrappedValue)
+            setNeedsDisplay()
+
+        case RAD_ACT3D_SELECT_REGION:
+            clearCrossBodyNoticeIfNeeded()
+            if let region = hit.region ?? lookupRegion(for: hit.id) {
+                onRegionTap?(region.0, region.1, region.2)
+            }
+            setNeedsDisplay()
+
+        case RAD_ACT3D_REJECT_CROSS_BODY:
+            crossBodyNoticeActive = true
+            onInvalidEdgeBody?()
+            onSelectionNotice?(Self.crossBodyMessage)
+            setNeedsDisplay()
+
+        case RAD_ACT3D_KEEP_TOOL_SELECTION:
+            clearCrossBodyNoticeIfNeeded()
+            if out.error == RAD_SEL3D_ERR_NONE {
+                if planePick {
+                    chooseSketchPlane(at: point)
+                } else if regionPick, !edgeTool {
+                    onRegionMiss?()
+                }
+            }
+            setNeedsDisplay()
+
+        case RAD_ACT3D_IGNORE_FINGER, RAD_ACT3D_IGNORE_DOUBLE, RAD_ACT3D_KEEP:
+            // Selection, tools and modes unchanged.
+            break
+
+        default:
+            break
+        }
+        return out
     }
 
     @objc private func clearIfBlank(_ tap: UITapGestureRecognizer) {
-        handleDirectTap(at: tap.location(in:self))
+        guard tap.state == .ended else { return }
+        handleDirectTap(at: tap.location(in: self))
     }
 
-    /// Single-finger tap path. Choosing a sketch plane is the one entry step
-    /// where a finger may hit a dedicated target; once inside the sketch
-    /// canvas the finger still only navigates/clears. Pencil taps reach the
-    /// same `chooseSketchPlane` through `selectAtTap`.
-    private func handleDirectTap(at point: CGPoint) {
-        guard dragging == nil else { return }
-        if pickSketchPlanes {
-            chooseSketchPlane(at: point)
-            return
+    /// Finger tap path: plane selection step accepts finger taps on dedicated
+    /// plane targets; outside that step policy ignores finger-on-geometry and
+    /// clears only on blank. `onMovePoint` / move knobs stay Pencil/drag owned.
+    func handleDirectTap(at point: CGPoint) {
+        guard dragging == nil, moveHandles?.hit(point) == nil else { return }
+        if onMovePoint != nil, !pickSketchPlanes {
+            // Still allow finger blank clear while a point-pick step is active.
+            let blank = smartPick(point).0 == .zero
+            guard blank else { return }
         }
-        guard moveHandles?.hit(point) == nil, onMovePoint == nil,
-              hitSketchRegion(at:point) == nil, smartPick(point).0 == .zero else { return }
-        clearCanvasSelection()
+        _ = processSelectionEvent(at: point, pointer: RAD_POINTER3D_FINGER, event: RAD_EVT3D_TAP)
     }
 
     private func chooseSketchPlane(at point: CGPoint) {
-        let target = planeTarget(at:point)
+        let target = planeTarget(at: point)
         showPlaneHover(nil)
-        guard let target else { clearCanvasSelection(); return }
-        selection?.wrappedValue.ids.removeAll()
+        // Policy keeps geometry selection unchanged during plane_pick; only the
+        // dedicated plane callbacks advance the plane-pick step.
+        guard let target else { return }
         switch target {
         case .base(let index): onSketchPlane?(index)
         case .face(let id): onSketchFace?(id)
@@ -1148,50 +1698,21 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
 
     @objc private func selectAtTap(_ tap: UITapGestureRecognizer) {
+        guard tap.state == .ended else { return }
+        handlePencilTap(at: tap.location(in: self))
+    }
+
+    func handlePencilTap(at point: CGPoint) {
         guard dragging == nil else { return }
-        if let onMateFace {
-            let hit = pick(tap.location(in:self),edge:false)
-            if hit == .zero { clearIfBlank(tap) } else { onMateFace(hit) }
-            return
-        }
-        if previewBuffers != nil || moveHandles != nil {
-            clearIfBlank(tap)
-            return
-        }
-        if let onMovePoint {
-            onMovePoint(pick(tap.location(in:self),edge:false,vertex:true,radiusPixels:12))
-            return
-        }
-        if !pickSketchPlanes { hoverID = .zero }
-        guard selection != nil else { return }
-        if pickSketchPlanes {
-            chooseSketchPlane(at: tap.location(in:self))
-            return
-        }
-        if let (sketch, profile, uv) = hitSketchRegion(at: tap.location(in: self)) {
-            selection?.wrappedValue.ids.removeAll()
-            onRegionTap?(sketch, profile, uv)
-            return
-        }
-        if pickingPair { clearCanvasSelection(); return }
-        let hit = smartPick(tap.location(in:self))
-        guard hit.0 != .zero else { clearCanvasSelection(); return }
-        if !sketchRegions.isEmpty { onRegionMiss?() }
-        selection?.wrappedValue.canvasTap(hit, pencil:true)
-        announceSelection()
+        _ = processSelectionEvent(at: point, pointer: RAD_POINTER3D_PEN, event: RAD_EVT3D_TAP)
     }
 
     @objc private func selectBodyAtDoubleTap(_ gesture: UITapGestureRecognizer) {
-        guard moveHandles == nil, dragging == nil, previewBuffers == nil, gesture.state == .ended else { return }
-        if pickingPair || pickSketchPlanes || onMateFace != nil || onMovePoint != nil { selectAtTap(gesture); return }
-        let point = gesture.location(in:self)
-        let face = pick(point, edge:false)
-        let hit = face == .zero ? smartPick(point) : (face, PickKind.face)
-        hoverID = .zero
-        guard hit.0 != .zero else { clearCanvasSelection(); return }
-        if !sketchRegions.isEmpty { onRegionMiss?() }
-        selection?.wrappedValue.canvasTap(hit, pencil:true, twice:true)
-        announceSelection()
+        guard moveHandles == nil, dragging == nil, gesture.state == .ended else { return }
+        // Always dispatch DOUBLE_TAP to policy; never degrade into a single-tap
+        // toggle in edge tools, plane pick, region pick or preview modes.
+        _ = processSelectionEvent(at: gesture.location(in: self),
+                                  pointer: RAD_POINTER3D_PEN, event: RAD_EVT3D_DOUBLE_TAP)
     }
 
     // A small orthographic crop centred on the touch. One sample per UIKit point.
@@ -1371,6 +1892,18 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let regionPoint = CGPoint(x: bounds.width / 2 + rc.offset.width + CGFloat(px * regionFit),
                                   y: bounds.height / 2 + rc.offset.height - CGFloat(viewY * regionFit))
         let regionOK = hitSketchRegion(at: regionPoint)?.1 == 0 && hitSketchRegion(at: CGPoint(x: 3, y: 3)) == nil
+        let bandRel = (SIMD3<Double>(7, 0, 0) - cc) / Double(centerRadius.w)
+        let bandX = cos(Double(rc.yaw)) * bandRel.x - sin(Double(rc.yaw)) * bandRel.y
+        let bandY = sin(Double(rc.yaw)) * bandRel.x + cos(Double(rc.yaw)) * bandRel.y
+        let bandViewY = cos(Double(rc.tilt)) * bandY - sin(Double(rc.tilt)) * bandRel.z
+        let bandPoint = CGPoint(x: bounds.width / 2 + rc.offset.width + CGFloat(bandX * regionFit),
+                                y: bounds.height / 2 + rc.offset.height - CGFloat(bandViewY * regionFit))
+        let bandOK = hitSketchRegion(at: bandPoint)?.1 == 1
+        var constructionOnly = testRegion
+        constructionOnly.id = 82
+        constructionOnly.profiles[0].construction = true
+        sketchRegions = [constructionOnly]
+        let constructionHitOK = hitSketchRegion(at: regionPoint) == nil
         var front = testRegion
         front.id = 79
         let yaw = Double(rc.yaw), tilt = Double(rc.tilt)
@@ -1385,6 +1918,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         var path = testRegion
         path.id = 78
         path.profiles = [SketchProfile(start:SketchUV(u:-10,v:0),chain:[SketchSegment(end:SketchUV(u:10,v:0))])]
+        let openHitOK: Bool
+        sketchRegions = [path]
+        openHitOK = hitSketchRegion(at: regionPoint) == nil && hitSketchRegion(at: bandPoint) == nil
         sweepSection = ProfilePairPick(sketchID:ring.id,profile:0,anchor:.zero)
         sketchRegions = [ring,path]
         let pathOK = hitSketchRegion(at:regionPoint)?.0.id == path.id
@@ -1441,13 +1977,100 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         let normalOK = tilted.knobs.count == 1 && tilted.hit(tilted.knobs[0].point)?.index == 3
         let axisOK = normalOK && handles.knobs.count == 2 && handles.knobs.allSatisfy { handles.hit($0.point)?.index == $0.index }
             && handles.hit(handles.center) == nil
+        // Pencil preview selection: with an extrusion preview on screen, Pencil
+        // tap on another face still reselects via smartPick and blank clears
+        // selection without going through the finger handleDirectTap branch.
+        var previewPencilOK = false
+        if let buf = device?.makeBuffer(length:16,options:.storageModeShared), selection != nil {
+            let savedBuffers = previewBuffers
+            let savedHandles = moveHandles
+            let savedMate = onMateFace
+            let savedMovePoint = onMovePoint
+            let savedPickPlanes = pickSketchPlanes
+            let savedPickingPair = pickingPair
+            let savedClear = onClearSelection
+            let savedSelection = selection?.wrappedValue
+            let savedCamera = camera?.wrappedValue
+            let savedRegions = sketchRegions
+            let savedSection = sweepSection
+            let savedPickingEdgesOuter = pickingEdges
+            let savedDedicatedOuter = dedicatedEdgeTool
+
+            previewBuffers = (UUID(),buf,buf,buf)
+            moveHandles = nil
+            onMateFace = nil
+            onMovePoint = nil
+            pickSketchPlanes = false
+            pickingPair = false
+            pickingEdges = false
+            dedicatedEdgeTool = false
+            sketchRegions = []
+            sweepSection = nil
+            camera?.wrappedValue = top
+            var clearCalls = 0
+            onClearSelection = { clearCalls += 1 }
+
+            let expectedHit = smartPick(facePoint, from: top)
+            selection?.wrappedValue.multiple = false
+            selection?.wrappedValue.kind = .face
+            selection?.wrappedValue.ids = [PickID(1, back)]
+            handlePencilTap(at: facePoint)
+            let reselected = expectedHit.0 != .zero &&
+                selection?.wrappedValue.kind == expectedHit.1 &&
+                selection?.wrappedValue.ids == [expectedHit.0] && clearCalls == 0
+
+            let candidates = [CGPoint(x:4,y:4),CGPoint(x:bounds.maxX-4,y:4),
+                              CGPoint(x:4,y:bounds.maxY-4),CGPoint(x:bounds.maxX-4,y:bounds.maxY-4),
+                              CGPoint(x:-30,y:-30)]
+            let blankPoint = candidates.first { smartPick($0,from:top).0 == .zero } ?? CGPoint(x:-30,y:-30)
+            handlePencilTap(at: blankPoint)
+            let clearedBlank = smartPick(blankPoint,from:top).0 == .zero &&
+                selection?.wrappedValue.ids.isEmpty == true && clearCalls == 1
+
+            let savedPickingEdges = pickingEdges
+            pickingEdges = true
+            selection?.wrappedValue.kind = .edge
+            handlePencilTap(at:edgePoint)
+            handlePencilTap(at:facePoint)
+            handleDirectTap(at:edgePoint)
+            let keptEdge = selection?.wrappedValue.ids == [PickID(1,rim)] && clearCalls == 1
+            handlePencilTap(at:edgePoint)
+            let toggledEdge = selection?.wrappedValue.ids.isEmpty == true
+            handlePencilTap(at:edgePoint)
+            handlePencilTap(at:blankPoint)
+            let clearedEdge = selection?.wrappedValue.ids.isEmpty == true && clearCalls == 2
+            pickingEdges = savedPickingEdges
+            previewBuffers = savedBuffers
+            moveHandles = savedHandles
+            onMateFace = savedMate
+            onMovePoint = savedMovePoint
+            pickSketchPlanes = savedPickPlanes
+            pickingPair = savedPickingPair
+            onClearSelection = savedClear
+            if let savedSelection { selection?.wrappedValue = savedSelection }
+            sketchRegions = savedRegions
+            sweepSection = savedSection
+            if let savedCamera { camera?.wrappedValue = savedCamera }
+            pickingEdges = savedPickingEdgesOuter
+            dedicatedEdgeTool = savedDedicatedOuter
+            previewPencilOK = reselected && clearedBlank && keptEdge && toggledEdge && clearedEdge
+        }
+        let v2 = verifySelectionPolicyV2()
         let valid = axisOK && navigationOK && projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
             diameter.hasPrefix("直径 Ø" + mm(10)) && !directions.contains(0) && Set(directions).count == 6 &&
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
-            edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK && nearestOK && overlapOK && pathOK && planeOK && directPlaneOK && faceQuadOK
-        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) frozen=\(frozen) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) tapRules=\(tapRules) smartPick=\(smartOK) smartKinds=\(smartDebug) sweepPath=\(pathOK) region3d=\(regionOK) depth=\(nearestOK) overlap=\(overlapOK) planeHover=\(hoverOK) planeHit=\(planeOK) planeKinds=\(planeDebug) directPlane=\(directPlaneOK) faceQuad=\(faceQuadOK) bodyMeasure=\(bodyMeasure)"
+            edgeMultiOK && edgeResetOK && bodyOK && smartOK && regionOK && bandOK && constructionHitOK &&
+            openHitOK && nearestOK && overlapOK && pathOK && planeOK && directPlaneOK && faceQuadOK &&
+            previewPencilOK && v2.allSatisfied
+        let policyFlags = " policyV2=\(v2.policyV2) bodyTapZero=\(v2.bodyTapZero) doubleTapBody=\(v2.doubleTapBody)" +
+            " noBlankSketchOnBlank=\(v2.noBlankSketchOnBlank) fingerGeometryIgnore=\(v2.fingerGeometryIgnore)" +
+            " edgeToolPersist=\(v2.edgeToolPersist) crossBodyGuard=\(v2.crossBodyGuard)" +
+            " regionMultiReset=\(v2.regionMultiReset) planePickStep=\(v2.planePickStep)" +
+            " gestureMutex=\(v2.gestureMutex) smartPriority=\(v2.smartPriority)" +
+            (v2.debugDetail.isEmpty ? "" : " " + v2.debugDetail)
+        let report = (valid ? "PASS" : "FAIL") + " faces=\(directions) rims=\(rim),\(lower) \(span) \(gap) \(diameter) projection=\(projectionOK) frozen=\(frozen) moveAxes=\(axisOK) navigation=\(navigationOK) edgeMulti=\(edgeMultiOK) edgeReset=\(edgeResetOK) body=\(bodyOK) tapRules=\(tapRules) smartPick=\(smartOK) smartKinds=\(smartDebug) sweepPath=\(pathOK) region3d=\(regionOK) depth=\(nearestOK) overlap=\(overlapOK) planeHover=\(hoverOK) planeHit=\(planeOK) planeKinds=\(planeDebug) directPlane=\(directPlaneOK) faceQuad=\(faceQuadOK) previewPencil=\(previewPencilOK) bodyMeasure=\(bodyMeasure)" + policyFlags
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pick-\(run.uuidString).txt")
         try? report.write(to: url, atomically: true, encoding: .utf8)
         if valid {
@@ -1460,6 +2083,571 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
                 }
             }
         }
+    }
+
+    private struct PolicyV2Flags {
+        var policyV2 = false
+        var bodyTapZero = false
+        var doubleTapBody = false
+        var noBlankSketchOnBlank = false
+        var fingerGeometryIgnore = false
+        var edgeToolPersist = false
+        var crossBodyGuard = false
+        var regionMultiReset = false
+        var planePickStep = false
+        var gestureMutex = false
+        var smartPriority = false
+        var debugDetail = ""
+        var allSatisfied: Bool {
+            policyV2 && bodyTapZero && doubleTapBody && noBlankSketchOnBlank &&
+                fingerGeometryIgnore && edgeToolPersist && crossBodyGuard &&
+                regionMultiReset && planePickStep && gestureMutex && smartPriority
+        }
+    }
+
+    /// Pure Viewport/policy self-checks driving the same production entry points
+    /// (`processSelectionEvent`, `applyResolvedSelection`, `handlePencilTap`,
+    /// `handleDirectTap`, `Selection.applyPolicy`). Restores all mutated state
+    /// and closures before returning so the host document is never touched.
+    private func verifySelectionPolicyV2() -> PolicyV2Flags {
+        var flags = PolicyV2Flags()
+        let savedSelection = selection?.wrappedValue
+        let savedCamera = camera?.wrappedValue
+        let savedRegions = sketchRegions
+        let savedSection = sweepSection
+        let savedPickingEdges = pickingEdges
+        let savedDedicated = dedicatedEdgeTool
+        let savedPlanePick = pickSketchPlanes
+        let savedPair = pickingPair
+        let savedHandles = moveHandles
+        let savedBuffers = previewBuffers
+        let savedAllowPull = allowPull
+        let savedExtrudeEnabled = extrudeDragEnabled
+        let savedClear = onClearSelection
+        let savedRegionTap = onRegionTap
+        let savedRegionMiss = onRegionMiss
+        let savedBlankPen = onBlankPen
+        let savedSketchPlane = onSketchPlane
+        let savedSketchFace = onSketchFace
+        let savedPull = onPull
+        let savedInvalidEdge = onInvalidEdgeBody
+        let savedNotice = onSelectionNotice
+        let savedChange = onSelectionChange
+        let savedMate = onMateFace
+        let savedMovePoint = onMovePoint
+        let savedCrossActive = crossBodyNoticeActive
+        let savedTapTime = lastPencilTapEndTime
+        let savedTapPoint = lastPencilTapEndPoint
+        let savedHoverID = hoverID
+
+        defer {
+            if let savedSelection { selection?.wrappedValue = savedSelection }
+            if let savedCamera { camera?.wrappedValue = savedCamera }
+            sketchRegions = savedRegions
+            sweepSection = savedSection
+            pickingEdges = savedPickingEdges
+            dedicatedEdgeTool = savedDedicated
+            pickSketchPlanes = savedPlanePick
+            pickingPair = savedPair
+            moveHandles = savedHandles
+            previewBuffers = savedBuffers
+            allowPull = savedAllowPull
+            extrudeDragEnabled = savedExtrudeEnabled
+            onClearSelection = savedClear
+            onRegionTap = savedRegionTap
+            onRegionMiss = savedRegionMiss
+            onBlankPen = savedBlankPen
+            onSketchPlane = savedSketchPlane
+            onSketchFace = savedSketchFace
+            onPull = savedPull
+            onInvalidEdgeBody = savedInvalidEdge
+            onSelectionNotice = savedNotice
+            onSelectionChange = savedChange
+            onMateFace = savedMate
+            onMovePoint = savedMovePoint
+            crossBodyNoticeActive = savedCrossActive
+            lastPencilTapEndTime = savedTapTime
+            lastPencilTapEndPoint = savedTapPoint
+            hoverID = savedHoverID
+            setNeedsDisplay()
+        }
+
+        guard selection != nil else { return flags }
+
+        var clearCalls = 0
+        var blankPenCalls = 0
+        var regionTapCount = 0
+        var regionTapProfiles: [Int] = []
+        var regionTapSketchIDs: [Int32] = []
+        var planeIndexCalls: [Int] = []
+        var planeFaceCalls: [PickID] = []
+        var pullCalls = 0
+        var notices: [String?] = []
+        var invalidEdgeCalls = 0
+        var changeCalls = 0
+
+        onClearSelection = { clearCalls += 1 }
+        onBlankPen = { blankPenCalls += 1 }
+        onRegionTap = { sketch, index, _ in
+            regionTapCount += 1
+            regionTapProfiles.append(index)
+            regionTapSketchIDs.append(sketch.id)
+        }
+        onRegionMiss = { }
+        onSketchPlane = { planeIndexCalls.append($0) }
+        onSketchFace = { planeFaceCalls.append($0) }
+        onPull = { _, _ in pullCalls += 1 }
+        onInvalidEdgeBody = { invalidEdgeCalls += 1 }
+        onSelectionNotice = { notices.append($0) }
+        onSelectionChange = { _ in changeCalls += 1 }
+        onMateFace = nil
+        onMovePoint = nil
+
+        func sketchCallbackCount() -> Int { planeIndexCalls.count + planeFaceCalls.count }
+        // Guaranteed blank point (misses edge, vertex and face GPU picks).
+        var blankCandidates: [CGPoint] = []
+        for x in stride(from: CGFloat(10), through: max(20, bounds.width - 10), by: 24) {
+            for y in stride(from: CGFloat(10), through: max(20, bounds.height - 10), by: 24) {
+                blankCandidates.append(CGPoint(x: x, y: y))
+            }
+        }
+        blankCandidates.append(contentsOf: [CGPoint(x: -40, y: -40), CGPoint(x: bounds.maxX + 40, y: bounds.maxY + 40)])
+        let verifiedBlankPoint = blankCandidates.first {
+            resolveSelectionHit(at: $0, planePick: false, edgeTool: false, regionPick: false).cKind == RAD_SEL3D_NONE
+        } ?? CGPoint(x: -40, y: -40)
+        func resetModes() {
+            pickingEdges = false
+            dedicatedEdgeTool = false
+            pickSketchPlanes = false
+            pickingPair = false
+            sketchRegions = []
+            sweepSection = nil
+            moveHandles = nil
+            previewBuffers = nil
+            allowPull = false
+            extrudeDragEnabled = false
+            dragging = nil
+            crossBodyNoticeActive = false
+            hoverID = .zero
+        }
+        func setSelection(_ kind: PickKind, _ multiple: Bool, _ ids: [PickID]) {
+            selection?.wrappedValue.kind = kind
+            selection?.wrappedValue.multiple = multiple
+            selection?.wrappedValue.ids = ids
+        }
+        func tapElement(_ id: PickID, _ cKind: UInt32, pointer: UInt32 = RAD_POINTER3D_PEN,
+                        event: UInt32 = RAD_EVT3D_TAP, edgeTool: Bool = false,
+                        regionPick: Bool = false, planePick: Bool = false) -> rad_selection3d_output? {
+            applyResolvedSelection(at: CGPoint(x: 10, y: 10), hit: .element(id, cKind),
+                                   pointer: pointer, event: event,
+                                   edgeTool: edgeTool, regionPick: regionPick, planePick: planePick)
+        }
+        let pen = RAD_POINTER3D_PEN, finger = RAD_POINTER3D_FINGER
+        let tapEvt = RAD_EVT3D_TAP, doubleEvt = RAD_EVT3D_DOUBLE_TAP
+
+        // 1. Shared policy entry, explicit PickKind <-> RAD_SEL3D_* mapping,
+        //    didSet-safe assignment order, multi-select residue clearing.
+        let mappingOK = Selection.cKind(.face) == RAD_SEL3D_FACE &&
+            Selection.cKind(.edge) == RAD_SEL3D_EDGE &&
+            Selection.cKind(.vertex) == RAD_SEL3D_VERTEX &&
+            Selection.cKind(.body) == RAD_SEL3D_BODY &&
+            Selection.pickKind(forCKind: RAD_SEL3D_FACE) == .face &&
+            Selection.pickKind(forCKind: RAD_SEL3D_EDGE) == .edge &&
+            Selection.pickKind(forCKind: RAD_SEL3D_VERTEX) == .vertex &&
+            Selection.pickKind(forCKind: RAD_SEL3D_BODY) == .body &&
+            Selection.pickKind(forCKind: RAD_SEL3D_NONE) == nil &&
+            Selection.pickKind(forCKind: RAD_SEL3D_REGION) == nil &&
+            UInt32(PickKind.face.rawValue) != RAD_SEL3D_FACE
+        var pure = Selection()
+        for e in [UInt32(11), 12, 13, 14] {
+            _ = pure.applyPolicy(hitKind: RAD_SEL3D_EDGE, hitBody: 0, hitElement: e,
+                                 pointer: pen, event: tapEvt, edgeTool: false)
+        }
+        let pureEdgeAccum = pure.ids.count == 4 && pure.multiple && pure.kind == .edge &&
+            pure.ids.allSatisfy { $0.x == 0 }
+        pure.ids = [PickID(0, 14)]
+        pure.multiple = false
+        _ = pure.applyPolicy(hitKind: RAD_SEL3D_EDGE, hitBody: 0, hitElement: 15,
+                             pointer: pen, event: tapEvt, edgeTool: false)
+        let pureExternalMultipleOff = pure.ids == [PickID(0, 14), PickID(0, 15)]
+        _ = pure.applyPolicy(hitKind: RAD_SEL3D_FACE, hitBody: 0, hitElement: 77,
+                             pointer: pen, event: tapEvt, edgeTool: false)
+        let pureFaceReplacesEdges = pure.kind == .face && pure.ids == [PickID(0, 77)] && !pure.multiple
+        _ = pure.applyPolicy(hitKind: RAD_SEL3D_NONE, pointer: finger, event: tapEvt, edgeTool: false)
+        let pureBlankClearsMultiple = pure.ids.isEmpty && !pure.multiple
+        var legacyTap = Selection()
+        legacyTap.canvasTap((PickID(0, 9), .edge), pencil: true)
+        legacyTap.canvasTap((PickID(0, 10), .edge), pencil: true)
+        legacyTap.canvasTap((.zero, .face), pencil: false)
+        let legacyWrapperOK = legacyTap.ids.isEmpty && !legacyTap.multiple
+        // History/model revision must be untouched at Viewport layer.
+        let modelRevisionBefore = currentScene?.revision
+        flags.policyV2 = mappingOK && pureEdgeAccum && pureExternalMultipleOff &&
+            pureFaceReplacesEdges && pureBlankClearsMultiple && legacyWrapperOK
+
+        // 2. Body 0 (element 0 for BODY, non-zero for face/edge) is never blank.
+        resetModes()
+        _ = tapElement(PickID(0, 0), RAD_SEL3D_BODY)
+        let bodyZeroTap = selection?.wrappedValue.kind == .body &&
+            selection?.wrappedValue.ids == [PickID(0, 0)] && selection?.wrappedValue.multiple == false
+        _ = tapElement(PickID(0, 42), RAD_SEL3D_FACE, event: doubleEvt)
+        let bodyZeroFaceDouble = selection?.wrappedValue.kind == .body &&
+            selection?.wrappedValue.ids == [PickID(0, 0)]
+        _ = tapElement(PickID(0, 7), RAD_SEL3D_EDGE, event: doubleEvt)
+        let bodyZeroEdgeDouble = selection?.wrappedValue.kind == .body &&
+            selection?.wrappedValue.ids == [PickID(0, 0)]
+        _ = tapElement(PickID(0, 42), RAD_SEL3D_FACE)
+        let bodyZeroFaceSingle = selection?.wrappedValue.kind == .face &&
+            selection?.wrappedValue.ids == [PickID(0, 42)]
+        flags.bodyTapZero = bodyZeroTap && bodyZeroFaceDouble && bodyZeroEdgeDouble &&
+            bodyZeroFaceSingle && blankPenCalls == 0
+
+        // 3. Double tap selects body from edge/face/vertex, never toggles off,
+        //    never fires blank-sketch/pull/sketch callbacks, and a stray single
+        //    tap followed by double tap still ends on whole-body selection.
+        resetModes()
+        setSelection(.face, false, [])
+        _ = tapElement(PickID(5, 31), RAD_SEL3D_EDGE, event: doubleEvt)
+        let dtEdge = selection?.wrappedValue.kind == .body && selection?.wrappedValue.ids == [PickID(5, 0)]
+        _ = tapElement(PickID(5, 31), RAD_SEL3D_EDGE, event: doubleEvt)
+        let dtRepeat = selection?.wrappedValue.kind == .body && selection?.wrappedValue.ids == [PickID(5, 0)]
+        _ = tapElement(PickID(5, 33), RAD_SEL3D_FACE, event: doubleEvt)
+        let dtFace = selection?.wrappedValue.kind == .body && selection?.wrappedValue.ids == [PickID(5, 0)]
+        _ = tapElement(PickID(5, 34), RAD_SEL3D_VERTEX, event: doubleEvt)
+        let dtVertex = selection?.wrappedValue.kind == .body && selection?.wrappedValue.ids == [PickID(5, 0)]
+        setSelection(.face, false, [])
+        _ = tapElement(PickID(5, 31), RAD_SEL3D_EDGE) // simulated early single tap
+        let straySingleBefore = selection?.wrappedValue.ids == [PickID(5, 31)]
+        _ = tapElement(PickID(5, 31), RAD_SEL3D_EDGE, event: doubleEvt)
+        let strayThenDouble = selection?.wrappedValue.kind == .body &&
+            selection?.wrappedValue.ids == [PickID(5, 0)] && selection?.wrappedValue.multiple == false
+
+        // Screen-level single+double through processSelectionEvent at real GPU points.
+        let rcTop = Direction.top.camera
+        camera?.wrappedValue = rcTop
+        let unitTop = 0.415 * min(bounds.width, bounds.height) / CGFloat(centerRadius.w)
+        let scrFace = CGPoint(x: bounds.midX + 20 * unitTop + rcTop.offset.width,
+                              y: bounds.midY + rcTop.offset.height)
+        let scrEdge = CGPoint(x: bounds.midX - 5 * unitTop + rcTop.offset.width,
+                              y: bounds.midY + rcTop.offset.height)
+        processSelectionEvent(at: scrFace, pointer: pen, event: doubleEvt)
+        let screenFaceDouble = selection?.wrappedValue.kind == .body &&
+            (selection?.wrappedValue.ids.first?.y == 0) &&
+            selection?.wrappedValue.ids.isEmpty == false
+        let scrEdgeHit = smartPick(scrEdge, from: rcTop)
+        handlePencilTap(at: scrEdge)
+        let screenSingle = scrEdgeHit.0.y != 0 && selection?.wrappedValue.ids.isEmpty == false
+        processSelectionEvent(at: scrEdge, pointer: pen, event: doubleEvt)
+        let screenDouble = scrEdgeHit.0.y != 0 &&
+            selection?.wrappedValue.kind == .body &&
+            selection?.wrappedValue.ids == [PickID(scrEdgeHit.0.x, 0)]
+        let noSideEffectsOnSelect = blankPenCalls == 0 && pullCalls == 0 &&
+            sketchCallbackCount() == 0 && currentScene?.revision == modelRevisionBefore
+        flags.doubleTapBody = dtEdge && dtRepeat && dtFace && dtVertex && straySingleBefore &&
+            strayThenDouble && screenFaceDouble && screenSingle && screenDouble && noSideEffectsOnSelect
+
+        // 4. Finger taps on geometry never change selection; finger & pen on
+        //    blank clear ids, multiple and local highlight without creating
+        //    sketches or touching model callbacks.
+        resetModes()
+        setSelection(.edge, true, [PickID(5, 41), PickID(5, 42)])
+        let beforeFinger = selection?.wrappedValue
+        for (id, ck) in [(PickID(5, 51), RAD_SEL3D_FACE), (PickID(5, 41), RAD_SEL3D_EDGE),
+                         (PickID(5, 61), RAD_SEL3D_VERTEX)] {
+            _ = tapElement(id, ck, pointer: finger, event: tapEvt)
+            _ = tapElement(id, ck, pointer: finger, event: doubleEvt)
+        }
+        _ = applyResolvedSelection(at: CGPoint(x: 5, y: 5),
+                                   hit: ResolvedHit(id: PickID(9, 0), cKind: RAD_SEL3D_REGION),
+                                   pointer: finger, event: tapEvt,
+                                   edgeTool: false, regionPick: false, planePick: false)
+        handleDirectTap(at: scrEdge)
+        let fingerIgnored = selection?.wrappedValue.ids == beforeFinger?.ids &&
+            selection?.wrappedValue.kind == beforeFinger?.kind &&
+            selection?.wrappedValue.multiple == beforeFinger?.multiple &&
+            clearCalls == 0
+        let clearBeforeFingerBlank = clearCalls
+        hoverID = PickID(5, 41)
+        processSelectionEvent(at: verifiedBlankPoint, pointer: finger, event: tapEvt)
+        let fingerBlankCleared = selection?.wrappedValue.ids.isEmpty == true &&
+            selection?.wrappedValue.multiple == false && clearCalls == clearBeforeFingerBlank + 1 &&
+            hoverID == .zero
+        setSelection(.edge, true, [PickID(5, 41), PickID(5, 42)])
+        hoverID = PickID(5, 42)
+        processSelectionEvent(at: verifiedBlankPoint, pointer: pen, event: tapEvt)
+        let penBlankCleared = selection?.wrappedValue.ids.isEmpty == true &&
+            selection?.wrappedValue.multiple == false
+        setSelection(.face, true, [PickID(5, 52), PickID(5, 53)])
+        _ = tapElement(.zero, RAD_SEL3D_NONE, pointer: pen, event: doubleEvt)
+        let penDoubleBlankCleared = selection?.wrappedValue.ids.isEmpty == true &&
+            selection?.wrappedValue.multiple == false
+        // Also verify with an external clear callback that resets selection to default.
+        onClearSelection = {
+            clearCalls += 1
+            setSelection(.face, false, [])
+        }
+        setSelection(.vertex, true, [PickID(5, 61), PickID(5, 62)])
+        _ = tapElement(.zero, RAD_SEL3D_NONE, pointer: finger, event: tapEvt)
+        let externalClearConsistent = selection?.wrappedValue.kind == .face &&
+            selection?.wrappedValue.multiple == false && selection?.wrappedValue.ids.isEmpty == true
+        flags.fingerGeometryIgnore = fingerIgnored
+        flags.noBlankSketchOnBlank = fingerBlankCleared && penBlankCleared &&
+            penDoubleBlankCleared && externalClearConsistent &&
+            blankPenCalls == 0 && sketchCallbackCount() == 0 && pullCalls == 0 &&
+            allowsBlankWorldPenSketch == false && blankPen?.isEnabled == false &&
+            currentScene?.revision == modelRevisionBefore
+        flags.debugDetail = "nbSub=\(fingerBlankCleared ? 1 : 0)\(penBlankCleared ? 1 : 0)\(penDoubleBlankCleared ? 1 : 0)\(externalClearConsistent ? 1 : 0) nbSide=\(blankPenCalls),\(sketchCallbackCount()),\(pullCalls),\(allowsBlankWorldPenSketch ? 1 : 0),\(blankPen?.isEnabled == true ? 1 : 0)"
+
+        // 5. Dedicated edge tool: accumulate 4, toggle one off (3), survive
+        //    external multiple=false, keep tool on face/vertex taps, ignore
+        //    double tap, reject cross-body edges with notice and clear notice on
+        //    next valid same-body edge.
+        resetModes()
+        pickingEdges = true
+        setSelection(.edge, true, [])
+        for e in [UInt32(101), 102, 103, 104] {
+            _ = tapElement(PickID(5, e), RAD_SEL3D_EDGE, edgeTool: true)
+        }
+        let accum4 = selection?.wrappedValue.ids.count == 4 && selection?.wrappedValue.multiple == true &&
+            selection?.wrappedValue.kind == .edge
+        _ = tapElement(PickID(5, 102), RAD_SEL3D_EDGE, edgeTool: true)
+        let removedOne = selection?.wrappedValue.ids.count == 3 &&
+            selection?.wrappedValue.ids.contains(PickID(5, 102)) == false
+        // Note: Selection.multiple = false itself truncates ids to suffix(1);
+        // seed one known edge, clear multiple, then tap a new edge and verify
+        // it appends instead of replacing the existing edge.
+        selection?.wrappedValue.ids = [PickID(5, 104)]
+        selection?.wrappedValue.multiple = false
+        _ = tapElement(PickID(5, 105), RAD_SEL3D_EDGE, edgeTool: true)
+        let accumDespiteExternalFalse = selection?.wrappedValue.ids == [PickID(5, 104), PickID(5, 105)]
+        let keptEdgeIDs = selection?.wrappedValue.ids ?? []
+        let clearBeforeMiss = clearCalls
+        _ = tapElement(PickID(5, 201), RAD_SEL3D_FACE, edgeTool: true)
+        let faceMissKept = selection?.wrappedValue.ids == keptEdgeIDs && pickingEdges == true &&
+            selection?.wrappedValue.kind == .edge && clearCalls == clearBeforeMiss
+        _ = tapElement(PickID(5, 202), RAD_SEL3D_VERTEX, edgeTool: true)
+        let vertexMissKept = selection?.wrappedValue.ids == keptEdgeIDs && pickingEdges == true
+        _ = tapElement(PickID(5, 104), RAD_SEL3D_EDGE, event: doubleEvt, edgeTool: true)
+        let edgeToolDoubleIgnored = selection?.wrappedValue.ids == keptEdgeIDs &&
+            selection?.wrappedValue.ids.contains(PickID(5, 104)) == true
+        _ = tapElement(PickID(5, 201), RAD_SEL3D_FACE, event: doubleEvt, edgeTool: true)
+        let edgeToolFaceDoubleIgnored = selection?.wrappedValue.ids == keptEdgeIDs
+        flags.edgeToolPersist = accum4 && removedOne && accumDespiteExternalFalse &&
+            faceMissKept && vertexMissKept && edgeToolDoubleIgnored && edgeToolFaceDoubleIgnored
+
+        let invalidBeforeCross = invalidEdgeCalls
+        let idsBeforeCross = selection?.wrappedValue.ids
+        _ = tapElement(PickID(8, 301), RAD_SEL3D_EDGE, edgeTool: true) // different body (8 != 5)
+        let crossRejected = selection?.wrappedValue.ids == idsBeforeCross &&
+            invalidEdgeCalls == invalidBeforeCross + 1 &&
+            (notices.last ?? nil)?.contains("同一实体") == true && crossBodyNoticeActive
+        let noticeCountAfterReject = notices.count
+        _ = tapElement(PickID(5, 106), RAD_SEL3D_EDGE, edgeTool: true)
+        let nextSameBodyOK = selection?.wrappedValue.ids.count == keptEdgeIDs.count + 1 &&
+            selection?.wrappedValue.ids.contains(PickID(5, 106)) == true &&
+            keptEdgeIDs.allSatisfy { selection?.wrappedValue.ids.contains($0) == true } &&
+            notices.count == noticeCountAfterReject + 1 &&
+            (notices.last ?? nil) == nil && !crossBodyNoticeActive &&
+            pickingEdges == true
+        // Blank CLEAR inside edge tool keeps local edge tool alive and kind .edge.
+        _ = tapElement(.zero, RAD_SEL3D_NONE, edgeTool: true)
+        let edgeToolBlankKeepsTool = selection?.wrappedValue.ids.isEmpty == true &&
+            selection?.wrappedValue.multiple == false &&
+            selection?.wrappedValue.kind == .edge && pickingEdges == true
+        // dedicatedEdgeTool parameter drives the same edge_tool policy path.
+        pickingEdges = false
+        dedicatedEdgeTool = true
+        _ = tapElement(PickID(5, 111), RAD_SEL3D_EDGE, edgeTool: dedicatedEdgeTool || pickingEdges)
+        _ = tapElement(PickID(5, 112), RAD_SEL3D_EDGE, edgeTool: dedicatedEdgeTool || pickingEdges)
+        let dedicatedParamWorks = selection?.wrappedValue.ids.count == 2 &&
+            selection?.wrappedValue.ids.contains(PickID(5, 111)) == true &&
+            selection?.wrappedValue.kind == .edge
+        flags.crossBodyGuard = crossRejected && nextSameBodyOK &&
+            edgeToolBlankKeepsTool && dedicatedParamWorks
+
+        // 6. Region pick: residual multiple=true is reset, profile index 0
+        //    (element == 0) is valid, region callback fires exactly once via
+        //    the real screen path; outside geometry still smart-selects, and
+        //    double tap selects the underlying whole body.
+        resetModes()
+        camera?.wrappedValue = rcTop
+        let square = SketchProfile(start: SketchUV(u: -10, v: 10), chain: [
+            SketchSegment(end: SketchUV(u: 10, v: 10)),
+            SketchSegment(end: SketchUV(u: 10, v: -10)),
+            SketchSegment(end: SketchUV(u: -10, v: -10)),
+            SketchSegment(end: SketchUV(u: -10, v: 10))
+        ])
+        let snap = SketchSnapshot(id: 91, name: "v2-region", visible: true,
+                                  plane: SketchPlane(origin: [0, 0, 0], normal: [0, 0, 1], right: [1, 0, 0]),
+                                  profiles: [square])
+        sketchRegions = [snap]
+        let rc = camera?.wrappedValue ?? rcTop
+        let cc = SIMD3<Double>(Double(centerRadius.x), Double(centerRadius.y), Double(centerRadius.z))
+        let fit = 0.415 * Double(min(bounds.width, bounds.height)) * Double(rc.scale)
+        func projectWorld(_ world: SIMD3<Double>) -> CGPoint {
+            let rel = (world - cc) / Double(centerRadius.w)
+            let qx = cos(Double(rc.yaw)) * rel.x - sin(Double(rc.yaw)) * rel.y
+            let qy = sin(Double(rc.yaw)) * rel.x + cos(Double(rc.yaw)) * rel.y
+            let vy = cos(Double(rc.tilt)) * qy - sin(Double(rc.tilt)) * rel.z
+            return CGPoint(x: bounds.width / 2 + rc.offset.width + CGFloat(qx * fit),
+                           y: bounds.height / 2 + rc.offset.height - CGFloat(vy * fit))
+        }
+        let regionScreenPoint = projectWorld(snap.plane.world(SketchUV(u: 2, v: 3)))
+        // Screen point that hits solid face/edge but lies outside the test region.
+        let nonRegionFacePoint = blankCandidates.first {
+            smartPick($0).0.y != 0 && hitSketchRegion(at: $0) == nil
+        } ?? CGPoint(x: bounds.midX + 20 * unitTop, y: bounds.midY)
+        let regionBlankPoint = blankCandidates.first {
+            resolveSelectionHit(at: $0, planePick: false, edgeTool: false, regionPick: true).cKind == RAD_SEL3D_NONE
+        }
+        setSelection(.edge, true, [PickID(5, 501), PickID(5, 502)])
+        let regionHitsOnScreen = hitSketchRegion(at: regionScreenPoint)?.1 == 0 &&
+            hitSketchRegion(at: regionScreenPoint)?.0.id == 91
+        handlePencilTap(at: regionScreenPoint)
+        let regionSelectedOnce = regionTapCount == 1 && regionTapProfiles == [0] &&
+            regionTapSketchIDs == [91] && selection?.wrappedValue.multiple == false &&
+            selection?.wrappedValue.ids.isEmpty == true
+        // Non-region solid geometry while region_pick still follows normal
+        // vertex/edge/face selection and never gets swallowed or cleared.
+        setSelection(.edge, false, [PickID(5, 601)])
+        let nonRegionSmart = smartPick(nonRegionFacePoint)
+        let nonRegionIsSolid = nonRegionSmart.0.y != 0 && hitSketchRegion(at: nonRegionFacePoint) == nil
+        handlePencilTap(at: nonRegionFacePoint)
+        let regionNonGeomSelected = nonRegionIsSolid && regionTapCount == 1 &&
+            selection?.wrappedValue.ids == [nonRegionSmart.0]
+        // Double tap on a projected region must select the underlying whole
+        // body, not fire the region callback or keep the old selection.
+        let regionUnderlying = smartPick(regionScreenPoint)
+        setSelection(.face, false, [PickID(5, 602)])
+        _ = processSelectionEvent(at: regionScreenPoint, pointer: pen, event: doubleEvt)
+        let regionDoubleSelectsBody = regionUnderlying.0.y != 0 && regionTapCount == 1 &&
+            selection?.wrappedValue.kind == .body &&
+            selection?.wrappedValue.ids == [PickID(regionUnderlying.0.x, 0)]
+        // Explicit region hit with sketch/body id 0 AND profile 0 still selects (not blank).
+        if let region = hitSketchRegion(at: regionScreenPoint) {
+            _ = applyResolvedSelection(at: regionScreenPoint,
+                                       hit: ResolvedHit(id: .zero, cKind: RAD_SEL3D_REGION, region: region),
+                                       pointer: pen, event: tapEvt,
+                                       edgeTool: false, regionPick: true, planePick: false)
+        }
+        let regionZeroIdsOK = regionTapCount == 2 && selection?.wrappedValue.multiple == false
+        let regionBlankCleared: Bool
+        if let regionBlankPoint {
+            handlePencilTap(at: regionBlankPoint)
+            regionBlankCleared = selection?.wrappedValue.ids.isEmpty == true &&
+                selection?.wrappedValue.multiple == false && regionTapCount == 2
+        } else {
+            regionBlankCleared = false
+        }
+        flags.regionMultiReset = regionHitsOnScreen && regionSelectedOnce && nonRegionIsSolid &&
+            regionNonGeomSelected && regionDoubleSelectsBody && regionZeroIdsOK && regionBlankCleared &&
+            sketchCallbackCount() == 0 && blankPenCalls == 0
+
+        // 7. Plane pick step: both finger and Pencil route to plane callback via
+        //    policy KEEP_TOOL_SELECTION without mutating existing selection.
+        resetModes()
+        sketchRegions = []
+        pickSketchPlanes = true
+        let pe = max(24.0, min(60.0, Double(centerRadius.w) * 0.75))
+        let planeScreenPoint = projectWorld(SIMD3<Double>(pe * 0.8, pe * 0.8, 0))
+        let presetIDs = [PickID(5, 701), PickID(5, 702)]
+        setSelection(.edge, true, presetIDs)
+        handleDirectTap(at: planeScreenPoint)
+        let fingerPlaneOK = planeIndexCalls.last == 0 && planeIndexCalls.count == 1 &&
+            selection?.wrappedValue.ids == presetIDs && selection?.wrappedValue.multiple == true
+        handlePencilTap(at: planeScreenPoint)
+        let penPlaneOK = planeIndexCalls.last == 0 && planeIndexCalls.count == 2 &&
+            selection?.wrappedValue.ids == presetIDs && selection?.wrappedValue.multiple == true
+        var purePlane = Selection(kind: .edge, multiple: true, ids: presetIDs)
+        let purePlaneOut = purePlane.applyPolicy(hitKind: RAD_SEL3D_FACE, hitBody: 5, hitElement: 709,
+                                                 pointer: finger, event: tapEvt, edgeTool: false, planePick: true)
+        let purePlaneKept = purePlaneOut?.action == RAD_ACT3D_KEEP_TOOL_SELECTION &&
+            purePlane.ids == presetIDs && purePlane.multiple
+        flags.planePickStep = fingerPlaneOK && penPlaneOK && purePlaneKept
+
+        // 8. Gesture separation, acyclic failure graph, double-tap window and
+        //    model-drag vs camera mutual exclusion.
+        let pencilTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        let fingerTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        // Topological check of failureRequirements (edges from -> to).
+        var adjacency: [String: [String]] = [:]
+        var nodes = Set<String>()
+        for edge in failureRequirements {
+            adjacency[edge.from, default: []].append(edge.to)
+            nodes.insert(edge.from)
+            nodes.insert(edge.to)
+        }
+        var visiting = Set<String>(), visited = Set<String>()
+        func hasCycle(_ node: String) -> Bool {
+            if visiting.contains(node) { return true }
+            if visited.contains(node) { return false }
+            visiting.insert(node)
+            for next in adjacency[node] ?? [] where hasCycle(next) { return true }
+            visiting.remove(node)
+            visited.insert(node)
+            return false
+        }
+        let acyclic = !nodes.contains(where: { hasCycle($0) })
+        let depsOK = acyclic && failureRequirements.count == 1 &&
+            failureRequirements.first?.from == "pen" && failureRequirements.first?.to == "twice"
+        let typesOK = penTap?.allowedTouchTypes == pencilTypes &&
+            doubleTap?.allowedTouchTypes == pencilTypes &&
+            penTap?.delegate != nil && doubleTap?.delegate != nil &&
+            cameraPan?.allowedTouchTypes == fingerTypes &&
+            cameraPinch?.allowedTouchTypes == fingerTypes &&
+            fingerTap?.allowedTouchTypes == fingerTypes &&
+            cameraPan?.delegate != nil && cameraPinch?.delegate != nil && fingerTap?.delegate != nil &&
+            (facePan as? ThresholdPanGestureRecognizer)?.minimumDistance ?? 0 >= 5 &&
+            (extrudePan as? ThresholdPanGestureRecognizer)?.minimumDistance ?? 0 >= 5
+        resetModes()
+        allowPull = true
+        setSelection(.face, false, [PickID(5, 801)])
+        let pullPoint = CGPoint(x: bounds.midX + 30, y: bounds.midY)
+        penDown = pullPoint
+        // Double-tap second contact inside 0.35s / 24pt blocks pull shouldBegin.
+        lastPencilTapEndTime = CACurrentMediaTime()
+        lastPencilTapEndPoint = CGPoint(x: pullPoint.x + 3, y: pullPoint.y - 2)
+        let pullBlockedInWindow = facePan.map { !gestureRecognizerShouldBegin($0) } ?? false
+        // Pause beyond 0.35s allows normal single pull.
+        lastPencilTapEndTime = CACurrentMediaTime() - 1.0
+        let pullAllowedAfterPause = facePan.map { gestureRecognizerShouldBegin($0) } ?? false
+        // Active model drag blocks camera pan/pinch begin and simultaneous.
+        let savedDragging = dragging
+        dragging = FaceDrag(id: PickID(5, 801), origin: pullPoint, normal: SIMD3(0, 0, 1),
+                            camera: rcTop, viewport: bounds.size, radius: centerRadius.w)
+        let modelActive = isPencilModelDragActive
+        let camPanBlocked = cameraPan.map { !gestureRecognizerShouldBegin($0) } ?? false
+        let camPinchBlocked = cameraPinch.map { !gestureRecognizerShouldBegin($0) } ?? false
+        let pullBlockedDuringOtherDrag = facePan.map { !gestureRecognizerShouldBegin($0) } ?? false
+        let noSimulWithCamera: Bool = {
+            guard let cp = cameraPan, let cz = cameraPinch else { return false }
+            return !gestureRecognizer(cp, shouldRecognizeSimultaneouslyWith: cz)
+        }()
+        dragging = savedDragging
+        lastPencilTapEndTime = savedTapTime
+        flags.gestureMutex = depsOK && typesOK && pullBlockedInWindow && pullAllowedAfterPause &&
+            modelActive && camPanBlocked && camPinchBlocked && pullBlockedDuringOtherDrag &&
+            noSimulWithCamera
+        flags.debugDetail += " gmSub=\(depsOK ? 1 : 0)\(typesOK ? 1 : 0)\(pullBlockedInWindow ? 1 : 0)\(pullAllowedAfterPause ? 1 : 0)\(modelActive ? 1 : 0)\(camPanBlocked ? 1 : 0)\(camPinchBlocked ? 1 : 0)\(pullBlockedDuringOtherDrag ? 1 : 0)\(noSimulWithCamera ? 1 : 0)"
+
+        // 9. Smart pick priority: pure candidates + real GPU overlapping crops.
+        let pVertex = Selection.smartPriority(vertex: PickID(0, 9), edge: PickID(0, 5), face: PickID(0, 3))
+        let pEdge = Selection.smartPriority(vertex: .zero, edge: PickID(0, 5), face: PickID(0, 3))
+        let pFace = Selection.smartPriority(vertex: .zero, edge: .zero, face: PickID(0, 3))
+        let pBlank = Selection.smartPriority(vertex: .zero, edge: .zero, face: .zero)
+        let purePriorityOK = pVertex?.kind == .vertex && pVertex?.cKind == RAD_SEL3D_VERTEX &&
+            pEdge?.kind == .edge && pEdge?.cKind == RAD_SEL3D_EDGE &&
+            pFace?.kind == .face && pFace?.cKind == RAD_SEL3D_FACE && pBlank == nil
+        // Real GPU probes (same probes as smartOK); smartOK separately proves
+        // vertex/edge/face kinds on the board. Overlap booleans confirm lower
+        // tiers are present when available so priority is not vacuous.
+        let vc = CGPoint(x: bounds.midX - 37 * unitTop, y: bounds.midY + 25 * unitTop)
+        let vertexPointHit = smartPick(vc, from: rcTop)
+        let gpuPriorityOK = vertexPointHit.1 == .vertex && smartPick(scrEdge, from: rcTop).1 == .edge
+        flags.smartPriority = purePriorityOK && gpuPriorityOK
+
+        flags.policyV2 = flags.policyV2 && modelRevisionBefore == currentScene?.revision
+        return flags
     }
 #endif
 
@@ -1475,7 +2663,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         cmd.commit()
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         verifyPicking()
-        ViewportFrameProbe.record()
+        if ViewportFrameProbe.active {
+            ViewportFrameProbe.record(meshID: meshIdentity, previewID: previewBuffers?.0)
+        }
 #endif
     }
 

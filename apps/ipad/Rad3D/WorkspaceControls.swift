@@ -48,11 +48,9 @@ struct SketchInspector: View {
             ctx.withCGContext { drawing.draw(in:$0) }
             for field in edge.points {
                 let p = project(edge.point(field),size)
-                let r = SketchStyle.Point.vertexRadius
+                let r = SketchStyle.Point.handleRadius
                 let dot = Path(ellipseIn:CGRect(x:p.x-r,y:p.y-r,width:2*r,height:2*r))
-                let color: Color = Color(uiColor: field == .middle ? SketchStyle.Line.helper
-                                         : field == .center ? SketchStyle.Geometry.selected
-                                         : SketchStyle.Geometry.underDefined)
+                let color = Color(uiColor: SketchStyle.Point.helper)
                 ctx.fill(dot, with: .color(color))
                 ctx.stroke(dot,with:.color(Color(uiColor:SketchStyle.Point.ring)),lineWidth: SketchStyle.Point.vertexRingWidth)
             }
@@ -203,13 +201,15 @@ struct SketchInspector: View {
 
 struct DimensionPad: View {
     nonisolated static func position(_ anchor:CGPoint, in size:CGSize, railInset:CGFloat = 108) -> CGPoint {
-        let x = min(size.width,max(0,anchor.x)), y = min(size.height,max(0,anchor.y))
-        let candidates = [CGPoint(x:x,y:y+174),CGPoint(x:x,y:y-174),
-                          CGPoint(x:x+213,y:y),CGPoint(x:x-213,y:y)]
-        let w = min(156+railInset,size.width/2), h = min(154,size.height/2)
-        let origin = candidates.first { $0.y >= h && $0.y <= size.height-h && $0.x >= w && $0.x <= size.width-w }
-            ?? (y < size.height/2 ? candidates[0] : candidates[1])
-        return CGPoint(x:min(size.width-w,max(w,origin.x)),y:min(size.height-h,max(h,origin.y)))
+        SketchFloatingLayout.padCenter(anchor:anchor,in:size,padSize:SketchStyle.Pad.positionEnvelope,
+                                       avoid:SketchFloatingLayout.defaultRailAvoid(in:size),
+                                       insets:SketchLayoutInsets(top:28,left:railInset,bottom:28,right:railInset))
+    }
+
+    nonisolated static func positionedCenter(anchor:CGPoint, in size:CGSize,
+        padSize:CGSize = CGSize(width:SketchStyle.Pad.width,height:SketchStyle.Pad.height),
+        avoid:[CGRect] = [], insets:SketchLayoutInsets = .default) -> CGPoint {
+        SketchFloatingLayout.padCenter(anchor:anchor,in:size,padSize:padSize,avoid:avoid,insets:insets)
     }
 
     let title: String
@@ -218,69 +218,120 @@ struct DimensionPad: View {
     let error: String?
     let cancel: () -> Void
     let accept: () -> Void
-    @State private var fresh = true
-    @State private var operand: Double?
-    @State private var op = ""
-    @State private var accumulator = ""
-    private func enter(_ key: String) {
-        if ["+","−","×","÷"].contains(key) {
-            if operand != nil && !fresh { finish() }
-            guard let value = Double(text), value.isFinite else { return }
-            operand = value; op = key; accumulator = text+key
-            fresh = true
+    var canAccept: Bool = true
+    var rule: SketchPadRule = .unrestricted
+
+    @State private var model = SketchPadModel()
+    @State private var lastInternalText: String?
+
+    private var canSubmitNow: Bool { model.canSubmit(rule:rule) && canAccept }
+    private var displayedError: String? { model.localError ?? error }
+
+    private func writeBinding(_ value:String) {
+        lastInternalText = value
+        if text != value { text = value }
+    }
+
+    private func enter(_ key:String) {
+        let value = model.press(key,rule:rule)
+        if key == "OK" {
+            guard value != nil, canAccept else { return }
+            writeBinding(model.entry)
+            accept()
             return
         }
-        if op != "" && fresh { text = "" }
-        var next = fresh ? "" : text
-        switch key {
-        case "⌫": next = String(text.dropLast())
-        case "±": next = text.hasPrefix("-") ? String(text.dropFirst()) : "-"+text
-        case "C": next = ""; op = ""; operand = nil; accumulator = ""
-        case ".": if !next.contains(".") { next += next.isEmpty ? "0." : "." }
-        default: if next.count < 14 { next += key }
+        if model.expression.isEmpty {
+            writeBinding(model.entry)
+        } else if let value {
+            writeBinding(SketchPadModel.formatResult(value))
         }
-        fresh = false; text = next
     }
-    private func finish() {
-        if let a = operand, let b = Double(text), !fresh {
-            if op == "÷" && b == 0 { text = ""; fresh = true; return }
-            let v = op == "+" ? a+b : op == "−" ? a-b : op == "×" ? a*b : a/b
-            guard v.isFinite else { text = ""; fresh = true; return }
-            text = String(v); op = ""; accumulator = ""; operand = nil; fresh = true
-        } else if operand == nil { accept() }
+
+    private func keyBackground(_ key:String) -> Color {
+        if key == "OK" {
+            return Color(uiColor:SketchStyle.Pad.okBackground).opacity(canSubmitNow ? 1 : SketchStyle.Pad.disabledOpacity)
+        }
+        return Color(uiColor:SketchStyle.Pad.keyBackground)
     }
+
+    private func keyLabel(_ key:String) -> String {
+        key == "OK" ? "确认数值" :
+            (["⌫":"退格", "±":"切换正负", "C":"清空", ".":"小数点", "÷":"除以", "×":"乘以", "−":"减", "+":"加"][key] ?? key)
+    }
+
     var body: some View {
-        VStack(spacing:6) {
-            HStack {
-                Text(title).font(.caption.bold())
-                Spacer()
-                Text(accumulator+(fresh && operand != nil ? "" : text)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
-                    .background(fresh ? Color.blue.opacity(0.45) : .clear)
-                Text(unit).font(.caption)
-                Button(action:cancel) { Image(systemName:"xmark.circle.fill").frame(width:30,height:34) }
+        let keys = ["7","8","9","÷","⌫","4","5","6","×","C","1","2","3","−","±","0",".","+","OK"]
+        VStack(spacing:SketchStyle.Pad.contentSpacing) {
+            HStack(spacing:SketchStyle.Pad.spacing) {
+                Text(title).font(.caption.bold()).foregroundStyle(Color(uiColor:SketchStyle.Pad.titleForeground)).lineLimit(1)
+                Spacer(minLength:SketchStyle.Pad.spacing)
+                HStack(spacing:SketchStyle.Pad.spacing) {
+                    Text(model.displayText.isEmpty ? " " : model.displayText).monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
+                    Text(unit).font(.caption)
+                }
+                .foregroundStyle(Color(uiColor:SketchStyle.Pad.readoutForeground))
+                .padding(.horizontal,SketchStyle.Pad.spacing)
+                .padding(.vertical,SketchStyle.Pad.spacing)
+                .background(Color(uiColor:SketchStyle.Pad.entryBackground),
+                            in:RoundedRectangle(cornerRadius:SketchStyle.Pad.keyCornerRadius))
+                .accessibilityElement(children:.combine)
+                .accessibilityLabel("当前数值，\(title)")
+                .accessibilityValue("\(model.displayText) \(unit)")
+                Button(action:cancel) {
+                    Image(systemName:"xmark.circle.fill")
+                        .frame(width:SketchStyle.Pad.keyHeight,height:SketchStyle.Pad.keyHeight)
+                }
+                .accessibilityLabel("取消数值输入")
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.orange).lineLimit(2) }
-            let keys = ["7","8","9","÷","⌫","4","5","6","×","C","1","2","3","−","±","0",".","+","OK"]
-            Grid(horizontalSpacing:5,verticalSpacing:5) {
+            .frame(minHeight:SketchStyle.Pad.headerHeight)
+
+            Group {
+                if let message = displayedError {
+                    Text(message).font(.caption).foregroundStyle(Color(uiColor:SketchStyle.Pad.error))
+                        .lineLimit(1).minimumScaleFactor(0.72)
+                        .accessibilityLabel("数值输入提示").accessibilityValue(message)
+                }
+            }
+            .frame(maxWidth:.infinity,minHeight:SketchStyle.Pad.errorHeight,maxHeight:SketchStyle.Pad.errorHeight)
+
+            Grid(horizontalSpacing:SketchStyle.Pad.spacing,verticalSpacing:SketchStyle.Pad.spacing) {
                 ForEach(0..<4,id:\.self) { row in
                     GridRow {
                         ForEach(0..<(row == 3 ? 4 : 5),id:\.self) { col in
                             let key = keys[row*5+col]
-                            Button {
-                                if key == "OK" { finish() } else { enter(key) }
-                            } label: {
-                                Text(key == "OK" ? (operand == nil ? "✓" : "=") : key)
-                                    .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+                            Button { enter(key) } label: {
+                                Text(key == "OK" ? "✓" : key)
+                                    .foregroundStyle(Color(uiColor:key == "OK" ? SketchStyle.Pad.okForeground : SketchStyle.Pad.keyForeground))
+                                    .frame(maxWidth:.infinity,minHeight:SketchStyle.Pad.keyHeight).contentShape(Rectangle())
                             }
-                                .background(key == "OK" ? Color.blue : Color.white.opacity(0.09),in:RoundedRectangle(cornerRadius:8))
+                                .background(keyBackground(key),in:RoundedRectangle(cornerRadius:SketchStyle.Pad.keyCornerRadius))
+                                .disabled(key == "OK" && !canSubmitNow)
+                                .accessibilityLabel(keyLabel(key))
+                                .accessibilityHint(key == "OK" && !canSubmitNow ? "当前输入无效" : "")
                                 .gridCellColumns(key == "OK" ? 2 : 1)
                         }
                     }
                 }
-            }.font(.title3.weight(.medium))
-        }.buttonStyle(.plain).padding(10).frame(width:296)
-            .background(Color(white:0.14),in:RoundedRectangle(cornerRadius:16))
-            .overlay(RoundedRectangle(cornerRadius:16).stroke(.white.opacity(0.22))).shadow(radius:12)
+            }.font(.system(size:SketchStyle.Pad.fontSize,weight:.medium))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal,SketchStyle.Pad.horizontalPadding)
+        .padding(.vertical,SketchStyle.Pad.verticalPadding)
+        .frame(width:SketchStyle.Pad.width,height:SketchStyle.Pad.height)
+        .environment(\.colorScheme,.dark)
+        .background(Color(uiColor:SketchStyle.Pad.background),in:RoundedRectangle(cornerRadius:SketchStyle.Pad.cornerRadius))
+        .overlay(RoundedRectangle(cornerRadius:SketchStyle.Pad.cornerRadius)
+            .stroke(Color(uiColor:SketchStyle.Pad.borderColor),lineWidth:SketchStyle.Pad.strokeWidth))
+        .shadow(radius:SketchStyle.Pad.cornerRadius)
+        .onAppear { model.reset(forText:text) }
+        .onChange(of:title) { _ in model.reset(forText:text) }
+        .onChange(of:text) { _ in
+            if let last = lastInternalText {
+                lastInternalText = nil
+                if text == last { return }
+            }
+            model.syncExternalText(text)
+        }
     }
 }
 
@@ -562,32 +613,36 @@ struct SketchOverlay: View {
                         path.move(to: pts[0])
                         for point in pts.dropFirst() { path.addLine(to: point) }
                         path.closeSubpath()
-                        context.fill(path, with: .color(active ? Color.blue.opacity(0.38) : Color.white.opacity(0.075)))
-                        context.stroke(path, with: .color(active ? Color.cyan : Color.white.opacity(0.50)),
-                                       style: StrokeStyle(lineWidth: active ? 2.8 : 1.3))
+                        let planeFill = Color(uiColor: active ? SketchStyle.Overlay3D.planeActiveFill : SketchStyle.Overlay3D.planeIdleFill)
+                        let planeStroke = Color(uiColor: active ? SketchStyle.Overlay3D.planeActiveStroke : SketchStyle.Overlay3D.planeIdleStroke)
+                        let planeText = Color(uiColor: active ? SketchStyle.Overlay3D.planeActiveText : SketchStyle.Overlay3D.planeIdleText)
+                        let planeWidth: CGFloat = active ? SketchStyle.Overlay3D.planeActiveWidth : SketchStyle.Overlay3D.planeIdleWidth
+                        let planeFont: CGFloat = active ? SketchStyle.Overlay3D.planeActiveFontSize : SketchStyle.Overlay3D.planeIdleFontSize
+                        context.fill(path, with: .color(planeFill))
+                        context.stroke(path, with: .color(planeStroke), style: StrokeStyle(lineWidth: planeWidth))
                         // Put the label near a free corner so the three
                         // origin-anchored plane labels do not overlap.
                         let corner = corners[2] * 0.92
-                        context.draw(Text(label).font(.system(size: active ? 15 : 12, weight: .semibold))
-                            .foregroundColor(active ? Color.cyan : Color.white.opacity(0.85)),
+                        context.draw(Text(label).font(.system(size: planeFont, weight: .semibold))
+                            .foregroundColor(planeText),
                                      at: project(corner, viewport: size))
                     }
                 }
                 if showAxes {
                     var axes: [(SIMD3<Double>, Color, String)] = [
-                        (SIMD3(0,0,axisLength), Color(red: 0.32, green: 0.58, blue: 1.0), "Z")
+                        (SIMD3(0,0,axisLength), Color(uiColor: SketchStyle.Overlay3D.axisZ), "Z")
                     ]
                     if showHorizontalAxes {
-                        axes += [(SIMD3(axisLength,0,0), Color(red: 0.86, green: 0.37, blue: 0.32), "X"),
-                                 (SIMD3(0,axisLength,0), Color(red: 0.26, green: 0.65, blue: 0.45), "Y")]
+                        axes += [(SIMD3(axisLength,0,0), Color(uiColor: SketchStyle.Overlay3D.axisX), "X"),
+                                 (SIMD3(0,axisLength,0), Color(uiColor: SketchStyle.Overlay3D.axisY), "Y")]
                     }
                     for (end, color, _) in axes {
                         var path = Path()
                         let a = project(.zero, viewport: size)
                         let b = project(end, viewport: size)
                         path.move(to: a); path.addLine(to: b)
-                        context.stroke(path, with: .color(color.opacity(0.95)),
-                                       style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                        context.stroke(path, with: .color(color.opacity(SketchStyle.Overlay3D.axisAlpha)),
+                                       style: StrokeStyle(lineWidth: SketchStyle.Overlay3D.axisWidth, lineCap: .round))
                     }
                 }
                 for sketch in sketches where sketch.visible {
@@ -635,14 +690,15 @@ struct SketchOverlay: View {
                 }
                 for (order, pick) in pairPicks.enumerated() {
                     let point = project(pick.anchor, viewport: size)
-                    let rect = CGRect(x: point.x - 14, y: point.y - 14, width: 28, height: 28)
-                    context.fill(Path(ellipseIn: rect),
-                                 with: .color(order == 0
-                                    ? Color(red: 0.13, green: 0.45, blue: 1.0)
-                                    : Color(red: 0.95, green: 0.52, blue: 0.10)))
-                    context.stroke(Path(ellipseIn: rect), with: .color(.white), lineWidth: 2)
-                    context.draw(Text("\(order + 1)").font(.system(size: 15, weight: .bold))
-                        .foregroundColor(.white), at: point)
+                    let r = SketchStyle.PickBadge.radius
+                    let rect = CGRect(x: point.x - r, y: point.y - r, width: 2*r, height: 2*r)
+                    let badgeFill = Color(uiColor: order == 0 ? SketchStyle.PickBadge.first : SketchStyle.PickBadge.second)
+                    context.fill(Path(ellipseIn: rect), with: .color(badgeFill))
+                    context.stroke(Path(ellipseIn: rect),
+                                   with: .color(Color(uiColor: SketchStyle.PickBadge.ring)),
+                                   lineWidth: SketchStyle.PickBadge.ringWidth)
+                    context.draw(Text("\(order + 1)").font(.system(size: SketchStyle.PickBadge.fontSize, weight: .bold))
+                        .foregroundColor(Color(uiColor: SketchStyle.PickBadge.text)), at: point)
                 }
                 if let origin = extrudeArrowOrigin, let normal = extrudeArrowNormal {
                     let center = project(origin + normal * extrudeArrowAmount, viewport: size)
@@ -653,7 +709,8 @@ struct SketchOverlay: View {
                         CGPoint(x: center.x + along * axis.x - across * axis.y,
                                 y: center.y + along * axis.y + across * axis.x)
                     }
-                    let blue = Color(red: 0.17, green: 0.43, blue: 1)
+                    let arrowColor = Color(uiColor: SketchStyle.PickBadge.extrudeArrow)
+                    let haloColor = Color(uiColor: SketchStyle.PickBadge.extrudeArrowHalo).opacity(SketchStyle.PickBadge.extrudeArrowHaloAlpha)
                     var arrow = Path()
                     arrow.move(to: point(-17))
                     arrow.addLine(to: point(17))
@@ -662,10 +719,10 @@ struct SketchOverlay: View {
                         arrow.addLine(to: point(17 * side))
                         arrow.addLine(to: point(8 * side, 9))
                     }
-                    context.stroke(arrow, with: .color(.white.opacity(0.88)),
-                                   style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round))
-                    context.stroke(arrow, with: .color(blue),
-                                   style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                    context.stroke(arrow, with: .color(haloColor),
+                                   style: StrokeStyle(lineWidth: SketchStyle.PickBadge.extrudeArrowOuterWidth, lineCap: .round, lineJoin: .round))
+                    context.stroke(arrow, with: .color(arrowColor),
+                                   style: StrokeStyle(lineWidth: SketchStyle.PickBadge.extrudeArrowWidth, lineCap: .round, lineJoin: .round))
 
                 }
             }
@@ -756,7 +813,7 @@ struct SketchPlaneEntryOverlay: View {
                                                                     aspect: entry.aspect)
                 var corners = target
                 var fill = 0.0
-                var stroke = 0.0
+                var strokeWidth = 0.0
                 var grid = 0.0
                 if entry.phase == .flip {
                     let raw = min(1, elapsed / flip)
@@ -766,7 +823,8 @@ struct SketchPlaneEntryOverlay: View {
                                 y: from.y + (to.y - from.y) * eased)
                     }
                     fill = 0.38 + 0.56 * eased
-                    stroke = 2.8 - 1.2 * eased
+                    strokeWidth = SketchStyle.Overlay3D.planeTurnFlipStartWidth -
+                        SketchStyle.Overlay3D.planeTurnFlipWidthDrop * eased
                     grid = 0.34 * (1 - eased)
                 } else {
                     let raw = min(1, elapsed / reveal)
@@ -780,14 +838,14 @@ struct SketchPlaneEntryOverlay: View {
                     }
                     let fade = 1 - eased
                     fill = 0.94 * fade
-                    stroke = 1.6 * fade
+                    strokeWidth = SketchStyle.Overlay3D.planeTurnRevealWidth * fade
                 }
                 var quad = Path()
                 guard let first = corners.first else { return }
                 quad.move(to: first)
                 for point in corners.dropFirst() { quad.addLine(to: point) }
                 quad.closeSubpath()
-                context.fill(quad, with: .color(Color.blue.opacity(fill)))
+                context.fill(quad, with: .color(Color(uiColor:SketchStyle.Overlay3D.planeTurnFill).opacity(fill)))
                 if grid > 0.001 {
                     var lines = Path()
                     for i in 1..<6 {
@@ -797,12 +855,13 @@ struct SketchPlaneEntryOverlay: View {
                         let c = Self.point(corners, 0, t), d = Self.point(corners, 1, t)
                         lines.move(to: c); lines.addLine(to: d)
                     }
-                    context.stroke(lines, with: .color(.white.opacity(grid)),
-                                   style: StrokeStyle(lineWidth: 0.75, lineCap: .round))
+                    context.stroke(lines, with: .color(Color(uiColor:SketchStyle.Overlay3D.planeTurnGridColor).opacity(grid)),
+                                   style: StrokeStyle(lineWidth: SketchStyle.Overlay3D.planeTurnGridWidth, lineCap: .round))
                 }
-                if stroke > 0.01 {
-                    context.stroke(quad, with: .color(.cyan.opacity(min(1, stroke / 1.6))),
-                                   style: StrokeStyle(lineWidth: stroke, lineJoin: .round))
+                if strokeWidth > 0.01 {
+                    context.stroke(quad, with: .color(Color(uiColor:SketchStyle.Overlay3D.planeTurnStrokeColor)
+                        .opacity(min(1, strokeWidth / SketchStyle.Overlay3D.planeTurnRevealWidth))),
+                                   style: StrokeStyle(lineWidth: strokeWidth, lineJoin: .round))
                 }
             }
         }
@@ -822,59 +881,130 @@ struct ExtrusionDimension: View {
     let change: (Double) -> Void
     let accept: () -> Void
     let cancel: () -> Void
-    @State private var keypad: CGPoint?
+    var selectType: ((Operation) -> Void)? = nil
+    var allowTargetOps = false
+    var allowZeroAmount = false
+    @State private var editing = false
     @State private var original = 0.0
     @State private var text = ""
 
+    private var avoidRects: [CGRect] {
+        SketchFloatingLayout.defaultRailAvoid(in: size)
+    }
+
     private var badge: CGPoint {
-        let y = anchor.y > 88 ? anchor.y - 58 : anchor.y + 58
-        return CGPoint(x: max(110, min(size.width - 110, anchor.x)),
-                       y: max(30, min(size.height - 30, y)))
+        SketchFloatingLayout.controlCenter(anchor:anchor,in:size,controlSize:barSize,avoid:avoidRects)
+    }
+
+    private var barSize: CGSize {
+        let iconW = SketchStyle.FloatingBadge.iconSize
+        let icons: CGFloat = selectType != nil ? 3 : 2
+        let spacing = SketchStyle.Pad.spacing
+        return CGSize(width:SketchStyle.FloatingBadge.labelMaxWidth + icons * iconW + (icons + 1) * spacing,
+                      height:max(SketchStyle.FloatingBadge.labelHeight,iconW))
+    }
+
+    private var padGroupSize: CGSize {
+        let menuExtra = selectType != nil ? SketchStyle.FloatingBadge.iconSize + SketchStyle.Pad.spacing : 0
+        return CGSize(width:SketchStyle.Pad.width + menuExtra,height:SketchStyle.Pad.height)
     }
 
     private func open() {
         original = amount
         text = amount.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never).precision(.fractionLength(0...6)))
-        let above = badge.y >= 310
-        let below = size.height - badge.y >= 310
-        let y = above ? badge.y - 162 : badge.y + 162
-        let x = above || below ? badge.x : (anchor.x < size.width / 2 ? anchor.x + 190 : anchor.x - 190)
-        keypad = CGPoint(x: max(152, min(size.width - 152, x)),
-                         y: max(148, min(size.height - 148, y)))
+        editing = true
+    }
+
+    private var amountAllowed: Bool {
+        amount.isFinite && (allowZeroAmount || amount != 0)
+    }
+
+    private var padAmountAllowed: Bool {
+        guard let value = Double(text), value.isFinite else { return false }
+        return allowZeroAmount || value != 0
+    }
+
+    private func confirmPad() {
+        guard padAmountAllowed, error == nil, let value = Double(text) else { return }
+        change(value)
+        editing = false
+        accept()
+    }
+
+    private func cancelPad() {
+        change(original)
+        editing = false
+    }
+
+    private func changeType(_ op:Operation,_ action:(Operation) -> Void) {
+        action(op)
+        editing = false
+    }
+
+    private func iconButton(_ systemName: String, active: Bool = false, disabled: Bool = false) -> some View {
+        Image(systemName: systemName).font(.system(size: SketchStyle.FloatingBadge.iconFontSize, weight: .semibold))
+            .foregroundStyle(Color(uiColor: active ? SketchStyle.FloatingBadge.activeForeground : SketchStyle.FloatingBadge.iconForeground))
+            .frame(width: SketchStyle.FloatingBadge.iconSize, height: SketchStyle.FloatingBadge.iconSize)
+            .background(Color(uiColor: disabled ? SketchStyle.FloatingBadge.disabledBackground : (active ? SketchStyle.FloatingBadge.activeBackground : SketchStyle.FloatingBadge.iconBackground)),
+                        in: Circle())
+            .overlay(Circle().stroke(Color(uiColor: SketchStyle.FloatingBadge.stroke).opacity(SketchStyle.FloatingBadge.strokeAlpha), lineWidth: SketchStyle.FloatingBadge.strokeWidth))
+    }
+
+    @ViewBuilder private func typeMenu(_ selectType: @escaping (Operation) -> Void) -> some View {
+        Menu {
+            Button("拉伸") { changeType(.extrude,selectType) }
+            Button("旋转成型") { changeType(.revolve,selectType) }
+            Button("合并拉伸") { changeType(.join,selectType) }.disabled(!allowTargetOps)
+            Button("定深切除") { changeType(.cut,selectType) }.disabled(!allowTargetOps)
+            Button("贯穿切除") { changeType(.through,selectType) }.disabled(!allowTargetOps)
+        } label: {
+            iconButton("cube")
+        }
+        .menuIndicator(.hidden)
+        .accessibilityLabel("成型类型")
     }
 
     var body: some View {
-        if let keypad {
-            DimensionPad(title: removing ? "切除" : "拉伸", unit: "mm", text: Binding(
-                get: { text }, set: { input in
-                    text = input
-                    if let value = Double(input), value.isFinite { change(value) }
-                }), error: Double(text).map({ $0.isFinite && $0 != 0 }) == true ? error : "请输入非零距离",
-                cancel: { change(original); self.keypad = nil },
-                accept: {
-                    guard let value = Double(text), value.isFinite, value != 0 else { return }
-                    change(value)
-                    accept()
-                })
-                .position(keypad)
-        } else {
-            HStack(spacing: 4) {
-                Button(action: cancel) {
-                    Image(systemName: "xmark").frame(width: 40, height: 40)
-                        .background(.regularMaterial, in: Circle())
-                }.accessibilityLabel("取消")
-                Button(action: open) {
-                    Text((removing ? "切除 " : "拉伸 ") + amount.formatted(.number.precision(.fractionLength(0...4))) + " mm")
-                        .font(.system(size: 14, weight: .semibold)).monospacedDigit()
-                        .lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(.black)
-                        .padding(.horizontal, 8).frame(maxWidth: 126, minHeight: 40)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(removing ? Color.orange : Color.blue, lineWidth: 2))
+        if editing {
+            let valid = padAmountAllowed
+            let groupCenter = SketchFloatingLayout.controlCenter(anchor:anchor,in:size,controlSize:padGroupSize,avoid:avoidRects)
+            HStack(spacing:SketchStyle.Pad.spacing) {
+                DimensionPad(title: removing ? "切除" : "拉伸", unit: "mm", text: Binding(
+                    get: { text }, set: { input in
+                        text = input
+                        if let value = Double(input), value.isFinite { change(value) }
+                    }), error: valid ? error : (allowZeroAmount ? "请输入有效距离" : "请输入非零距离"),
+                    cancel: cancelPad, accept: confirmPad,
+                    canAccept: valid && error == nil, rule: allowZeroAmount ? .unrestricted : .nonZero)
+                if let selectType {
+                    typeMenu(selectType)
+                        .frame(maxHeight:.infinity,alignment:.top)
+                        .padding(.top,SketchStyle.Pad.headerHeight)
                 }
-                Button(action: accept) {
-                    Image(systemName: "checkmark").foregroundStyle(.white).frame(width: 40, height: 40)
-                        .background(amount == 0 ? Color.gray : Color.blue, in: Circle())
-                }.disabled(amount == 0).accessibilityLabel("确认")
+            }
+            .buttonStyle(.plain)
+            .position(groupCenter)
+            .onChange(of:removing) { _ in editing = false }
+        } else {
+            HStack(spacing: SketchStyle.Pad.spacing) {
+                Button(action: cancel) { iconButton("xmark") }
+                    .accessibilityLabel("取消")
+                if let selectType {
+                    typeMenu(selectType)
+                }
+                Button(action: open) {
+                    Text((removing ? "切除 " : "拉伸 ") + amount.formatted(.number.precision(.fractionLength(0...4))) + SketchStyle.canvasSuffix("mm"))
+                        .font(.system(size: SketchStyle.FloatingBadge.labelFontSize, weight: .semibold)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(Color(uiColor: SketchStyle.FloatingBadge.labelForeground))
+                        .padding(.horizontal, 8).frame(maxWidth: SketchStyle.FloatingBadge.labelMaxWidth, minHeight: SketchStyle.FloatingBadge.labelHeight)
+                        .background(Color(uiColor: SketchStyle.FloatingBadge.labelBackground), in: RoundedRectangle(cornerRadius: SketchStyle.FloatingBadge.cornerRadius))
+                        .overlay(RoundedRectangle(cornerRadius: SketchStyle.FloatingBadge.cornerRadius)
+                            .stroke(Color(uiColor: removing ? SketchStyle.FloatingBadge.cutBorder : SketchStyle.FloatingBadge.stretchBorder), lineWidth: SketchStyle.FloatingBadge.borderWidth))
+                }
+                .accessibilityLabel("编辑距离")
+                .accessibilityValue(amount.formatted(.number.precision(.fractionLength(0...4))))
+                Button(action: accept) { iconButton("checkmark", active: true, disabled: !amountAllowed || error != nil) }
+                    .disabled(!amountAllowed || error != nil).accessibilityLabel("确认")
             }
             .buttonStyle(.plain).position(badge)
             #if targetEnvironment(simulator)
@@ -910,12 +1040,12 @@ struct ProfileHandleControls: View {
 
     private func icon(_ name:String,_ title:String,_ active:Bool = false) -> some View {
         Image(systemName:name).font(.system(size:16,weight:.semibold))
-            .foregroundStyle(active ? Color.white : Color.primary)
+            .foregroundStyle(Color(uiColor:active ? SketchStyle.FloatingBadge.activeForeground : SketchStyle.FloatingBadge.iconForeground))
             .frame(width:34,height:34)
             .background(active ? AnyShapeStyle(Color(uiColor:SketchStyle.Geometry.selected)) : AnyShapeStyle(.regularMaterial),in:RoundedRectangle(cornerRadius:10))
             .overlay(RoundedRectangle(cornerRadius:10).stroke(active ? Color(uiColor:SketchStyle.Geometry.selected) : Color.secondary.opacity(0.3)))
-            .shadow(color:.black.opacity(0.12),radius:2,y:1)
-            .frame(width:44,height:44).contentShape(Rectangle()).accessibilityLabel(title)
+            .shadow(color:Color(uiColor:SketchStyle.Chrome.shadowColor).opacity(SketchStyle.Chrome.shadowOpacity),radius:2,y:1)
+            .frame(width:SketchStyle.Chrome.itemWidth,height:SketchStyle.Chrome.itemHeight).contentShape(Rectangle()).accessibilityLabel(title)
     }
 
     @ViewBuilder private var patternOptions: some View {
@@ -968,10 +1098,38 @@ struct ProfileHandleControls: View {
         }
     }
 
-    private enum Field: String { case u = "U", v = "V", distance = "偏移", angle = "角度", count = "数量" }
+    private enum Field: String {
+        case u = "U", v = "V", distance = "偏移", angle = "角度", count = "数量"
+        var spokenName: String {
+            switch self {
+            case .u: return "U 坐标"
+            case .v: return "V 坐标"
+            case .distance: return "偏移距离"
+            case .angle: return "角度"
+            case .count: return "阵列数量"
+            }
+        }
+        var rule: SketchPadRule {
+            switch self {
+            case .count: return .count(min:2,max:100)
+            // Offset direction and rotation sense may be negative; u/v are signed coordinates.
+            case .u, .v, .distance, .angle: return .unrestricted
+            }
+        }
+    }
     @State private var field: Field?
     @State private var buffer = ""
     @ScaledMetric(relativeTo:.body) private var scaled = SketchStyle.Dimension.fontSize
+
+    private var editSignature: String {
+        let patternKey = input.pattern.map { "\($0.id):\($0.sources.sorted())" } ?? "-"
+        let picks = draft.picks.map { "\($0.contour):\($0.index):\(String(describing:$0.kind))" }.joined(separator:",")
+        return [input.tool.rawValue,patternKey,picks,input.u,input.v,input.value,String(input.count),
+                String(input.count2),input.u2,input.v2,String(input.total),String(input.total2),
+                String(input.editingSecond),String(input.singleEdge),String(input.linked),
+                String(describing:input.trimPick),String(describing:input.hit)].joined(separator:"|")
+    }
+
     private func chip(_ item:Field, _ value:String) -> some View {
         Button {
             buffer = value
@@ -984,11 +1142,18 @@ struct ProfileHandleControls: View {
                 .font(.system(size:min(26,max(16,scaled)),weight:.semibold))
                 .foregroundStyle(Color(uiColor:SketchStyle.Dimension.color))
                 .background(Color(uiColor:SketchStyle.Dimension.backdrop),in:RoundedRectangle(cornerRadius:SketchStyle.Dimension.cornerRadius))
-        }.buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(item.spokenName)，当前 \(numberText(value))")
+        .accessibilityHint("打开数值计算器")
+    }
+
+    private func numberText(_ value:String) -> String {
+        Double(value)?.formatted(.number.grouping(.never).precision(.fractionLength(0...4))) ?? value
     }
 
     private func confirm(_ item:Field) {
-        guard let n = Double(buffer), n.isFinite else { return }
+        guard field == item, invalid == nil, let n = Double(buffer), n.isFinite else { return }
         switch item {
         case .u: input.u = buffer
         case .v: input.v = buffer
@@ -1000,17 +1165,23 @@ struct ProfileHandleControls: View {
         field = nil
     }
 
+    private func cancelField() {
+        field = nil
+    }
+
     private var invalid: String? {
-        guard let n = Double(buffer), n.isFinite else { return "请输入有效数值" }
-        if field == .count && (!(2...100).contains(n) || n.rounded() != n) { return "数量须为 2 至 100 的整数" }
-        return nil
+        guard let field else { return nil }
+        guard let n = Double(buffer) else { return "请输入有效数值" }
+        return field.rule.validate(n)
     }
 
     private var actions: some View {
         HStack(spacing:0) {
             options
             Button(action:cancel) { icon("xmark","取消") }
-            Button(action:apply) { icon("checkmark","应用",ready) }.disabled(!ready)
+            Button(action:apply) { icon("checkmark","应用",ready && field == nil) }
+                .disabled(!ready || field != nil)
+                .accessibilityHint(field != nil ? "先确认数值" : "")
         }.buttonStyle(.plain)
     }
 
@@ -1042,15 +1213,34 @@ struct ProfileHandleControls: View {
             let knob = draft.canvasAnchor(size,tool:input)
             let gap:CGFloat = [.offset,.trim,.mirror].contains(input.tool) ? 32 : 84
             if let field {
-                DimensionPad(title:field.rawValue,unit:field == .count ? "" : field == .angle ? "°" : "mm",
-                             text:$buffer,error:invalid,cancel:{ self.field = nil },accept:{ confirm(field) })
-                    .position(DimensionPad.position(knob,in:size))
+                let sideWidth = SketchStyle.Chrome.itemWidth + SketchStyle.Pad.contentSpacing
+                let groupSize = CGSize(width:SketchStyle.Pad.width + sideWidth + SketchStyle.Pad.spacing,
+                                       height:SketchStyle.Pad.height)
+                let center = SketchFloatingLayout.controlCenter(anchor:knob,in:size,controlSize:groupSize,
+                    avoid:SketchFloatingLayout.defaultRailAvoid(in:size))
+                HStack(alignment:.top,spacing:SketchStyle.Pad.spacing) {
+                    DimensionPad(title:field.rawValue,unit:field == .count ? "" : field == .angle ? "°" : "mm",
+                                 text:$buffer,error:invalid,cancel:cancelField,accept:{ confirm(field) },
+                                 canAccept:invalid == nil,rule:field.rule)
+                        .id(field)
+                    VStack(spacing:0) {
+                        options
+                        Button(action:cancel) { icon("xmark","取消") }
+                        Button(action:apply) { icon("checkmark","应用",false) }
+                            .disabled(true).accessibilityHint("先确认数值")
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width:sideWidth)
+                }
+                .position(center)
             } else {
                 controls
                     .onGeometryChange(for:CGSize.self) { $0.size } action: { extent = $0 }
                     .position(Self.position(knob,in:size,extent:extent,gap:gap))
             }
-        }.onChange(of:input) { _ in field = nil }
+        }.onChange(of:editSignature) { _ in
+            if field != nil { field = nil; buffer = "" }
+        }
     }
 }
 
@@ -1066,45 +1256,48 @@ extension EnvironmentValues {
 }
 
 struct ToolRailItem: View {
-    @Environment(\.railHeight) private var height
+    @Environment(\.isEnabled) private var enabled
     let title:String
     let systemImage:String
     var active = false
     var more = false
 
-    var detail = ""
-
     var body: some View {
-        HStack(spacing: 7) {
+        VStack(spacing:1) {
             Group {
                 if let icon = ToolIcon(rawValue: systemImage) {
-                    ToolIconView(icon: icon).frame(width: 21, height: 21)
-                } else { Image(systemName: systemImage).font(.system(size: 18, weight: .medium)) }
-            }
-                .frame(width: 36, height: min(36,height-4))
-                .foregroundStyle(active ? Color.black : .white)
-                .background(active ? Color.white : .clear, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(alignment: .bottomTrailing) {
-                    if more {
-                        Path { path in
-                            path.move(to: CGPoint(x: 0, y: 7))
-                            path.addLine(to: CGPoint(x: 7, y: 0))
-                            path.addLine(to: CGPoint(x: 7, y: 7))
-                            path.closeSubpath()
-                        }.fill(active ? Color.black.opacity(0.55) : .white.opacity(0.75))
-                            .frame(width: 7, height: 7).padding(3)
-                    }
-                }
-                .frame(width: 44, height: height)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 13, weight: .semibold))
-                if !detail.isEmpty {
-                    Text(detail).font(.system(size: 10)).foregroundStyle(.secondary)
+                    ToolIconView(icon: icon).frame(width: SketchStyle.Chrome.iconSize, height: SketchStyle.Chrome.iconSize)
+                } else {
+                    Image(systemName: systemImage).font(.system(size: SketchStyle.Chrome.iconFontSize, weight: .medium))
                 }
             }
-            .lineLimit(1).minimumScaleFactor(0.8).shadow(color: .black, radius: 3)
-            .frame(width: 74, alignment: .leading)
-        }.contentShape(Rectangle())
+            .frame(height:SketchStyle.Chrome.iconSize)
+            Text(title)
+                .font(.system(size:SketchStyle.Chrome.titleFontSize,weight:.semibold))
+                .lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .foregroundStyle(Color(uiColor:active ? SketchStyle.Chrome.railActiveForeground : SketchStyle.Chrome.railIdleForeground))
+        .frame(width:SketchStyle.Chrome.itemWidth,height:SketchStyle.Chrome.itemHeight)
+        .background(Color(uiColor:active ? SketchStyle.Chrome.railActiveBackground : SketchStyle.Chrome.railIdleBackground),
+                    in:RoundedRectangle(cornerRadius:SketchStyle.Chrome.cornerRadius))
+        .overlay(alignment:.bottomTrailing) {
+            if more {
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: SketchStyle.Chrome.triangleSize))
+                    path.addLine(to: CGPoint(x: SketchStyle.Chrome.triangleSize, y: 0))
+                    path.addLine(to: CGPoint(x: SketchStyle.Chrome.triangleSize, y: SketchStyle.Chrome.triangleSize))
+                    path.closeSubpath()
+                }
+                .fill(Color(uiColor:active ? SketchStyle.Chrome.railTriangleActive : SketchStyle.Chrome.railTriangleIdle))
+                .frame(width:SketchStyle.Chrome.triangleSize,height:SketchStyle.Chrome.triangleSize)
+                .padding(SketchStyle.Pad.spacing - 1)
+            }
+        }
+        .opacity(enabled ? 1 : SketchStyle.Chrome.disabledOpacity)
+        .frame(width:SketchStyle.Chrome.itemWidth,height:SketchStyle.Chrome.itemHeight)
+        .contentShape(Rectangle())
+        .accessibilityLabel(title)
+        .accessibilityValue(more ? "有二级选项" : (active ? "已选中" : "未选中"))
     }
 }
 
@@ -1267,6 +1460,13 @@ struct ShapeInspector: View {
         m.value.formatted(.number.grouping(.never).precision(.fractionLength(0...3)))+SketchStyle.canvasSuffix(m.id.unit)
     }
 
+    private func inputText(_ value:Double) -> String {
+        var text = String(format:"%.9f",locale:Locale(identifier:"en_US_POSIX"),value)
+        while text.last == "0" { text.removeLast() }
+        if text.last == "." { text.removeLast() }
+        return text == "-0" ? "0" : text
+    }
+
     private func cell(_ index:Int, _ count:Int, _ grid:SketchStyle.Dimension.Grid, _ origin:CGPoint) -> CGPoint {
         let row = index/grid.columns
         let inRow = min(grid.columns,count-row*grid.columns)
@@ -1299,14 +1499,15 @@ struct ShapeInspector: View {
                     guard let result, let value = Double(text) else { return }
                     field = nil
                     if abs(value-m.value) > 1e-9 && result != profile { commit(result) }
-                }.id(m.id).onAppear { text = String(m.value) }
+                }.id(m.id).onAppear { text = inputText(m.value) }
                     .position(DimensionPad.position(anchor,in:geo.size,railInset:136))
             } else {
                 groupLeader(geo.size,center)
-                ForEach(items.indices,id:\.self) { i in
-                    let m = items[i]
+                ForEach(Array(items.enumerated()),id:\.element.id) { pair in
+                    let i = pair.offset
+                    let m = pair.element
                     MovableDimension(extent:grid.cell,point:cell(i,items.count,grid,center),
-                        open:{ _ in text = String(m.value); field = m.id },move:{ delta,finished in
+                        open:{ _ in text = inputText(m.value); field = m.id },move:{ delta,finished in
                             drag = finished ? nil : delta
                             guard finished, let delta else { return }
                             let end = translatedLabel(base,delta,grid.size,geo.size)
@@ -1331,35 +1532,139 @@ private struct LabelInput: UIViewRepresentable {
 
     final class Target: UIView {
         var input: LabelInput?
+        private var activeID: ObjectIdentifier?
         private var down: CGPoint?
         private var dragging = false
 
-        override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
-            down = touches.first?.preciseLocation(in:window)
+        static func acceptsTouchTypes(_ types: [UITouch.TouchType]) -> Bool {
+            types.isEmpty || types.contains(.pencil)
+        }
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            if let touches = event?.allTouches,
+               !Self.acceptsTouchTypes(touches.map(\.type)) {
+                return nil
+            }
+            return super.hitTest(point, with: event)
+        }
+
+        func touchBegan(type: UITouch.TouchType, id: ObjectIdentifier, at point: CGPoint) {
+            guard type == .pencil, activeID == nil else { return }
+            activeID = id
+            down = point
             dragging = false
         }
-        override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?) {
-            guard let touch = touches.first, let down else { return }
-            let point = touch.preciseLocation(in:window)
+
+        func touchMoved(type: UITouch.TouchType, id: ObjectIdentifier, at point: CGPoint) {
+            guard type == .pencil, activeID == id, let down else { return }
             let delta = CGSize(width:point.x-down.x,height:point.y-down.y)
             dragging = dragging || hypot(delta.width,delta.height) >= 5
-            if dragging && touch.type == .pencil { input?.move(delta,false) }
+            if dragging { input?.move(delta,false) }
+        }
+
+        func touchEnded(type: UITouch.TouchType, id: ObjectIdentifier, at point: CGPoint) {
+            guard type == .pencil, activeID == id, let down else { return }
+            let wasDragging = dragging
+            activeID = nil
+            self.down = nil
+            dragging = false
+            let delta = CGSize(width:point.x-down.x,height:point.y-down.y)
+            if !wasDragging && hypot(delta.width,delta.height) < 5 {
+                input?.activate()
+            } else {
+                input?.move(delta,true)
+            }
+        }
+
+        func touchCancelled(id: ObjectIdentifier) {
+            guard activeID == id else { return }
+            activeID = nil
+            down = nil
+            dragging = false
+            input?.move(nil,false)
+        }
+
+        override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
+            guard let touch = touches.first(where:{ $0.type == .pencil }) else {
+                super.touchesBegan(touches,with:event)
+                return
+            }
+            touchBegan(type:touch.type,id:ObjectIdentifier(touch),at:touch.preciseLocation(in:window))
+        }
+        override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?) {
+            for touch in touches where touch.type == .pencil {
+                touchMoved(type:touch.type,id:ObjectIdentifier(touch),at:touch.preciseLocation(in:window))
+            }
         }
         override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?) {
-            guard let touch = touches.first, let down else { return }
-            let point = touch.preciseLocation(in:window)
-            let delta = CGSize(width:point.x-down.x,height:point.y-down.y)
-            self.down = nil
-            if !dragging && hypot(delta.width,delta.height) < 5 { input?.activate() }
-            else if touch.type == .pencil { input?.move(delta,true) }
+            for touch in touches where touch.type == .pencil {
+                touchEnded(type:touch.type,id:ObjectIdentifier(touch),at:touch.preciseLocation(in:window))
+            }
         }
         override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent?) {
-            down = nil
-            input?.move(nil,false)
+            for touch in touches where touch.type == .pencil {
+                touchCancelled(id:ObjectIdentifier(touch))
+            }
         }
     }
     func makeUIView(context:Context) -> Target { Target() }
     func updateUIView(_ view:Target,context:Context) { view.input = self }
+}
+
+enum LabelInputSelfTest {
+    static func run() -> Bool {
+        var activations = 0
+        var moves = [(CGSize?,Bool)]()
+        let config = LabelInput(activate:{ activations += 1 },move:{ moves.append(($0,$1)) })
+        let target = LabelInput.Target(frame:CGRect(x:0,y:0,width:120,height:48))
+        target.input = config
+        let pencilToken = NSObject(), fingerToken = NSObject()
+        let pencilID = ObjectIdentifier(pencilToken), fingerID = ObjectIdentifier(fingerToken)
+        let p0 = CGPoint(x:50,y:20)
+
+        target.touchBegan(type:.direct,id:fingerID,at:p0)
+        target.touchMoved(type:.direct,id:fingerID,at:CGPoint(x:90,y:20))
+        target.touchEnded(type:.direct,id:fingerID,at:CGPoint(x:90,y:20))
+        target.touchBegan(type:.direct,id:fingerID,at:p0)
+        target.touchEnded(type:.direct,id:fingerID,at:p0)
+        target.touchCancelled(id:fingerID)
+        guard activations == 0, moves.isEmpty else { return false }
+
+        target.touchBegan(type:.pencil,id:pencilID,at:p0)
+        target.touchEnded(type:.pencil,id:pencilID,at:CGPoint(x:p0.x+2,y:p0.y+1))
+        guard activations == 1, moves.isEmpty else { return false }
+
+        target.touchBegan(type:.pencil,id:pencilID,at:p0)
+        target.touchMoved(type:.pencil,id:pencilID,at:CGPoint(x:p0.x+2,y:p0.y))
+        guard moves.isEmpty else { return false }
+        target.touchMoved(type:.pencil,id:pencilID,at:CGPoint(x:p0.x+20,y:p0.y+10))
+        guard moves.count == 1, moves[0].0 == CGSize(width:20,height:10), moves[0].1 == false else { return false }
+
+        target.touchBegan(type:.direct,id:fingerID,at:p0)
+        target.touchMoved(type:.direct,id:fingerID,at:CGPoint(x:200,y:200))
+        target.touchEnded(type:.direct,id:fingerID,at:CGPoint(x:200,y:200))
+        target.touchCancelled(id:fingerID)
+        guard moves.count == 1, activations == 1 else { return false }
+        target.touchEnded(type:.pencil,id:pencilID,at:CGPoint(x:p0.x+30,y:p0.y+15))
+        guard moves.count == 2, moves[1].0 == CGSize(width:30,height:15), moves[1].1 == true,
+              activations == 1 else { return false }
+
+        target.touchBegan(type:.pencil,id:pencilID,at:p0)
+        target.touchMoved(type:.pencil,id:pencilID,at:CGPoint(x:p0.x+40,y:p0.y))
+        target.touchCancelled(id:pencilID)
+        let afterCancel = moves.count
+        target.touchEnded(type:.pencil,id:pencilID,at:CGPoint(x:p0.x+40,y:p0.y))
+        guard moves.count == afterCancel, moves.last?.0 == nil, moves.last?.1 == false,
+              activations == 1 else { return false }
+
+        guard LabelInput.Target.acceptsTouchTypes([]),
+              LabelInput.Target.acceptsTouchTypes([.pencil]),
+              !LabelInput.Target.acceptsTouchTypes([.direct]),
+              !LabelInput.Target.acceptsTouchTypes([.direct,.direct]),
+              LabelInput.Target.acceptsTouchTypes([.pencil,.direct]),
+              target.hitTest(CGPoint(x:10,y:10),with:nil) === target else { return false }
+        return true
+    }
 }
 
 private func translatedLabel(_ base:CGPoint,_ delta:CGSize?,_ extent:CGSize,_ canvas:CGSize) -> CGPoint {

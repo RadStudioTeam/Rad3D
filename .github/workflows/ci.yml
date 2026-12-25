@@ -1,0 +1,326 @@
+name: CI
+
+'on':
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  interaction-and-guards:
+    runs-on: ubuntu-latest
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang python3 rapidjson-dev
+
+      - name: Configure interaction-only build (no OCCT)
+        shell: bash
+        run: |
+          cmake -S . -B build/interaction-ci -G Ninja \
+            -DRAD3D_INTERACTION_ONLY=ON -DBUILD_TESTING=ON \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build with Clang -Wall -Wextra
+        shell: bash
+        run: cmake --build build/interaction-ci --parallel
+
+      - name: Run shared interaction tests
+        shell: bash
+        run: ctest --test-dir build/interaction-ci --output-on-failure
+
+      - name: Check sketch style tokens
+        shell: bash
+        run: python3 scripts/check-sketch-style.py
+
+      - name: Check public C headers are self-contained C11
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          for header in core/include/rad3d/*.h; do
+            name="$(basename "$header")"
+            printf '#include <rad3d/%s>\nint main(void) { return 0; }\n' "$name" > "$tmp/$name.c"
+            clang -std=c11 -Wall -Wextra -Werror -fsyntax-only -Icore/include "$tmp/$name.c"
+          done
+
+      - name: Parse Python scripts without bytecode and check shell syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast
+          from pathlib import Path
+          for path in sorted(Path("scripts").glob("*.py")):
+              ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+              print("AST ok:", path)
+          PY
+          for script in scripts/build-ipad.sh scripts/audit-ipad-q05.sh \
+              scripts/test-independent-step.sh scripts/test-ipad-frame-large.sh \
+              scripts/test-ipad-soak.sh scripts/test-ipad-simulator-soak.sh \
+              scripts/test-ipad.sh scripts/test-ipad-device.sh; do
+            bash -n "$script"
+          done
+
+      - name: Run static iPad Q05 offline/privacy audit
+        shell: bash
+        run: ./scripts/audit-ipad-q05.sh
+
+  ipad-core:
+    # Standard macos-15 runners are arm64 Apple Silicon.
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install RapidJSON and OpenCASCADE
+        shell: bash
+        run: brew install rapidjson opencascade
+
+      - name: Verify find_package(OpenCASCADE 8.0.2 EXACT) and run full host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+          occt_dir="$(brew --prefix opencascade)/lib/cmake/opencascade"
+          rapid_dir="$(brew --prefix rapidjson)/include"
+          test -f "$occt_dir/OpenCASCADEConfig.cmake"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cat > "$tmp/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.25)
+          project(occt_version_probe LANGUAGES CXX)
+          find_package(OpenCASCADE 8.0.2 EXACT CONFIG REQUIRED)
+          message(STATUS "Verified OpenCASCADE ${OpenCASCADE_VERSION}")
+          CMAKE
+          cmake -S "$tmp" -B "$tmp/build" \
+            -DOpenCASCADE_DIR="$occt_dir" \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix)"
+          cmake -S . -B build/mac \
+            -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
+            -DOpenCASCADE_DIR="$occt_dir" \
+            -DRAPIDJSON_INCLUDE_DIR="$rapid_dir"
+          cmake --build build/mac --parallel 4
+          ctest --test-dir build/mac --output-on-failure
+
+      - name: Run static iPad Q05 offline/privacy audit
+        shell: bash
+        run: ./scripts/audit-ipad-q05.sh
+
+      - name: Record shared interaction benchmark (format-checked, timings non-blocking)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build/mac --target rad3d_interaction_bench --parallel 4
+          bench_log="$(mktemp)"
+          trap 'rm -f "$bench_log"' EXIT
+          ./build/mac/rad3d_interaction_bench | tee "$bench_log"
+          python3 - "$bench_log" <<'PY'
+          import re
+          import sys
+          lines = [line for line in open(sys.argv[1], encoding="utf-8").read().splitlines() if line.strip()]
+          pattern = re.compile(
+              r"^rad_[A-Za-z0-9_]+.*: n=\d+ per-call mean=\d+\.\d+ us "
+              r"batch-p50=\d+\.\d+ us batch-p95=\d+\.\d+ us batch-p99=\d+\.\d+ us$"
+          )
+          if len(lines) < 3:
+              raise SystemExit(f"FAIL benchmark expected >=3 lines, got {len(lines)}")
+          for line in lines:
+              if not pattern.match(line):
+                  raise SystemExit(f"FAIL benchmark unexpected line format: {line}")
+          print(f"PASS benchmark format lines={len(lines)} (timings recorded only, CI noise not gated)")
+          PY
+
+  ipad-release:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install RapidJSON
+        shell: bash
+        run: brew install rapidjson
+
+      - name: Read pinned OCCT revision
+        id: occt
+        shell: bash
+        run: |
+          set -euo pipefail
+          rev="$(python3 -c 'import re; print(re.search(r"^revision=([0-9a-f]{40})$", open("scripts/build-ipad.sh").read(), re.M).group(1))')"
+          echo "revision=$rev" >> "$GITHUB_OUTPUT"
+
+      - name: Cache OCCT source archive and device kernel build
+        uses: actions/cache@v4
+        with:
+          path: |
+            .deps/occt-*.tar.gz
+            .deps/OCCT-*
+            .deps/iphoneos
+            build/occt-iphoneos
+          key: ${{ runner.os }}-${{ runner.arch }}-occt-iphoneos-${{ steps.occt.outputs.revision }}-${{ hashFiles('scripts/build-ipad.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-occt-iphoneos-
+
+      - name: Build unsigned iPad Release using pinned OCCT
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+          RAPIDJSON_INCLUDE_DIR="$(brew --prefix rapidjson)/include" ./scripts/build-ipad.sh iphoneos
+
+      - name: Check Release bundle contents, privacy, licenses and signing policy
+        shell: bash
+        run: python3 scripts/check-ipad-beta.py
+
+      - name: Run static iPad Q05 offline/privacy audit
+        shell: bash
+        run: ./scripts/audit-ipad-q05.sh
+
+  ipad-simulator:
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install RapidJSON
+        shell: bash
+        run: brew install rapidjson
+
+      - name: Install Gmsh Python binding into build/pydeps
+        shell: bash
+        run: python3 -m pip install --no-cache-dir --target build/pydeps "gmsh==4.15.2"
+
+      - name: Read pinned OCCT revision
+        id: occt
+        shell: bash
+        run: |
+          set -euo pipefail
+          rev="$(python3 -c 'import re; print(re.search(r"^revision=([0-9a-f]{40})$", open("scripts/build-ipad.sh").read(), re.M).group(1))')"
+          echo "revision=$rev" >> "$GITHUB_OUTPUT"
+
+      - name: Cache OCCT source archive and simulator kernel build
+        uses: actions/cache@v4
+        with:
+          path: |
+            .deps/occt-*.tar.gz
+            .deps/OCCT-*
+            .deps/iphonesimulator
+            build/occt-iphonesimulator
+          key: ${{ runner.os }}-${{ runner.arch }}-occt-iphonesimulator-${{ steps.occt.outputs.revision }}-${{ hashFiles('scripts/build-ipad.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-occt-iphonesimulator-
+
+      - name: Build iPad simulator app using pinned OCCT
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+          RAPIDJSON_INCLUDE_DIR="$(brew --prefix rapidjson)/include" ./scripts/build-ipad.sh iphonesimulator
+
+      - name: Run simulator regression on a dedicated CI iPad simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          udid=""
+          cleanup() {
+            if [[ -n "$udid" ]]; then
+              xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+              xcrun simctl delete "$udid" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+          selection="$(python3 - <<'PY'
+          import json
+          import subprocess
+
+          def load(kind):
+              raw = subprocess.check_output(["xcrun", "simctl", "list", kind, "-j"], text=True)
+              return json.loads(raw)
+
+          def version_key(text):
+              parts = []
+              for piece in str(text).split("."):
+                  digits = "".join(ch for ch in piece if ch.isdigit())
+                  parts.append(int(digits or 0))
+              return tuple(parts)
+
+          devicetypes = load("devicetypes")["devicetypes"]
+          runtimes = [r for r in load("runtimes")["runtimes"]
+                      if r.get("platform") == "iOS" and r.get("isAvailable", True)]
+          runtimes.sort(key=lambda r: version_key(r.get("version", "0")), reverse=True)
+          for runtime in runtimes:
+              supported = {d["identifier"] for d in runtime.get("supportedDeviceTypes", [])}
+              ipads = [d for d in devicetypes
+                       if d.get("productFamily") == "iPad" and d.get("name")
+                       and (not supported or d["identifier"] in supported)]
+              if not ipads:
+                  continue
+              preferred = [d for d in ipads if d["name"] == "iPad Air 11-inch (M4)"]
+              chosen = preferred[0] if preferred else sorted(ipads, key=lambda d: d["name"])[0]
+              print(f"{chosen['identifier']}\t{runtime['identifier']}\t{chosen['name']}\t{runtime.get('name', '')}")
+              break
+          else:
+              raise SystemExit("No available iPad device type with an iOS runtime found")
+          PY
+          )"
+          IFS=$'\t' read -r dev_type_id runtime_id dev_name runtime_name <<< "$selection"
+          sim_name="rad3d-ci-ipad-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
+          udid="$(xcrun simctl create "$sim_name" "$dev_type_id" "$runtime_id")"
+          if [[ -z "$udid" ]]; then
+            echo "FAIL simctl create returned an empty UDID" >&2
+            exit 1
+          fi
+          echo "Created CI simulator $udid ($dev_name, $runtime_name)"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          ./scripts/test-ipad.sh "$udid"
+
+      - name: Independently read back CI simulator STEP exports with Gmsh
+        shell: bash
+        run: |
+          set -euo pipefail
+          step_a="$(python3 - <<'PY'
+          from pathlib import Path
+          files = [p for p in Path("build/ipad-independent").glob("*/general-modeling-A.step")
+                   if p.is_file() and p.stat().st_size > 0]
+          if not files:
+              raise SystemExit("No general-modeling-A.step exported under build/ipad-independent/")
+          print(max(files, key=lambda p: p.stat().st_mtime))
+          PY
+          )"
+          echo "Using CI STEP sample: $step_a"
+          RAD3D_REQUIRE_GMSH=1 ./scripts/test-independent-step.sh "$step_a" ci-general-modeling-A
+          step_b="$(dirname "$step_a")/step-import-B.step"
+          if [[ ! -f "$step_b" ]]; then
+            echo "FAIL missing companion STEP file $step_b" >&2
+            exit 1
+          fi
+          EXPECT_VOLUMES=1 EXPECT_VOLUME=7558.532 EXPECT_BBOX=60,0,0,110.8,25.4,6.35 \
+            RAD3D_REQUIRE_GMSH=1 ./scripts/test-independent-step.sh "$step_b" ci-step-import-B
+
+      - name: Independently validate exported STL mesh geometry
+        shell: bash
+        run: |
+          set -euo pipefail
+          stl_a="$(python3 - <<'PY'
+          from pathlib import Path
+          files = [p for p in Path("build/ipad-independent").glob("*/general-modeling-A.stl")
+                   if p.is_file() and p.stat().st_size > 0]
+          if not files:
+              raise SystemExit("No general-modeling-A.stl exported under build/ipad-independent/")
+          print(max(files, key=lambda p: p.stat().st_mtime))
+          PY
+          )"
+          python3 -B scripts/check-stl-mesh.py "$stl_a" \
+            --expect-size 80,50,6 --expect-volume 23482.407105 \
+            --size-tol 0.01 --volume-rel-tol 0.001

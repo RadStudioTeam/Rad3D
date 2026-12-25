@@ -2,13 +2,45 @@
 # Use a booted iPad simulator. Pass its UDID if more than one is running.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-python3 scripts/check-sketch-style.py
+python3 -B scripts/check-sketch-style.py
 device="${1:-booted}"
+# Xcode 27 hosts simulator windows in DeviceHub.app. Without a window host the
+# simulator app is background-suspended on launch and async self-checks stall.
+dev_dir=$(xcode-select -p 2>/dev/null || true)
+if [[ -n "$dev_dir" && -d "$dev_dir/../Applications/DeviceHub.app" ]]; then
+    open "$dev_dir/../Applications/DeviceHub.app" >/dev/null 2>&1 || true
+else
+    open -a Simulator >/dev/null 2>&1 || true
+fi
+xcrun simctl bootstatus "$device" -b
 app="build/iphonesimulator/apps/ipad/Release-iphonesimulator/Rad3D.app"
 bundle=org.rad3d.ipad
 run_id=$(uuidgen)
 xcrun simctl install "$device" "$app"
 container=$(xcrun simctl get_app_container "$device" "$bundle" data)
+python3 - "$container" "$run_id" <<'PY'
+from pathlib import Path
+import shutil
+import sys
+import time
+import uuid
+
+container = Path(sys.argv[1]).resolve()
+current = sys.argv[2].upper()
+tests = (container / "Library" / "Application Support" / "Projects" / ".tests").resolve()
+if container not in tests.parents or not tests.is_dir():
+    raise SystemExit(0)
+cutoff = time.time() - 24 * 3600
+for entry in tests.iterdir():
+    if entry.is_symlink() or not entry.is_dir() or entry.name.upper() == current:
+        continue
+    try:
+        uuid.UUID(entry.name)
+        if entry.stat().st_mtime < cutoff:
+            shutil.rmtree(entry)
+    except (ValueError, OSError):
+        continue
+PY
 report="$container/tmp/kernel-$run_id.txt"
 pick="$container/tmp/pick-$run_id.txt"
 delivery="$container/tmp/file-delivery-$run_id.txt"
@@ -39,12 +71,12 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 [[ "$check" == "PASS reopen STEP STL" ]] || exit 1
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-file-delivery
-                for ((deliverytry=0; deliverytry<120; ++deliverytry)); do
+                for ((deliverytry=0; deliverytry<240; ++deliverytry)); do
                     if [[ -f "$delivery" ]]; then break; fi
                     sleep 0.5
                 done
                 if [[ ! -f "$delivery" ]]; then
-                    echo "Missing file delivery report after 60 seconds" >&2
+                    echo "Missing file delivery report after 120 seconds" >&2
                     exit 1
                 fi
                 deliveryResult=$(<"$delivery")
@@ -52,12 +84,12 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 [[ "$deliveryResult" == "PASS fileDelivery "* ]] || exit 1
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-general-modeling
-                for ((generaltry=0; generaltry<120; ++generaltry)); do
+                for ((generaltry=0; generaltry<240; ++generaltry)); do
                     if [[ -f "$general_modeling" ]]; then break; fi
                     sleep 0.5
                 done
                 if [[ ! -f "$general_modeling" ]]; then
-                    echo "Missing general modeling report after 60 seconds" >&2
+                    echo "Missing general modeling report after 120 seconds" >&2
                     exit 1
                 fi
                 generalResult=$(<"$general_modeling")
@@ -93,6 +125,24 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 undoResult=$(<"$undo_depth")
                 echo "$undoResult"
                 [[ "$undoResult" == "PASS undoDepth "* ]] || exit 1
+                SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
+                    "$device" "$bundle" --verify-input-latency
+                input_latency="$container/tmp/input-latency-$run_id.txt"
+                for ((latencytry=0; latencytry<240; ++latencytry)); do
+                    if [[ -f "$input_latency" ]]; then break; fi
+                    sleep 0.5
+                done
+                if [[ ! -f "$input_latency" ]]; then
+                    echo "Missing input latency report after 120 seconds" >&2
+                    exit 1
+                fi
+                latencyResult=$(<"$input_latency")
+                echo "$latencyResult"
+                [[ "$latencyResult" == "PASS inputLatency strokes=100 previewSamples=6000 "* ]] || exit 1
+                latency_dir="build/ipad-latency/$run_id"
+                mkdir -p "$latency_dir"
+                cp "$input_latency" "$latency_dir/input-latency.txt"
+                python3 -B scripts/check-ipad-perf.py "$latency_dir/input-latency.txt"
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-frame-rate
                 for ((frtry=0; frtry<120; ++frtry)); do
@@ -149,12 +199,12 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-ui-flow
                 flow="$container/tmp/ui-flow-$run_id.txt"
-                for ((flowtry=0; flowtry<120; ++flowtry)); do
+                for ((flowtry=0; flowtry<240; ++flowtry)); do
                     if [[ -f "$flow" ]]; then break; fi
                     sleep 0.5
                 done
                 if [[ ! -f "$flow" ]]; then
-                    echo "Missing UI flow report after 60 seconds" >&2
+                    echo "Missing UI flow report after 120 seconds" >&2
                     exit 1
                 fi
                 flowResult=$(<"$flow")
@@ -166,23 +216,66 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 for ext in rad3d step stl; do
                     cp "$container/Library/Application Support/Projects/.tests/$run_id/安装板验证.$ext" "$samples/"
                 done
+                if [[ -n "${RAD3D_SIM_EXTRA_MODES:-}" ]]; then
+                    read -r -a extra_specs <<< "$RAD3D_SIM_EXTRA_MODES"
+                    for spec in "${extra_specs[@]}"; do
+                        mode=${spec%%:*}
+                        prefix=${spec#*:}
+                        report_extra="$container/tmp/$mode-$run_id.txt"
+                        SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
+                            "$device" "$bundle" "--verify-$mode"
+                        for ((extratry=0; extratry<360; ++extratry)); do
+                            if [[ -f "$report_extra" ]]; then break; fi
+                            sleep 0.5
+                        done
+                        if [[ ! -f "$report_extra" ]]; then
+                            echo "Missing extra report $mode after 180 seconds" >&2
+                            exit 1
+                        fi
+                        extraResult=$(<"$report_extra")
+                        echo "$extraResult"
+                        [[ "$extraResult" == "$prefix"* ]] || exit 1
+                    done
+                fi
                 xcrun simctl launch --terminate-running-process "$device" "$bundle" >/dev/null
                 echo "$samples"
-                if [[ -f "$independent_dir/general-modeling-A.stl" ]]; then
-                    if [[ -x "${BAMBU_STUDIO_BIN:-/Applications/BambuStudio.app/Contents/MacOS/BambuStudio}" ]]; then
-                        RAD3D_INDEPENDENT_DIR="$independent_dir/readback" \
-                            ./scripts/test-independent-readback.sh "$independent_dir/general-modeling-A.stl" "$run_id"
-                    else
-                        echo "SKIP independentReadback: Bambu Studio not installed"
-                    fi
+                if [[ "${RAD3D_REQUIRE_READBACK:-0}" == 1 ]]; then
+                    export RAD3D_REQUIRE_GMSH=1
                 fi
-                if PYTHONPATH="${GMSH_PYTHONPATH:-build/pydeps}" python3 -c 'import gmsh' >/dev/null 2>&1; then
+                if [[ -x "${BAMBU_STUDIO_BIN:-/Applications/BambuStudio.app/Contents/MacOS/BambuStudio}" ]]; then
+                    [[ -s "$independent_dir/general-modeling-A.stl" ]] || {
+                        echo "Missing general-modeling-A.stl for independent readback" >&2
+                        exit 1
+                    }
+                    RAD3D_INDEPENDENT_DIR="$independent_dir/readback" \
+                        ./scripts/test-independent-readback.sh "$independent_dir/general-modeling-A.stl" "$run_id"
+                elif [[ "${RAD3D_REQUIRE_READBACK:-0}" == 1 ]]; then
+                    echo "Missing Bambu Studio required for independent STL readback" >&2
+                    exit 1
+                else
+                    echo "SKIP independentReadback: Bambu Studio not installed"
+                fi
+                if [[ "${RAD3D_REQUIRE_GMSH:-0}" == 1 ]] || PYTHONPATH="${GMSH_PYTHONPATH:-build/pydeps}" python3 -c 'import gmsh' >/dev/null 2>&1; then
+                    [[ -s "$independent_dir/general-modeling-A.step" && -s "$independent_dir/step-import-B.step" ]] || {
+                        echo "Missing STEP files for independent readback" >&2
+                        exit 1
+                    }
                     ./scripts/test-independent-step.sh "$independent_dir/general-modeling-A.step" "$run_id" || exit 1
                     EXPECT_VOLUMES=1 EXPECT_VOLUME=7558.532 EXPECT_BBOX=60,0,0,110.8,25.4,6.35 \
                         ./scripts/test-independent-step.sh "$independent_dir/step-import-B.step" "$run_id-B" || exit 1
+                elif [[ "${RAD3D_REQUIRE_READBACK:-0}" == 1 ]]; then
+                    echo "Missing Gmsh required for independent STEP readback" >&2
+                    exit 1
                 else
                     echo "SKIP independentStepReadback: gmsh not installed"
                 fi
+                # Samples and independent readbacks are already copied to build/.
+                # Remove this run's sandbox projects so .tests does not grow forever.
+                case "$container" in
+                    *CoreSimulator*"/data/Containers/Data/Application/"*)
+                        rm -rf "$container/Library/Application Support/Projects/.tests/$run_id"
+                        ;;
+                esac
                 exit 0
             fi
             sleep 0.5

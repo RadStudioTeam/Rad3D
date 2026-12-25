@@ -1022,6 +1022,7 @@ void verifySyntheticHistories(const TempDir& temp,const Scenario& scenario) {
     Feature healthyEmptyName;
     healthyEmptyName.id=h.nextFeatureId++;
     healthyEmptyName.kind=FeatureKind::SketchForm;
+    healthyEmptyName.sketchId=1;
     healthyEmptyName.name=L"";
     healthyEmptyName.operation=FeatureOp::NewBody;
     healthyEmptyName.extent=2.0;

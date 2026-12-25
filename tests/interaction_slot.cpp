@@ -46,6 +46,13 @@ void testSlotGeometryAndSharedQueries() {
               slot.segments[3].flags == RAD_SEGMENT_ARC,
           "slot arcs");
 
+    rad_profile_view reused{{1, 2}, 0, 0, 0, 14, 6, 0.5};
+    rad_segment_view reusedSegments[4]{};
+    const rad_slot_config resetConfig{{0, 0}, {40, 0}, 10};
+    check(rad_slot_profile_v1(&resetConfig, &reused, reusedSegments) == 1 &&
+              reused.ellipse_x == 0 && reused.ellipse_y == 0 && reused.ellipse_angle == 0,
+          "slot clears stale ellipse fields on reused profile");
+
     rad_hit_config config{sizeof(rad_hit_config), 1, 100, 300, 5, 0, 14, 7};
     auto view = [](rad_uv p) { return rad_uv{100 + p.u * 5, 300 - p.v * 5}; };
     rad_hit hit{};

@@ -3,6 +3,7 @@
 /dist/
 /out/
 /.vs/
+/website/node_modules/
 /CMakeUserPresets.json
 *.user
 /apps/android/.gradle/
@@ -11,3 +12,11 @@
 /apps/android/app/.cxx/
 /apps/android/app/build/
 .DS_Store
+.wrangler/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+**/xcuserdata/
+*.xcuserstate

@@ -1,0 +1,14 @@
+{
+  "name": "rad3d-website",
+  "version": "0.0.1-beta",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/site.js --bundle --format=esm --target=es2020 --minify --outfile=assets/js/site.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "lucide": "1.96.0",
+    "morphicons": "2.0.2"
+  }
+}

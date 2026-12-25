@@ -33,7 +33,7 @@ struct Feature {
     int form=0;                    // 0 Extrude, 1 RevolveU, 2 RevolveV
     FeatureOp operation=FeatureOp::NewBody;
     double extent=0;               // signed mm (unused for ThroughCut)
-    bool reverse=false;            // ThroughCut direction
+    bool reverse=false;            // ThroughCut direction; CutDepth flips signed extent direction
     std::vector<int> regions;      // chosen region indices
 
     // ToolApply: params applied to targetBodyId. For modifiers (Fillet,

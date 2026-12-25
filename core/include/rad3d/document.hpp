@@ -138,7 +138,6 @@ private:
     Bodies current;
     std::vector<Snapshot> past, future;
     FeatureHistory features;
-    bool featureCommit=false;
     void markDetachedIfActive(const char* reason);
     bool rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error,const Sketch* replacement=nullptr);
     bool resolveSketchSupport(const Bodies& bodies,Sketch& sketch,std::string& error) const;

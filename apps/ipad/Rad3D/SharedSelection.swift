@@ -22,7 +22,9 @@ enum SharedSelection {
             let first = UInt32(segments.count)
             profiles.append(rad_profile_view(
                 start: rad_uv(u:p.start.u,v:p.start.v), radius:p.radius,
-                first_segment:first, segment_count:UInt32(p.chain.count)))
+                first_segment:first, segment_count:UInt32(p.chain.count),
+                ellipse_x:p.ellipse?.x ?? 0, ellipse_y:p.ellipse?.y ?? 0,
+                ellipse_angle:p.ellipse?.angle ?? 0))
             for seg in p.chain {
                 var flags: UInt32 = 0
                 if seg.through != nil { flags |= UInt32(RAD_SEGMENT_ARC) }

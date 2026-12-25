@@ -69,13 +69,7 @@ struct ArcGeometry {
 };
 
 // Same circumcenter / directed-sweep convention as SketchProfile.arcGeometry.
-inline bool arcGeometry(const rad_profile_view& profile, const rad_segment_view* segments,
-                        uint32_t edge, ArcGeometry& result) {
-    const auto& segment = segments[profile.first_segment + edge];
-    if (!(segment.flags & RAD_SEGMENT_ARC)) return false;
-    const rad_uv a = segmentFrom(profile, segments, edge);
-    const rad_uv b = segment.end;
-    const rad_uv m = segment.through;
+inline bool arcGeometryFromPoints(rad_uv a, rad_uv m, rad_uv b, ArcGeometry& result) {
     const double x = m.u - a.u, y = m.v - a.v;
     const double u = b.u - a.u, v = b.v - a.v;
     const double det = 2 * (x * v - y * u);
@@ -92,6 +86,57 @@ inline bool arcGeometry(const rad_profile_view& profile, const rad_segment_view*
     const double sweep = positiveAngle(am - a0) <= ccw + 1e-9 ? ccw : ccw - 2 * kPi;
     result = {{cx, cy}, radius, a0, sweep};
     return true;
+}
+
+inline bool arcGeometry(const rad_profile_view& profile, const rad_segment_view* segments,
+                        uint32_t edge, ArcGeometry& result) {
+    const auto& segment = segments[profile.first_segment + edge];
+    if (!(segment.flags & RAD_SEGMENT_ARC)) return false;
+    return arcGeometryFromPoints(segmentFrom(profile, segments, edge), segment.through,
+                                 segment.end, result);
+}
+
+// Single numeric target for arc radius / center-angle sweep / arc length edits.
+// Radius keeps center and signed sweep (endpoints radial); sweep and arc length
+// keep center, radius and start point, preserving CW/CCW sign. Sweep angle must
+// stay strictly inside (0, 2*pi). Shared by C measure-edit and C++ solver edits.
+inline bool arcNumericTarget(const ArcGeometry& arc, uint32_t field, double value,
+                             rad_uv& first, rad_uv& last, rad_uv& through) {
+    if (!std::isfinite(value) || !(arc.radius > 0) || std::abs(arc.sweep) < 1e-12) return false;
+    if (!(std::abs(value) <= 100000)) return false;
+    if (field != RAD_MEASURE_RADIUS && !(value > 0)) return false;
+    const double radius = field == RAD_MEASURE_RADIUS ? value : arc.radius;
+    const double magnitude =
+        field == RAD_MEASURE_SWEEP ? value * (kPi / 180.0)
+        : field == RAD_MEASURE_ARC_LENGTH ? value / radius
+        : std::abs(arc.sweep);
+    if (!(radius > 1e-7) || !(magnitude > 0) || !(magnitude < 2 * kPi - 1e-12)) return false;
+    const double turn = arc.sweep < 0 ? -magnitude : magnitude;
+    first = {arc.center.u + radius * std::cos(arc.startAngle),
+             arc.center.v + radius * std::sin(arc.startAngle)};
+    last = {arc.center.u + radius * std::cos(arc.startAngle + turn),
+            arc.center.v + radius * std::sin(arc.startAngle + turn)};
+    through = {arc.center.u + radius * std::cos(arc.startAngle + turn * 0.5),
+               arc.center.v + radius * std::sin(arc.startAngle + turn * 0.5)};
+    return std::isfinite(first.u) && std::isfinite(first.v) &&
+           std::isfinite(last.u) && std::isfinite(last.v);
+}
+
+// Affine chord map carrying an arc midpoint from (oldA, oldB) to (newA, newB)
+// after a solver moved endpoints; preserves arc bulge ratio and side.
+inline rad_uv mapArcThrough(rad_uv oldA, rad_uv oldM, rad_uv oldB, rad_uv newA, rad_uv newB) {
+    const double dx = oldB.u - oldA.u, dy = oldB.v - oldA.v;
+    const double oldLen = std::hypot(dx, dy);
+    const double nx = newB.u - newA.u, ny = newB.v - newA.v;
+    const double newLen = std::hypot(nx, ny);
+    if (oldLen < 1e-9 || newLen < 1e-9) return oldM;
+    const double tx = dx / oldLen, ty = dy / oldLen;
+    const double mx = oldM.u - oldA.u, my = oldM.v - oldA.v;
+    const double along = (mx * tx + my * ty) / oldLen;
+    const double perp = (-mx * ty + my * tx) / oldLen;
+    const double ux = nx / newLen, uy = ny / newLen;
+    return {newA.u + (along * ux - perp * uy) * newLen,
+            newA.v + (along * uy + perp * ux) * newLen};
 }
 
 inline void consider(rad_hit& best, bool& found, const rad_pick& pick, double distance,
@@ -124,6 +169,12 @@ inline bool validGeometry(const rad_profile_view* profiles, uint32_t profileCoun
             p.first_segment > segmentCount ||
             p.segment_count > segmentCount - p.first_segment)
             return false;
+        if (p.ellipse_x != 0 || p.ellipse_y != 0 || p.ellipse_angle != 0) {
+            if (!std::isfinite(p.ellipse_x) || !std::isfinite(p.ellipse_y) ||
+                !std::isfinite(p.ellipse_angle) || !(p.ellipse_x > 0) || !(p.ellipse_y > 0) ||
+                p.radius != 0 || p.segment_count != 0)
+                return false;
+        }
         for (uint32_t j = 0; j < p.segment_count; ++j) {
             const auto& s = segments[p.first_segment + j];
             if ((s.flags & ~uint32_t(RAD_SEGMENT_ARC | RAD_SEGMENT_RESTART)) != 0 ||

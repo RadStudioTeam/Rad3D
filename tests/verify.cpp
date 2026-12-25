@@ -161,7 +161,9 @@ int main(int argc, char** argv) try {
         const auto folder=std::filesystem::temp_directory_path()/rad3d::Document().documentId();
         if (!std::filesystem::create_directory(folder)) throw std::runtime_error("Cannot stage test");
         auto path=[&](const char* ext) {
-            auto u8=(folder/std::filesystem::u8path(std::string("安装板")+ext)).u8string();
+            const std::string name=std::string("安装板")+ext;
+            auto u8=(folder/std::filesystem::path(std::u8string_view(
+                reinterpret_cast<const char8_t*>(name.data()),name.size()))).u8string();
             return std::string(u8.begin(),u8.end());
         };
         auto project=path(".rad3d");
@@ -492,6 +494,49 @@ static void verifySketchTools() {
     check(rejects(s,{"circularPattern",{7},0,5,{},90}),"reject duplicate angle");
     apply(arc,{"mirror",{1},0,2,{},90});
     check(arc.profiles.back().chain.front().through->u>0,"mirror arc midpoint");
+
+    auto ellipseSketch=s;
+    Profile ellipseProfile;
+    ellipseProfile.start={0,0};
+    ellipseProfile.ellipse=Ellipse{10,4,0.3};
+    ellipseSketch.profiles={ellipseProfile};
+    check(rejects(ellipseSketch,{"circularPattern",{0},0,2,{0,0},360,true}),
+          "P2-10 reject ellipse 180-degree pattern about its own centre");
+    auto ellipseRing=ellipseSketch;
+    apply(ellipseRing,{"circularPattern",{0},0,4,{20,0},360,true});
+    check(ellipseRing.profiles.size()==4,"ellipse pattern about external centre succeeds");
+
+    Profile axisEllipse;
+    axisEllipse.start={5,5};
+    axisEllipse.ellipse=Ellipse{10,4,0};
+    Sketch ellipseMirror=s;
+    ellipseMirror.profiles={axisEllipse};
+    check(rejects(ellipseMirror,{"mirror",{0},0,2,{5,5},0,false}),
+          "P2-10 reject mirror of ellipse across symmetry axis through its centre");
+    apply(ellipseMirror,{"mirror",{0},0,2,{0,0},0,false});
+    check(ellipseMirror.profiles.size()==2 &&
+          std::abs(ellipseMirror.profiles.back().start.v+5)<1e-6 &&
+          ellipseMirror.profiles.back().ellipse.has_value(),
+          "non-overlapping ellipse mirror succeeds");
+
+    Profile axisPoint;
+    axisPoint.start={3,4};
+    axisPoint.standalonePoint=true;
+    Sketch pointMirror=s;
+    pointMirror.profiles={axisPoint};
+    check(rejects(pointMirror,{"mirror",{0},0,2,{0,4},0,false}),
+          "P2-10 reject mirror of standalone point lying on mirror axis");
+    Sketch pointPattern=s;
+    pointPattern.profiles={axisPoint};
+    check(rejects(pointPattern,{"circularPattern",{0},0,4,{3,4},360,true}),
+          "P2-10 reject standalone point circular pattern about itself");
+    apply(pointPattern,{"circularPattern",{0},0,4,{0,0},360,true});
+    check(pointPattern.profiles.size()==4,"standalone point circular pattern about external pivot succeeds");
+
+    Sketch ellipseRotate=s;
+    ellipseRotate.profiles={axisEllipse};
+    check(rejects(ellipseRotate,{"rotate",{0},0,2,{5,5},180}),
+          "P2-10 reject 180-degree in-place rotation that leaves ellipse profile identical");
 }
 
 void verifySketchAPI() {

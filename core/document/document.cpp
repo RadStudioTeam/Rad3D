@@ -1,6 +1,7 @@
 #include <rad3d/document.hpp>
 #include <rad3d/advanced.hpp>
 #include <rad3d/regions.hpp>
+#include <Standard_Failure.hxx>
 #include <algorithm>
 #include <cctype>
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -50,6 +52,17 @@ std::string toUtf8(std::wstring_view text) {
         }
     }
     return out;
+}
+
+std::string occtFailureText(const Standard_Failure& error) {
+    const char* text=nullptr;
+    try { text=error.what(); } catch (...) {}
+    if (!text || !*text) return {};
+    try { return std::string(text); } catch (...) { return {}; }
+}
+
+bool isFaceIndexTool(ToolKind kind) {
+    return kind==ToolKind::Shell || kind==ToolKind::PushPull || kind==ToolKind::OffsetFaces;
 }
 
 bool finitePoint(Point p) { return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z); }
@@ -112,6 +125,55 @@ bool matchSupportFace(const Body& body,const SketchSupport& support,FaceFingerpr
     return false;
 }
 
+// Remaps a captured planar face fingerprint (normal, plane origin, anchor) onto
+// planar faces of a rebuilt solid using the same tolerances as matchSupportFace:
+// same normal and tangential anchor within kSupportAnchorTolerance, preferring an
+// exact plane offset match and otherwise allowing a unique slide along the normal.
+// Ambiguous or missing matches return false so callers fail explicitly instead of
+// applying to a wrong face index.
+bool matchFaceFingerprint(const FaceFingerprint& refFace,
+                          const std::vector<FaceFingerprint>& faces,
+                          FaceFingerprint& resolved) {
+    const Point n=refFace.normal;
+    if (!finitePoint(n) || std::abs(lengthOf(n)-1.0)>1e-3 ||
+        !finitePoint(refFace.anchor) || !finitePoint(refFace.planeOrigin))
+        return false;
+    std::vector<const FaceFingerprint*> exact, anchored;
+    for (const auto& face:faces) {
+        if (dot(face.normal,n)<1.0-1e-5) continue;
+        const Point delta=subtract(face.anchor,refFace.anchor);
+        const double along=dot(delta,n);
+        const double anchor=lengthOf(Point{delta.x-n.x*along,delta.y-n.y*along,delta.z-n.z*along});
+        if (anchor>kSupportAnchorTolerance) continue;
+        anchored.push_back(&face);
+        if (std::abs(dot(subtract(face.planeOrigin,refFace.planeOrigin),n))<=kSupportPlaneTolerance)
+            exact.push_back(&face);
+    }
+    if (exact.size()==1) {
+        resolved=*exact.front();
+        return true;
+    }
+    if (exact.size()>1 || anchored.size()>1) {
+        // Multiple equal-anchor candidates: accept the original index only if it
+        // is one of them and its tangential anchor is still at the reference anchor.
+        const FaceFingerprint* byIndex=nullptr;
+        for (const FaceFingerprint* candidate:anchored) {
+            if (candidate->index==refFace.index) {
+                if (byIndex) return false;
+                byIndex=candidate;
+            }
+        }
+        if (!byIndex) return false;
+        resolved=*byIndex;
+        return true;
+    }
+    if (anchored.size()==1) {
+        resolved=*anchored.front();
+        return true;
+    }
+    return false;
+}
+
 Point crossProduct(Point a,Point b) {
     return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};
 }
@@ -144,7 +206,7 @@ FacePlacement facePlacement(const Solid& source,const Solid& target,const ToolPa
     auto plane=[](const Solid& solid,int id) {
         auto faces=solid.planarFaceFingerprints();
         auto it=std::ranges::find(faces,id,&FaceFingerprint::index);
-        if (it==faces.end()) throw std::invalid_argument("贴合需要两个平面");
+        if (it==faces.end()) throw std::invalid_argument("贴合需要两个有效平面引用，请重新指定 (Align planar face reference invalid)");
         return *it;
     };
     auto a=plane(source,tool.elements.at(1)), b=plane(target,tool.elements.at(2));
@@ -284,13 +346,27 @@ Solid buildSketchTool(const Document& scratch,const Sketch& s,FeatureOp op,int f
         for (int i:cell) picked.push_back(s.profiles.at(i));
     }
     const auto& profiles=cell.empty()?s.profiles:picked;
-    if (op==FeatureOp::ThroughCut) {
-        const Body& body=scratch.get(target);
-        if (!body.visible) throw std::invalid_argument("Hidden target");
-        if (body.solid.isMesh()) throw std::invalid_argument("Through cut requires an exact target");
-        return Solid::formThrough(s.plane,profiles,reverse?1:-1,body.solid,regions);
+    try {
+        if (op==FeatureOp::ThroughCut) {
+            const Body& body=scratch.get(target);
+            if (!body.visible) throw std::invalid_argument("目标实体已隐藏 (Hidden target)");
+            if (body.solid.isMesh()) throw std::invalid_argument("贯穿切除需要精确实体目标 (Through cut requires an exact target)");
+            return Solid::formThrough(s.plane,profiles,reverse?1:-1,body.solid,regions);
+        }
+        // extent is stored signed along the sketch normal (CutDepth callers pass -abs by
+        // default to cut along -normal); CutDepth reverse flips that signed extent so
+        // creation and feature replay use the identical effective direction.
+        if (!std::isfinite(extent) || std::abs(extent)<1e-7 || std::abs(extent)>1e6)
+            throw std::invalid_argument("成型尺寸必须为非零有限值且不超过 1e6 mm (Zero or nonfinite extent)");
+        const double signedExtent = (op==FeatureOp::CutDepth && reverse) ? -extent : extent;
+        return Solid::form(s.plane,profiles,formFromIndex(form),signedExtent,regions);
+    } catch (const std::invalid_argument& error) {
+        throw std::invalid_argument(std::string("成型参数或轮廓区域无效 (Invalid form profile/region): ")+
+                                    (error.what()?error.what():""));
+    } catch (const std::runtime_error& error) {
+        throw std::runtime_error(std::string("成型几何构建失败 (Form failed): ")+
+                                 (error.what()?error.what():""));
     }
-    return Solid::form(s.plane,profiles,formFromIndex(form),extent,regions);
 }
 
 Sketch closedSection(const Sketch& source,int profile,const char* label) {
@@ -334,7 +410,7 @@ Solid buildProfilePair(FeatureKind kind,const Sketch& a,int profileA,const Sketc
     if (!outcome.ok || !outcome.solid) {
         std::string detail=outcome.message;
         if (detail.empty()) detail="loft failed";
-        throw std::invalid_argument(detail);
+        throw std::invalid_argument("放样失败：截面无效或不兼容 (Loft failed): "+detail);
     }
     return *outcome.solid;
 }
@@ -418,8 +494,9 @@ std::vector<int> mapEdgeReferences(const Solid& solid,const std::vector<EdgeRefe
         }
         if (best==0) {
             std::ostringstream message;
-    message<<"Edge reference lost: edgeRef["<<index<<"] originalIndex="
-                   <<ref.originalIndex<<" has no matching edge on the target body";
+            message<<"Edge reference lost: edgeRef["<<index<<"] originalIndex="
+                   <<ref.originalIndex<<" has no matching edge on the target body"
+                   <<"；边引用已失效，请重新指定";
             throw std::runtime_error(message.str());
         }
         mapped.push_back(best);
@@ -429,7 +506,7 @@ std::vector<int> mapEdgeReferences(const Solid& solid,const std::vector<EdgeRefe
 
 template<class T> auto findBody(T& bodies, int id) {
     auto it = std::ranges::find(bodies,id,&Body::id);
-    if (it == bodies.end()) throw std::invalid_argument("Unknown body");
+    if (it == bodies.end()) throw std::invalid_argument("未知实体 (Unknown body)");
     return it;
 }
 std::string makeIdentity() {
@@ -623,14 +700,14 @@ void Document::setVisibilities(const std::vector<int>& visibleBodies,const std::
 }
 
 void Document::combine(int a, int b, BooleanOp op, bool keep) {
-    if (a == b) throw std::invalid_argument("Same operand");
+    if (a == b) throw std::invalid_argument("布尔目标与工具实体不能相同 (Same operand)");
     auto next = current;
     auto& target = *findBody(next,a);
     auto tool = findBody(next,b);
-    if (!target.visible || !tool->visible) throw std::invalid_argument("Hidden operand");
+    if (!target.visible || !tool->visible) throw std::invalid_argument("布尔源实体必须可见 (Hidden operand)");
     auto result = target.solid.combine(op,tool->solid);
-    if (op == BooleanOp::Cut && result.metrics().volume_mm3 >= target.solid.metrics().volume_mm3)
-        throw std::runtime_error("Nothing removed");
+    if (op == BooleanOp::Cut && !(result.metrics().volume_mm3 < target.solid.metrics().volume_mm3-1e-9))
+        throw std::runtime_error("差集未切除任何材料：与目标无交集 (Nothing removed)");
     target.solid = std::move(result);
     if (keep) tool->visible = false;
     else next.erase(tool);
@@ -641,10 +718,10 @@ void Document::combine(int a, int b, BooleanOp op, bool keep) {
 void Document::cutProfile(int id,const Solid& cutter) {
     auto next=current;
     auto& target=*findBody(next,id);
-    if (!target.visible) throw std::invalid_argument("Hidden target");
+    if (!target.visible) throw std::invalid_argument("目标实体已隐藏 (Hidden target)");
     auto result=target.solid.combine(BooleanOp::Cut,cutter);
     if (!(result.metrics().volume_mm3<target.solid.metrics().volume_mm3-1e-9))
-        throw std::runtime_error("No intersection");
+        throw std::runtime_error("切除轮廓与目标实体无交集 (No intersection)");
     target.solid=std::move(result);
     commit(std::move(next));
     markDetachedIfActive("Profile cut");
@@ -652,12 +729,12 @@ void Document::cutProfile(int id,const Solid& cutter) {
 
 int Document::apply(int id,const ToolParams& p) {
     const auto& body=get(id);
-    if (!body.visible || body.solid.isMesh()) throw std::invalid_argument("Select a visible solid");
+    if (!body.visible || body.solid.isMesh()) throw std::invalid_argument("请选择可见的精确实体 (Select a visible solid)");
     if (p.kind==ToolKind::Align) {
         if ((p.elements.size()!=1 && p.elements.size()!=3) || p.elements.front()==id || p.axis<0 || p.axis>2)
-            throw std::invalid_argument("请选择另一实体");
+            throw std::invalid_argument("对齐目标无效：请选择另一实体并指定 0..2 的轴 (Invalid Align target or axis)");
         const auto& other=get(p.elements.front());
-        if (!other.visible || other.solid.isMesh()) throw std::invalid_argument("对齐目标不可用");
+        if (!other.visible || other.solid.isMesh()) throw std::invalid_argument("对齐目标不可用：隐藏或为网格 (Align target unavailable)");
         if (p.elements.size()==3) {
             auto m=facePlacement(body.solid,other.solid,p);
             auto next=current;
@@ -669,6 +746,8 @@ int Document::apply(int id,const ToolParams& p) {
         auto a=body.solid.center(), b=other.solid.center();
         ToolParams move;
         move.vector={p.axis==0?b.x-a.x:0,p.axis==1?b.y-a.y:0,p.axis==2?b.z-a.z:0};
+        // Idempotent align: already aligned along this axis needs no Move (zero Move is rejected).
+        if (std::hypot(move.vector.x,std::hypot(move.vector.y,move.vector.z))<=1e-9) return id;
         return apply(id,move);
     }
     auto results=body.solid.evaluate(p);
@@ -695,11 +774,17 @@ int Document::apply(int id,const ToolParams& p) {
 
 const Sketch& Document::sketch(int id) const {
     auto it=std::ranges::find(drawings,id,&Sketch::id);
-    if (it==drawings.end()) throw std::invalid_argument("Unknown sketch");
+    if (it==drawings.end()) throw std::invalid_argument("未知草图 (Unknown sketch)");
     return *it;
 }
 
 int Document::putSketch(Sketch s,bool independent) {
+    // Structural/geometry validation runs before commit. Residual constraint
+    // consistency is intentionally not rejected here: action:"put" stages
+    // geometry-only edits that may temporarily violate constraints so the UI can
+    // display violated/overConstrained flags (tests/sketch_style.cpp). The
+    // stricter residual check lives in constraints::check(), which the C ABI
+    // reshape and pattern paths call explicitly.
     s.validate();
     auto next=drawings;
     const bool create=s.id==0;
@@ -709,7 +794,7 @@ int Document::putSketch(Sketch s,bool independent) {
         next.push_back(s);
     } else {
         auto it=std::ranges::find(next,s.id,&Sketch::id);
-        if (it==next.end()) throw std::invalid_argument("Unknown sketch");
+        if (it==next.end()) throw std::invalid_argument("未知草图 (Unknown sketch)");
         *it=s;
     }
     commit(current,std::move(next));
@@ -765,7 +850,7 @@ int Document::mergeSketch(Sketch s,Solid tool,int target) {
     auto result=body.solid.combine(BooleanOp::Fuse,tool);
     const auto before=body.solid.metrics().volume_mm3;
     if (!(result.metrics().volume_mm3>before+1e-9))
-        throw std::runtime_error("Merge adds no material or fails");
+        throw std::runtime_error("合并拉伸未增加材料或布尔失败 (Merge adds no material or fails)");
     body.solid=std::move(result);
     commit(std::move(staged.current),std::move(staged.drawings));
     nextId=staged.nextId;
@@ -976,6 +1061,11 @@ int Document::applyToolFeature(int target,const ToolParams& tool) {
     Document staged=restore(current,nextId,drawings,serial,identity,rev);
     const Solid beforeSolid=get(target).solid;
     const int result=staged.apply(target,tool);
+    // Idempotent tools (e.g. axis-aligned Align) deliberately return without
+    // committing to their staged document. Do not record a duplicate feature
+    // or consume an undo step when no geometry changed.
+    if (staged.revision() == rev)
+        return result;
     transformBoundSupports(staged.current,staged.drawings,target,tool,beforeSolid);
     std::string supportError;
     if (!staged.refreshSketchSupports(staged.current,staged.drawings,false,supportError))
@@ -1155,19 +1245,20 @@ bool Document::updateFeature(int id,const Feature& updated,std::string& error) {
     error.clear();
     auto it=std::ranges::find(features.list,id,&Feature::id);
     if (it==features.list.end()) {
-        error="Unknown feature #"+std::to_string(id);
+        error="Unknown feature #"+std::to_string(id)+"（未知特征）";
         return false;
     }
     if (features.detached) {
-        error="Feature history is detached: direct edits prevent parametric rebuild";
+        error="Feature history is detached: direct edits prevent parametric rebuild（特征历史已分离，直接编辑后不能参数化重建）";
         return false;
     }
     if (updated.id!=id) {
-        error="Feature id mismatch: expected #"+std::to_string(id)+", got #"+std::to_string(updated.id);
+        error="Feature id mismatch: expected #"+std::to_string(id)+", got #"+std::to_string(updated.id)+
+              "（特征 ID 不匹配）";
         return false;
     }
     if (updated.kind!=it->kind) {
-        error="Feature kind cannot change for feature #"+std::to_string(id);
+        error="Feature kind cannot change for feature #"+std::to_string(id)+"（特征类型不能修改）";
         return false;
     }
     std::vector<Feature> recipe=features.list;
@@ -1253,19 +1344,24 @@ bool Document::replaceSketch(const Sketch& replacement,bool rebuildIfReferenced,
         putSketch(replacement,true);
         return true;
     }
-    // putSketch records the pre-edit state and updateFeatureSketch records the
-    // intermediate state.  Drop the intermediate snapshot so one undo returns
-    // to both the previous geometry and its previous body.
-    Document before=*this;
-    putSketch(replacement,true);
-    if (!updateFeatureSketch(replacement,error)) {
-        *this=std::move(before);
+    // Stage the whole sketch replacement + feature rebuild without touching
+    // this document's history, then commit the final body/sketch/history once.
+    // This preserves the full history budget and makes success exactly one
+    // undo step even when the past stack is already at capacity.
+    Document staged=*this;
+    staged.putSketch(replacement,true);
+    if (!staged.updateFeatureSketch(replacement,error)) {
         return false;
     }
-    if (!past.empty()) {
-        historyMemory-=past.back().bytes;
-        past.pop_back();
-    }
+    auto nextBodies=std::move(staged.current);
+    auto nextSketches=std::move(staged.drawings);
+    auto nextFeatures=std::move(staged.features);
+    const int newNextId=staged.nextId;
+    const int newSerial=staged.serial;
+    commit(std::move(nextBodies),std::move(nextSketches));
+    nextId=newNextId;
+    serial=newSerial;
+    features=std::move(nextFeatures);
     return true;
 }
 
@@ -1273,7 +1369,7 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                                     const Sketch* replacement) {
     error.clear();
     if (features.detached) {
-        error="Feature history is detached: direct edits prevent parametric rebuild";
+        error="Feature history is detached: direct edits prevent parametric rebuild（特征历史已分离）";
         return false;
     }
     for (auto& f:recipe) {
@@ -1290,12 +1386,165 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
         if (storeBroken) features.list=std::move(recipe);
         return false;
     };
+    // Executes one recorded feature on an isolated scratch/replay document.
+    // Unqualified drawings below intentionally read this->drawings (live sketches),
+    // matching the historical replay contract for both scratch and reference passes.
+    struct FaceReferenceSnapshot {
+        std::vector<int> elements;
+        std::vector<FaceFingerprint> planar;
+    };
+    auto runFeature=[&](Document& targetDoc,Feature& f,const Sketch* repl,
+                        const FaceReferenceSnapshot* faceRef) {
+        if (f.kind==FeatureKind::SketchForm) {
+            if (!validSketchOperation(f.operation))
+                throw std::invalid_argument("未知成型特征操作 (Unknown feature operation)");
+            if (f.form<0 || f.form>2)
+                throw std::invalid_argument("未知成型方式 (Unknown form)");
+            if (f.sketchId<=0)
+                throw std::runtime_error("草图引用缺失 Missing sketch #"+std::to_string(f.sketchId));
+            const Sketch* live=nullptr;
+            for (const auto& s:drawings) {
+                if (s.id==f.sketchId) { live=&s; break; }
+            }
+            if (!live)
+                throw std::runtime_error("草图引用缺失 Missing sketch #"+std::to_string(f.sketchId));
+            Sketch s=repl && repl->id==f.sketchId ? *repl : *live;
+            const bool exists=hasSketch(targetDoc,f.sketchId);
+            if (exists) {
+                s.id=f.sketchId;
+            } else {
+                s.id=0;
+                if (targetDoc.nextSketchId()!=f.sketchId) {
+                    std::ostringstream message;
+                    message<<"Sketch id mismatch: expected #"<<f.sketchId
+                           <<" but the next free sketch id is #"<<targetDoc.nextSketchId()
+                           <<"（草图编号不匹配）";
+                    throw std::runtime_error(message.str());
+                }
+            }
+            const int target=f.operation==FeatureOp::NewBody?0:f.targetBodyId;
+            if (f.operation!=FeatureOp::NewBody && target<=0)
+                throw std::runtime_error("目标实体缺失 Missing target body #"+std::to_string(target));
+            if (s.support.bound()) {
+                std::string supportError;
+                if (!targetDoc.resolveSketchSupport(targetDoc.current,s,supportError))
+                    throw std::runtime_error(supportError);
+            }
+            Solid tool=buildSketchTool(targetDoc,s,f.operation,f.form,f.extent,f.reverse,f.regions,target,f.cell);
+            int result=0;
+            if (f.operation==FeatureOp::NewBody)
+                result=targetDoc.formSketch(std::move(s),std::move(tool),f.name,0);
+            else if (f.operation==FeatureOp::Merge)
+                result=targetDoc.mergeSketch(std::move(s),std::move(tool),target);
+            else
+                result=targetDoc.formSketch(std::move(s),std::move(tool),f.name,target);
+            if (!exists && !hasSketch(targetDoc,f.sketchId))
+                throw std::runtime_error("Sketch id mismatch: sketch #"+std::to_string(f.sketchId)+" was not created（草图未创建）");
+            if (result!=f.resultBodyId) {
+                std::ostringstream message;
+                message<<"Result body id mismatch: expected #"<<f.resultBodyId
+                       <<" but replay produced #"<<result<<"（结果实体编号不匹配）";
+                throw std::runtime_error(message.str());
+            }
+        } else if (f.kind==FeatureKind::Loft || f.kind==FeatureKind::Sweep) {
+            if (f.sketchId<=0 || f.sketchIdB<=0)
+                throw std::runtime_error("放样截面或扫掠路径草图缺失 (Missing section or path sketch)");
+            auto section=[&](int id)->Sketch {
+                if (repl && repl->id==id) return *repl;
+                for (const auto& candidate:drawings)
+                    if (candidate.id==id) return candidate;
+                throw std::runtime_error("草图引用缺失 Missing sketch #"+std::to_string(id));
+            };
+            Sketch a=section(f.sketchId), b=section(f.sketchIdB);
+            std::string supportError;
+            if (a.support.bound() && !targetDoc.resolveSketchSupport(targetDoc.current,a,supportError))
+                throw std::runtime_error(supportError);
+            if (b.support.bound() && !targetDoc.resolveSketchSupport(targetDoc.current,b,supportError))
+                throw std::runtime_error(supportError);
+            // Store the resolved live sections so a rebuild never leaves
+            // the historical base copy in the document after section edits.
+            targetDoc.putSketch(a,true);
+            if (f.sketchIdB!=f.sketchId) targetDoc.putSketch(b,true);
+            Solid solid=buildProfilePair(f.kind,a,f.profileA,b,f.profileB);
+            const int result=targetDoc.add(f.name,std::move(solid));
+            if (result!=f.resultBodyId) {
+                std::ostringstream message;
+                message<<"Result body id mismatch: expected #"<<f.resultBodyId
+                       <<" but replay produced #"<<result<<"（结果实体编号不匹配）";
+                throw std::runtime_error(message.str());
+            }
+        } else if (f.kind==FeatureKind::ToolApply) {
+            const int target=f.targetBodyId;
+            const bool exists=std::ranges::any_of(targetDoc.bodies(),[target](const Body& b){ return b.id==target; });
+            if (!exists)
+                throw std::runtime_error("目标实体缺失 Missing target body #"+std::to_string(target));
+            const Body& targetBody=targetDoc.get(target);
+            if (!targetBody.visible)
+                throw std::runtime_error("目标实体已隐藏 Target body #"+std::to_string(target)+" is hidden");
+            if (targetBody.solid.isMesh())
+                throw std::runtime_error("目标实体为网格 Target body #"+std::to_string(target)+" is a mesh");
+            ToolParams tool=f.tool;
+            const bool remap=(tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer || tool.kind==ToolKind::RotateEdge) && !f.edgeRefs.empty();
+            if (remap) tool.elements=mapEdgeReferences(targetBody.solid,f.edgeRefs);
+            // Face-index tools (Shell/PushPull/OffsetFaces) carry no persisted face fingerprint
+            // field. When this feature's element selection was not explicitly edited by the
+            // caller, remap planar references from the reference pre-feature body using
+            // planarFaceFingerprints and fail explicitly when no unique match exists.
+            const bool faceTool=isFaceIndexTool(tool.kind);
+            if (faceTool && faceRef && tool.elements==faceRef->elements && !tool.elements.empty()) {
+                const auto curPlanar=targetBody.solid.planarFaceFingerprints();
+                for (std::size_t pos=0;pos<tool.elements.size();++pos) {
+                    const int originalId=tool.elements[pos];
+                    const FaceFingerprint* expected=nullptr;
+                    for (const auto& rf:faceRef->planar)
+                        if (rf.index==originalId) { expected=&rf; break; }
+                    if (!expected) {
+                        // Original reference was non-planar (e.g. curved OffsetFaces):
+                        // never silently land on a planar face that now owns this index.
+                        const bool nowPlanar=std::ranges::any_of(curPlanar,[&](const FaceFingerprint& cf){
+                            return cf.index==originalId;
+                        });
+                        if (nowPlanar)
+                            throw std::runtime_error("面引用已失效（原非平面面索引现指向平面），请重新指定 (Face reference lost)");
+                        continue; // evaluate() checks face index bounds for non-planar faces
+                    }
+                    FaceFingerprint resolved{};
+                    if (!matchFaceFingerprint(*expected,curPlanar,resolved))
+                        throw std::runtime_error("面引用已失效，请重新指定 (Face reference lost after upstream topology change)");
+                    tool.elements[pos]=resolved.index;
+                    if (tool.kind==ToolKind::PushPull) tool.vector=resolved.normal;
+                }
+            }
+            const Solid beforeSolid=targetBody.solid;
+            const int result=targetDoc.apply(target,tool);
+            transformBoundSupports(targetDoc.current,targetDoc.drawings,target,tool,beforeSolid);
+            if (result!=f.resultBodyId) {
+                std::ostringstream message;
+                message<<"Result body id mismatch: expected #"<<f.resultBodyId
+                       <<" but replay produced #"<<result<<"（结果实体编号不匹配）";
+                throw std::runtime_error(message.str());
+            }
+            if (faceTool) f.tool.elements=tool.elements;
+        } else {
+            throw std::invalid_argument("未知特征类型 (Unknown feature kind)");
+        }
+        f.broken=false;
+        f.error.clear();
+    };
+
     Document scratch;
     try {
         scratch=restore(features.baseBodies,features.baseNextId,features.baseSketches,
                         features.baseNextSketchId,identity,0);
+    } catch (const Standard_Failure& e) {
+        const std::string detail=occtFailureText(e);
+        error="几何内核基准快照异常 (Invalid feature base snapshot kernel error)"+(detail.empty()?std::string():": "+detail);
+        return false;
     } catch (const std::exception& e) {
-        error=std::string("Invalid feature base snapshot: ")+e.what();
+        error=std::string("Invalid feature base snapshot: ")+(e.what()?e.what():"")+"（特征基准快照无效）";
+        return false;
+    } catch (...) {
+        error="Invalid feature base snapshot: unknown exception（特征基准快照无效）";
         return false;
     }
     // Independent sketches live in the same document as the feature history.
@@ -1308,115 +1557,57 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
         if (!hasSketch(scratch,live.id)) scratch.drawings.push_back(live);
     }
     scratch.serial=std::max(scratch.serial,serial);
+
+    // Reference pass over the committed recipe (features.list) to capture the
+    // pre-feature planar face fingerprints that unchanged face-index tools were
+    // originally evaluated against. Failure here only disables face remapping
+    // (falling back to direct index/normal checks); it never touches this document.
+    std::map<std::size_t,FaceReferenceSnapshot> faceRefByStep;
+    const bool hasFaceTool=std::ranges::any_of(recipe,[](const Feature& f){
+        return f.kind==FeatureKind::ToolApply && isFaceIndexTool(f.tool.kind);
+    });
+    if (hasFaceTool && !features.list.empty()) {
+        try {
+            Document ref=restore(features.baseBodies,features.baseNextId,features.baseSketches,
+                                 features.baseNextSketchId,identity,0);
+            for (const auto& live:drawings) {
+                if (!hasSketch(ref,live.id)) ref.drawings.push_back(live);
+            }
+            ref.serial=std::max(ref.serial,serial);
+            const std::size_t limit=std::min(recipe.size(),features.list.size());
+            for (std::size_t i=0;i<limit;++i) {
+                Feature rf=features.list[i];
+                if (rf.broken || rf.id!=recipe[i].id) break;
+                if (recipe[i].kind==FeatureKind::ToolApply && isFaceIndexTool(recipe[i].tool.kind) &&
+                    rf.kind==FeatureKind::ToolApply && rf.targetBodyId==recipe[i].targetBodyId) {
+                    const auto it=std::ranges::find(ref.bodies(),rf.targetBodyId,&Body::id);
+                    if (it!=ref.bodies().end() && !it->solid.isMesh()) {
+                        FaceReferenceSnapshot snap;
+                        snap.elements=rf.tool.elements;
+                        snap.planar=it->solid.planarFaceFingerprints();
+                        faceRefByStep[i]=std::move(snap);
+                    }
+                }
+                runFeature(ref,rf,nullptr,nullptr);
+            }
+        } catch (...) {
+            faceRefByStep.clear();
+        }
+    }
+
     for (std::size_t index=0;index<recipe.size();++index) {
         Feature& f=recipe[index];
         try {
-            if (f.kind==FeatureKind::SketchForm) {
-                if (!validSketchOperation(f.operation))
-                    throw std::invalid_argument("Unknown feature operation");
-                if (f.form<0 || f.form>2)
-                    throw std::invalid_argument("Unknown form");
-                if (f.sketchId<=0)
-                    throw std::runtime_error("Missing sketch #"+std::to_string(f.sketchId));
-                const Sketch* live=nullptr;
-                for (const auto& s:drawings) {
-                    if (s.id==f.sketchId) { live=&s; break; }
-                }
-                if (!live)
-                    throw std::runtime_error("Missing sketch #"+std::to_string(f.sketchId));
-                Sketch s=replacement && replacement->id==f.sketchId ? *replacement : *live;
-                const bool exists=hasSketch(scratch,f.sketchId);
-                if (exists) {
-                    s.id=f.sketchId;
-                } else {
-                    s.id=0;
-                    if (scratch.nextSketchId()!=f.sketchId) {
-                        std::ostringstream message;
-                        message<<"Sketch id mismatch: expected #"<<f.sketchId
-                               <<" but the next free sketch id is #"<<scratch.nextSketchId();
-                        throw std::runtime_error(message.str());
-                    }
-                }
-                const int target=f.operation==FeatureOp::NewBody?0:f.targetBodyId;
-                if (f.operation!=FeatureOp::NewBody && target<=0)
-                    throw std::runtime_error("Missing target body #"+std::to_string(target));
-                if (s.support.bound()) {
-                    std::string supportError;
-                    if (!scratch.resolveSketchSupport(scratch.current,s,supportError))
-                        throw std::runtime_error(supportError);
-                }
-                Solid tool=buildSketchTool(scratch,s,f.operation,f.form,f.extent,f.reverse,f.regions,target,f.cell);
-                int result=0;
-                if (f.operation==FeatureOp::NewBody)
-                    result=scratch.formSketch(std::move(s),std::move(tool),f.name,0);
-                else if (f.operation==FeatureOp::Merge)
-                    result=scratch.mergeSketch(std::move(s),std::move(tool),target);
-                else
-                    result=scratch.formSketch(std::move(s),std::move(tool),f.name,target);
-                if (!exists && !hasSketch(scratch,f.sketchId))
-                    throw std::runtime_error("Sketch id mismatch: sketch #"+std::to_string(f.sketchId)+" was not created");
-                if (result!=f.resultBodyId) {
-                    std::ostringstream message;
-                    message<<"Result body id mismatch: expected #"<<f.resultBodyId
-                           <<" but replay produced #"<<result;
-                    throw std::runtime_error(message.str());
-                }
-            } else if (f.kind==FeatureKind::Loft || f.kind==FeatureKind::Sweep) {
-                if (f.sketchId<=0 || f.sketchIdB<=0)
-                    throw std::runtime_error("Missing section or path sketch");
-                auto section=[&](int id)->Sketch {
-                    if (replacement && replacement->id==id) return *replacement;
-                    for (const auto& candidate:drawings)
-                        if (candidate.id==id) return candidate;
-                    throw std::runtime_error("Missing sketch #"+std::to_string(id));
-                };
-                Sketch a=section(f.sketchId), b=section(f.sketchIdB);
-                std::string supportError;
-                if (a.support.bound() && !scratch.resolveSketchSupport(scratch.current,a,supportError))
-                    throw std::runtime_error(supportError);
-                if (b.support.bound() && !scratch.resolveSketchSupport(scratch.current,b,supportError))
-                    throw std::runtime_error(supportError);
-                // Store the resolved live sections so a rebuild never leaves
-                // the historical base copy in the document after section edits.
-                scratch.putSketch(a,true);
-                if (f.sketchIdB!=f.sketchId) scratch.putSketch(b,true);
-                Solid solid=buildProfilePair(f.kind,a,f.profileA,b,f.profileB);
-                const int result=scratch.add(f.name,std::move(solid));
-                if (result!=f.resultBodyId) {
-                    std::ostringstream message;
-                    message<<"Result body id mismatch: expected #"<<f.resultBodyId
-                           <<" but replay produced #"<<result;
-                    throw std::runtime_error(message.str());
-                }
-            } else if (f.kind==FeatureKind::ToolApply) {
-                const int target=f.targetBodyId;
-                const bool exists=std::ranges::any_of(scratch.bodies(),[target](const Body& b){ return b.id==target; });
-                if (!exists)
-                    throw std::runtime_error("Missing target body #"+std::to_string(target));
-                const Body& targetBody=scratch.get(target);
-                if (!targetBody.visible)
-                    throw std::runtime_error("Target body #"+std::to_string(target)+" is hidden");
-                if (targetBody.solid.isMesh())
-                    throw std::runtime_error("Target body #"+std::to_string(target)+" is a mesh");
-                ToolParams tool=f.tool;
-                const bool remap=(tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer || tool.kind==ToolKind::RotateEdge) && !f.edgeRefs.empty();
-                if (remap) tool.elements=mapEdgeReferences(targetBody.solid,f.edgeRefs);
-                const Solid beforeSolid=targetBody.solid;
-                const int result=scratch.apply(target,tool);
-                transformBoundSupports(scratch.current,scratch.drawings,target,tool,beforeSolid);
-                if (result!=f.resultBodyId) {
-                    std::ostringstream message;
-                    message<<"Result body id mismatch: expected #"<<f.resultBodyId
-                           <<" but replay produced #"<<result;
-                    throw std::runtime_error(message.str());
-                }
-            } else {
-                throw std::invalid_argument("Unknown feature kind");
-            }
-            f.broken=false;
-            f.error.clear();
+            auto it=faceRefByStep.find(index);
+            const FaceReferenceSnapshot* snap=it==faceRefByStep.end()?nullptr:&it->second;
+            runFeature(scratch,f,replacement,snap);
+        } catch (const Standard_Failure& e) {
+            const std::string detail=occtFailureText(e);
+            return fail(index,"几何内核运算失败 (Kernel failure)"+(detail.empty()?std::string():": "+detail));
         } catch (const std::exception& e) {
-            return fail(index,e.what());
+            return fail(index,e.what()&&*e.what()?e.what():"几何运算失败 (Geometry failure)");
+        } catch (...) {
+            return fail(index,"几何运算失败：未知异常 (Unknown kernel failure)");
         }
     }
     // Unreferenced independent sketches are not produced by the recipe, so

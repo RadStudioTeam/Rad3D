@@ -116,4 +116,12 @@ struct Sketch {
     void validate() const;
 };
 enum class Form { Extrude, RevolveU, RevolveV };
+
+namespace sketch_tools {
+// Extend one straight segment endpoint along its own outward ray to the nearest
+// intersecting boundary curve (max reach 10000 mm). Straight non-spline segments
+// only; ellipse/circle/arc/spline targets and missing intersections are rejected
+// with Chinese std::invalid_argument reasons. Atomic: failure never mutates input.
+void extendLine(Sketch& sketch,int contour,int edge,bool extendEnd);
+}
 }

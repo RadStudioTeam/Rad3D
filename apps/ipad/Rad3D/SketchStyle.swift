@@ -9,12 +9,12 @@ enum SketchDefinitionState: String {
     case error
 
     /// The single definition of the colour state. All current constraints are
-    /// translation-invariant, so a fully dimensioned shape keeps 2 global
-    /// translation DOF; tighten to zero when an anchor/fix constraint exists.
-    static func resolve(remainingDof: Int?, overConstrained: Bool?) -> SketchDefinitionState {
-        if overConstrained == true { return .error }
+    /// translation-invariant, so a fully dimensioned shape keeps exactly 2 global
+    /// translation DOF. Analysis failure or over-constraint always maps to error.
+    static func resolve(remainingDof: Int?, overConstrained: Bool?, analysisFailed: Bool? = nil) -> SketchDefinitionState {
+        if analysisFailed == true || overConstrained == true { return .error }
         guard let remainingDof else { return .underDefined }
-        return remainingDof <= 2 ? .fullyDefined : .underDefined
+        return remainingDof == 2 ? .fullyDefined : .underDefined
     }
 }
 
@@ -78,6 +78,7 @@ enum SketchStyle {
     // MARK: Points and handles
 
     enum Point {
+        static let helper = Line.helper
         static let vertexRadius: CGFloat = 3.2
         static let selectedVertexRadius: CGFloat = 5.0
         static let vertexRingWidth: CGFloat = 1.0
@@ -181,6 +182,135 @@ enum SketchStyle {
         static let cornerRadius: CGFloat = 4
         static let padding = CGSize(width: 5, height: 2)
         static let offset: CGFloat = 13
+    }
+
+    // MARK: 3D world-overlay planes, axes, pick-order badges and extrude arrow
+
+    enum Overlay3D {
+        static let planeActiveFill = UIColor.systemBlue.withAlphaComponent(0.38)
+        static let planeIdleFill = UIColor(white: 1, alpha: 0.075)
+        static let planeActiveStroke = UIColor.cyan
+        static let planeIdleStroke = UIColor(white: 1, alpha: 0.50)
+        static let planeActiveText = UIColor.cyan
+        static let planeIdleText = UIColor(white: 1, alpha: 0.85)
+        static let planeActiveWidth: CGFloat = 2.8
+        static let planeIdleWidth: CGFloat = 1.3
+        static let planeActiveFontSize: CGFloat = 15
+        static let planeIdleFontSize: CGFloat = 12
+        static let axisZ = UIColor(red: 0.32, green: 0.58, blue: 1.0, alpha: 1)
+        static let axisX = UIColor(red: 0.86, green: 0.37, blue: 0.32, alpha: 1)
+        static let axisY = UIColor(red: 0.26, green: 0.65, blue: 0.45, alpha: 1)
+        static let axisAlpha: CGFloat = 0.95
+        static let axisWidth: CGFloat = 2.0
+        // Base-plane fold-in transition overlay (entry feedback, not a 2D definition state).
+        static let planeTurnFill = UIColor.systemBlue
+        static let planeTurnGridColor = UIColor.white
+        static let planeTurnStrokeColor = UIColor.cyan
+        static let planeTurnGridWidth: CGFloat = 0.75
+        static let planeTurnRevealWidth: CGFloat = 1.6
+        static let planeTurnFlipStartWidth: CGFloat = 2.8
+        static let planeTurnFlipWidthDrop: CGFloat = 1.2
+    }
+
+    /// Pick-order badges (1/2) and the extrude direction arrow in the 3D overlay.
+    /// first/second distinguish pick order, not geometric definition state.
+    enum PickBadge {
+        static let first = UIColor(red: 0.13, green: 0.45, blue: 1.0, alpha: 1)
+        static let second = UIColor(red: 0.95, green: 0.52, blue: 0.10, alpha: 1)
+        static let ring = UIColor.white
+        static let ringWidth: CGFloat = 2.0
+        static let radius: CGFloat = 14
+        static let fontSize: CGFloat = 15
+        static let text = UIColor.white
+        static let extrudeArrow = UIColor(red: 0.17, green: 0.43, blue: 1.0, alpha: 1)
+        static let extrudeArrowHalo = UIColor.white
+        static let extrudeArrowHaloAlpha: CGFloat = 0.88
+        static let extrudeArrowOuterWidth: CGFloat = 8
+        static let extrudeArrowWidth: CGFloat = 5
+    }
+
+    /// Floating icon buttons and distance labels anchored beside handles, picks
+    /// or annotations on the canvas (never in screen corners or side panels).
+    enum FloatingBadge {
+        static let iconSize: CGFloat = 38
+        static let iconFontSize: CGFloat = 15
+        static let iconBackground = UIColor(white: 0.16, alpha: 0.96)
+        static let iconForeground = UIColor(red: 0.92, green: 0.90, blue: 0.85, alpha: 1)
+        static let activeBackground = UIColor.systemBlue
+        static let activeForeground = UIColor.white
+        static let disabledBackground = UIColor(white: 0.42, alpha: 0.92)
+        static let stroke = UIColor.white
+        static let strokeAlpha: CGFloat = 0.24
+        static let strokeWidth: CGFloat = 1.0
+        static let cornerRadius: CGFloat = 10
+        static let capsuleStrokeAlpha: CGFloat = 0.16
+        static let capsuleStrokeWidth: CGFloat = 0.6
+        static let labelBackground = UIColor.white
+        static let labelForeground = UIColor(white: 0.08, alpha: 1)
+        static let labelFontSize: CGFloat = 14
+        static let labelHeight: CGFloat = 40
+        static let labelMaxWidth: CGFloat = 126
+        static let stretchBorder = UIColor.systemBlue
+        static let cutBorder = UIColor.systemOrange
+        static let borderWidth: CGFloat = 1.5
+    }
+
+    enum SplitPreview {
+        static let plane = UIColor(red: 0.24, green: 0.56, blue: 1.0, alpha: 1)
+        static let error = UIColor.systemRed
+        static let fillAlpha: CGFloat = 0.15
+        static let width: CGFloat = 1.5
+    }
+
+    /// DimensionPad canvas calculator tokens. Error text borrows Geometry.error
+    /// (validation feedback), not a geometry definition state.
+    enum Pad {
+        static let background = UIColor(white: 0.14, alpha: 1)
+        static let keyBackground = UIColor(white: 1, alpha: 0.09)
+        static let okBackground = FloatingBadge.activeBackground
+        static let keyForeground = UIColor.white
+        static let okForeground = FloatingBadge.activeForeground
+        static let entryBackground = UIColor(white: 1, alpha: 0.16)
+        static let titleForeground = Badge.foreground
+        static let readoutForeground = Badge.foreground
+        static let borderColor = UIColor(white: 1, alpha: 0.22)
+        static let error = Geometry.error
+        static let strokeWidth: CGFloat = 1
+        static let cornerRadius: CGFloat = 16
+        static let keyCornerRadius: CGFloat = 8
+        static let width: CGFloat = 296
+        static let height: CGFloat = 296
+        static let keyHeight: CGFloat = 44
+        static let headerHeight: CGFloat = 44
+        static let errorHeight: CGFloat = 20
+        static let spacing: CGFloat = 5
+        static let contentSpacing: CGFloat = 6
+        static let horizontalPadding: CGFloat = 10
+        static let verticalPadding: CGFloat = 10
+        static let disabledOpacity: CGFloat = 0.45
+        static let fontSize: CGFloat = 21
+        /// Envelope used only by the legacy static `position(_:in:railInset:)` wrapper.
+        static let positionEnvelope = CGSize(width: 296, height: 240)
+    }
+
+    /// Neutral left-rail tool chrome tokens (never encode sketch definition state).
+    enum Chrome {
+        static let railActiveForeground = UIColor.black
+        static let railIdleForeground = UIColor.white
+        static let railActiveBackground = UIColor.white
+        static let railIdleBackground = UIColor.clear
+        static let railTriangleActive = UIColor(white: 0, alpha: 0.6)
+        static let railTriangleIdle = UIColor(white: 1, alpha: 0.85)
+        static let shadowColor = UIColor.black
+        static let shadowOpacity: CGFloat = 0.12
+        static let disabledOpacity: CGFloat = 0.45
+        static let iconFontSize: CGFloat = 17
+        static let titleFontSize: CGFloat = 9
+        static let itemWidth: CGFloat = 44
+        static let itemHeight: CGFloat = 44
+        static let iconSize: CGFloat = 17
+        static let cornerRadius: CGFloat = 8
+        static let triangleSize: CGFloat = 8
     }
 
     /// Canvas labels follow GB/T 4458.4: millimetre values omit "mm".

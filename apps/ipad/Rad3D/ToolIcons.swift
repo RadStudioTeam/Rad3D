@@ -203,12 +203,12 @@ private enum ToolIconMarks {
         let line2 = poly([CGPoint(x: 3.5, y: 8.3), CGPoint(x: 11.5, y: 8.3)])
         let body = rect(12.7, 13.4, 8.3, 7.4)
         var shackle = Path()
-        shackle.move(to: CGPoint(x: 15.3, y: 13.4))
-        shackle.addLine(to: CGPoint(x: 15.3, y: 11.2))
-        shackle.addCurve(to: CGPoint(x: 20, y: 11.2),
-                         control1: CGPoint(x: 15.3, y: 7.2),
-                         control2: CGPoint(x: 20, y: 7.2))
-        shackle.addLine(to: CGPoint(x: 20, y: 13.4))
+        shackle.move(to: CGPoint(x: 13.85, y: 13.4))
+        shackle.addLine(to: CGPoint(x: 13.85, y: 11.2))
+        shackle.addCurve(to: CGPoint(x: 19.85, y: 11.2),
+                         control1: CGPoint(x: 13.85, y: 7.2),
+                         control2: CGPoint(x: 19.85, y: 7.2))
+        shackle.addLine(to: CGPoint(x: 19.85, y: 13.4))
         return [ToolIconMark(path: line1), ToolIconMark(path: line2),
                 ToolIconMark(path: body, filled: true, opacity: 0.16),
                 ToolIconMark(path: body), ToolIconMark(path: shackle),
@@ -240,7 +240,7 @@ private enum ToolIconMarks {
         for dot in dots {
             marks.append(ToolIconMark(path: circle(dot.x, dot.y, 1.85), filled: true))
         }
-        marks.append(ToolIconMark(path: circle(12, 12, 1.1), opacity: 0.8))
+        marks.append(ToolIconMark(path: circle(12, 12, 2.1), opacity: 0.85, width: 1.1))
         return marks
     }
 

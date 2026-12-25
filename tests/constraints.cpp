@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -1005,6 +1006,287 @@ void testCirclesArcsAndChecks() {
     check(constraints::check(arcConstrained).ok(), "editPoint: sketch still checks clean after failed edit");
 }
 
+void testEllipseDegreesOfFreedom() {
+    Profile oval;
+    oval.start = {10, 20};
+    oval.ellipse = Ellipse{8, 4, 0.3};
+    Sketch bare = makeSketch({oval});
+    bare.validate();
+    const auto bareAnalysis = constraints::analyze(bare);
+    check(bareAnalysis.variables == 5 && bareAnalysis.equations == 0 &&
+              bareAnalysis.remainingDof == 5 && !bareAnalysis.overConstrained,
+          "ellipse: bare ellipse has centre plus x/y/angle DOF (5 variables, remainingDof 5)");
+
+    const auto movedBare = constraints::editPoint(bare, 0, 0, {30, 40});
+    check(movedBare.ok() && nearUV(bare.profiles[0].start, {30, 40}) &&
+              bare.profiles[0].ellipse->x == 8.0 && bare.profiles[0].ellipse->y == 4.0 &&
+              bare.profiles[0].ellipse->angle == 0.3 && bare.profiles[0].chain.empty() &&
+              bare.profiles[0].radius == 0.0 && constraints::check(bare).ok(),
+          "ellipse: unconstrained editPoint moves centre and keeps semi-axes and angle");
+
+    Sketch linked = makeSketch({oval, segment({0, 0}, {50, 0})});
+    check(constraints::add(linked, coincident(0, 0, 1, 0)).ok(),
+          "ellipse: centre Coincident with segment endpoint is accepted");
+    const auto linkedAnalysis = constraints::analyze(linked);
+    check(linkedAnalysis.variables == 9 && linkedAnalysis.rank == 2 &&
+              linkedAnalysis.remainingDof == 7 && linkedAnalysis.remainingDof > 2 &&
+              !linkedAnalysis.overConstrained,
+          "ellipse: Coincident only pins centre, leaving 3 shape DOF plus 4 line/translation DOF");
+    const auto movedLinked = constraints::editPoint(linked, 0, 0, {15, 25});
+    const UV linkedCentre = linked.profiles[0].vertex(0);
+    const UV linkedSegStart = linked.profiles[1].vertex(0);
+    check(movedLinked.ok() && nearUV(linkedCentre, {15, 25}) &&
+              nearUV(linkedCentre, linkedSegStart) &&
+              near(linked.profiles[0].ellipse->x, 8.0) &&
+              near(linked.profiles[0].ellipse->y, 4.0) &&
+              near(linked.profiles[0].ellipse->angle, 0.3) && constraints::check(linked).ok(),
+          "ellipse: constrained editPoint moves shared centre while keeping ellipse x/y/angle");
+
+    const Sketch beforeBadDimension = linked;
+    const auto badDim = constraints::editDimension(linked, 0, 0, 12.0);
+    check(badDim.code == Code::InvalidReference && contains(badDim.message, "Ellipse") &&
+              !contains(badDim.message, "out of range"),
+          "ellipse: editDimension reports a clear ellipse message instead of edge out-of-range");
+    checkNoSideEffects(beforeBadDimension, linked, "ellipse: rejected editDimension leaves sketch unchanged");
+
+    const Sketch beforeConflict = linked;
+    const auto impossible = constraints::add(linked, coincident(0, 0, 1, 1));
+    check(!impossible.ok() && constraints::analyze(linked).remainingDof >= 3,
+          "ellipse: conflicting second centre Coincident is rejected without dropping shape DOF");
+    checkNoSideEffects(beforeConflict, linked, "ellipse: rejected Coincident leaves ellipse unchanged");
+}
+
+void testMidpointBlameAndAnalysisFailure() {
+    Sketch s = makeSketch({segment({-10, 20}, {10, 20}),
+                           polyline({{-5, 10}, {-2.5, 10}, {0, 20}, {20, 25}}),
+                           Profile::circle({30, 30}, 4)});
+    const auto h = constraints::add(s, horizontal(1, 0));
+    check(h.ok(), "midpoint blame setup adds Horizontal on edge touching v0/v1");
+    Constraint mid;
+    mid.kind = ConstraintKind::Midpoint;
+    mid.a = PointRef{0, 0};
+    mid.edge = 0;
+    mid.b = PointRef{1, 2};
+    const auto m = constraints::add(s, mid);
+    check(m.ok(), "midpoint blame setup adds Midpoint targeting b.vertex=2");
+    Constraint rad;
+    rad.kind = ConstraintKind::Radius;
+    rad.a = PointRef{2, 0};
+    rad.value = 5.0;
+    const auto r = constraints::add(s, rad);
+    check(r.ok(), "midpoint blame setup adds Radius on circle centre");
+
+    const auto at2 = constraints::detail::constraintsTouchingVertex(s, 1, 2);
+    check(hasId(at2, m.id) && !hasId(at2, h.id),
+          "P2-6 blame: b.vertex=2 Midpoint is blamed on v2 and Horizontal on v0/v1 is not");
+    const auto at0 = constraints::detail::constraintsTouchingVertex(s, 1, 0);
+    check(hasId(at0, h.id) && !hasId(at0, m.id),
+          "P2-6 blame: v0 receives Horizontal but not a Midpoint targeting b.vertex=2");
+    const auto at1 = constraints::detail::constraintsTouchingVertex(s, 1, 1);
+    check(hasId(at1, h.id) && !hasId(at1, m.id),
+          "P2-6 blame: v1 receives Horizontal but not a Midpoint targeting b.vertex=2");
+    const auto circleCentre = constraints::detail::constraintsTouchingVertex(s, 2, 0);
+    check(hasId(circleCentre, r.id),
+          "P2-6 blame: circle Radius ref still matches exposed centre vertex 0");
+
+    const auto failed = constraints::detail::failedAnalysis(
+        constraints::Analysis{20, 10, 7, 13, true, {m.id}});
+    check(failed.analysisFailed && failed.variables == 20 && failed.equations == 10 &&
+              failed.rank == 0 && failed.remainingDof == 0 && !failed.overConstrained &&
+              failed.violated.empty(),
+          "P2-8 failedAnalysis marks failure and zeroes partial rank/remainingDof flags");
+    const auto normal = constraints::analyze(s);
+    check(!normal.analysisFailed && !normal.overConstrained,
+          "P2-8 analyze reports analysisFailed=false for a satisfiable sketch");
+}
+
+void expectSameAnalysis(const constraints::Analysis& split, const constraints::Analysis& dense,
+                        const std::string& label) {
+    check(split.variables == dense.variables && split.equations == dense.equations &&
+              split.rank == dense.rank && split.remainingDof == dense.remainingDof &&
+              split.overConstrained == dense.overConstrained &&
+              split.violated == dense.violated &&
+              split.analysisFailed == dense.analysisFailed,
+          label + " matches dense rank reference");
+}
+
+void compareBoth(const Sketch& s, const std::string& label,
+                 double tolerance = 1e-6) {
+    expectSameAnalysis(constraints::analyze(s, tolerance),
+                       constraints::detail::analyzeDense(s, tolerance), label);
+}
+
+Constraint makeRandomConstraint(std::mt19937& rng, const Sketch& s, int id) {
+    static const ConstraintKind kinds[] = {
+        ConstraintKind::Coincident,  ConstraintKind::Horizontal, ConstraintKind::Vertical,
+        ConstraintKind::Length,      ConstraintKind::Parallel,   ConstraintKind::Perpendicular,
+        ConstraintKind::EqualLength, ConstraintKind::Concentric, ConstraintKind::Tangent,
+        ConstraintKind::Angle,       ConstraintKind::Radius,     ConstraintKind::Midpoint,
+        ConstraintKind::Symmetry};
+    std::uniform_int_distribution<size_t> kindPick(0, std::size(kinds) - 1);
+    auto vertexIndex = [&](int contour) {
+        if (contour < 0 || contour >= static_cast<int>(s.profiles.size())) return 0;
+        const size_t count = s.profiles[static_cast<size_t>(contour)].vertexCount();
+        return count ? static_cast<int>(rng() % count) : 0;
+    };
+    auto edgeIndex = [&](int contour) {
+        if (contour < 0 || contour >= static_cast<int>(s.profiles.size())) return 0;
+        const size_t count = s.profiles[static_cast<size_t>(contour)].chain.size();
+        return count ? static_cast<int>(rng() % count) : 0;
+    };
+    std::uniform_int_distribution<int> contourPick(0, static_cast<int>(s.profiles.size()));
+    Constraint c;
+    c.id = id;
+    c.kind = kinds[kindPick(rng)];
+    c.a.contour = contourPick(rng);
+    c.b.contour = contourPick(rng);
+    c.a.vertex = vertexIndex(c.a.contour);
+    c.b.vertex = vertexIndex(c.b.contour);
+    c.edge = edgeIndex(c.a.contour);
+    c.edgeB = edgeIndex(c.b.contour);
+    std::uniform_real_distribution<double> lengthDist(3.0, 40.0);
+    std::uniform_real_distribution<double> angleDist(20.0, 150.0);
+    c.value = c.kind == ConstraintKind::Angle ? angleDist(rng) : lengthDist(rng);
+    return c;
+}
+
+void testConnectedComponentRankEquivalence() {
+    compareBoth(Sketch{}, "P2-1 empty sketch");
+
+    Profile oval;
+    oval.start = {140, 30};
+    oval.ellipse = Ellipse{9, 4, 0.4};
+    Profile pointOnly;
+    pointOnly.start = {210, 15};
+    pointOnly.standalonePoint = true;
+
+    Sketch islands = makeSketch({Profile::rectangle({0, 0}, {40, 20}),
+                                 segment({300, 0}, {330, 12}),
+                                 Profile::circle({600, 0}, 10),
+                                 Profile::circle({615, 0}, 8),
+                                 oval, pointOnly});
+    Sketch bridged = islands;
+    bridged.constraints.push_back(horizontal(0, 0, 1));
+    bridged.constraints.push_back(vertical(0, 1, 2));
+    Constraint len;
+    len.id = 3;
+    len.kind = ConstraintKind::Length;
+    len.a = PointRef{1, 0};
+    len.edge = 0;
+    len.value = 32.0;
+    bridged.constraints.push_back(len);
+    Constraint concentric;
+    concentric.id = 4;
+    concentric.kind = ConstraintKind::Concentric;
+    concentric.a = PointRef{2, 0};
+    concentric.b = PointRef{3, 0};
+    bridged.constraints.push_back(concentric);
+    Constraint radius;
+    radius.id = 5;
+    radius.kind = ConstraintKind::Radius;
+    radius.a = PointRef{3, 0};
+    radius.value = 8.0;
+    bridged.constraints.push_back(radius);
+    // Unsatisfied and invalid-reference constraints both exercise violated ids.
+    Constraint unsatisfied = len;
+    unsatisfied.id = 6;
+    unsatisfied.value = 95.0;
+    bridged.constraints.push_back(unsatisfied);
+    Constraint invalidRef = horizontal(99, 0, 7);
+    bridged.constraints.push_back(invalidRef);
+    compareBoth(bridged, "P2-1 multi-island mixed constraints", 1e-6);
+    compareBoth(bridged, "P2-1 negative tolerance fallback", -3.0);
+    compareBoth(bridged, "P2-1 NaN tolerance fallback",
+                std::numeric_limits<double>::quiet_NaN());
+
+    // Bridge two formerly separate islands with cross-contour constraints so a
+    // single connected component spans multiple profiles.
+    Sketch cross = makeSketch({segment({0, 0}, {20, 5}), segment({500, 100}, {530, 100}),
+                               Profile::circle({900, 50}, 6), Profile::circle({920, 50}, 6)});
+    cross.constraints.push_back(coincident(0, 1, 1, 0, 1));
+    cross.constraints.push_back(horizontal(1, 0, 2));
+    Constraint tangent;
+    tangent.id = 3;
+    tangent.kind = ConstraintKind::Tangent;
+    tangent.a = PointRef{0, 0};
+    tangent.edge = 0;
+    tangent.b = PointRef{2, 0};
+    cross.constraints.push_back(tangent);
+    Constraint angle;
+    angle.id = 4;
+    angle.kind = ConstraintKind::Angle;
+    angle.a = PointRef{0, 0};
+    angle.edge = 0;
+    angle.b = PointRef{1, 0};
+    angle.edgeB = 0;
+    angle.value = 30.0;
+    cross.constraints.push_back(angle);
+    compareBoth(cross, "P2-1 bridged cross-island chain");
+
+    std::mt19937 rng(20261224);
+    int nonTrivialIslands = 0;
+    int mismatches = 0;
+    for (int iter = 0; iter < 300; ++iter) {
+        Sketch s;
+        s.id = 1;
+        s.name = L"component-rank-fuzz";
+        s.plane = Plane::base(0);
+        std::uniform_int_distribution<int> profileCountDist(2, 7);
+        const int profileCount = profileCountDist(rng);
+        std::uniform_real_distribution<double> jitter(-18.0, 18.0);
+        for (int p = 0; p < profileCount; ++p) {
+            const double base = static_cast<double>(p) * 220.0;
+            const int shape = static_cast<int>(rng() % 5);
+            Profile prof;
+            if (shape == 0) {
+                prof = segment({base + jitter(rng), jitter(rng)},
+                               {base + 25.0 + jitter(rng), 10.0 + jitter(rng)});
+            } else if (shape == 1) {
+                prof = polyline({{base, 0}, {base + 20.0, 5.0}, {base + 18.0, 22.0},
+                                 {base - 4.0, 15.0}});
+            } else if (shape == 2) {
+                prof = Profile::circle({base, jitter(rng)}, 5.0 + std::abs(jitter(rng)));
+            } else if (shape == 3) {
+                prof.start = {base, jitter(rng)};
+                prof.ellipse = Ellipse{6.0 + std::abs(jitter(rng)), 3.0 + std::abs(jitter(rng) / 3.0),
+                                      jitter(rng) * 0.05};
+            } else {
+                prof = Profile::rectangle({base, jitter(rng)}, {base + 30.0, 16.0 + jitter(rng)});
+            }
+            s.profiles.push_back(prof);
+        }
+        std::uniform_int_distribution<int> constraintCountDist(0, 18);
+        const int constraintCount = constraintCountDist(rng);
+        for (int k = 0; k < constraintCount; ++k)
+            s.constraints.push_back(makeRandomConstraint(rng, s, 100 + k));
+        const auto split = constraints::analyze(s);
+        const auto dense = constraints::detail::analyzeDense(s);
+        const bool same = split.variables == dense.variables &&
+                          split.equations == dense.equations && split.rank == dense.rank &&
+                          split.remainingDof == dense.remainingDof &&
+                          split.overConstrained == dense.overConstrained &&
+                          split.violated == dense.violated &&
+                          split.analysisFailed == dense.analysisFailed;
+        if (!same) {
+            ++mismatches;
+            std::cerr << "component mismatch iter=" << iter
+                      << " vars " << split.variables << "/" << dense.variables
+                      << " eq " << split.equations << "/" << dense.equations
+                      << " rank " << split.rank << "/" << dense.rank
+                      << " remaining " << split.remainingDof << "/" << dense.remainingDof
+                      << " over " << split.overConstrained << "/" << dense.overConstrained
+                      << std::endl;
+        }
+        if (s.profiles.size() >= 3 && !s.constraints.empty() && dense.rank >= 3)
+            ++nonTrivialIslands;
+    }
+    check(mismatches == 0,
+          "P2-1 300 randomized multi-island sketches match dense analyze rank/DOF/flags");
+    check(nonTrivialIslands >= 100,
+          "P2-1 fuzz corpus covers enough non-trivial rank cases (got " +
+              std::to_string(nonTrivialIslands) + ")");
+}
+
 }  // namespace
 
 void verifyConstraints() {
@@ -1015,4 +1297,7 @@ void verifyConstraints() {
     testConflictsAndRollback();
     testEraseElement();
     testCirclesArcsAndChecks();
+    testEllipseDegreesOfFreedom();
+    testMidpointBlameAndAnalysisFailure();
+    testConnectedComponentRankEquivalence();
 }

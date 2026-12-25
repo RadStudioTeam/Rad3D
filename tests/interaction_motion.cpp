@@ -289,6 +289,62 @@ void testInvalid() {
           "bad selection accepted");
 }
 
+void testStandalonePoint() {
+    Geometry g;
+    g.add({20, 10}, 0, {line({30, 10})});
+    g.add({7, -3}, 0, {});
+    const rad_pick pointPick{RAD_HIT_VERTEX, 1, 0};
+
+    rad_motion_config freeCfg{};
+    freeCfg.size = sizeof(freeCfg);
+    freeCfg.origin = {7, -3};
+    freeCfg.tip = {19, 14};
+    freeCfg.tolerance = 2.0;
+    const auto moved = update(g, freeCfg, {pointPick});
+    check(moved.geometry.profiles[1].start.u == 19 && moved.geometry.profiles[1].start.v == 14,
+          "standalone point start follows vertex drag");
+    check(moved.geometry.profiles[0].start.u == 20 && moved.geometry.profiles[0].start.v == 10,
+          "standalone point drag leaves other profiles unchanged");
+    check(g.profiles[1].start.u == 7 && g.profiles[1].start.v == -3,
+          "standalone point source geometry not mutated");
+
+    rad_motion_config snapCfg = freeCfg;
+    snapCfg.snap = 1;
+    snapCfg.origin = {7, -3};
+    snapCfg.tip = {20.8, 10.4};
+    const auto snapped = update(g, snapCfg, {pointPick});
+    check(snapped.frame.snapped == 1 && snapped.frame.target.u == 20 && snapped.frame.target.v == 10,
+          "standalone point snaps to stationary line vertex");
+    check(snapped.geometry.profiles[1].start.u == 20 && snapped.geometry.profiles[1].start.v == 10,
+          "snapped standalone point start equals snap target");
+
+    // Snap hysteresis keeps writing back the snapped standalone start position.
+    rad_motion_config hysteresisCfg = snapCfg;
+    hysteresisCfg.has_previous_snap = 1;
+    hysteresisCfg.previous_source = snapped.frame.source;
+    hysteresisCfg.previous_target = snapped.frame.target;
+    hysteresisCfg.tip = {21.4, 10.9};
+    const auto held = update(g, hysteresisCfg, {pointPick});
+    check(held.frame.snapped == 1 && held.geometry.profiles[1].start.u == 20 &&
+              held.geometry.profiles[1].start.v == 10,
+          "standalone point hysteresis keeps snapped start");
+
+    rad_motion_frame frame{};
+    rad_profile_view outProfile{};
+    rad_segment_view outSegment{};
+
+    // Empty selection seeds nothing: motion reports 0 (no preview), not garbage.
+    check(rad_motion_update_v2(&freeCfg, 0, g.profiles.data(), 2, g.segments.data(), 1,
+                               nullptr, 0, nullptr, 0, &outProfile, &outSegment, &frame) == 0,
+          "unselected standalone point produces no motion preview");
+
+    // Out-of-range vertex index on a 0-segment contour is rejected by validation.
+    const rad_pick badVertex{RAD_HIT_VERTEX, 1, 1};
+    check(rad_motion_update_v2(&freeCfg, 0, g.profiles.data(), 2, g.segments.data(), 1,
+                               &badVertex, 1, nullptr, 0, &outProfile, &outSegment, &frame) == -1,
+          "standalone point vertex index 1 rejected");
+}
+
 } // namespace
 
 int main() try {
@@ -313,6 +369,7 @@ int main() try {
     testCenterSnap();
     testGroupWithCircle();
     testInvalid();
+    testStandalonePoint();
     std::cout << "PASS endpoint propagation, group move, H/V and snap\n";
     std::cout << "PASS motion boundaries\n";
     return 0;

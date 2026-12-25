@@ -53,4 +53,4 @@ Rad3D 自有源码采用 [MPL-2.0](https://github.com/RadStudioTeam/Rad3D/blob/m
 
 对外分发包含 MPL 代码的可执行文件时，应告知接收者如何取得相应的 MPL 源码，包括对受许可文件的修改。独立编写且不含 MPL 代码的新文件可以采用其他许可。商业模块应通过明确的接口调用共享功能，保留各自的许可声明。详见 [Mozilla 官方 FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/)。
 
-第三方组件保留各自的许可。发布前应逐项检查声明、源码获取方式和分发条件，尤其要核查 iPad 静态链接 OCCT 时的 LGPL 义务。根目录的 LICENSE 不替代这些检查。
+第三方组件保留各自的许可。发布前应逐项检查声明、源码获取方式和分发条件，尤其要核查 iPad 静态链接 OCCT 时的 LGPL 义务。根目录的 LICENSE 不替代这些检查。完整清单、版权声明与许可证原文索引见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)；官网对应[版权与致谢](../website/open-source.html#credits)。Rad3D 的触控建模灵感来源于 Shapr3D，界面、图标、文案与代码独立实现，与 Shapr3D 无隶属、合作或背书关系。

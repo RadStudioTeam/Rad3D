@@ -88,13 +88,20 @@ enum rad3d_edit_operation {
     R3_CIRCULAR, // axis through (x,y,z), signed step in degrees, copies includes source
     R3_MIRROR_COPY, // same plane as R3_MIRROR, retain source
     R3_ROTATE_EDGE, // body + one edge index in data, signed degrees
-    R3_LOFT, // feature-history item only: two-section loft
+    // R3_LOFT / R3_SWEEP 仅作 rad3d_items 特征历史项标识：创建请分别调用
+    // rad3d_loft_next / rad3d_sweep_next；rad3d_edit_next 收到二者会明确拒绝。
+    // R3_UPDATE 支持 form=0/1/2 且非 ThroughCut 的 SketchForm（extent/角度，CutDepth 取负）
+    // 以及 Fillet/Chamfer/PushPull 工具特征；失败返回 nullptr、源会话与撤销步数不变。
+    R3_LOFT, // feature-history item only: two-section loft (use rad3d_loft_next)
     R3_SWEEP, R3_SPLIT, R3_OFFSET_FACES, R3_SCALE, R3_ALIGN
 };
 RAD3D_C_API rad3d_session* rad3d_edit_next(const rad3d_session*, uint64_t revision,
     rad3d_edit edit, const double* data, size_t count);
 typedef void (*rad3d_item_sink)(void*, int id, int body, int operation, double amount);
 RAD3D_C_API int rad3d_items(const rad3d_session*, rad3d_item_sink, void*);
+// 原地撤销/重做：返回 0 表示成功（空栈为安全 no-op，revision/历史不变），非 0 表示失败。
+// rad3d_edit_next 的 R3_UNDO/R3_REDO 为候选式同语义入口：返回独立候选 session，
+// 空栈同样返回未改变的候选（revision 与历史步数不变）。
 RAD3D_C_API int rad3d_undo(rad3d_session* session);
 RAD3D_C_API int rad3d_redo(rad3d_session* session);
 RAD3D_C_API int rad3d_export(rad3d_session* session, const char* path, int format);
@@ -102,13 +109,18 @@ RAD3D_C_API int rad3d_export(rad3d_session* session, const char* path, int forma
 // format: 1 = STEP, 2 = STL. Return zero on success and a non-zero error code.
 
 // Independent sketch objects for the iPad workspace.  The returned JSON is an
-// array; every item has id, name, visible, feature, plane, profiles and
-// constraints.  The pointer is owned by the caller's thread and is valid only
-// until the next rad3d_sketches_json call.
+// array; every item has id, name, visible, feature, plane, profiles, constraints
+// and read-only diagnostics remainingDof / overConstrained / violated (ids) /
+// analysisFailed.  The pointer is owned by C API internal thread-local storage
+// (do not free it) and is valid only until the next rad3d_sketches_json call.
+// On success rad3d_last_error() is cleared to "".
 RAD3D_C_API const char* rad3d_sketches_json(const rad3d_session* session);
 // Applies one JSON sketch command and returns a separately owned candidate.
 // The command is an object with an "action" field:
 //   put        id (0 creates), name, visible, plane, profiles, constraints
+//              (暂存语义：保留几何与约束残差，由快照 overConstrained/violated 标记；不做残差拒绝。
+//               含未满足约束残差的草图在 rad3d_save_project 保存前会被预检拒绝并列出冲突约束 #id)
+//   reshape    id, name, visible, plane, profiles, constraints (严格 constraints::check，失败列出冲突约束 #id)
 //   delete     id
 //   copy       id
 //   rename     id, name
@@ -116,8 +128,15 @@ RAD3D_C_API const char* rad3d_sketches_json(const rad3d_session* session);
 //   constraint id, constraint (same object shape as the snapshot)
 //   dimension  id, contour, edge, value (adds or updates a driving dimension)
 //   move       id, contour, vertex, u, v
-//   erase      id, contour, edge  or  id, picks:[{kind:"edge"|"circle",contour,index}]
-//              (a picks batch removes all selected elements in one undo)
+//   movePoints id, points:[{contour, vertex, u, v}, ...] (constraints::movePoints 单次同步多点求解，一次撤销)
+//   extend     id, contours:[ci] (或 contour), vertex (开放轮廓首端点 0 或末端点 chain.size())
+//              或 id, contour/contours:[ci], edge, extendEnd (可选 bool，默认 true；直接指定链段索引与延末端)
+//   arcDimension id, contour, edge, field, value
+//              (field 精确小写取值："radius" 半径 mm / "sweep" 圆心角 0<deg<360 / "arcLength" 弧长 mm；其他字段名拒绝)
+//   lineDirection id, contour, edge, value (直线方向角，相对草图 +X 轴的角度制数值，固定起点与长度旋转终点)
+//   erase      id, contour, edge 或 id, picks:[{kind:"edge"|"circle"|"vertex",contour,index}]
+//              (picks 若提供必须是非空数组；circle 仅接受圆轮廓，edge 须 chain 索引在界内，
+//               vertex 仅接受 index==0 的独立点 standalonePoint；拒绝空选择/越界/无变化删除)
 //   trim       id, contours (one index), edge, u, v (hit) or id, path:[[u,v],...]
 //   offsetEdge id, contours (one index), edge, value (signed mm, left of edge)
 //   offset     id, contours, value (signed mm)
@@ -131,6 +150,9 @@ RAD3D_C_API const char* rad3d_sketches_json(const rad3d_session* session);
 //   edit its parameters. Instances are derived and cannot be changed directly.
 //   unlinkPattern id, patternId keeps all contours as independent geometry.
 //   removeConstraint id, constraintId
+// 通用约定：JSON 几何数值须有限且 |v| <= 1000000；对修改现有草图的非 put 编辑命令（move/movePoints/
+// dimension/constraint/removeConstraint/erase/extend/arcDimension/lineDirection/trim/offset 等），
+// 若结果草图与原文档完全等价，返回未提交的候选 session（不新增撤销、revision 与历史步数不变）。
 // All actions honour the supplied base revision.  Null returns on failure;
 // rad3d_last_error explains why and the source session is unchanged.
 RAD3D_C_API rad3d_session* rad3d_sketch_next(const rad3d_session* source,

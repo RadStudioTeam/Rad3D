@@ -1,18 +1,28 @@
 #!/bin/bash
-# Runtime Q05 evidence on the booted simulator: sample network sockets of the
-# idle app via lsof, and capture left-hand/right-hand toolbar screenshots.
+# Runtime Q05 evidence on one simulator: sample network sockets of the app via
+# lsof, and capture left/right-hand, light/dark and pad screenshots.
+# Env: SIMULATOR_UDID (defaults to booted), RAD3D_Q05_OUT (output directory).
 # This is not airplane-mode, packet capture, VoiceOver, or human acceptance.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+device="${SIMULATOR_UDID:-booted}"
 bundle=org.rad3d.ipad
-out=build/m29-q05-runtime
+dev_dir=$(xcode-select -p 2>/dev/null || true)
+if [[ -n "$dev_dir" && -d "$dev_dir/../Applications/DeviceHub.app" ]]; then
+    open "$dev_dir/../Applications/DeviceHub.app" >/dev/null 2>&1 || true
+else
+    open -a Simulator >/dev/null 2>&1 || true
+fi
+xcrun simctl bootstatus "$device" -b
+run_id=$(uuidgen | tr '[:upper:]' '[:lower:]')
+out=${RAD3D_Q05_OUT:-"build/q05-runtime/$run_id"}
 mkdir -p "$out"
 : > "$out/network.log"
-xcrun simctl terminate booted "$bundle" >/dev/null 2>&1 || true
-xcrun simctl launch booted "$bundle" >/dev/null
+xcrun simctl terminate "$device" "$bundle" >/dev/null 2>&1 || true
+launch=$(xcrun simctl launch "$device" "$bundle")
+pid=${launch##*: }
 sleep 4
-pid=$(pgrep -f 'Rad3D.app/Rad3D' | head -1 || true)
-if [[ -z "$pid" ]]; then
+if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
     echo "FAIL q05 runtime: simulator app process not found" >&2
     exit 1
 fi
@@ -20,6 +30,10 @@ samples=0
 socket_rows=0
 with_sockets=0
 for _ in $(seq 1 10); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+        echo "FAIL q05 runtime: app process exited during socket sampling" >&2
+        exit 1
+    fi
     rows=$( (lsof -nP -a -i -p "$pid" 2>/dev/null || true) | tail -n +2 | wc -l | tr -d ' ')
     samples=$((samples + 1))
     socket_rows=$((socket_rows + rows))
@@ -29,15 +43,31 @@ for _ in $(seq 1 10); do
     fi
     sleep 1
 done
-xcrun simctl spawn booted defaults write "$bundle" leftHand -bool true
-xcrun simctl terminate booted "$bundle" >/dev/null 2>&1 || true
-xcrun simctl launch booted "$bundle" >/dev/null
-sleep 4
-xcrun simctl io booted screenshot "$out/left-hand.png" >/dev/null
-xcrun simctl spawn booted defaults write "$bundle" leftHand -bool false
-xcrun simctl terminate booted "$bundle" >/dev/null 2>&1 || true
-xcrun simctl launch booted "$bundle" >/dev/null
-sleep 4
-xcrun simctl io booted screenshot "$out/right-hand.png" >/dev/null
+# Launch argument domain overrides avoid rewriting persistent user preferences.
+capture() {
+    local shot=$1 hand=$2 theme=$3
+    shift 3
+    local launch_line
+    launch_line=$(xcrun simctl launch --terminate-running-process "$device" "$bundle" -leftHand "$hand" -appTheme "$theme" "$@")
+    local shot_pid=${launch_line##*: }
+    sleep 4
+    if [[ ! "$shot_pid" =~ ^[0-9]+$ ]] || ! kill -0 "$shot_pid" 2>/dev/null; then
+        echo "FAIL q05 runtime: app exited before screenshot $shot" >&2
+        exit 1
+    fi
+    xcrun simctl io "$device" screenshot "$out/$shot.png" >/dev/null
+    [[ -s "$out/$shot.png" ]] || {
+        echo "FAIL q05 runtime: empty screenshot $shot.png" >&2
+        exit 1
+    }
+}
+capture left-hand YES dark --show-edge-tool
+capture right-hand NO dark --show-edge-tool
+capture light-pad NO light --show-inspector --show-pad
+capture dark-pad NO dark --show-model-pad
+capture rotated NO dark --show-rotated-dimensions
+capture extrude-keypad NO dark --show-extrude-keypad
+xcrun simctl launch --terminate-running-process "$device" "$bundle" >/dev/null
 echo "AUDIT q05 runtime socketsSamples=$samples socketRows=$socket_rows samplesWithSockets=$with_sockets idleOnly=1"
-echo "AUDIT q05 runtime screenshots leftHand=$out/left-hand.png rightHand=$out/right-hand.png humanLeftHand=0"
+echo "AUDIT q05 screenshots=$out humanLeftHand=0 humanTheme=0 voiceOverAudit=0"
+[[ "$socket_rows" == 0 ]]

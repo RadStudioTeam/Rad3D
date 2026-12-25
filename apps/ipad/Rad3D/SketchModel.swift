@@ -656,9 +656,11 @@ struct SketchSnapshot: Codable, Equatable, Identifiable {
     /// the core recomputes them for every state snapshot.
     var remainingDof: Int?
     var overConstrained: Bool?
+    var analysisFailed: Bool?
+    var violated: [Int]?
 
     var definitionState: SketchDefinitionState {
-        .resolve(remainingDof: remainingDof, overConstrained: overConstrained)
+        .resolve(remainingDof: remainingDof, overConstrained: overConstrained, analysisFailed: analysisFailed)
     }
 }
 
@@ -685,6 +687,12 @@ struct SketchPick: Codable, Equatable, Hashable {
 enum DimensionKey: Hashable {
     case edge(Int,Int,MeasureField)
     case shape(Int)
+    case coordinate(Int,Int,Bool)
+
+    var coordinateTarget: (contour: Int, vertex: Int, y: Bool)? {
+        if case let .coordinate(contour, vertex, y) = self { return (contour, vertex, y) }
+        return nil
+    }
 }
 
 struct Draft: Equatable {
@@ -717,6 +725,8 @@ struct Draft: Equatable {
         parents = nil
         remainingDof = nil
         overConstrained = nil
+        analysisFailed = nil
+        violated = nil
         picks.removeAll()
         activeContour = nil
         hint = ""
@@ -805,6 +815,97 @@ struct Draft: Equatable {
         splinePoint = nil
         return true
     }
+
+    /// Switch a spline edge between fit and control modes. Single-span fit and
+    /// Bezier curves of degree 1...3 convert by exact pole/degree-elevation math;
+    /// multi-span curves convert through dense curve samples so handles and
+    /// topology never violate core spline validation.
+    @discardableResult
+    mutating func setSplineMode(_ mode: SketchSplineMode, contour: Int, edge: Int) -> Bool {
+        guard profiles.indices.contains(contour) else { return false }
+        let profile = profiles[contour]
+        guard profile.chain.indices.contains(edge), !profile.isCircle,
+              profile.isSpline(edge), let currentMode = profile.splineMode(edge: edge) else { return false }
+        if currentMode == mode { return true }
+        var segment = profile.chain[edge]
+        let full = profile.splineFullPoints(edge)
+        guard full.count >= 2 else { return false }
+
+        func distinctPoles(_ poles: [SketchUV]) -> Bool {
+            guard poles.count >= 2 else { return false }
+            for i in 1..<poles.count where poles[i].distance(to: poles[i - 1]) <= 1e-7 { return false }
+            return true
+        }
+
+        switch mode {
+        case .control:
+            let handles = segment.splineHandles ?? []
+            if segment.splineKind == "fit", full.count == 2, handles.count == 4 {
+                let poles = [full[0], handles[1], handles[2], full[1]]
+                if distinctPoles(poles) {
+                    segment.splineKind = "control"
+                    segment.spline = [poles[1], poles[2]]
+                    segment.splineHandles = []
+                    segment.end = poles[3]
+                    break
+                }
+            }
+            let dense = profile.splineSamples(edge: edge, steps: 64)
+            guard dense.count >= 2 else { return false }
+            let target = min(24, max(6, full.count * 2))
+            let poles = resampleSplineStroke(dense, spans: target - 1)
+            guard poles.count <= 65, distinctPoles(poles) else { return false }
+            segment.splineKind = "control4"
+            segment.spline = Array(poles.dropFirst().dropLast())
+            segment.splineHandles = []
+            segment.end = poles.last!
+        case .fit:
+            let poles = full
+            let cubic: [SketchUV]?
+            switch poles.count {
+            case 2:
+                let a = poles[0], b = poles[1]
+                cubic = [a,
+                         SketchUV(u: (2*a.u + b.u)/3, v: (2*a.v + b.v)/3),
+                         SketchUV(u: (a.u + 2*b.u)/3, v: (a.v + 2*b.v)/3), b]
+            case 3:
+                let a = poles[0], b = poles[1], c = poles[2]
+                cubic = [a,
+                         SketchUV(u: (a.u + 2*b.u)/3, v: (a.v + 2*b.v)/3),
+                         SketchUV(u: (2*b.u + c.u)/3, v: (2*b.v + c.v)/3), c]
+            case 4:
+                cubic = poles
+            default:
+                cubic = nil
+            }
+            if let c = cubic {
+                segment.splineKind = "fit"
+                segment.spline = []
+                segment.splineHandles = [c[0], c[1], c[2], c[3]]
+                segment.end = c[3]
+                break
+            }
+            let dense = profile.splineSamples(edge: edge, steps: 64)
+            guard dense.count >= 2 else { return false }
+            let count = min(16, max(4, min(poles.count, 12)))
+            let knots = resampleSplineStroke(dense, spans: count - 1)
+            guard knots.count == count, distinctPoles(knots) else { return false }
+            var initial: [SketchUV] = []
+            for i in knots.indices {
+                let prev = knots[max(0, i - 1)], next = knots[min(knots.count - 1, i + 1)]
+                let tx = (next.u - prev.u) / 6, ty = (next.v - prev.v) / 6
+                initial.append(SketchUV(u: knots[i].u - tx, v: knots[i].v - ty))
+                initial.append(SketchUV(u: knots[i].u + tx, v: knots[i].v + ty))
+            }
+            guard var solution = FitSolution(knots, initial), solution.run(knots) else { return false }
+            segment.splineKind = "fit"
+            segment.spline = Array(knots.dropFirst().dropLast())
+            segment.splineHandles = solution.arms
+            segment.end = knots.last!
+        }
+        profiles[contour].chain[edge] = segment
+        return true
+    }
     var activeContour: Int?
     var snap = true
     var showDimensions = true
@@ -814,12 +915,14 @@ struct Draft: Equatable {
     /// Derived by the core from the current constraint system; never persisted.
     var remainingDof: Int?
     var overConstrained: Bool?
+    var analysisFailed: Bool?
+    var violated: [Int]?
 
     /// Blue = under-defined, green = fully defined, red = error. All current
-    /// constraints are translation-invariant, so the irreducible two
+    /// constraints are translation-invariant, so exactly two irreducible
     /// translation DOF mark a shape whose form is fully defined.
     var definitionState: SketchDefinitionState {
-        .resolve(remainingDof: remainingDof, overConstrained: overConstrained)
+        .resolve(remainingDof: remainingDof, overConstrained: overConstrained, analysisFailed: analysisFailed)
     }
 
     static func gridInterval(_ pointsPerMM: CGFloat) -> CGFloat {
@@ -874,6 +977,8 @@ struct Draft: Equatable {
         parents = snapshot.parents
         remainingDof = snapshot.remainingDof
         overConstrained = snapshot.overConstrained
+        analysisFailed = snapshot.analysisFailed
+        violated = snapshot.violated
         if let index = planeIndex {
             self.planeIndex = index
             support = .zero
@@ -991,6 +1096,8 @@ struct Draft: Equatable {
         parents = snapshot.parents
         remainingDof = snapshot.remainingDof
         overConstrained = snapshot.overConstrained
+        analysisFailed = snapshot.analysisFailed
+        violated = snapshot.violated
         adoptSupport(snapshot.support, plane: snapshot.plane)
         picks = picks.filter { pick in
             guard pick.contour < profiles.count else { return false }
@@ -1184,6 +1291,47 @@ extension Draft {
     func constraintCount(kind: SketchConstraintKind) -> Int {
         constraints.filter { $0.kind == kind }.count
     }
+
+    /// Local motion only forwards H/V/coincident to `rad_motion_update_v2`;
+    /// other persistent constraints need a shared-solver drag preview.
+    var needsSolverDrag: Bool {
+        constraints.contains { c in
+            switch c.kind {
+            case .horizontal, .vertical, .coincident: return false
+            default: return true
+            }
+        }
+    }
+
+    /// Standalone point currently selected as a single `.vertex` pick.
+    var pointCoordinateTarget: (contour: Int, vertex: Int, point: SketchUV)? {
+        guard picks.count == 1, let pick = picks.first, pick.kind == .vertex,
+              profiles.indices.contains(pick.contour) else { return nil }
+        let p = profiles[pick.contour]
+        guard p.standalonePoint == true, pick.index == 0, p.vertexCount == 1 else { return nil }
+        return (pick.contour, 0, p.start)
+    }
+
+    var pointCoordinates: (x: Double, y: Double)? {
+        guard let target = pointCoordinateTarget else { return nil }
+        return (target.point.u, target.point.v)
+    }
+
+    /// Core `constraints::editPoint` JSON command (`action == "move"`) for one
+    /// vertex or standalone point. Validates before building the payload.
+    func pointCoordinateCommand(contour: Int, vertex: Int, y: Bool, value: Double) -> SketchCommand? {
+        guard value.isFinite, abs(value) <= 100000, profiles.indices.contains(contour) else { return nil }
+        let p = profiles[contour]
+        guard vertex >= 0, vertex < p.vertexCount else { return nil }
+        let current = p.vertex(vertex)
+        guard current.u.isFinite, current.v.isFinite else { return nil }
+        var command = SketchCommand(action: "move", id: id)
+        command.contour = contour
+        command.vertex = vertex
+        command.u = y ? current.u : value
+        command.v = y ? value : current.v
+        return command
+    }
 }
 
 // MARK: - JSON bridge payloads
@@ -1195,6 +1343,13 @@ struct SketchPlaneJSON: Codable {
     init(_ plane: SketchPlane) {
         origin = plane.origin; normal = plane.normal; right = plane.right
     }
+}
+
+struct SketchPointMove: Codable, Equatable {
+    var contour: Int
+    var vertex: Int
+    var u: Double
+    var v: Double
 }
 
 struct SketchCommand: Codable {
@@ -1225,6 +1380,8 @@ struct SketchCommand: Codable {
     var patternId: Int?
     var path: [SketchUV]?
     var picks: [SketchPick]?
+    var points: [SketchPointMove]?
+    var field: String?
 
     static func put(_ draft: Draft) -> SketchCommand {
         SketchCommand(action: "put", id: draft.id, name: draft.name, visible: true,
@@ -1253,6 +1410,39 @@ struct SketchCommand: Codable {
     static func rebuild(_ id: Int32) -> SketchCommand { SketchCommand(action: "rebuild", id: id) }
     static func erase(_ id: Int32, picks: [SketchPick]) -> SketchCommand {
         SketchCommand(action: "erase", id: id, picks: picks)
+    }
+    static func movePoints(_ id: Int32, moves: [SketchPointMove]) -> SketchCommand {
+        var command = SketchCommand(action: "movePoints", id: id)
+        command.points = moves
+        return command
+    }
+    static func arcDimension(_ id: Int32, contour: Int, edge: Int, field: MeasureField,
+                             value: Double, currentRadius: Double? = nil) -> SketchCommand? {
+        let code: String
+        switch field {
+        case .radius: code = "radius"
+        case .sweep: code = "sweep"
+        case .arcLength: code = "arcLength"
+        default: return nil
+        }
+        guard value.isFinite, value > 1e-7, value <= 100000, contour >= 0, edge >= 0 else { return nil }
+        if field == .sweep, !(value * Double.pi / 180.0 < 2 * Double.pi - 1e-12) { return nil }
+        if field == .arcLength, let r = currentRadius,
+           !(r > 1e-7 && value / r < 2 * Double.pi - 1e-12) { return nil }
+        var command = SketchCommand(action: "arcDimension", id: id)
+        command.contour = contour
+        command.edge = edge
+        command.field = code
+        command.value = value
+        return command
+    }
+    static func lineDirection(_ id: Int32, contour: Int, edge: Int, value: Double) -> SketchCommand? {
+        guard value.isFinite, abs(value) <= 100000 else { return nil }
+        var command = SketchCommand(action: "lineDirection", id: id)
+        command.contour = contour
+        command.edge = edge
+        command.value = value
+        return command
     }
 }
 
@@ -1357,6 +1547,15 @@ struct EdgeMeasurements {
 
     private func sharedCommand(_ draft: Draft, field: MeasureField, y: Bool,
                                value: Double) -> SketchCommand? {
+        if draft.id != 0, !splineEdge, !draft.hasSpline {
+            if arc, field == .radius || field == .sweep || field == .arcLength {
+                return SketchCommand.arcDimension(draft.id, contour: pick.contour, edge: pick.index,
+                                                  field: field, value: value, currentRadius: radius)
+            }
+            if !arc, !circle, field == .direction {
+                return SketchCommand.lineDirection(draft.id, contour: pick.contour, edge: pick.index, value: value)
+            }
+        }
         guard !splineEdge, !draft.hasSpline else { return nil }
         guard let code = SharedMeasure.fieldCode(field) else { return nil }
         let (sourceProfiles,sourceSegments) = SharedSelection.geometry(draft)
@@ -1591,6 +1790,12 @@ struct SketchMotion {
         for ci in circles {
             result.profiles[ci].start = moved(draft.profiles[ci].start,SketchPick(kind:.vertex,contour:ci,index:0))
         }
+        for (ci,p) in draft.profiles.enumerated() where p.standalonePoint == true {
+            // Vertex-only profiles have no segments for the loop below to write
+            // their position back through; project vertex 0 from the same motion.
+            let key = SketchPick(kind:.vertex, contour:ci, index:0)
+            result.profiles[ci].start = moved(p.start, key)
+        }
         for (ci,i,a,b) in segments {
             let p = draft.profiles[ci]
             let old = p.from(i), last = p.to(i)
@@ -1638,6 +1843,31 @@ struct SketchMotion {
 
 // MARK: - Pencil-only sketch surface
 
+private struct PointCoordinatePadContent: View {
+    let title: String
+    let onSubmit: (String) -> Bool
+    let onCancel: () -> Void
+    @State private var text: String
+    @State private var error: String?
+
+    init(title: String, initialText: String, onSubmit: @escaping (String) -> Bool,
+         onCancel: @escaping () -> Void) {
+        self.title = title
+        self.onSubmit = onSubmit
+        self.onCancel = onCancel
+        _text = State(initialValue: initialText)
+        _error = State(initialValue: nil)
+    }
+
+    var body: some View {
+        DimensionPad(title: title, unit: "mm", text: $text, error: error,
+                     cancel: onCancel,
+                     accept: {
+                         if !onSubmit(text) { error = "请输入有效坐标（±100000 内）" }
+                     })
+    }
+}
+
 struct SketchPad: UIViewRepresentable {
     @Binding var draft: Draft
     @Binding var selectedRegion: Int?
@@ -1650,7 +1880,6 @@ struct SketchPad: UIViewRepresentable {
     var onMove: (SketchCommand) -> Void
     var editing: Bool
     var revision: UInt64
-    var onBlank: (() -> Void)?
     var onToolTap: ((SketchPick?, SketchUV) -> Void)?
     var toolActive = false
     var toolInput: ProfileEdit?
@@ -1661,6 +1890,7 @@ struct SketchPad: UIViewRepresentable {
     var splineMode = false
     var splineKind: SketchSplineMode = .fit
     var onSplineStroke: (([SketchUV], SketchPick?, Bool) -> Void)?
+    var onSolverMovePreview: ((Draft, SketchCommand) -> Draft?)? = nil
     func makeUIView(context: Context) -> SketchSurface { SketchSurface() }
     func updateUIView(_ view: SketchSurface, context: Context) {
         view.model = $draft
@@ -1674,7 +1904,6 @@ struct SketchPad: UIViewRepresentable {
         view.onDimensionTap = onDimensionTap
         view.selectedRegion = selectedRegion
         view.onRegionTap = { selectedRegion = $0 }
-        view.onBlank = onBlank
         view.onToolTap = onToolTap
         view.toolActive = toolActive
         view.toolInput = toolInput
@@ -1686,6 +1915,8 @@ struct SketchPad: UIViewRepresentable {
         view.splineMode = splineMode
         view.splineKind = splineKind
         view.onSplineStroke = onSplineStroke
+        view.onSolverMovePreview = onSolverMovePreview
+        view.validatePointCoordinatePad()
         let state = draft.paused ? "区域选择" : splineMode ? "样条绘制" : "编辑中"
         view.accessibilityValue = "\(draft.name)，\(draft.profiles.count) 个轮廓，\(state)"
         view.setNeedsDisplay()
@@ -1693,18 +1924,22 @@ struct SketchPad: UIViewRepresentable {
 }
 
 final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecognizerDelegate {
-    var model: Binding<Draft>?
+    var model: Binding<Draft>? {
+        didSet { validatePointCoordinatePad() }
+    }
     var preview: SketchSnapshot?
     var shortcut: ((Bool) -> Void)?
     var onStroke: ((Draft) -> Void)?
     var onDimensionTap: ((Int, Int) -> Void)?
     var moving: Binding<Draft?>?
     var onMove: ((SketchCommand) -> Void)?
+    var onSolverMovePreview: ((Draft, SketchCommand) -> Draft?)?
     var editing = false
-    var revision: UInt64 = 0
+    var revision: UInt64 = 0 {
+        didSet { if revision != oldValue { dismissPointCoordinateEdit() } }
+    }
     var selectedRegion: Int?
     var onRegionTap: ((Int?) -> Void)?
-    var onBlank: (() -> Void)?
     var onToolTap: ((SketchPick?, SketchUV) -> Void)?
     var toolActive = false
     var toolInput: ProfileEdit?
@@ -1713,16 +1948,35 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var splineMode = false
     var splineKind: SketchSplineMode = .fit
     var onSplineStroke: (([SketchUV], SketchPick?, Bool) -> Void)?
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
     private var sharedEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-drag")
     private var sharedHitEnabled = !ProcessInfo.processInfo.arguments.contains("--legacy-sketch-hit")
+#else
+    private var sharedEnabled = true
+    private var sharedHitEnabled = true
+#endif
     private struct Drag {
         let source: Draft
-        let edge: EdgeMeasurements
+        let edge: EdgeMeasurements?
         let origin: SketchUV
         let resize: Bool
         let motion: SketchMotionDriver?
         var shared: SharedDrag? = nil
+        var sourceRevision: UInt64 = 0
+        var solvedPreview: Draft? = nil
     }
+    private struct PointCoordinatePadState: Equatable {
+        let draftID: Int32
+        let contour: Int
+        let vertex: Int
+        let y: Bool
+        let point: SketchUV
+        let picks: [SketchPick]
+    }
+    private var pointPadHost: UIHostingController<PointCoordinatePadContent>?
+    private var pointPadState: PointCoordinatePadState?
+    private var pointPadRevision: UInt64 = 0
+    private(set) var pointPadInitialText = ""
     private enum SplineEditTarget {
         case knot(contour: Int, edge: Int, index: Int)
         case handle(contour: Int, edge: Int, index: Int, isOut: Bool)
@@ -1789,6 +2043,13 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 y: bounds.midY + d.offset.height - (p.y - d.center.y) * scale)
     }
     private func screen(_ p: SketchUV) -> CGPoint { screen(p.point) }
+
+    // View (touch) point of a base screen point under the sketch rotation.
+    private func viewPoint(_ base: CGPoint, rotation: CGFloat) -> CGPoint {
+        let dx = base.x - pivot.x, dy = base.y - pivot.y
+        let c = cos(rotation), s = sin(rotation)
+        return CGPoint(x: pivot.x + dx * c - dy * s, y: pivot.y + dx * s + dy * c)
+    }
 
     // Inverse of both the y flip and the canvas rotation.
     private func localPoint(_ p: CGPoint) -> CGPoint {
@@ -1985,31 +2246,206 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         let view = SketchSurface(frame:CGRect(origin:.zero,size:size))
         view.model = Binding(get:{ sample },set:{ sample = $0 })
+        sample.labelOffsets = [:]
         func paint() {
             _ = UIGraphicsImageRenderer(size:size).image { context in
                 view.drawConstraints(ctx:context.cgContext,draft:sample)
             }
         }
         paint()
-        guard let mark = view.marks.first, mark.frame.height >= 44 else { return false }
-        let down = CGPoint(x:mark.frame.midX,y:mark.frame.midY)
-        let end = CGPoint(x:down.x+120,y:down.y+70)
-        let tip = CGPoint(x:view.pivot.x+(end.x-view.pivot.x)*cos(sample.rotation)-(end.y-view.pivot.y)*sin(sample.rotation),
-                          y:view.pivot.y+(end.x-view.pivot.x)*sin(sample.rotation)+(end.y-view.pivot.y)*cos(sample.rotation))
+        guard let firstMark = view.marks.first, firstMark.frame.height >= 44 else { return false }
+
+        var tapped: (Int, Int)?
+        view.onDimensionTap = { tapped = ($0, $1) }
         let original = sample
-        view.labelDrag = (mark,down,nil)
-        view.moveMark(tip,finish:false)
+        let tapDown = CGPoint(x:firstMark.frame.midX,y:firstMark.frame.midY)
+        view.labelDrag = (firstMark,tapDown,nil)
+        view.moveMark(CGPoint(x:tapDown.x+2,y:tapDown.y+1),finish:false)
+        view.moveMark(CGPoint(x:tapDown.x+2,y:tapDown.y+1),finish:true)
+        view.cancel()
+        guard tapped?.0 == firstMark.contour, tapped?.1 == firstMark.edge, sample == original else { return false }
+        view.onDimensionTap = nil
+
+        paint()
+        guard let previewMark = view.marks.first(where:{ $0.key == firstMark.key }) else { return false }
+        let down = CGPoint(x:previewMark.frame.midX,y:previewMark.frame.midY)
+        let end = CGPoint(x:down.x+120,y:down.y+70)
+        view.labelDrag = (previewMark,down,nil)
+        view.moveMark(end,finish:false)
+        paint()
+        guard sample == original,
+              let liveMark = view.marks.first(where:{ $0.key == firstMark.key }),
+              hypot(liveMark.frame.midX-end.x,liveMark.frame.midY-end.y) < 0.5,
+              view.mark(at:end)?.key == firstMark.key else { return false }
         view.cancel()
         guard sample == original, view.labelDrag == nil else { return false }
-        view.labelDrag = (mark,down,nil)
-        view.moveMark(tip,finish:true)
+
+        paint()
+        guard let commitMark = view.marks.first(where:{ $0.key == firstMark.key }),
+              hypot(commitMark.frame.midX-down.x,commitMark.frame.midY-down.y) < 1e-6 else { return false }
+        view.labelDrag = (commitMark,down,nil)
+        view.moveMark(end,finish:true)
         view.cancel()
         paint()
         guard sample.profiles == original.profiles, view.mark(at:down) == nil,
-              view.mark(at:end)?.key == mark.key else { return false }
-        sample.showAllMeasurements = false
+              view.mark(at:end)?.key == firstMark.key,
+              let restored = sample.labelPoint(firstMark.key,from:commitMark.anchor,canvas:size),
+              hypot(restored.x-end.x,restored.y-end.y) < 1e-6 else { return false }
+
+        let p = view.pivot, a = sample.rotation
+        let baseAnchor = view.screen(sample.profiles[0].midpoint(0))
+        let dx = baseAnchor.x-p.x, dy = baseAnchor.y-p.y
+        let expectedAnchor = CGPoint(x:p.x+dx*cos(a)-dy*sin(a),y:p.y+dx*sin(a)+dy*cos(a))
+        guard let committedMark = view.marks.first(where:{ $0.key == firstMark.key }),
+              hypot(committedMark.anchor.x-expectedAnchor.x,committedMark.anchor.y-expectedAnchor.y) < 1e-6 else { return false }
+
+        var clean = Draft()
+        clean.id = 2
+        clean.addSegment(from:SketchUV(u:-20,v:0),to:SketchUV(u:20,v:0),through:nil)
+        clean.showAllMeasurements = false
+        clean.picks = []
+        sample = clean
         paint()
-        return view.marks.isEmpty
+        guard view.marks.isEmpty else { return false }
+        guard let cleanMid = clean.profiles.first?.midpoint(0) else { return false }
+        let hiddenPoint = view.viewPoint(view.screen(cleanMid),rotation:clean.rotation)
+        guard view.mark(at: hiddenPoint) == nil else { return false }
+        clean.picks = [SketchPick(kind: .edge, contour: 0, index: 0)]
+        sample = clean
+        paint()
+        guard let selectedEdge = EdgeMeasurements(clean) else { return false }
+        let inspector = SketchInspector(draft:clean,edge:selectedEdge,scaled:24,save:{ _, _ in },open:{ _, _, _ in })
+        let inspectorPoint = inspector.location(.length,size)
+        guard view.marks.isEmpty,
+              inspectorPoint.x >= 44, inspectorPoint.x <= size.width - 44,
+              inspectorPoint.y >= 44, inspectorPoint.y <= size.height - 44 else { return false }
+        clean.picks = []
+        sample = clean
+        paint()
+        guard view.marks.isEmpty,
+              view.mark(at: inspectorPoint) == nil,
+              view.mark(at: CGPoint(x: size.width/2, y: size.height/2)) == nil else { return false }
+        clean.showAllMeasurements = true
+        sample = clean
+        paint()
+        guard let shownMark = view.marks.first,
+              view.mark(at: CGPoint(x: shownMark.frame.midX, y: shownMark.frame.midY))?.key == shownMark.key else { return false }
+
+        var rich = Draft()
+        rich.id = 3
+        rich.addSegment(from:SketchUV(u:-30,v:-15),to:SketchUV(u:30,v:-15),through:nil)
+        rich.profiles.append(SketchProfile(start:SketchUV(u:20,v:25),radius:10))
+        rich.constraints = [SketchConstraint(id:1,kind:.horizontal,contour:0,edge:0),
+                            SketchConstraint(id:2,kind:.length,contour:0,edge:0,value:60)]
+        rich.picks = []
+        rich.showRelations = true
+        rich.showDimensions = true
+        rich.showAllMeasurements = true
+        view.primitiveBadge = ("R 12.5",CGPoint(x:260,y:220))
+        for angle:CGFloat in [0,0.73,-1.9,2.6] {
+            rich.rotation = angle
+            sample = rich
+            view.maxBadgeTilt = 0
+            _ = UIGraphicsImageRenderer(size:size).image { _ in view.draw(view.bounds) }
+            guard view.maxBadgeTilt < 1e-6,
+                  view.marks.contains(where:{ $0.key == DimensionKey.edge(0,0,.length) }),
+                  view.marks.contains(where:{ $0.key == DimensionKey.edge(1,0,.radius) }),
+                  let lengthMark = view.marks.first(where:{ $0.key == DimensionKey.edge(0,0,.length) }) else { return false }
+            let baseMid = view.screen(rich.profiles[0].midpoint(0))
+            let mdx = baseMid.x-p.x, mdy = baseMid.y-p.y
+            let expectedMid = CGPoint(x:p.x+mdx*cos(angle)-mdy*sin(angle),y:p.y+mdx*sin(angle)+mdy*cos(angle))
+            let union = view.marks.reduce(into: CGRect.null) { $0 = $0.union($1.frame) }
+            let outside = CGPoint(x: union.maxX + 40, y: union.maxY + 40)
+            guard hypot(lengthMark.anchor.x-expectedMid.x,lengthMark.anchor.y-expectedMid.y) < 1e-6,
+                  view.mark(at: CGPoint(x: lengthMark.frame.midX, y: lengthMark.frame.midY)) != nil,
+                  view.mark(at: outside) == nil else { return false }
+        }
+        view.primitiveBadge = nil
+        guard verifyPointCoordinateLabels() else { return false }
+        return true
+    }
+
+    static func verifySplineModeConversion() -> Bool {
+        let a = SketchUV(u: -10, v: -4), b = SketchUV(u: 14, v: 8)
+        let h1 = SketchUV(u: -2, v: 12), h2 = SketchUV(u: 8, v: -14)
+        var d = Draft()
+        d.profiles = [SketchProfile(start: a, chain: [SketchSegment(
+            end: b, spline: [], splineKind: "fit",
+            splineHandles: [a, h1, h2, b])])]
+        let fitSamples = d.profiles[0].splineSamples(edge: 0, steps: 32)
+        guard d.setSplineMode(.control, contour: 0, edge: 0),
+              d.profiles[0].splineMode(edge: 0) == .control,
+              d.profiles[0].chain[0].splineKind == "control",
+              (d.profiles[0].chain[0].splineHandles ?? []).isEmpty,
+              d.profiles[0].splineFullPoints(0).count == 4 else { return false }
+        let controlSamples = d.profiles[0].splineSamples(edge: 0, steps: 32)
+        guard fitSamples.count == controlSamples.count,
+              zip(fitSamples, controlSamples).allSatisfy({ $0.distance(to: $1) < 1e-6 }) else { return false }
+        guard d.setSplineMode(.fit, contour: 0, edge: 0),
+              d.profiles[0].splineMode(edge: 0) == .fit,
+              d.profiles[0].chain[0].splineKind == "fit",
+              d.profiles[0].splineFullPoints(0).count == 2 else { return false }
+        let roundTrip = d.profiles[0].splineSamples(edge: 0, steps: 32)
+        guard fitSamples.count == roundTrip.count,
+              zip(fitSamples, roundTrip).allSatisfy({ $0.distance(to: $1) < 1e-6 }) else { return false }
+
+        var multi = Draft()
+        guard let firstPick = multi.applySplineStroke(mode: .fit, stroke: [
+            SketchUV(u: 0, v: 0), SketchUV(u: 12, v: 15),
+            SketchUV(u: 26, v: -6), SketchUV(u: 40, v: 10)]),
+              multi.applySplineStroke(mode: .fit, stroke: [
+                SketchUV(u: 40, v: 10), SketchUV(u: 52, v: 24), SketchUV(u: 64, v: 4)],
+              target: firstPick, atEnd: true) != nil,
+              multi.profiles[0].splineFullPoints(0).count >= 3 else { return false }
+        let before = multi.profiles[0].splineSamples(edge: 0, steps: 64)
+        guard multi.setSplineMode(.control, contour: 0, edge: 0),
+              multi.profiles[0].chain[0].splineKind == "control4",
+              multi.profiles[0].splineMode(edge: 0) == .control else { return false }
+        let after = multi.profiles[0].splineSamples(edge: 0, steps: 64)
+        guard let f0 = before.first, let f1 = before.last, let a0 = after.first, let a1 = after.last,
+              f0.distance(to: a0) < 1e-6, f1.distance(to: a1) < 1e-6 else { return false }
+        guard multi.setSplineMode(.fit, contour: 0, edge: 0),
+              multi.profiles[0].splineMode(edge: 0) == .fit,
+              let back0 = multi.profiles[0].splineSamples(edge: 0, steps: 64).first,
+              back0.distance(to: f0) < 1e-6 else { return false }
+        return true
+    }
+
+    static func verifyBlankTap() -> Bool {
+        let size = CGSize(width:820,height:1080)
+        var d = Draft()
+        d.addSegment(from:SketchUV(u:-20,v:0),to:SketchUV(u:20,v:0),through:nil)
+        d.picks = [SketchPick(kind:.edge,contour:0,index:0)]
+        d.hint = "已选直线"
+        d.showDimensions = false
+        let profileCount = d.profiles.count
+        let view = SketchSurface(frame:CGRect(origin:.zero,size:size))
+        view.model = Binding(get:{ d },set:{ d = $0 })
+        view.primitive = .circle
+        let firstTap = SketchUV(u:4,v:6)
+        let baseA = SketchUV(u:4,v:6), baseB = SketchUV(u:18,v:9)
+        view.firstTap = firstTap
+        view.constructionBase = (baseA,baseB)
+        view.selectedRegion = 2
+        var regionEvents = [Int?]()
+        view.onRegionTap = { regionEvents.append($0) }
+        var strokeCount = 0, toolTapCount = 0
+        view.onStroke = { _ in strokeCount += 1 }
+        view.onToolTap = { _, _ in toolTapCount += 1 }
+
+        let blank = CGPoint(x:36,y:42)
+        guard view.pick(at:blank) == nil else { return false }
+        view.handleFingerBlankTap(at:blank)
+        guard d.picks.isEmpty, d.hint.isEmpty, d.profiles.count == profileCount,
+              view.selectedRegion == nil, regionEvents.count == 1, regionEvents.last! == nil,
+              view.firstTap == firstTap,
+              view.constructionBase?.0 == baseA, view.constructionBase?.1 == baseB,
+              view.primitive == .circle, strokeCount == 0, toolTapCount == 0 else { return false }
+
+        d.picks = [SketchPick(kind:.edge,contour:0,index:0)]
+        let mid = view.screen(d.profiles[0].midpoint(0))
+        view.clearAtBlank(mid)
+        return d.picks.count == 1 && regionEvents.count == 1
     }
 
     static func verifyRectangleHandles() -> Bool {
@@ -2185,8 +2621,12 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 }
             }
         }
-        return SketchPrimitive.polygon(7).profile(from:center,to:rim) == nil
-
+        guard SketchPrimitive.polygon(7).profile(from:center,to:rim) == nil else { return false }
+        guard verifyPointAndVertexDrags() else { return false }
+        guard verifySolverAssistedDrag() else { return false }
+        guard verifyTrimLimitations() else { return false }
+        guard verifyStrokeLiftProtection() else { return false }
+        return true
     }
 
     func verifyLinePlacement() -> Bool {
@@ -2264,8 +2704,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         selectSketch(screenPoint:rotated(37,0))
         selectSketch(screenPoint:rotated(15,30))
         guard sample.picks.count == 3, dragTarget(rotated(10,10))?.resize == false,
-              dragTarget(rotated(37,0))?.edge.pick.contour == 1,
-              dragTarget(rotated(10,30))?.edge.circle == true,
+              dragTarget(rotated(37,0))?.edge?.pick.contour == 1,
+              dragTarget(rotated(10,30))?.edge?.circle == true,
               dragTarget(rotated(50,50)) == nil else { return false }
         selectSketch(screenPoint:rotated(37,0))
         guard sample.picks.count == 2, dragTarget(rotated(37,0)) == nil else { return false }
@@ -2326,7 +2766,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 SketchSegment(end:SketchUV(u:100,v:0))]),
             SketchProfile(start:SketchUV(u:0,v:30),chain:[
                 SketchSegment(end:SketchUV(u:10,v:30)),
-                SketchSegment(end:SketchUV(u:40,v:40),restart:SketchUV(u:30,v:30))])
+                SketchSegment(end:SketchUV(u:40,v:40),restart:SketchUV(u:30,v:30))]),
+            SketchProfile(start:SketchUV(u:130,v:50),ellipse:SketchEllipse(x:14,y:6,angle:0.45)),
+            SketchProfile(start:SketchUV(u:-40,v:80),ellipse:SketchEllipse(x:5,y:11,angle:-0.7))
         ]
         model = Binding(get:{ sample },set:{ sample = $0 })
         let saved = sharedHitEnabled
@@ -2343,7 +2785,11 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             SketchUV(u:10,v:0.8), SketchUV(u:0,v:0), SketchUV(u:20,v:20),
             SketchUV(u:55,v:10), SketchUV(u:50,v:10), SketchUV(u:53,v:10),
             SketchUV(u:80,v:10), SketchUV(u:70,v:0), SketchUV(u:90,v:0),
-            SketchUV(u:30,v:30), SketchUV(u:35,v:35), SketchUV(u:200,v:200)
+            SketchUV(u:30,v:30), SketchUV(u:35,v:35), SketchUV(u:200,v:200),
+            SketchUV(u:130,v:50), SketchUV(u:130+14*cos(0.45),v:50+14*sin(0.45)),
+            SketchUV(u:130-6*sin(0.45),v:50+6*cos(0.45)), SketchUV(u:126,v:53),
+            SketchUV(u:-40,v:80), SketchUV(u:-40+5*cos(-0.7),v:80+5*sin(-0.7)),
+            SketchUV(u:-40-11*sin(-0.7),v:80+11*cos(-0.7))
         ]
         for world in worlds {
             let base = viewPoint(world)
@@ -2373,6 +2819,18 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 if !(kinds.contains(.vertex) && kinds.contains(.edge) && kinds.contains(.circle)) {
                     return "pick kinds \(kinds)"
                 }
+            }
+        }
+        let ellipseRim = viewPoint(SketchUV(u:130+14*cos(0.45),v:50+14*sin(0.45)))
+        for enabled in [false,true] {
+            sharedHitEnabled = enabled
+            let centreHit = pick(at:viewPoint(SketchUV(u:130,v:50)),vertices:true)
+            let rimHit = pick(at:ellipseRim,vertices:false)
+            let secondRim = pick(at:viewPoint(SketchUV(u:-40+5*cos(-0.7),v:80+5*sin(-0.7))),vertices:false)
+            let expectedCentre = SketchPick(kind:.circle,contour:4,index:0)
+            let expectedSecond = SketchPick(kind:.circle,contour:5,index:0)
+            if centreHit != expectedCentre || rimHit != expectedCentre || secondRim != expectedSecond {
+                return "ellipse probe missed shared=\(enabled) centre=\(String(describing:centreHit)) rim=\(String(describing:rimHit)) second=\(String(describing:secondRim))"
             }
         }
         let taps = [
@@ -2485,6 +2943,568 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         else { return "slot group motion" }
         return nil
     }
+
+    static func verifyPointCoordinateLabels() -> Bool {
+        let pointUV = SketchUV(u:10, v:20)
+        var base = Draft()
+        base.id = 17
+        base.snap = false
+        base.showDimensions = true
+        base.addSegment(from:SketchUV(u:-40, v:-35), to:SketchUV(u:-10, v:-35), through:nil)
+        base.profiles.append(SketchProfile(start:pointUV, standalonePoint:true))
+        let ci = base.profiles.count - 1
+        let pick = SketchPick(kind:.vertex, contour:ci, index:0)
+
+        var sample = base
+        let view = SketchSurface(frame:CGRect(x:0, y:0, width:820, height:1080))
+        view.model = Binding(get:{ sample }, set:{ sample = $0 })
+        func paint() {
+            _ = UIGraphicsImageRenderer(size:view.bounds.size).image { _ in view.draw(view.bounds) }
+        }
+        for angle: CGFloat in [0, 0.62, -0.8] {
+            sample.rotation = angle
+            sample.picks = []
+            paint()
+            guard view.marks.isEmpty,
+                  view.mark(at:view.screenPointForVertex(pointUV.point)) == nil else { return false }
+        }
+        for angle: CGFloat in [0, 0.59, -1.15, 2.3] {
+            sample.rotation = angle
+            sample.picks = [pick]
+            paint()
+            guard view.maxBadgeTilt < 1e-6,
+                  let xMark = view.marks.first(where:{ $0.key == DimensionKey.coordinate(ci, 0, false) }),
+                  let yMark = view.marks.first(where:{ $0.key == DimensionKey.coordinate(ci, 0, true) }),
+                  !xMark.frame.intersects(yMark.frame) else { return false }
+            let xCenter = CGPoint(x:xMark.frame.midX, y:xMark.frame.midY)
+            let yCenter = CGPoint(x:yMark.frame.midX, y:yMark.frame.midY)
+            guard view.mark(at:xCenter)?.key == DimensionKey.coordinate(ci, 0, false),
+                  view.mark(at:yCenter)?.key == DimensionKey.coordinate(ci, 0, true),
+                  view.dimensionPick(at:xCenter) == nil, view.dimensionPick(at:yCenter) == nil,
+                  !view.clearsSelection(at:xCenter), !view.clearsSelection(at:yCenter),
+                  view.openPointCoordinateMark(at:xCenter), view.pointPadHost != nil else { return false }
+            view.cancelPointCoordinateEdit()
+            guard view.pointPadHost == nil, sample.profiles == base.profiles else { return false }
+        }
+
+        guard base.pointCoordinateCommand(contour:ci, vertex:0, y:false, value:.infinity) == nil,
+              base.pointCoordinateCommand(contour:ci, vertex:0, y:false, value:100001) == nil,
+              base.pointCoordinateCommand(contour:ci, vertex:3, y:false, value:1) == nil,
+              base.pointCoordinateCommand(contour:99, vertex:0, y:false, value:1) == nil,
+              let yCommand = base.pointCoordinateCommand(contour:ci, vertex:0, y:true, value:-12.5),
+              yCommand.u == 10, yCommand.v == -12.5, yCommand.action == "move" else { return false }
+
+        for size in [CGSize(width:375, height:320), CGSize(width:1024, height:768)] {
+            var current = base
+            current.picks = [pick]
+            let surface = SketchSurface(frame:CGRect(origin:.zero, size:size))
+            surface.model = Binding(get:{ current }, set:{ current = $0 })
+            var writes = [SketchCommand]()
+            surface.onMove = { writes.append($0) }
+            let originalProfiles = current.profiles
+
+            surface.beginPointCoordinateEdit(y:false)
+            guard let firstHost = surface.pointPadHost,
+                  firstHost.view.superview === surface, firstHost.view.isUserInteractionEnabled,
+                  firstHost.view.frame.minX >= -1e-6, firstHost.view.frame.minY >= -1e-6,
+                  firstHost.view.frame.maxX <= size.width + 1e-6,
+                  firstHost.view.frame.maxY <= size.height + 1e-6,
+                  surface.pointPadInitialText == "10" else { return false }
+
+            // Switching X -> Y resets the input seed instead of reusing text.
+            surface.beginPointCoordinateEdit(y:true)
+            guard let secondHost = surface.pointPadHost, secondHost !== firstHost,
+                  firstHost.view.superview == nil, surface.pointPadInitialText == "20" else { return false }
+            surface.beginPointCoordinateEdit(y:false)
+            guard surface.pointPadInitialText == "10" else { return false }
+
+            for bad in ["abc", "", "nan", "inf", "100001", "-100001"] {
+                guard !surface.submitPointCoordinateEdit(bad) else { return false }
+            }
+            guard writes.isEmpty, surface.pointPadHost != nil else { return false }
+            guard surface.submitPointCoordinateEdit("35"), writes.count == 1,
+                  surface.pointPadHost == nil, current.profiles == originalProfiles else { return false }
+            let cmd = writes[0]
+            guard cmd.action == "move", cmd.id == current.id, cmd.contour == ci, cmd.vertex == 0,
+                  cmd.u == 35, cmd.v == 20, cmd.points == nil else { return false }
+
+            surface.beginPointCoordinateEdit(y:true)
+            guard surface.pointPadHost != nil else { return false }
+            surface.cancelPointCoordinateEdit()
+            guard surface.pointPadHost == nil, writes.count == 1,
+                  current.profiles == originalProfiles else { return false }
+
+            // External selection, revision and geometry changes close without commit.
+            surface.beginPointCoordinateEdit(y:false)
+            current.picks = []
+            surface.model = Binding(get:{ current }, set:{ current = $0 })
+            guard surface.pointPadHost == nil, writes.count == 1 else { return false }
+            current.picks = [pick]
+            surface.beginPointCoordinateEdit(y:false)
+            surface.revision += 1
+            guard surface.pointPadHost == nil, writes.count == 1 else { return false }
+            surface.beginPointCoordinateEdit(y:false)
+            current.profiles[ci].start.u = 33
+            surface.model = Binding(get:{ current }, set:{ current = $0 })
+            guard surface.pointPadHost == nil, writes.count == 1 else { return false }
+        }
+        return true
+    }
+
+    static func verifyPointAndVertexDrags() -> Bool {
+        let view = SketchSurface(frame:CGRect(x:0, y:0, width:960, height:720))
+        var sample = Draft()
+        sample.id = 11
+        sample.snap = false
+        sample.center = CGPoint(x:30, y:20)
+        sample.addSegment(from:SketchUV(u:0, v:0), to:SketchUV(u:20, v:0), through:nil)
+        sample.profiles.append(SketchProfile(start:SketchUV(u:30, v:20), standalonePoint:true))
+        let pointPick = SketchPick(kind:.vertex, contour:1, index:0)
+        let lineEndPick = SketchPick(kind:.vertex, contour:0, index:1)
+        sample.picks = [pointPick]
+        let original = sample.profiles
+        var movingFrame: Draft?
+        view.model = Binding(get:{ sample }, set:{ sample = $0 })
+        view.moving = Binding(get:{ movingFrame }, set:{ movingFrame = $0 })
+        var moves = [SketchCommand]()
+        var strokes = 0
+        view.onMove = { moves.append($0) }
+        view.onStroke = { _ in strokes += 1 }
+
+        let pointScreen = view.screenPointForVertex(SketchUV(u:30, v:20).point)
+        let endScreen = view.screenPointForVertex(SketchUV(u:20, v:0).point)
+        guard view.dragTarget(pointScreen)?.edge == nil, view.dragTarget(endScreen)?.edge == nil else { return false }
+
+        // Single selected standalone point drag.
+        view.drag = view.dragTarget(pointScreen)
+        view.ink = [pointScreen]
+        let movedScreen = CGPoint(x:pointScreen.x + 36, y:pointScreen.y - 24)
+        view.moveGeometry(to:movedScreen, finish:false)
+        guard let firstPreview = movingFrame, firstPreview.profiles != original,
+              sample.profiles == original, moves.isEmpty, strokes == 0 else { return false }
+        view.moveGeometry(to:movedScreen, finish:true)
+        guard moves.count == 1, moves[0].action == "reshape",
+              moves[0].profiles == firstPreview.profiles else { return false }
+        view.cancel()
+        guard movingFrame == nil, sample.profiles == original, strokes == 0 else { return false }
+
+        // System-style cancel discards preview and never calls onMove.
+        view.drag = view.dragTarget(pointScreen)
+        view.ink = [pointScreen]
+        view.moveGeometry(to:CGPoint(x:pointScreen.x + 60, y:pointScreen.y + 50), finish:false)
+        guard movingFrame != nil, moves.count == 1 else { return false }
+        view.cancel()
+        guard movingFrame == nil, moves.count == 1, sample.profiles == original else { return false }
+
+        // Tap below drag threshold toggles selection without writing geometry.
+        sample.picks = [pointPick]
+        view.drag = view.dragTarget(pointScreen)
+        view.ink = [pointScreen]
+        view.moveGeometry(to:CGPoint(x:pointScreen.x + 1, y:pointScreen.y + 1), finish:true)
+        view.cancel()
+        guard moves.count == 1, sample.profiles == original, strokes == 0 else { return false }
+
+        // Selected line endpoint .vertex moves via vertex motion, not freehand ink.
+        sample.picks = [lineEndPick]
+        view.drag = view.dragTarget(endScreen)
+        view.ink = [endScreen]
+        let lineTip = CGPoint(x:endScreen.x + 12, y:endScreen.y - 30)
+        view.moveGeometry(to:lineTip, finish:false)
+        guard let linePreview = movingFrame, linePreview.profiles != original else { return false }
+        view.moveGeometry(to:lineTip, finish:true)
+        guard moves.count == 2, moves[1].profiles == linePreview.profiles,
+              moves[1].profiles?[1] == original[1], strokes == 0 else { return false }
+        view.cancel()
+
+        // Multi-selected vertices translate together preserving relative offset.
+        sample.picks = [pointPick, lineEndPick]
+        view.drag = view.dragTarget(pointScreen)
+        guard view.drag?.source.picks.count == 2, view.drag?.edge == nil else { return false }
+        view.ink = [pointScreen]
+        let groupTip = CGPoint(x:pointScreen.x - 30, y:pointScreen.y + 20)
+        view.moveGeometry(to:groupTip, finish:false)
+        guard let groupPreview = movingFrame else { return false }
+        let d0a = groupPreview.profiles[0].vertex(1).distance(to: original[0].vertex(1))
+        let d1a = groupPreview.profiles[1].vertex(0).distance(to: original[1].vertex(0))
+        let p0 = groupPreview.profiles[0].vertex(1), p1 = groupPreview.profiles[1].vertex(0)
+        let b0 = original[0].vertex(1), b1 = original[1].vertex(0)
+        guard d0a > 1, abs(d0a - d1a) < 1e-6,
+              (p0.u - b0.u).isFinite, abs((p0.u - b0.u) - (p1.u - b1.u)) < 1e-6,
+              abs((p0.v - b0.v) - (p1.v - b1.v)) < 1e-6 else { return false }
+        view.moveGeometry(to:groupTip, finish:true)
+        guard moves.count == 3, moves[2].profiles == groupPreview.profiles else { return false }
+        view.cancel()
+
+        sample.picks = []
+        guard view.dragTarget(pointScreen) == nil else { return false }
+        return true
+    }
+
+    static func verifySolverAssistedDrag() -> Bool {
+        do {
+            func encoded(_ command: SketchCommand) throws -> String {
+                let data = try JSONEncoder().encode(command)
+                guard let text = String(data:data, encoding:.utf8) else { throw CocoaError(.coderInvalidValue) }
+                return text
+            }
+            func snapshots(_ bridge: Rad3DCoreBridge) throws -> [SketchSnapshot] {
+                let text = try bridge.sketchesJSON()
+                return try JSONDecoder().decode([SketchSnapshot].self, from:Data(text.utf8))
+            }
+            func snapshot(_ bridge: Rad3DCoreBridge, id: Int32) throws -> SketchSnapshot {
+                guard let found = try snapshots(bridge).first(where:{ $0.id == id }) else { throw CocoaError(.coderInvalidValue) }
+                return found
+            }
+            func sameProfiles(_ a: [SketchProfile], _ b: [SketchProfile], tolerance: Double) -> Bool {
+                guard a.count == b.count else { return false }
+                for (pa, pb) in zip(a, b) {
+                    guard pa.vertexCount == pb.vertexCount, pa.chain.count == pb.chain.count,
+                          abs(pa.radius - pb.radius) <= tolerance else { return false }
+                    for vi in 0..<pa.vertexCount where pa.vertex(vi).distance(to:pb.vertex(vi)) > tolerance { return false }
+                    for i in pa.chain.indices {
+                        switch (pa.chain[i].through, pb.chain[i].through) {
+                        case (nil, nil): continue
+                        case let (ma?, mb?): if ma.distance(to:mb) > tolerance { return false }
+                        default: return false
+                        }
+                    }
+                }
+                return true
+            }
+
+            let root = Rad3DCoreBridge()
+            var initial = Draft()
+            initial.name = "约束拖动自检"
+            initial.id = 0
+            initial.snap = false
+            initial.addSegment(from:SketchUV(u:0, v:0), to:SketchUV(u:40, v:0), through:nil)
+            initial.addSegment(from:SketchUV(u:0, v:20), to:SketchUV(u:40, v:20), through:nil)
+            guard initial.profiles.count == 2 else { return false }
+            var put = SketchCommand.put(initial)
+            put.id = 0
+            put.support = nil
+            let s1 = try root.sketchCommand(encoded(put), revision:root.revision())
+            let stored = try snapshots(s1)
+            guard stored.count == 1 else { return false }
+            var constrained = Draft(snapshot:stored[0])
+            constrained.picks = [SketchPick(kind:.edge, contour:0, index:0),
+                                 SketchPick(kind:.edge, contour:1, index:0)]
+            guard let parallel = constrained.makeConstraint(.parallel) else { return false }
+            let session = try s1.sketchCommand(encoded(.addConstraint(constrained.id, parallel)),
+                                              revision:s1.revision())
+            let sourceSnap = try snapshot(session, id:constrained.id)
+            var source = Draft(snapshot:sourceSnap)
+            source.snap = false
+            source.picks = [SketchPick(kind:.vertex, contour:0, index:1)]
+            guard source.needsSolverDrag, source.constraints.count == 1 else { return false }
+
+            let view = SketchSurface(frame:CGRect(x:0, y:0, width:960, height:720))
+            var bound = source
+            view.model = Binding(get:{ bound }, set:{ bound = $0 })
+            var movingFrame: Draft?
+            view.moving = Binding(get:{ movingFrame }, set:{ movingFrame = $0 })
+            view.revision = session.revision()
+            var moves = [SketchCommand]()
+            var strokes = 0
+            view.onMove = { moves.append($0) }
+            view.onStroke = { _ in strokes += 1 }
+
+            let seedUV = source.profiles[0].vertex(1)
+            let startScreen = view.screenPointForVertex(seedUV.point)
+            let targetUV = SketchUV(u:seedUV.u + 9, v:seedUV.v + 7)
+            let targetScreen = view.screenPointForVertex(targetUV.point)
+
+            // Reproduce the old failure: local H/V-only motion yields a reshape
+            // that violates parallel and is rejected by the core.
+            let originUV = SketchUV(view.unsnappedWorld(startScreen))
+            let tipUV = SketchUV(view.unsnappedWorld(targetScreen))
+            guard let naive = SharedSketchMotion(source).update(from:originUV, to:tipUV, tolerance:0,
+                                                                 previous:nil, gridStep:0) else { return false }
+            if (try? session.sketchCommand(encoded(naive.command), revision:session.revision())) != nil { return false }
+
+            let sourceJSON = try session.sketchesJSON()
+            var refuseNext = false
+            var lastTargetCommand: SketchCommand?
+            view.onSolverMovePreview = { sourceDraft, command in
+                if refuseNext { return nil }
+                lastTargetCommand = command
+                return session.solveSketchPreview(command, baseRevision:session.revision())
+            }
+
+            guard let target = view.dragTarget(startScreen), target.edge == nil else { return false }
+            view.drag = target
+            view.ink = [startScreen]
+            view.moveGeometry(to:targetScreen, finish:false)
+            guard let preview1 = movingFrame, preview1.profiles != source.profiles,
+                  moves.isEmpty, strokes == 0 else { return false }
+            let afterPreviewJSON = try session.sketchesJSON()
+            guard afterPreviewJSON == sourceJSON else { return false }
+            guard preview1.profiles[0].vertex(1).distance(to:targetUV) < 1e-4 else { return false }
+
+            // Parallel residual of preview must hold and reshape candidate must pass check().
+            let a0 = preview1.profiles[0].from(0), b0 = preview1.profiles[0].to(0)
+            let a1 = preview1.profiles[1].from(0), b1 = preview1.profiles[1].to(0)
+            let crossResidual = abs((b0.u - a0.u)*(b1.v - a1.v) - (b0.v - a0.v)*(b1.u - a1.u)) /
+                max(1e-9, a0.distance(to:b0) * a1.distance(to:b1))
+            guard crossResidual < 1e-6 else { return false }
+            var directReshape = SketchCommand.put(preview1)
+            directReshape.action = "reshape"
+            guard (try? session.sketchCommand(encoded(directReshape),
+                                             revision:session.revision())) != nil else { return false }
+
+            // Isolated helper used by ContentView one-line closure gives same result.
+            guard let lastTargetCommand,
+                  let isolated = Rad3DCoreBridge.solveSketchPreviewIsolated(source, command:lastTargetCommand),
+                  sameProfiles(isolated.profiles, preview1.profiles, tolerance:1e-5) else { return false }
+
+            view.moveGeometry(to:targetScreen, finish:true)
+            guard moves.count == 1, moves[0].action == "reshape", strokes == 0 else { return false }
+            let afterLiftJSON = try session.sketchesJSON()
+            guard afterLiftJSON == sourceJSON else { return false }
+            view.cancel()
+            guard movingFrame == nil, moves.count == 1 else { return false }
+
+            // Committing captured command to the unchanged source session succeeds
+            // and matches preview; one undo restores the exact pre-drag sketch.
+            guard let committedSession = try? session.sketchCommand(encoded(moves[0]),
+                                                                     revision:session.revision()) else { return false }
+            let committedSnap = try snapshot(committedSession, id:source.id)
+            guard sameProfiles(committedSnap.profiles, preview1.profiles, tolerance:1e-6) else { return false }
+            do { _ = try committedSession.undo() } catch { return false }
+            let undoneSnap = try snapshot(committedSession, id:source.id)
+            guard undoneSnap.profiles == sourceSnap.profiles,
+                  undoneSnap.constraints == sourceSnap.constraints else { return false }
+
+            // Infeasible target -> solver returns nil: last valid preview stays on
+            // screen, source session untouched, lift commits that valid preview.
+            bound = source
+            movingFrame = nil
+            refuseNext = false
+            guard let target2 = view.dragTarget(startScreen) else { return false }
+            view.drag = target2
+            let midScreen = view.screenPointForVertex(SketchUV(u:seedUV.u + 5, v:seedUV.v + 3).point)
+            view.moveGeometry(to:midScreen, finish:false)
+            guard let lastGood = movingFrame, lastGood.profiles != source.profiles,
+                  moves.count == 1 else { return false }
+            refuseNext = true
+            let badScreen = view.screenPointForVertex(SketchUV(u:seedUV.u + 400, v:seedUV.v + 300).point)
+            view.moveGeometry(to:badScreen, finish:false)
+            guard moves.count == 1, movingFrame?.profiles == lastGood.profiles else { return false }
+            view.moveGeometry(to:badScreen, finish:true)
+            guard moves.count == 2, moves[1].profiles == lastGood.profiles else { return false }
+            view.cancel()
+            refuseNext = false
+            guard movingFrame == nil else { return false }
+            let finalSourceJSON = try session.sketchesJSON()
+            guard finalSourceJSON == sourceJSON else { return false }
+
+            var invalidMove = SketchCommand(action:"move", id:source.id)
+            invalidMove.contour = 0; invalidMove.vertex = 99; invalidMove.u = 0; invalidMove.v = 0
+            guard session.solveSketchPreview(invalidMove, baseRevision:session.revision()) == nil else { return false }
+
+            // removeConstraint removes only on candidate success and restores DOF.
+            guard let parallelID = sourceSnap.constraints.first(where:{ $0.kind == .parallel })?.id else { return false }
+            let remove = SketchCommand.removeConstraint(source.id, constraint:parallelID)
+            guard let removedSession = try? session.sketchCommand(encoded(remove),
+                                                                  revision:session.revision()) else { return false }
+            let removedSnap = try snapshot(removedSession, id:source.id)
+            guard !removedSnap.constraints.contains(where:{ $0.id == parallelID }),
+                  removedSnap.constraints.count == sourceSnap.constraints.count - 1,
+                  let dofBefore = sourceSnap.remainingDof, let dofAfter = removedSnap.remainingDof,
+                  dofAfter > dofBefore, !Draft(snapshot:removedSnap).needsSolverDrag else { return false }
+            let badRemove = SketchCommand.removeConstraint(source.id, constraint:999999)
+            if (try? session.sketchCommand(encoded(badRemove), revision:session.revision())) != nil { return false }
+            let endJSON = try session.sketchesJSON()
+            guard endJSON == sourceJSON else { return false }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    static func verifyTrimLimitations() -> Bool {
+        var d = Draft()
+        d.id = 23
+        d.snap = false
+        d.addSegment(from:SketchUV(u:-20, v:-20), to:SketchUV(u:20, v:-20), through:nil)
+        guard let oval = SketchPrimitive.ellipse.profile(from:SketchUV(u:40, v:20),
+                                                         to:SketchUV(u:50, v:26)) else { return false }
+        d.profiles.append(oval)
+        var fit = Draft()
+        guard fit.applySplineStroke(mode:.fit, stroke:[SketchUV(u:0, v:40), SketchUV(u:10, v:48),
+                                                       SketchUV(u:25, v:44), SketchUV(u:40, v:52)]) != nil else { return false }
+        d.profiles.append(fit.profiles[0])
+        var control = Draft()
+        guard control.applySplineStroke(mode:.control, stroke:[SketchUV(u:60, v:40), SketchUV(u:72, v:55),
+                                                               SketchUV(u:88, v:42), SketchUV(u:100, v:56)]) != nil else { return false }
+        d.profiles.append(control.profiles[0])
+
+        guard d.trimLimitation(contour:0) == nil,
+              let ellipseReason = d.trimLimitation(contour:1), ellipseReason.contains("椭圆"),
+              let fitReason = d.trimLimitation(contour:2), fitReason.contains("样条"),
+              let controlReason = d.trimLimitation(contour:3), controlReason.contains("样条"),
+              d.trimLimitation(contour:nil) == nil else { return false }
+
+        var sample = d
+        let view = SketchSurface(frame:CGRect(x:0, y:0, width:960, height:720))
+        view.model = Binding(get:{ sample }, set:{ sample = $0 })
+        var moves = 0, taps = 0, handles = 0
+        view.onMove = { _ in moves += 1 }
+        view.onToolTap = { _, _ in taps += 1 }
+        view.onHandle = { _ in handles += 1 }
+        let original = sample.profiles
+
+        let targets: [(SketchUV, Int, String)] = [
+            (SketchUV(u:50, v:20), 1, ellipseReason),
+            (d.profiles[2].splineSamples(edge:0, steps:24)[12], 2, fitReason),
+            (d.profiles[3].splineSamples(edge:0, steps:24)[12], 3, controlReason)
+        ]
+        for (worldPoint, expectedContour, expectedReason) in targets {
+            let screen = view.screenPointForVertex(worldPoint.point)
+            let beforeTaps = taps
+            guard !view.applyTrim(ProfileEdit(.trim), at:screen),
+                  sample.profiles == original, sample.hint == expectedReason,
+                  moves == 0, handles == 0, taps == beforeTaps else { return false }
+            var explicit = ProfileEdit(.trim)
+            explicit.trimPick = SketchPick(kind:expectedContour == 1 ? .circle : .edge,
+                                           contour:expectedContour, index:0)
+            explicit.hit = worldPoint
+            guard explicit.command(d) == nil, !view.applyTrim(explicit),
+                  sample.profiles == original, moves == 0, handles == 0,
+                  taps == beforeTaps else { return false }
+        }
+
+        // Stroke path crossing a spline is also refused before onHandle/onMove.
+        let s0 = d.profiles[2].splineSamples(edge:0, steps:24)[12]
+        var pathTrim = ProfileEdit(.trim)
+        pathTrim.trimPath = [SketchUV(u:s0.u - 1, v:s0.v - 15), SketchUV(u:s0.u + 1, v:s0.v + 15)]
+        guard d.trimLimitation(edit:pathTrim) != nil, pathTrim.command(d) == nil,
+              !view.applyTrim(pathTrim), sample.profiles == original, moves == 0, handles == 0 else { return false }
+
+        // Ordinary straight line is still allowed to enter normal trim flow.
+        var lines = Draft()
+        lines.id = 24
+        lines.addSegment(from:SketchUV(u:0, v:0), to:SketchUV(u:40, v:0), through:nil)
+        var lineSample = lines
+        lineSample.picks = []
+        let lineView = SketchSurface(frame:CGRect(x:0, y:0, width:960, height:720))
+        lineView.model = Binding(get:{ lineSample }, set:{ lineSample = $0 })
+        var lineTaps = 0, lineMoves = 0
+        lineView.onToolTap = { _, _ in lineTaps += 1 }
+        lineView.onMove = { _ in lineMoves += 1 }
+        guard lines.trimLimitation(contour:0) == nil else { return false }
+        var pointTrim = ProfileEdit(.trim)
+        pointTrim.trimPick = SketchPick(kind:.edge, contour:0, index:0)
+        pointTrim.hit = SketchUV(u:10, v:0)
+        guard let command = pointTrim.command(lines), command.action == "trim",
+              lineView.applyTrim(pointTrim), lineTaps == 1, lineMoves == 0,
+              lineSample.profiles == lines.profiles else { return false }
+        lineTaps = 0
+        let lineMid = lineView.screenPointForVertex(SketchUV(u:10, v:0).point)
+        guard lineView.applyTrim(ProfileEdit(.trim), at:lineMid), lineTaps == 1, lineMoves == 0 else { return false }
+        return true
+    }
+
+    static func verifyStrokeLiftProtection() -> Bool {
+        let view = SketchSurface(frame:CGRect(x:0, y:0, width:960, height:720))
+        var sample = Draft()
+        view.model = Binding(get:{ sample }, set:{ sample = $0 })
+        var strokes = 0, moves = 0
+        view.onStroke = { _ in strokes += 1 }
+        view.onMove = { _ in moves += 1 }
+        let staleArc = PencilStroke.ArcFit(start:CGPoint(x:600, y:100), center:CGPoint(x:600, y:160),
+                                           end:CGPoint(x:660, y:160), sweep:CGFloat.pi/2)
+
+        // 9 backtracking traces: 3 directions x net chords 3.3 / 4.1 / 4.7 pt,
+        // each with travel >= 9 pt. Shared recognizer and lift both refuse.
+        func jitterTrace(chord: Double, angle: Double, origin: CGPoint) -> [CGPoint] {
+            let dirX = cos(angle), dirY = sin(angle)
+            var pts: [CGPoint] = []
+            for i in 0...12 {
+                let distance = 18.0 * Double(i)/12.0
+                pts.append(CGPoint(x:origin.x + CGFloat(dirX*distance), y:origin.y + CGFloat(dirY*distance)))
+            }
+            for i in 1...12 {
+                let distance = 18.0 + (chord - 18.0) * Double(i)/12.0
+                pts.append(CGPoint(x:origin.x + CGFloat(dirX*distance), y:origin.y + CGFloat(dirY*distance)))
+            }
+            return pts
+        }
+        let origin = CGPoint(x:700, y:520)
+        for angle in [0.0, Double.pi*2/3, -Double.pi*2/3] {
+            for chord in [3.3, 4.1, 4.7] {
+                let trace = jitterTrace(chord:chord, angle:angle, origin:origin)
+                if let _ = PencilStroke.recognize(trace) { return false }
+                guard let first = trace.first, let last = trace.last else { return false }
+                sample = Draft()
+                sample.id = 31
+                sample.snap = false
+                sample.addSegment(from:SketchUV(u:-80, v:-60), to:SketchUV(u:-60, v:-60), through:nil)
+                sample.picks = [SketchPick(kind:.edge, contour:0, index:0)]
+                let originalProfiles = sample.profiles
+                guard view.pick(at:first) == nil else { return false }
+                view.ink = Array(trace.dropLast())
+                view.displayedCurve = .arc(staleArc) // stale arc cache must be ignored
+                let beforeStrokes = strokes
+                let committed = view.completeFreehandStroke(tipPoint:last)
+                guard !committed, strokes == beforeStrokes, moves == 0,
+                      sample.profiles == originalProfiles, sample.picks.isEmpty,
+                      view.displayedCurve == nil else { return false }
+                view.cancel()
+            }
+        }
+
+        // Clean long line with an isolated lift sample jumping back near start.
+        sample = Draft()
+        sample.id = 32
+        sample.snap = false
+        sample.automaticRelations = false
+        let lineStart = CGPoint(x:200, y:300), lineEnd = CGPoint(x:360, y:300)
+        var cleanLine: [CGPoint] = []
+        for i in 0...40 {
+            cleanLine.append(CGPoint(x:lineStart.x + CGFloat(i)*4, y:lineStart.y))
+        }
+        let jumpBack = CGPoint(x:lineStart.x + 1, y:lineStart.y + 1)
+        view.ink = cleanLine
+        view.displayedCurve = .arc(staleArc)
+        guard view.completeFreehandStroke(tipPoint:jumpBack) else { return false }
+        let expectedStart = SketchUV(view.unsnappedWorld(lineStart))
+        let expectedEnd = SketchUV(view.unsnappedWorld(lineEnd))
+        let jumpUV = SketchUV(view.unsnappedWorld(jumpBack))
+        guard strokes == 1, moves == 0, sample.profiles.count == 1 else { return false }
+        let lineProfile = sample.profiles[0]
+        guard lineProfile.chain.count == 1, lineProfile.isStraight(0),
+              lineProfile.start.distance(to:expectedStart) < 1e-4,
+              lineProfile.end.distance(to:expectedEnd) < 1e-4,
+              lineProfile.end.distance(to:jumpUV) > 5,
+              view.displayedCurve == nil else { return false }
+        view.cancel()
+
+        // Stale arc cache followed by shaky straight input commits a straight line.
+        sample = Draft()
+        sample.id = 33
+        sample.snap = false
+        sample.automaticRelations = false
+        var shakyLine: [CGPoint] = []
+        for i in 0...64 {
+            let x = 120.0 + Double(i) * (160.0/64.0)
+            let y = 500.0 + 1.1 * sin(Double(i)*1.7)
+            shakyLine.append(CGPoint(x:CGFloat(x), y:CGFloat(y)))
+        }
+        guard case .line? = PencilStroke.recognize(shakyLine), let shakyTip = shakyLine.last else { return false }
+        view.ink = shakyLine
+        view.displayedCurve = .arc(staleArc)
+        guard view.completeFreehandStroke(tipPoint:shakyTip) else { return false }
+        let shakyExpectedStart = SketchUV(view.unsnappedWorld(shakyLine[0]))
+        let shakyExpectedEnd = SketchUV(view.unsnappedWorld(shakyTip))
+        guard strokes == 2, sample.profiles.count == 1, sample.profiles[0].isStraight(0),
+              sample.profiles[0].chain[0].through == nil,
+              sample.profiles[0].start.distance(to:shakyExpectedStart) < 1e-4,
+              sample.profiles[0].end.distance(to:shakyExpectedEnd) < 1e-4,
+              view.displayedCurve == nil else { return false }
+        view.cancel()
+        return strokes == 2 && moves == 0
+    }
 #endif
     private func unsnappedWorld(_ p: CGPoint) -> CGPoint {
         let local = localPoint(p)
@@ -2535,6 +3555,15 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        dismissPointCoordinateEdit()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        validatePointCoordinatePad()
+    }
+
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) { shortcut?(false) }
     @available(iOS 17.5, *)
     func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) { shortcut?(false) }
@@ -2547,6 +3576,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         other.view === self
     }
     private func cancel() {
+        dismissPointCoordinateEdit()
         labelDrag = nil
         primitivePreview = nil
         movingPoint = nil
@@ -2590,10 +3620,17 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         guard !editing, !d.paused, d.id != 0, !d.picks.isEmpty else { return nil }
         let origin = SketchUV(unsnappedWorld(point))
         var source = d
-        let sharedMotion = sharedEnabled && !source.hasSpline
+        // C++ motion views only project profile.start for circles and edge 0, so
+        // standalone points with empty chains use SketchMotion's node projection.
+        let hasSelectedStandalone = source.picks.contains { item in
+            item.kind == .vertex && source.profiles.indices.contains(item.contour) &&
+                source.profiles[item.contour].standalonePoint == true
+        }
+        let sharedMotion = sharedEnabled && !source.hasSpline && !hasSelectedStandalone
         if sharedMotion, let edge = EdgeMeasurements(source),
            let native = SharedDrag(source,revision:revision,pivot:pivot,scale:scale,down:point,time:time) {
-            return Drag(source:source,edge:edge,origin:origin,resize:false,motion:nil,shared:native)
+            return Drag(source:source,edge:edge,origin:origin,resize:false,motion:nil,shared:native,
+                        sourceRevision:revision)
         }
         if source.picks.count == 1, let edge = EdgeMeasurements(source), !edge.circle {
             let da = origin.distance(to:edge.a), db = origin.distance(to:edge.b)
@@ -2602,8 +3639,29 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 return Drag(source:source,edge:edge,origin:origin,resize:false,
                             motion:sharedMotion
                                 ? .shared(SharedSketchMotion(source,handle:edge.pick,end:db<da))
-                                : .legacy(SketchMotion(source,handle:edge.pick,end:db<da)))
+                                : .legacy(SketchMotion(source,handle:edge.pick,end:db<da)),
+                            sourceRevision:revision)
             }
+        }
+        // Selected vertex / standalone point handles win over circle centers and
+        // never fall through to starting a freehand stroke.
+        let handleRadius = Double(13/scale)
+        var bestVertexDistance: Double?
+        for item in source.picks where item.kind == .vertex {
+            guard source.profiles.indices.contains(item.contour) else { continue }
+            let p = source.profiles[item.contour]
+            guard item.index >= 0, item.index < p.vertexCount else { continue }
+            let distance = p.vertex(item.index).distance(to: origin)
+            guard distance <= handleRadius else { continue }
+            if bestVertexDistance.map({ distance < $0 }) ?? true {
+                bestVertexDistance = distance
+            }
+        }
+        if bestVertexDistance != nil {
+            let motion: SketchMotionDriver = sharedMotion
+                ? .shared(SharedSketchMotion(d)) : .legacy(SketchMotion(d))
+            return Drag(source:d,edge:nil,origin:origin,resize:false,motion:motion,
+                        sourceRevision:revision)
         }
         var limit = Double(13/scale)
         var target: SketchPick?
@@ -2614,7 +3672,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 target = pick
             }
         }
-        for item in source.picks {
+        for item in source.picks where source.profiles.indices.contains(item.contour) {
             let p = source.profiles[item.contour]
             if item.kind == .circle { consider(p.start,p.radius,item) }
             if item.kind == .edge, let g = p.arcGeometry(edge:item.index) {
@@ -2628,19 +3686,24 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let resize = d.picks.count == 1 && edge.arc && !centerHit
         let motion: SketchMotionDriver? = resize ? nil :
             ((sharedEnabled && !d.hasSpline) ? .shared(SharedSketchMotion(d)) : .legacy(SketchMotion(d)))
-        return Drag(source:d,edge:edge,origin:origin,resize:resize,motion:motion)
+        return Drag(source:d,edge:edge,origin:origin,resize:resize,motion:motion,
+                    sourceRevision:revision)
     }
 
     private func moveGeometry(to point: CGPoint, finish: Bool, time: UInt64 = 0) {
-        guard let drag, d.id == drag.source.id, !d.paused, !editing,
-              d.profiles == drag.source.profiles, d.picks == drag.source.picks else { return }
-        if let shared = drag.shared {
+        guard let current = drag, d.id == current.source.id, !d.paused, !editing,
+              d.profiles == current.source.profiles, d.picks == current.source.picks else { return }
+        if current.source.needsSolverDrag && onSolverMovePreview != nil {
+            updateSolverDrag(current, to: point, finish: finish)
+            return
+        }
+        if let shared = current.shared {
             switch shared.feed(point,time:time,finish:finish,revision:revision,current:d,pivot:pivot,scale:scale) {
             case .tap: selectSketch(screenPoint:ink.first ?? point)
             case .commit(let command): onMove?(command)
             case .preview(let command,let snap):
                 guard let profiles = command.profiles else { return }
-                var frame = drag.source
+                var frame = current.source
                 frame.profiles = profiles
                 dragSnap = snap
                 moving?.wrappedValue = frame
@@ -2650,31 +3713,36 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             }
             return
         }
+        if current.edge == nil {
+            moveSelectedVertices(current, to: point, finish: finish)
+            return
+        }
         if finish, let pendingMove {
-            if pendingMove.profiles != drag.source.profiles { onMove?(pendingMove) }
+            if pendingMove.profiles != current.source.profiles { onMove?(pendingMove) }
             return
         }
         let tip = SketchUV(unsnappedWorld(point))
-        let distance = tip.distance(to:drag.origin)*scale
+        let distance = tip.distance(to:current.origin)*Double(scale)
         if moving?.wrappedValue == nil && distance < 4 {
             if finish { selectSketch(screenPoint:ink.first ?? point) }
             return
         }
         let command: SketchCommand
-        if let motion = drag.motion {
-            guard let update = motion.update(from:drag.origin,to:tip,tolerance:Double(11/scale),
+        if let motion = current.motion {
+            guard let update = motion.update(from:current.origin,to:tip,tolerance:Double(11/scale),
                                               previous:dragSnap,gridStep:Double(gridStep)) else { return }
             dragSnap = update.snap
             command = update.command
         } else {
-            guard let resized = drag.edge.dragged(drag.source,from:drag.origin,to:tip,resize:true) else { return }
+            guard let edge = current.edge,
+                  let resized = edge.dragged(current.source,from:current.origin,to:tip,resize:true) else { return }
             command = resized
         }
         guard let profiles = command.profiles else { return }
         if finish {
-            if profiles != drag.source.profiles { onMove?(command) }
+            if profiles != current.source.profiles { onMove?(command) }
         } else {
-            var frame = drag.source
+            var frame = current.source
             frame.profiles = profiles
             pendingMove = command
             moving?.wrappedValue = frame
@@ -2682,8 +3750,168 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
     }
 
+    private func moveSelectedVertices(_ current: Drag, to point: CGPoint, finish: Bool) {
+        guard let motion = current.motion else { return }
+        let tip = SketchUV(unsnappedWorld(point))
+        let travel = tip.distance(to:current.origin) * Double(scale)
+        if finish {
+            pendingMove = nil
+            guard travel >= 4 else {
+                if moving?.wrappedValue == nil { selectSketch(screenPoint:ink.first ?? point) }
+                moving?.wrappedValue = nil
+                return
+            }
+            if let update = motion.update(from:current.origin,to:tip,tolerance:Double(11/scale),
+                                          previous:dragSnap,gridStep:Double(gridStep)),
+               let profiles = update.command.profiles, profiles != current.source.profiles {
+                onMove?(update.command)
+            }
+            return
+        }
+        if moving?.wrappedValue == nil && travel < 4 { return }
+        guard let update = motion.update(from:current.origin,to:tip,tolerance:Double(11/scale),
+                                         previous:dragSnap,gridStep:Double(gridStep)) else { return }
+        dragSnap = update.snap
+        pendingMove = update.command
+        if let profiles = update.command.profiles, profiles != current.source.profiles {
+            var frame = current.source
+            frame.profiles = profiles
+            moving?.wrappedValue = frame
+        } else {
+            pendingMove = nil
+            moving?.wrappedValue = nil
+        }
+        setNeedsDisplay()
+    }
+
+    private func updateSolverDrag(_ current: Drag, to point: CGPoint, finish: Bool) {
+        guard current.sourceRevision == revision else { return }
+        if finish {
+            let solved = drag?.solvedPreview
+            drag?.solvedPreview = nil
+            pendingMove = nil
+            if let solved, solved.profiles != current.source.profiles {
+                var command = SketchCommand.put(solved)
+                command.action = "reshape"
+                onMove?(command)
+            }
+            return
+        }
+        let tip = SketchUV(unsnappedWorld(point))
+        let distance = tip.distance(to:current.origin) * Double(scale)
+        if moving?.wrappedValue == nil && distance < 4 { return }
+        dragSnap = nil
+        let source = current.source
+
+        // Collect the selected seed vertices, in deterministic pick order.
+        var seeds: [(contour: Int, vertex: Int)] = []
+        func appendSeed(_ ci: Int, _ vi: Int) {
+            guard ci >= 0, ci < source.profiles.count, vi >= 0,
+                  vi < source.profiles[ci].vertexCount else { return }
+            if !seeds.contains(where: { $0.contour == ci && $0.vertex == vi }) {
+                seeds.append((ci, vi))
+            }
+        }
+        for pick in source.picks where source.profiles.indices.contains(pick.contour) {
+            let p = source.profiles[pick.contour]
+            switch pick.kind {
+            case .vertex:
+                appendSeed(pick.contour, pick.index)
+            case .circle:
+                appendSeed(pick.contour, 0)
+            case .edge:
+                guard !p.isCircle, p.chain.indices.contains(pick.index) else { continue }
+                if p.chain[pick.index].restart == nil { appendSeed(pick.contour, pick.index) }
+                let endVertex = p.closed && pick.index + 1 == p.chain.count ? 0 : pick.index + 1
+                appendSeed(pick.contour, endVertex)
+            }
+        }
+        guard !seeds.isEmpty else { return }
+
+        // Local motion only supplies desired target positions, never the final
+        // geometry. All persistent constraints are decided by the shared solver.
+        var candidateProfiles: [SketchProfile]?
+        if let motion = current.motion {
+            candidateProfiles = motion.update(from:current.origin, to:tip, tolerance:0,
+                                              previous:nil, gridStep:0)?.command.profiles
+        } else if let edge = current.edge {
+            candidateProfiles = edge.dragged(source, from:current.origin, to:tip, resize:true)?.profiles
+        }
+        let du = tip.u - current.origin.u, dv = tip.v - current.origin.v
+        var moves: [SketchPointMove] = []
+        for seed in seeds {
+            let base = source.profiles[seed.contour].vertex(seed.vertex)
+            let target: SketchUV
+            if let candidateProfiles, candidateProfiles.indices.contains(seed.contour),
+               seed.vertex < candidateProfiles[seed.contour].vertexCount {
+                target = candidateProfiles[seed.contour].vertex(seed.vertex)
+            } else {
+                target = SketchUV(u:base.u + du, v:base.v + dv)
+            }
+            if target.u.isFinite, target.v.isFinite, target.distance(to:base) > 1e-7 {
+                moves.append(SketchPointMove(contour:seed.contour, vertex:seed.vertex, u:target.u, v:target.v))
+            }
+        }
+        if moves.isEmpty {
+            guard abs(du) + abs(dv) > 1e-7 else {
+                drag?.solvedPreview = source
+                moving?.wrappedValue = nil
+                setNeedsDisplay()
+                return
+            }
+            moves = seeds.map { seed in
+                let base = source.profiles[seed.contour].vertex(seed.vertex)
+                return SketchPointMove(contour:seed.contour, vertex:seed.vertex, u:base.u + du, v:base.v + dv)
+            }
+        }
+
+        var targetCommand: SketchCommand
+        if moves.count == 1 {
+            targetCommand = SketchCommand(action:"move", id:source.id)
+            targetCommand.contour = moves[0].contour
+            targetCommand.vertex = moves[0].vertex
+            targetCommand.u = moves[0].u
+            targetCommand.v = moves[0].v
+        } else {
+            targetCommand = SketchCommand.movePoints(source.id, moves:moves)
+        }
+        var solved = onSolverMovePreview?(source, targetCommand)
+        if solved == nil, moves.count > 1 {
+            // Sequential editPoint on many targets can over-constrain an
+            // intermediate step; fall back to the grabbed seed's target.
+            let primary = seeds.min { lhs, rhs in
+                source.profiles[lhs.contour].vertex(lhs.vertex).distance(to:current.origin) <
+                source.profiles[rhs.contour].vertex(rhs.vertex).distance(to:current.origin)
+            } ?? seeds[0]
+            if let move = moves.first(where: { $0.contour == primary.contour && $0.vertex == primary.vertex }) {
+                var single = SketchCommand(action:"move", id:source.id)
+                single.contour = move.contour
+                single.vertex = move.vertex
+                single.u = move.u
+                single.v = move.v
+                solved = onSolverMovePreview?(source, single)
+            }
+        }
+        guard let solved, solved.profiles.count == source.profiles.count else {
+            // Keep the last valid solver preview; never snap back on a failed solve.
+            setNeedsDisplay()
+            return
+        }
+        var frame = source
+        frame.profiles = solved.profiles
+        frame.constraints = solved.constraints
+        frame.remainingDof = solved.remainingDof
+        frame.overConstrained = solved.overConstrained
+        frame.analysisFailed = solved.analysisFailed
+        frame.violated = solved.violated
+        drag?.solvedPreview = frame
+        pendingMove = nil
+        moving?.wrappedValue = frame
+        setNeedsDisplay()
+    }
+
     @objc private func panCanvas(_ g: UIPanGestureRecognizer) {
-        guard drag == nil, stroke?.type != .pencil else { g.setTranslation(.zero, in: self); return }
+        guard pointPadHost == nil, drag == nil, stroke?.type != .pencil else { g.setTranslation(.zero, in: self); return }
         cancel()
         let delta = g.translation(in: self)
         g.setTranslation(.zero, in: self)
@@ -2692,14 +3920,14 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         model?.wrappedValue = m
     }
     @objc private func zoom(_ g: UIPinchGestureRecognizer) {
-        guard drag == nil, stroke?.type != .pencil else { g.scale = 1; return }
+        guard pointPadHost == nil, drag == nil, stroke?.type != .pencil else { g.scale = 1; return }
         cancel()
         model?.wrappedValue.scale = min(100, max(0.01, d.scale * g.scale))
         g.scale = 1
     }
     @objc private func rotateCanvas(_ g: UIRotationGestureRecognizer) {
         defer { g.rotation = 0 }
-        guard drag == nil, stroke == nil || stroke?.type != .pencil else { return }
+        guard pointPadHost == nil, drag == nil, stroke == nil || stroke?.type != .pencil else { return }
         var m = d
         m.rotation += g.rotation
         model?.wrappedValue = m
@@ -2707,9 +3935,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
 
     private func selectSketch(screenPoint: CGPoint) {
         guard !d.paused else { return }
-        let basePoint = localPoint(screenPoint)
         let hit = pick(at:screenPoint)
-        if hit == nil, let target = dimensionPick(at: basePoint) {
+        if hit == nil, let target = dimensionPick(at: screenPoint) {
             var m = d
             m.hint = "点按尺寸修改"
             model?.wrappedValue = m
@@ -2786,8 +4013,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 direction)
     }
 
-    // Dimension labels are painted inside the rotated sketch context, so
-    // hit-testing happens in the same unrotated base coordinate space.
+    // Marks store view-space anchors and the exact painted view-space badge
+    // rect, so hit-testing and drawing share one coordinate space.
     private struct Mark {
         let contour: Int
         let edge: Int
@@ -2796,35 +4023,211 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let frame: CGRect
     }
     private var marks: [Mark] = []
-    private var labelDrag: (mark: Mark, down: CGPoint, offset: CGPoint?)?
+    private var labelDrag: (mark: Mark, down: CGPoint, center: CGPoint?)?
+
+    func canShowPointCoordinates(for draft: Draft) -> Bool {
+        !editing && !toolActive && toolInput == nil && primitive == nil &&
+            !splineMode && !draft.paused && draft.showDimensions
+    }
 
     private func mark(at point: CGPoint) -> Mark? {
         guard d.showDimensions, !d.paused else { return nil }
-        return marks.last { $0.frame.contains(point) && d.profiles.indices.contains($0.contour) }
+        let pointBadgesAllowed = canShowPointCoordinates(for: d)
+        return marks.last {
+            $0.frame.contains(point) && d.profiles.indices.contains($0.contour) &&
+                ($0.key.coordinateTarget == nil || pointBadgesAllowed)
+        }
     }
 
     private func dimensionPick(at point: CGPoint) -> (Int, Int)? {
-        guard let hit = mark(at:point) else { return nil }
+        guard let hit = mark(at:point), hit.key.coordinateTarget == nil else { return nil }
         return (hit.contour,hit.edge)
     }
 
     private func moveMark(_ point:CGPoint, finish:Bool) {
-        guard let drag = labelDrag, gestureRevision == revision, d.showDimensions else { return }
-        let p = localPoint(point)
-        let delta = CGPoint(x:p.x-drag.down.x,y:p.y-drag.down.y)
-        if drag.offset == nil && hypot(delta.x,delta.y) < 5 {
+        guard let drag = labelDrag, drag.mark.key.coordinateTarget == nil,
+              gestureRevision == revision, d.showDimensions else { return }
+        let delta = CGPoint(x:point.x-drag.down.x,y:point.y-drag.down.y)
+        if drag.center == nil && hypot(delta.x,delta.y) < 5 {
             if finish { onDimensionTap?(drag.mark.contour,drag.mark.edge) }
             return
         }
-        let offset = CGPoint(x:drag.mark.frame.midX+delta.x-drag.mark.anchor.x,
-                             y:drag.mark.frame.midY+delta.y-drag.mark.anchor.y)
-        labelDrag?.offset = offset
+        let center = CGPoint(x:drag.mark.frame.midX+delta.x,y:drag.mark.frame.midY+delta.y)
+        labelDrag?.center = center
         if finish {
             var next = d
-            next.labelOffsets[drag.mark.key] = SketchUV(u:offset.x/scale,v:-offset.y/scale)
+            let shift = CGPoint(x:center.x-drag.mark.anchor.x,y:center.y-drag.mark.anchor.y)
+            next.labelOffsets[drag.mark.key] = d.labelVector(shift,canvas:bounds.size)
             model?.wrappedValue = next
         }
         setNeedsDisplay()
+    }
+
+    private func drawPointCoordinateBadges(_ draft: Draft, metrics: SketchStyle.Dimension.Metrics) {
+        guard canShowPointCoordinates(for: draft), let target = draft.pointCoordinateTarget else { return }
+        let xText = "X " + SketchPadModel.formatResult(target.point.u)
+        let yText = "Y " + SketchPadModel.formatResult(target.point.v)
+        let wx = metrics.width(xText, minimum: 64), wy = metrics.width(yText, minimum: 64)
+        let h = metrics.height, spacing = SketchStyle.Dimension.spacing
+        let anchor = viewPoint(screen(target.point), rotation: draft.rotation)
+        let pairWidth = wx + spacing + wy
+        func box(_ center: CGPoint, _ width: CGFloat) -> CGRect {
+            CGRect(x:center.x - width/2, y:center.y - h/2, width:width, height:h)
+        }
+        func clearPair(_ a: CGRect, _ b: CGRect) -> Bool {
+            guard !a.intersects(b.insetBy(dx:-4, dy:-4)),
+                  !a.insetBy(dx:-10, dy:-10).contains(anchor),
+                  !b.insetBy(dx:-10, dy:-10).contains(anchor) else { return false }
+            return !marks.contains { $0.frame.intersects(a.insetBy(dx:-4, dy:-4)) ||
+                                     $0.frame.intersects(b.insetBy(dx:-4, dy:-4)) }
+        }
+        var chosen: (CGRect, CGRect)?
+        let verticalOffset = h/2 + 36
+        outer: for direction: CGFloat in [1, -1] {
+            for shift: CGFloat in [0, -pairWidth*0.45, pairWidth*0.45] {
+                let left = anchor.x - pairWidth/2 + shift, top = anchor.y + direction*verticalOffset
+                let a0 = box(CGPoint(x:left + wx/2, y:top), wx)
+                let b0 = box(CGPoint(x:left + wx + spacing + wy/2, y:top), wy)
+                let aCenter = SketchStyle.Dimension.clamp(CGPoint(x:a0.midX,y:a0.midY), extent:a0.size, canvas:bounds.size)
+                let bCenter = SketchStyle.Dimension.clamp(CGPoint(x:b0.midX,y:b0.midY), extent:b0.size, canvas:bounds.size)
+                let a = box(aCenter, wx), b = box(bCenter, wy)
+                if clearPair(a, b) { chosen = (a, b); break outer }
+            }
+        }
+        let baseY = anchor.y < bounds.height/2 ? anchor.y + verticalOffset + h : anchor.y - verticalOffset - h
+        let fallbackX = SketchStyle.Dimension.clamp(anchor, extent:CGSize(width:max(wx,wy),height:h),
+                                                  canvas:bounds.size).x
+        let fallbackA = box(CGPoint(x:fallbackX - (spacing + wx)/2 + wx/2, y:baseY), wx)
+        let fallbackB = box(CGPoint(x:fallbackX + (spacing + wy)/2, y:baseY + (h + spacing)), wy)
+        let pair = chosen ?? (fallbackA, fallbackB)
+        for (text, keyY, frame) in [(xText, false, pair.0), (yText, true, pair.1)] as [(String, Bool, CGRect)] {
+            let painted = drawBadge(text, at:CGPoint(x:frame.midX, y:frame.midY),
+                                    background:SketchStyle.Dimension.backdrop,
+                                    foreground:SketchStyle.Dimension.color,
+                                    fontSize:metrics.value, pad:SketchStyle.Dimension.padding,
+                                    corner:SketchStyle.Dimension.cornerRadius, minimum:frame.size)
+            marks.append(Mark(contour:target.contour, edge:-1,
+                              key:DimensionKey.coordinate(target.contour, target.vertex, keyY),
+                              anchor:anchor, frame:painted))
+        }
+    }
+
+    private var owningViewController: UIViewController? {
+        var responder = next
+        while let current = responder {
+            if let controller = current as? UIViewController { return controller }
+            responder = current.next
+        }
+        return nil
+    }
+
+    private func pointPadFrame(for point: SketchUV) -> CGRect {
+        let size = CGSize(width:max(0, bounds.width), height:max(0, bounds.height))
+        let padSize = CGSize(width:SketchStyle.Pad.width, height:SketchStyle.Pad.height)
+        let sideInset = min(64, max(0, (size.width - padSize.width)/2))
+        let verticalInset = min(16, max(0, (size.height - padSize.height)/2))
+        let insets = SketchLayoutInsets(top:verticalInset, left:sideInset,
+                                        bottom:verticalInset, right:sideInset)
+        let anchor = screenPointForVertex(point.point)
+        let center = SketchFloatingLayout.padCenter(anchor:anchor, in:size, padSize:padSize,
+            avoid:SketchFloatingLayout.defaultRailAvoid(in:size), insets:insets, gap:16)
+        return CGRect(x:center.x - padSize.width/2, y:center.y - padSize.height/2,
+                      width:padSize.width, height:padSize.height)
+    }
+
+    func validatePointCoordinatePad() {
+        guard pointPadHost != nil else { return }
+        guard let state = pointPadState, pointPadRevision == revision,
+              canShowPointCoordinates(for: d), d.id == state.draftID, d.picks == state.picks,
+              d.profiles.indices.contains(state.contour) else {
+            dismissPointCoordinateEdit()
+            return
+        }
+        let profile = d.profiles[state.contour]
+        guard state.vertex >= 0, state.vertex < profile.vertexCount,
+              profile.vertex(state.vertex) == state.point else {
+            dismissPointCoordinateEdit()
+            return
+        }
+        pointPadHost?.view.frame = pointPadFrame(for:state.point)
+    }
+
+    func beginPointCoordinateEdit(y: Bool) {
+        guard let target = d.pointCoordinateTarget else { return }
+        beginPointCoordinateEdit(contour:target.contour, vertex:target.vertex, y:y)
+    }
+
+    func beginPointCoordinateEdit(contour: Int, vertex: Int, y: Bool) {
+        guard canShowPointCoordinates(for: d), bounds.width > 0, bounds.height > 0,
+              d.profiles.indices.contains(contour) else { return }
+        let profile = d.profiles[contour]
+        guard vertex >= 0, vertex < profile.vertexCount else { return }
+        let current = profile.vertex(vertex)
+        let value = y ? current.v : current.u
+        guard d.pointCoordinateCommand(contour:contour, vertex:vertex, y:y, value:value) != nil else { return }
+
+        dismissPointCoordinateEdit()
+        pointPadRevision = revision
+        pointPadState = PointCoordinatePadState(draftID:d.id, contour:contour, vertex:vertex,
+                                                y:y, point:current, picks:d.picks)
+        pointPadInitialText = SketchPadModel.formatResult(value)
+        let content = PointCoordinatePadContent(
+            title:y ? "Y 坐标" : "X 坐标", initialText:pointPadInitialText,
+            onSubmit:{ [weak self] text in self?.submitPointCoordinateEdit(text) ?? false },
+            onCancel:{ [weak self] in self?.cancelPointCoordinateEdit() })
+        let hosting = UIHostingController(rootView:content)
+        hosting.view.frame = pointPadFrame(for:current)
+        hosting.view.backgroundColor = SketchStyle.Surface.canvas
+        hosting.view.isUserInteractionEnabled = true
+        hosting.view.clipsToBounds = false
+        if let owner = owningViewController {
+            owner.addChild(hosting)
+            addSubview(hosting.view)
+            hosting.didMove(toParent:owner)
+        } else {
+            addSubview(hosting.view)
+        }
+        pointPadHost = hosting
+        setNeedsDisplay()
+    }
+
+    @discardableResult
+    func submitPointCoordinateEdit(_ text: String) -> Bool {
+        guard let state = pointPadState else { return false }
+        let clean = text.trimmingCharacters(in:.whitespacesAndNewlines)
+            .replacingOccurrences(of:"−", with:"-")
+        guard let value = Double(clean), value.isFinite, abs(value) <= 100000,
+              let command = d.pointCoordinateCommand(contour:state.contour, vertex:state.vertex,
+                                                     y:state.y, value:value) else { return false }
+        dismissPointCoordinateEdit()
+        onMove?(command)
+        return true
+    }
+
+    func cancelPointCoordinateEdit() {
+        dismissPointCoordinateEdit()
+    }
+
+    private func dismissPointCoordinateEdit() {
+        pointPadState = nil
+        guard let hosting = pointPadHost else { return }
+        pointPadHost = nil
+        if hosting.parent != nil {
+            hosting.willMove(toParent:nil)
+            hosting.view.removeFromSuperview()
+            hosting.removeFromParent()
+        } else {
+            hosting.view.removeFromSuperview()
+        }
+        setNeedsDisplay()
+    }
+
+    @discardableResult
+    func openPointCoordinateMark(at point: CGPoint) -> Bool {
+        guard canShowPointCoordinates(for: d), let hit = mark(at:point),
+              let target = hit.key.coordinateTarget else { return false }
+        beginPointCoordinateEdit(contour:target.contour, vertex:target.vertex, y:target.y)
+        return pointPadHost != nil
     }
 
     private func nearestVertex(to target: SketchUV, within limit: Double) -> CGPoint? {
@@ -2848,7 +4251,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         // sticky snap label. Keep that side effect before taking the shared
         // early return so the next free stroke can re-enter H/V snapping.
         tip = ""
-        if sharedHitEnabled, !d.profiles.contains(where:{ $0.ellipse != nil }),
+        if sharedHitEnabled,
            let result = SharedSelection.pick(d,pivot:pivot,scale:scale,viewPoint:point,vertices:vertices) {
             switch result {
             case .miss: return nil
@@ -3112,21 +4515,26 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
 
     private func clearAtBlank(_ point: CGPoint) {
-        guard pick(at:point) == nil, dimensionPick(at:localPoint(point)) == nil else { return }
+        guard pick(at:point) == nil, mark(at:point) == nil else { return }
         if d.paused && regionIndex(at:SketchUV(unsnappedWorld(point))) != nil { return }
-        var next = d
-        next.picks.removeAll()
-        next.hint = ""
-        model?.wrappedValue = next
+        if !d.picks.isEmpty || !d.hint.isEmpty {
+            var next = d
+            next.picks.removeAll()
+            next.hint = ""
+            model?.wrappedValue = next
+        }
         selectedRegion = nil
         onRegionTap?(nil)
-        onBlank?()
+    }
+
+    private func handleFingerBlankTap(at point: CGPoint) {
+        clearAtBlank(point)
+        setNeedsDisplay()
     }
 
     @objc private func tapBlank(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, moving?.wrappedValue == nil, stroke == nil else { return }
-        if constructionBase != nil || firstTap != nil { resetConstruction(); setNeedsDisplay() }
-        clearAtBlank(gesture.location(in:self))
+        handleFingerBlankTap(at: gesture.location(in:self))
     }
 
     @objc private func tapRegion(_ gesture: UITapGestureRecognizer) {
@@ -3142,7 +4550,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
 
     private func clearsSelection(at point: CGPoint) -> Bool {
-        !d.picks.isEmpty && pick(at: point) == nil && dimensionPick(at: localPoint(point)) == nil
+        !d.picks.isEmpty && pick(at: point) == nil && mark(at: point) == nil
     }
 
     private func startHandle(_ point:CGPoint) {
@@ -3204,12 +4612,49 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
         guard ink.count > 1 else { return false }
         setNeedsDisplay()
-        if finish || pen.timestamp-trimLastUpdate >= 0.07 {
+        if finish {
+            input.trimPath = ink.map { SketchUV(unsnappedWorld($0)) }
+            input.hit = nil
+            input.trimPick = nil
+            _ = applyTrim(input)
+        } else if pen.timestamp-trimLastUpdate >= 0.07, d.trimLimitation(edit:input) == nil {
             trimLastUpdate = pen.timestamp
             input.trimPath = ink.map { SketchUV(unsnappedWorld($0)) }
             input.hit = nil
             input.trimPick = nil
             onHandle?(input)
+        }
+        return true
+    }
+
+    /// Single entry for trim tool input. Unsupported ellipse/spline targets are
+    /// rejected with a canvas hint before any tool callback or document command.
+    @discardableResult
+    func applyTrim(_ input: ProfileEdit, at point: CGPoint? = nil) -> Bool {
+        guard input.tool == .trim else { return false }
+        var resolved = input
+        if let point {
+            resolved.trimPick = pick(at:point, vertices:false)
+            resolved.hit = resolved.trimPick == nil ? nil : SketchUV(unsnappedWorld(point))
+            resolved.trimPath = []
+        }
+        let hasTarget = resolved.trimPath.count >= 2 || resolved.trimPick != nil
+        if hasTarget, let limitation = d.trimLimitation(edit:resolved) {
+            var next = d
+            next.hint = limitation
+            model?.wrappedValue = next
+            return false
+        }
+        guard resolved.command(d) != nil else {
+            var next = d
+            next.hint = "请点选可修剪的区间，或横跨有交点的直线段"
+            model?.wrappedValue = next
+            return false
+        }
+        if resolved.trimPath.count >= 2 {
+            onHandle?(resolved)
+        } else if let target = resolved.trimPick, let hit = resolved.hit {
+            onToolTap?(target, hit)
         }
         return true
     }
@@ -3460,8 +4905,21 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 valid = true
             } else { issue = "请选择尚未投影的紫色边" }
         case .extend:
-            if let hit = primitiveHit { valid = next.extendLine(at:hit) }
-            issue = "请点按开放直线的端点，前方需有直线或圆"
+            if let hit = primitiveHit, let command = d.extendCommand(at: hit) {
+                if finish {
+                    primitiveHit = nil
+                    primitiveBadge = nil
+                    primitivePreview = nil
+                    onMove?(command)
+                } else {
+                    primitiveBadge = ("延伸至前方直线", point)
+                    model?.wrappedValue.hint = "点按开放直线的端点，抬笔延伸至前方最近直线"
+                }
+            } else {
+                issue = "请点按开放直线的端点，前方需有可相交的直线边界"
+                if finish { model?.wrappedValue.hint = issue }
+            }
+            return
         case .fillet:
             if let hit = primitiveHit, travel >= 4, let r = next.roundCorner(at:hit, drag:raw) {
                 next.hint = "圆角 R " + SketchStyle.length(r)
@@ -3685,6 +5143,10 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !d.paused, let pen = touches.first(where: { $0.type == .pencil }), stroke == nil else { return }
+        if pointPadHost != nil {
+            cancel()
+            return
+        }
         cancel()
         stroke = pen
         let point = pen.preciseLocation(in:self)
@@ -3743,11 +5205,18 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 return
             }
         }
-        if !toolActive, !splineMode, primitive == nil, !editing,
-           let hit = mark(at:localPoint(point)) {
-            labelDrag = (hit,localPoint(point),nil)
-            gestureRevision = revision
-            return
+        if !toolActive, !splineMode, toolInput == nil, primitive == nil, !editing {
+            // Coordinate badges beat label dragging, selection and blank clear.
+            if openPointCoordinateMark(at:point) {
+                stroke = nil
+                ink.removeAll()
+                return
+            }
+            if let hit = mark(at:point) {
+                labelDrag = (hit,point,nil)
+                gestureRevision = revision
+                return
+            }
         }
         if let primitive {
             if primitive.isSlot, constructionBase == nil, firstTap == nil,
@@ -3797,18 +5266,13 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             else { startHandle(point) }
             return
         }
-        if d.picks.count == 1, let choice = d.picks.first, choice.kind == .vertex,
-           d.profiles[choice.contour].standalonePoint == true, pick(at:point) == choice {
-            movingPoint = choice.contour
-            gestureRevision = revision
-            ink = [point]
-            return
-        }
         if let target = splineEditTarget(at: point) {
             ink = [point]
             splineDrag = target
             return
         }
+        // Selected vertices and standalone points resolve to a Drag here and
+        // must never initialize freehand stroke/tracker buffers.
         drag = dragTarget(point,time:UInt64(pen.timestamp*1_000_000))
         clearingSelection = drag == nil && clearsSelection(at: point)
         if clearingSelection { ink = [point]; return }
@@ -3927,7 +5391,13 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             if traceTrim(stroke,event:event,finish:true) { cancel(); return }
             if handleDrag != nil {
                 moveHandle(stroke.preciseLocation(in:self))
-            } else if let first = ink.first { onToolTap?(pick(at:first, vertices:false), SketchUV(unsnappedWorld(first))) }
+            } else if let first = ink.first {
+                if toolInput?.tool == .trim {
+                    _ = applyTrim(toolInput ?? ProfileEdit(.trim), at:first)
+                } else {
+                    onToolTap?(pick(at:first, vertices:false), SketchUV(unsnappedWorld(first)))
+                }
+            }
             cancel()
             return
         }
@@ -3942,64 +5412,90 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             cancel()
             return
         }
-        if let first = ink.first, hypot(tipPoint.x-first.x,tipPoint.y-first.y) < 4,
-           ink.allSatisfy({ hypot($0.x-first.x,$0.y-first.y) < 4 }) {
-            if pick(at:first) == nil && dimensionPick(at:localPoint(first)) == nil {
+        defer { cancel() }
+        _ = completeFreehandStroke(tipPoint:tipPoint)
+    }
+
+    /// Lift-off for the unified line/arc tool. Always runs the shared recognizer
+    /// on the complete final `ink` (including the lift sample) and never uses the
+    /// previous frame's `displayedCurve` cache or a raw-endpoint fallback line.
+    @discardableResult
+    func completeFreehandStroke(tipPoint: CGPoint) -> Bool {
+        defer { displayedCurve = nil }
+        if let first = ink.first,
+           hypot(tipPoint.x-first.x, tipPoint.y-first.y) < 4,
+           ink.allSatisfy({ hypot($0.x-first.x, $0.y-first.y) < 4 }) {
+            if pick(at:first) == nil && mark(at:first) == nil {
                 clearAtBlank(first)
             } else {
                 selectSketch(screenPoint:first)
             }
-            cancel()
-            return
+            return false
         }
-        // A lift sample may jump across the tangent or onto a nearby vertex.
-        // Commit the curve that the user actually saw in the last frame.
-        if displayedCurve == nil, tracker.result == nil { collect(stroke, event) }
-        defer { cancel() }
+        if ink.isEmpty || hypot(tipPoint.x - ink[ink.count-1].x, tipPoint.y - ink[ink.count-1].y) >= 0.5 {
+            ink.append(tipPoint)
+        }
+        guard let first = ink.first else { return false }
+        guard let recognized = PencilStroke.recognizeDetailed(ink) else {
+            // Rejected jitter/scribble: clear selection only when starting on
+            // blank space; never emit geometry or an undo entry.
+            clearAtBlank(first)
+            return false
+        }
         var m = d
-        var changed = false
-        defer {
-            model?.wrappedValue = m
-            if changed { onStroke?(m) }
-        }
-        guard let first = ink.first, let last = ink.last, let shape = displayedCurve ?? tracker.result else {
-            m.hint = "轨迹太短，请拖动 Apple Pencil 绘制直线或弧"; return
-        }
-        if case let .circle(center, radius) = shape {
-            let cg = world(center, snap: false)
+        switch recognized.stroke {
+        case .circle(let center, let radius):
+            let cg = world(center, snap:false)
             let r = Double(radius / scale)
-            guard r > 0.05 else { m.hint = "圆太小，请放大后重画"; return }
+            guard r > 0.05 else {
+                m.hint = "圆太小，请放大后重画"
+                model?.wrappedValue = m
+                return false
+            }
             m.picks.removeAll()
-            m.addCircle(center: SketchUV(cg), radius: r)
-            changed = true
+            m.addCircle(center:SketchUV(cg), radius:r)
             m.hint = "圆 · R" + r.formatted(.number.precision(.fractionLength(0...2)))
-            return
-        }
-        if case let .arc(fit) = shape {
+            model?.wrappedValue = m
+            onStroke?(m)
+            return true
+        case .arc(let fit):
             m.picks.removeAll()
             let start = unsnappedWorld(fit.start)
             let through = unsnappedWorld(fit.through)
             let end = unsnappedWorld(fit.end)
-            guard hypot(end.x - start.x, end.y - start.y) * scale > 2 else {
-                m.hint = "圆弧轨迹太短，请放大后重画"; return
+            guard Double(hypot(end.x - start.x, end.y - start.y)) * Double(scale) > 2 else {
+                m.hint = "圆弧轨迹太短，请放大后重画"
+                model?.wrappedValue = m
+                return false
             }
-            m.addSegment(from: SketchUV(start), to: SketchUV(end), through: SketchUV(through))
-            changed = true
-            m.hint = String(format:"圆弧 · R %.2f · %.1f°",fit.radius/scale,abs(fit.sweep)*180/CGFloat.pi)
-            return
+            m.addSegment(from:SketchUV(start), to:SketchUV(end), through:SketchUV(through))
+            m.hint = String(format:"圆弧 · R %.2f · %.1f°", Double(fit.radius)/Double(scale),
+                            Double(abs(fit.sweep))*180/Double.pi)
+            model?.wrappedValue = m
+            onStroke?(m)
+            return true
+        case .line:
+            // Endpoints come from shared recognition (isolated tail outliers
+            // already excluded); view-to-mm conversion happens exactly once.
+            let (a, b, automatic) = lineGeometry(recognized.start, recognized.end)
+            m.picks.removeAll()
+            let start = SketchUV(a), end = SketchUV(b)
+            guard start.distance(to:end) > 1e-5 else {
+                m.hint = "两端吸附到了同一点，请放大后重画"
+                model?.wrappedValue = m
+                return false
+            }
+            if let automatic {
+                m.hint = (automatic == .horizontal ? "水平线" : "竖直线") + " · 已自动约束"
+            } else {
+                m.hint = "直线"
+            }
+            m.addSegment(from:start, to:end, through:nil, automatic:automatic)
+            if m.activeContour == nil { m.hint += " · 轮廓已闭合" }
+            model?.wrappedValue = m
+            onStroke?(m)
+            return true
         }
-        let (a,b,automatic) = lineGeometry(first,last)
-        m.picks.removeAll()
-        guard a != b else { m.hint = "两端吸附到了同一点，请放大后重画"; return }
-        let start = SketchUV(a), end = SketchUV(b)
-        if let automatic {
-            m.hint = (automatic == .horizontal ? "水平线" : "竖直线") + " · 已自动约束"
-        } else {
-            m.hint = "直线"
-        }
-        m.addSegment(from: start, to: end, through: nil, automatic: automatic)
-        changed = true
-        if m.activeContour == nil { m.hint += " · 轮廓已闭合" }
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let stroke, touches.contains(stroke) {
@@ -4069,11 +5565,17 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         return path
     }
 
+    private var maxBadgeTilt: CGFloat = 0
+
+    @discardableResult
     private func drawBadge(_ text: String, at point: CGPoint, background: UIColor,
                            foreground: UIColor = SketchStyle.Badge.foreground,
                            fontSize: CGFloat = SketchStyle.Badge.fontSize,
                            pad: CGSize = SketchStyle.Badge.padding,
-                           corner: CGFloat = SketchStyle.Badge.cornerRadius, minimum:CGSize = .zero) {
+                           corner: CGFloat = SketchStyle.Badge.cornerRadius, minimum:CGSize = .zero) -> CGRect {
+        if let ctm = UIGraphicsGetCurrentContext()?.ctm {
+            maxBadgeTilt = max(maxBadgeTilt, abs(atan2(ctm.b, ctm.a)))
+        }
         let attributes: [NSAttributedString.Key: Any] = [
             .font: UIFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold),
             .foregroundColor: foreground
@@ -4085,6 +5587,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         background.setFill()
         UIBezierPath(roundedRect: rect, cornerRadius: corner).fill()
         string.draw(at: CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2))
+        return rect
     }
 
     /// Neutral feedback badge for transient tool hints.
@@ -4111,6 +5614,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 0, bounds.height > 0 else { return }
         var draft = primitivePreview ?? moving?.wrappedValue ?? d
         if let preview, preview.id == draft.id { draft.apply(preview) }
+        maxBadgeTilt = 0
+        var previewLengthBadge: (String, CGPoint)? = nil
+        var handleValueBadge: (String, CGPoint)? = nil
         let o = screen(.zero)
         ctx.saveGState()
         ctx.translateBy(x: pivot.x, y: pivot.y)
@@ -4438,7 +5944,6 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             ctx.strokeEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: 2*r, height: 2*r))
         }
 
-        drawConstraints(ctx: ctx, draft: draft)
         if let slot = selectedSlot?.guide {
             ctx.saveGState()
             let k = Double(scale)
@@ -4547,12 +6052,24 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             ctx.fillEllipse(in:CGRect(x:p.x-dot,y:p.y-dot,width:2*dot,height:2*dot))
             ctx.restoreGState()
         }
+        let drawFloatingLabels = { [self] (includePrimitive: Bool) in
+            self.drawConstraints(ctx: ctx, draft: draft)
+            if includePrimitive, let (text, point) = primitiveBadge {
+                self.drawMeasureBadge(text, at: CGPoint(x: point.x, y: point.y - 40))
+            }
+            if let (text, point) = previewLengthBadge {
+                self.drawMeasureBadge(text, at: point)
+            }
+            if let (text, point) = handleValueBadge {
+                self.drawMeasureBadge(text, at: point)
+            }
+        }
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--show-live-arc"), ink.isEmpty {
             ctx.restoreGState()
             let r = min(bounds.width,bounds.height)*0.21
             let center = CGPoint(x:bounds.midX,y:bounds.midY)
-            var sample = PencilArcTracker()
+            let sample = PencilArcTracker()
             var points: [CGPoint] = []
             for i in 0...80 {
                 let angle = CGFloat(i)*CGFloat.pi/96 - .pi
@@ -4561,18 +6078,17 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 sample.update(points,start:points[0],tip:p)
             }
             if case let .arc(arc)? = sample.result { drawArcGuide(arc,in:ctx) }
+            drawConstraints(ctx: ctx, draft: draft)
             return
         }
 #endif
-        if let (text, point) = primitiveBadge {
-            drawMeasureBadge(text, at: localPoint(CGPoint(x:point.x,y:point.y-40)))
-        }
         displayedCurve = nil
         if primitive == nil, !splineMode, trimStart == nil, ink.count > 1, let first = ink.first, let last = ink.last {
             if case let .arc(arc)? = tracker.result {
                 displayedCurve = .arc(arc)
                 ctx.restoreGState()
                 drawArcGuide(arc,in:ctx)
+                drawFloatingLabels(true)
                 return
             } else if case let .circle(center,r)? = tracker.result {
                 displayedCurve = .circle(center,r)
@@ -4580,6 +6096,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 let circle = PencilStroke.ArcFit(start:CGPoint(x:center.x+r,y:center.y),center:center,
                                                 end:CGPoint(x:center.x+r,y:center.y),sweep:2 * .pi)
                 drawArcGuide(circle,in:ctx)
+                drawFloatingLabels(true)
                 return
             } else {
                 // "直线 / 弧" defaults to a true two-point line: pen-down start
@@ -4602,9 +6119,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                     let normal = CGPoint(x: -dy / max(1, pixelLength), y: dx / max(1, pixelLength))
                     let length = hypot(b.x - a.x, b.y - a.y)
                     let text = Double(length).formatted(.number.precision(.fractionLength(0...2)))
-                    drawMeasureBadge(text,
-                              at: CGPoint(x: (start.x + end.x) / 2 + normal.x * 20,
-                                          y: (start.y + end.y) / 2 + normal.y * 20))
+                    let labelBase = CGPoint(x: (start.x + end.x) / 2 + normal.x * 20,
+                                            y: (start.y + end.y) / 2 + normal.y * 20)
+                    previewLengthBadge = (text, viewPoint(labelBase, rotation: draft.rotation))
                 } else {
                     ctx.setStrokeColor(geometryColor.cgColor)
                     ctx.setLineWidth(SketchStyle.Line.previewWidth); ctx.setLineCap(.round)
@@ -4613,7 +6130,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             }
         }
         if trimStart != nil && ink.count > 1 {
-            ctx.setLineWidth(SketchStyle.Geometry.width + 1)
+            ctx.setLineWidth(SketchStyle.Line.previewWidth)
             ctx.setStrokeColor(SketchStyle.Geometry.selected.cgColor)
             ctx.addLines(between:ink.map(localPoint))
             ctx.strokePath()
@@ -4633,13 +6150,14 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 case .v: text = "V " + value.v
                 case .free: text = value.u + " / " + value.v
                 }
-                drawMeasureBadge(text, at: CGPoint(x:knob.1.x,y:knob.1.y-42))
+                handleValueBadge = (text, viewPoint(CGPoint(x: knob.1.x, y: knob.1.y - 42), rotation: draft.rotation))
             }
         } else {
             toolInput?.handles(d,scale:scale,project:screen)?.draw(ctx,active:handleDrag?.part)
         }
         ctx.restoreGState()
         // Draw labels in view coordinates so rotation never tilts the text.
+        drawFloatingLabels(true)
         if splineMode, let cursor = splineHover,
            let hit = splineEditTarget(at: cursor, includeHidden: true) {
             let p = screenPointForVertex(hit.location.point)
@@ -4665,6 +6183,9 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         let geometry = SketchStyle.Geometry.color(for: d.definitionState)
         let helper = SketchStyle.Line.helper.withAlphaComponent(SketchStyle.Line.helperAlpha)
         ctx.saveGState()
+        ctx.translateBy(x: pivot.x, y: pivot.y)
+        ctx.rotate(by: d.rotation)
+        ctx.translateBy(x: -pivot.x, y: -pivot.y)
         ctx.setLineCap(.round)
         ctx.setStrokeColor(helper.cgColor)
         ctx.setLineWidth(SketchStyle.Line.guideWidth)
@@ -4688,21 +6209,25 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             ctx.setFillColor(color.cgColor); ctx.fillEllipse(in:ring)
             ctx.setStrokeColor(SketchStyle.Point.ring.cgColor); ctx.strokeEllipse(in:ring)
         }
+        ctx.restoreGState()
         let text = String(format:"R %.2f   %.1f°",r/scale,abs(arc.sweep)*180/CGFloat.pi)
-        let middle = arc.through
+        let middle = viewPoint(arc.through, rotation: d.rotation)
         let y = middle.y < 85 ? middle.y+50 : middle.y-50
         drawMeasureBadge(text, at: CGPoint(x:max(96,min(bounds.width-96,middle.x)),y:max(24,min(bounds.height-24,y))))
-        ctx.restoreGState()
     }
 
     private func drawConstraints(ctx: CGContext, draft d: Draft) {
+        // Painted outside the rotated context: geometry endpoints and anchors
+        // are mapped to view space while text stays upright on screen.
         marks.removeAll(keepingCapacity:true)
+        func toView(_ base: CGPoint) -> CGPoint { viewPoint(base, rotation: d.rotation) }
         for c in d.constraints where d.showRelations && c.kind != .length && c.kind != .radius {
             guard d.profiles.indices.contains(c.contour) else { continue }
             let p = d.profiles[c.contour]
             if p.isCircle || c.kind == .coincident {
-                let point = screen(p.isCircle ? p.start : p.vertex(c.vertex))
-                drawBadge(c.kind.symbol, at: CGPoint(x:point.x+SketchStyle.Badge.offset,y:point.y-SketchStyle.Badge.offset), background: SketchStyle.Badge.background)
+                let base = screen(p.isCircle ? p.start : p.vertex(c.vertex))
+                let point = CGPoint(x:base.x+SketchStyle.Badge.offset,y:base.y-SketchStyle.Badge.offset)
+                drawBadge(c.kind.symbol, at: toView(point), background: SketchStyle.Badge.background)
                 continue
             }
             guard c.edge < p.edgeCount, p.isStraight(c.edge) else { continue }
@@ -4710,8 +6235,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
             let len = max(1, hypot(b.x - a.x, b.y - a.y))
             let n = CGPoint(x: -(b.y - a.y) / len, y: (b.x - a.x) / len)
-            drawBadge(c.kind.symbol, at: CGPoint(x: mid.x - n.x * SketchStyle.Badge.offset,
-                                                y: mid.y - n.y * SketchStyle.Badge.offset),
+            drawBadge(c.kind.symbol, at: toView(CGPoint(x: mid.x - n.x * SketchStyle.Badge.offset,
+                                                       y: mid.y - n.y * SketchStyle.Badge.offset)),
                       background: SketchStyle.Badge.background)
         }
         guard d.showDimensions else { return }
@@ -4725,17 +6250,18 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         func dimension(_ text:String, _ ci:Int, _ i:Int, at base:CGPoint) {
             let p = d.profiles[ci]
             let key = DimensionKey.edge(ci,i,p.isCircle ? .radius : .length)
-            let anchor = screen(p.isCircle ? p.start : p.midpoint(i))
+            let anchor = toView(screen(p.isCircle ? p.start : p.midpoint(i)))
             let extent = CGSize(width:metrics.width(text),height:metrics.height)
-            let stored = d.labelOffsets[key].map { CGPoint(x:$0.u*scale,y:-$0.v*scale) }
-            let offset = labelDrag?.mark.key == key ? labelDrag?.offset ?? stored : stored
-            var target = offset.map { CGPoint(x:anchor.x+$0.x,y:anchor.y+$0.y) } ?? base
+            let stored = d.labelPoint(key, from: anchor, canvas: bounds.size)
+            let dragged = labelDrag?.mark.key == key ? labelDrag?.center : nil
+            let baseView = toView(base)
+            var target = dragged ?? stored ?? baseView
             func box(_ point:CGPoint) -> CGRect {
                 CGRect(x:point.x-extent.width/2,y:point.y-extent.height/2,width:extent.width,height:extent.height)
             }
-            if offset == nil {
+            if dragged == nil && stored == nil {
                 for step in [0,1,-1,2,-2,3,-3] {
-                    let q = CGPoint(x:base.x,y:base.y+CGFloat(step)*(extent.height+SketchStyle.Dimension.spacing))
+                    let q = CGPoint(x:baseView.x,y:baseView.y+CGFloat(step)*(extent.height+SketchStyle.Dimension.spacing))
                     if !marks.contains(where:{ $0.frame.intersects(box(q).insetBy(dx:-4,dy:-4)) }) {
                         target = q
                         break
@@ -4747,13 +6273,13 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
             if p.isCircle {
                 drawing.radial(anchor,radius:CGFloat(p.radius)*scale,label:rect)
             } else {
-                drawing.linear(screen(p.from(i)),screen(p.to(i)),label:rect)
+                drawing.linear(toView(screen(p.from(i))),toView(screen(p.to(i))),label:rect)
             }
             drawing.draw(in:ctx)
-            marks.append(Mark(contour:ci,edge:i,key:key,anchor:anchor,frame:rect))
-            drawBadge(text,at:target,background:SketchStyle.Dimension.backdrop,foreground:ink,
-                      fontSize:metrics.value,pad:SketchStyle.Dimension.padding,corner:SketchStyle.Dimension.cornerRadius,
-                      minimum:extent)
+            let frame = drawBadge(text,at:target,background:SketchStyle.Dimension.backdrop,foreground:ink,
+                                  fontSize:metrics.value,pad:SketchStyle.Dimension.padding,corner:SketchStyle.Dimension.cornerRadius,
+                                  minimum:extent)
+            marks.append(Mark(contour:ci,edge:i,key:key,anchor:anchor,frame:frame))
         }
 
         // Driving and free dimensions share the same placement and arrows.
@@ -4791,6 +6317,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
                 }
             }
         }
+        drawPointCoordinateBadges(d, metrics:metrics)
     }
 }
 
@@ -4911,6 +6438,7 @@ struct ProfileEdit: Equatable {
             return canonical.command(draft)
         }
         if tool == .trim {
+            guard draft.trimLimitation(edit:self) == nil else { return nil }
             if trimPath.count >= 2 { cmd.path = trimPath; return cmd }
             guard let pick = trimPick, let hit, pick.kind != .vertex else { return nil }
             cmd.contours = [pick.contour]
@@ -5065,6 +6593,78 @@ private struct SketchHandles {
             disk(q,SketchStyle.Point.transformRadius,color)
             if part == .free { disk(q,SketchStyle.Point.vertexRadius,SketchStyle.Point.ring) }
         }
+    }
+}
+
+extension Draft {
+    /// Explicit user-facing reason when a trim target cannot be trimmed. Menu
+    /// buttons pass a specific contour (or nil to inspect current picks).
+    func trimLimitation(contour: Int? = nil) -> String? {
+        let targets: [Int]
+        if let contour {
+            guard profiles.indices.contains(contour) else { return nil }
+            targets = [contour]
+        } else {
+            var seen = Set<Int>()
+            targets = picks.map(\.contour).filter { profiles.indices.contains($0) && seen.insert($0).inserted }.sorted()
+        }
+        for ci in targets {
+            let p = profiles[ci]
+            if p.ellipse != nil { return "椭圆暂不支持修剪，请编辑轴手柄或重绘" }
+            if p.chain.indices.contains(where: { p.isSpline($0) }) {
+                return "样条暂不支持修剪，请调整控制点或重绘"
+            }
+        }
+        return nil
+    }
+
+    func trimLimitation(edit: ProfileEdit) -> String? {
+        guard edit.tool == .trim else { return nil }
+        if edit.trimPath.count < 2 {
+            if let pick = edit.trimPick { return trimLimitation(contour:pick.contour) }
+            return trimLimitation(contour:nil)
+        }
+        func pointSegmentDistance(_ p: SketchUV, _ a: SketchUV, _ b: SketchUV) -> Double {
+            let dx = b.u - a.u, dy = b.v - a.v
+            let len2 = dx*dx + dy*dy
+            if len2 <= 1e-18 { return p.distance(to:a) }
+            let t = max(0, min(1, ((p.u - a.u)*dx + (p.v - a.v)*dy) / len2))
+            return p.distance(to:SketchUV(u:a.u + t*dx, v:a.v + t*dy))
+        }
+        func cross(_ o: SketchUV, _ u: SketchUV, _ v: SketchUV) -> Double {
+            (u.u - o.u)*(v.v - o.v) - (u.v - o.v)*(v.u - o.u)
+        }
+        func intersects(_ a: SketchUV, _ b: SketchUV, _ c: SketchUV, _ d: SketchUV) -> Bool {
+            let d1 = cross(c,d,a), d2 = cross(c,d,b), d3 = cross(a,b,c), d4 = cross(a,b,d)
+            return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+                   ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+        }
+        func segmentDistance(_ a: SketchUV, _ b: SketchUV, _ c: SketchUV, _ d: SketchUV) -> Double {
+            if intersects(a, b, c, d) { return 0 }
+            return min(pointSegmentDistance(a, c, d), pointSegmentDistance(b, c, d),
+                       pointSegmentDistance(c, a, b), pointSegmentDistance(d, a, b))
+        }
+        let path = edit.trimPath
+        let pathMinU = path.map(\.u).min() ?? 0, pathMaxU = path.map(\.u).max() ?? 0
+        let pathMinV = path.map(\.v).min() ?? 0, pathMaxV = path.map(\.v).max() ?? 0
+        for ci in profiles.indices {
+            guard let reason = trimLimitation(contour:ci) else { continue }
+            let p = profiles[ci]
+            var samples = p.displayPoints(pointsPerMM:2)
+            if p.closed, let first = samples.first { samples.append(first) }
+            guard samples.count >= 2 else { continue }
+            let minU = samples.map(\.u).min() ?? 0, maxU = samples.map(\.u).max() ?? 0
+            let minV = samples.map(\.v).min() ?? 0, maxV = samples.map(\.v).max() ?? 0
+            if maxU + 2 < pathMinU || minU - 2 > pathMaxU || maxV + 2 < pathMinV || minV - 2 > pathMaxV { continue }
+            var touches = false
+            for (pa, pb) in zip(path, path.dropFirst()) where !touches {
+                for (sa, sb) in zip(samples, samples.dropFirst()) {
+                    if segmentDistance(pa, pb, sa, sb) <= 2.0 { touches = true; break }
+                }
+            }
+            if touches { return reason }
+        }
+        return nil
     }
 }
 

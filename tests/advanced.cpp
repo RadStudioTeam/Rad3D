@@ -826,6 +826,79 @@ void verifySweepSuccess() {
         expectValid(o4, "sweep: circle r=2 along a closed two-arc circle chain R10");
         expectGeometry(o4, 80.0 * kPi * kPi, {24, 24, 4}, {0, 0, 0}, "sweep: torus along a two-arc chain loop");
     }
+    {
+        // Construction closed loops are guide curves, not section regions: a
+        // closed construction chain must sweep like its non-construction twin,
+        // while construction sections stay invalid and defective construction
+        // loops report loop defects rather than "no profiles".
+        Profile loopProfile = Profile::rectangle({0, 0}, {10, 8});
+        loopProfile.construction = true;
+        const auto loop = makeSketch(L"构造矩形回路", xyPlane(0), loopProfile);
+        const auto reference = makeSketch(L"普通矩形回路", xyPlane(0), Profile::rectangle({0, 0}, {10, 8}));
+        const auto ref = sweep(circle1, reference);
+        expectValid(ref, "sweep: ordinary rectangle loop reference");
+        const auto o1 = sweep(circle1, loop);
+        expectValid(o1, "sweep: circle r=1 along a construction rectangle loop");
+        expectGeometry(o1, 36.0 * kPi, {12, 10, 2}, {5, 4, 0}, "sweep: construction rectangle loop");
+        check(std::abs(o1.solid->metrics().volume_mm3 - ref.solid->metrics().volume_mm3) < 1e-6,
+              "sweep: construction loop volume matches non-construction loop");
+
+        auto circleLoopProfile = Profile::circle({0, 0}, 10);
+        circleLoopProfile.construction = true;
+        const auto circleLoop = makeSketch(L"构造圆路径", xyPlane(0), circleLoopProfile);
+        const auto torus = sweep(circleSec, circleLoop);
+        expectValid(torus, "sweep: circle r=2 along a construction circle path");
+        expectGeometry(torus, 80.0 * kPi * kPi, {24, 24, 4}, {0, 0, 0}, "sweep: torus along a construction circle");
+
+        Document doc;
+        Sketch docSection = circle1;
+        std::string why;
+        check(doc.replaceSketch(docSection, false, why), "document accepts circle section for sweep");
+        Sketch docPath = loop;
+        check(doc.replaceSketch(docPath, false, why), "document accepts construction loop for sweep");
+        const int docSectionId = doc.sketches().at(0).id;
+        const int docPathId = doc.sketches().at(1).id;
+        const int bodyId = doc.applySweepFeature(docSectionId, 0, docPathId, 0);
+        check(near(doc.get(bodyId).solid.metrics().volume_mm3, 36.0 * kPi, 1e-3),
+              "Document::applySweepFeature sweeps along a construction closed path");
+
+        Profile secProfile = Profile::circle({0, 0}, 1);
+        secProfile.construction = true;
+        const auto constructionSection = makeSketch(L"构造圆截面", xyPlane(0), secProfile);
+        expectFailure(sweep(constructionSection, loop), AdvancedIssue::InvalidSection, 1, -1,
+                      {"Sweep section", "no profiles"}, "sweep: construction circle section remains rejected");
+        const std::size_t bodiesBefore = doc.bodies().size();
+        Sketch docConstructionSection = constructionSection;
+        check(doc.replaceSketch(docConstructionSection, false, why),
+              "document stores construction circle sketch as reference geometry");
+        const int docConstructionSectionId = doc.sketches().back().id;
+        bool rejectedSection = false;
+        try {
+            (void)doc.applySweepFeature(docConstructionSectionId, 0, docPathId, 0);
+        } catch (const std::exception&) {
+            rejectedSection = true;
+        }
+        check(rejectedSection && doc.bodies().size() == bodiesBefore,
+              "Document::applySweepFeature rejects a construction section without creating a body");
+
+        Profile bowtieProfile = poly({0, 0}, {{10, 10}, {10, 0}, {0, 10}, {0, 0}});
+        bowtieProfile.construction = true;
+        const auto bowtieLoop = makeSketch(L"构造自交回路", xyPlane(0), bowtieProfile);
+        const auto bowtieOutcome = sweep(circle1, bowtieLoop);
+        expectFailure(bowtieOutcome, AdvancedIssue::InvalidPath, 1, 1,
+                      {"closed loop", "self-intersect", "edge 2"}, "sweep: construction bow-tie loop rejected");
+        check(bowtieOutcome.message.find("no profiles") == std::string::npos,
+              "sweep: construction bow-tie failure does not misreport no profiles");
+
+        Profile foldedProfile = poly({0, 0}, {{10, 0}, {0, 0}});
+        foldedProfile.construction = true;
+        const auto foldedLoop = makeSketch(L"构造折叠回路", xyPlane(0), foldedProfile);
+        const auto foldedOutcome = sweep(circle1, foldedLoop);
+        expectFailure(foldedOutcome, AdvancedIssue::InvalidPath, 1, -1,
+                      {"closed loop", "degenerate"}, "sweep: construction folded loop rejected");
+        check(foldedOutcome.message.find("no profiles") == std::string::npos,
+              "sweep: construction folded failure does not misreport no profiles");
+    }
 }
 
 // ===========================================================================

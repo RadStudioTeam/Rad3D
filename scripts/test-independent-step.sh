@@ -2,7 +2,10 @@
 # Independent STEP B-rep readback with Gmsh (a separate CAD/geometry app).
 # Usage: test-independent-step.sh STEP_PATH [LABEL]
 # Env: EXPECT_VOLUMES, EXPECT_VOLUME, EXPECT_BBOX (xmin,ymin,zmin,xmax,ymax,zmax),
-#      GMSH_PYTHONPATH (default build/pydeps; needs gmsh + libgmsh dylib)
+#      EXPECT_BBOX_TOL (per-component mm, default 0.01; IPAD-001 size error <= 0.01 mm),
+#      EXPECT_VOLUME_REL_TOL (relative volume error, default 0.001 = 0.1%; IPAD-001 <= 0.1%),
+#      GMSH_PYTHONPATH (default build/pydeps; needs gmsh + libgmsh dylib),
+#      REQUIRE_GMSH=1 or RAD3D_REQUIRE_GMSH=1 (fail with exit 1 instead of SKIP exit 2).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 step=${1:-}
@@ -12,14 +15,22 @@ if [[ -z "$step" || ! -f "$step" ]]; then
 fi
 label=${2:-general-A}
 label=${label//\//_}
+label=${label//../_}
+if [[ -z "$label" || "$label" == "." ]]; then
+    label=general-A
+fi
 gmsh_path=${GMSH_PYTHONPATH:-build/pydeps}
 if ! PYTHONPATH="$gmsh_path${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'import gmsh' >/dev/null 2>&1; then
+    if [[ "${REQUIRE_GMSH:-0}" == "1" || "${RAD3D_REQUIRE_GMSH:-0}" == "1" ]]; then
+        echo "FAIL independentStepReadback: gmsh not installed but REQUIRE_GMSH/RAD3D_REQUIRE_GMSH=1" >&2
+        exit 1
+    fi
     echo "SKIP independentStepReadback: gmsh not installed (see report)" >&2
     exit 2
 fi
 work="build/independent-step/$label"
 case "$work" in
-    build/*) ;;
+    build/independent-step/?*) ;;
     *) echo "Unsafe output directory: $work" >&2; exit 2 ;;
 esac
 rm -rf "$work"
@@ -27,40 +38,99 @@ mkdir -p "$work"
 export EXPECT_VOLUMES=${EXPECT_VOLUMES:-1}
 export EXPECT_VOLUME=${EXPECT_VOLUME:-23482.407105}
 export EXPECT_BBOX=${EXPECT_BBOX:-0,0,0,80,50,6}
+export EXPECT_BBOX_TOL=${EXPECT_BBOX_TOL:-0.01}
+export EXPECT_VOLUME_REL_TOL=${EXPECT_VOLUME_REL_TOL:-0.001}
 
 PYTHONPATH="$gmsh_path${PYTHONPATH:+:$PYTHONPATH}" python3 - "$step" "$work/result.json" <<'PY'
 import json
+import math
 import os
 import sys
 
-import gmsh
+
+def fail(message):
+    raise SystemExit("FAIL independentStepReadback: " + message)
+
+
+def finite_float(raw, name):
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        fail(f"{name} is not a number: {raw!r}")
+    if not math.isfinite(value):
+        fail(f"{name} must be finite, got {raw!r}")
+    return value
+
+
+try:
+    want_count = int(os.environ["EXPECT_VOLUMES"])
+except ValueError:
+    fail(f"EXPECT_VOLUMES must be an integer, got {os.environ.get('EXPECT_VOLUMES')!r}")
+if want_count < 1:
+    fail(f"EXPECT_VOLUMES must be >= 1, got {want_count}")
+want_volume = finite_float(os.environ["EXPECT_VOLUME"], "EXPECT_VOLUME")
+if want_volume <= 0:
+    fail(f"EXPECT_VOLUME must be positive, got {want_volume}")
+want_bbox = [finite_float(x.strip(), "EXPECT_BBOX component") for x in os.environ["EXPECT_BBOX"].split(",")]
+if len(want_bbox) != 6:
+    fail(f"EXPECT_BBOX needs six numbers, got {len(want_bbox)}")
+bbox_tol = finite_float(os.environ["EXPECT_BBOX_TOL"], "EXPECT_BBOX_TOL")
+volume_rel_tol = finite_float(os.environ["EXPECT_VOLUME_REL_TOL"], "EXPECT_VOLUME_REL_TOL")
+if bbox_tol < 0:
+    fail(f"EXPECT_BBOX_TOL must be non-negative, got {bbox_tol}")
+if volume_rel_tol < 0:
+    fail(f"EXPECT_VOLUME_REL_TOL must be non-negative, got {volume_rel_tol}")
 
 path = os.path.abspath(sys.argv[1])
 out = sys.argv[2]
-want_count = int(os.environ["EXPECT_VOLUMES"])
-want_volume = float(os.environ["EXPECT_VOLUME"])
-want_bbox = [float(x) for x in os.environ["EXPECT_BBOX"].split(",")]
-if len(want_bbox) != 6:
-    raise SystemExit("EXPECT_BBOX needs six numbers")
-gmsh.initialize()
-gmsh.option.setNumber("General.Terminal", 0)
+
+import gmsh
+
+initialized = False
 try:
+    gmsh.initialize()
+    initialized = True
+    gmsh.option.setNumber("General.Terminal", 0)
     gmsh.model.add("Rad3D independent readback")
     gmsh.model.occ.importShapes(path)
     gmsh.model.occ.synchronize()
     volumes = gmsh.model.getEntities(3)
-    bbox = list(gmsh.model.getBoundingBox(-1, -1))
+    bbox = list(gmsh.model.getBoundingBox(-1, -1)) if volumes else []
     volume = sum(gmsh.model.occ.getMass(3, tag) for _, tag in volumes)
+except Exception as exc:
+    fail(f"gmsh import/readback raised {type(exc).__name__}: {exc}")
 finally:
-    gmsh.finalize()
+    if initialized:
+        try:
+            gmsh.finalize()
+        except Exception:
+            pass
+
+if len(volumes) == 0:
+    fail("gmsh imported 0 solid volumes")
 if len(volumes) != want_count:
-    raise SystemExit(f"volumes={len(volumes)} expected {want_count}")
-if any(abs(a - b) > 0.01 for a, b in zip(bbox, want_bbox)):
-    raise SystemExit(f"bbox={bbox} expected {want_bbox}")
-if abs(volume - want_volume) > 0.01:
-    raise SystemExit(f"volume={volume} expected {want_volume}")
-result = {"engine": "gmsh", "volumes": len(volumes), "bbox": bbox, "volume": volume}
-json.dump(result, open(out, "w"), indent=2)
+    fail(f"volumes={len(volumes)} expected {want_count}")
+if len(bbox) != 6 or any(not math.isfinite(v) for v in bbox):
+    fail(f"invalid bounding box {bbox}")
+if not math.isfinite(volume) or volume <= 0:
+    fail(f"non-positive or non-finite measured volume {volume}")
+if any(abs(a - b) > bbox_tol for a, b in zip(bbox, want_bbox)):
+    fail(f"bbox={bbox} expected {want_bbox} tol={bbox_tol}mm")
+volume_rel_err = abs(volume - want_volume) / max(abs(want_volume), 1e-9)
+if volume_rel_err > volume_rel_tol:
+    fail(f"volume={volume} expected {want_volume} rel_err={volume_rel_err:.6g} > {volume_rel_tol}")
+
+result = {
+    "engine": "gmsh",
+    "volumes": len(volumes),
+    "bbox": bbox,
+    "volume": volume,
+    "bboxTol": bbox_tol,
+    "volumeRelTol": volume_rel_tol,
+    "volumeRelErr": volume_rel_err,
+}
+with open(out, "w", encoding="utf-8") as handle:
+    json.dump(result, handle, indent=2)
 print(json.dumps(result))
 PY
 
