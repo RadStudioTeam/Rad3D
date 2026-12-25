@@ -37,6 +37,9 @@ jobs:
         shell: bash
         run: ctest --test-dir build/interaction-ci --output-on-failure
 
+      - name: Test iPad release checks
+        run: python3 -B tests/ipad_release_checks.py
+
       - name: Check sketch style tokens
         shell: bash
         run: python3 scripts/check-sketch-style.py

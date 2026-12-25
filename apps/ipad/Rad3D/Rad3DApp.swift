@@ -277,6 +277,14 @@ private actor PlateSession {
 #endif
     private var checkpointSerial = 0
 
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+    func timedCheckpoint() throws -> (start: TimeInterval, end: TimeInterval, files: [URL]) {
+        let start = ProcessInfo.processInfo.systemUptime
+        let files = try checkpoint("自动保存", force: true)
+        return (start, ProcessInfo.processInfo.systemUptime, files)
+    }
+#endif
+
     func snapshots() throws -> [URL] {
         let files = try FileManager.default.contentsOfDirectory(
             at: recoveryDirectory(),
@@ -305,8 +313,9 @@ private actor PlateSession {
             cleanupRecoveryBackups(in: folder)
             return try snapshots()
         }
-        let containsSketch = try !sketchSnapshots(core).isEmpty
-        if core.bodyCount() == 0 && !containsSketch {
+        // A body already proves the document is nonempty. Avoid serializing
+        // and decoding all sketches on each solid-model checkpoint.
+        if core.bodyCount() == 0, try sketchSnapshots(core).isEmpty {
             cleanupRecoveryBackups(in: folder)
             return try snapshots()
         }
@@ -8333,9 +8342,16 @@ struct ContentView: View {
             cancelEditCommand()
             guard camera.yaw == yawBeforeEdit, camera.tilt == tiltBeforeEdit else { throw fail("extrude preview reset camera") }
             beginRegion(.through)
-            guard let cutCommand = edit, cutCommand.sketchId == storedHole.id,
-                  await waitForModelPreview(cutCommand) else {
-                throw fail("through command was not previewed")
+            guard let cutCommand = edit, cutCommand.op == .through,
+                  cutCommand.sketchId == storedHole.id, cutCommand.contour == pickedProfile,
+                  cutCommand.body == Int32(body) else {
+                throw fail("through command was not prepared: \(failure ?? "wrong target")")
+            }
+            // As with the extrusion and fillet probes, drive preview directly.
+            // SwiftUI may coalesce the preceding cancel and region changes.
+            updateModelPreview(cutCommand)
+            guard await waitForModelPreview(cutCommand), committed.revision == baseRevision else {
+                throw fail("through preview failed: \(failure ?? "timeout or revision change")")
             }
             runModel(cutCommand)
             let expectedHole = 6 * (4000 - 25 * Double.pi)
@@ -9829,8 +9845,8 @@ struct ContentView: View {
             var footprintPeak = footprintBaseline
             var memorySamples: [(t: TimeInterval, footprint: Double, resident: Double)] = []
 
-            let started = Date()
-            var lastAutoSave = started.addingTimeInterval(-10)
+            // Wall-clock jumps and host sleep must not count as editing time.
+            let started = ProcessInfo.processInfo.systemUptime
             var lastRecoveryCheck = started
             var lastSlotSave = started
             var lastExport = started
@@ -9856,12 +9872,32 @@ struct ContentView: View {
             var maxAutoSaveSeconds = 0.0
             var maxAutoSaveWriteSeconds = 0.0
             var maxCommitToSaveStartSeconds = 0.0
-            var pendingCommitDone: Date?
             var lastSavedVolume = committedState.volume
             var lastSavedBodies = committedState.bodies.count
             var lastSavedURL: URL?
 
-            while Date().timeIntervalSince(started) < duration {
+            // Save each verified result before the next independent command.
+            // In particular, a history rebuild must not delay a constraint save.
+            func saveCommitted() async throws {
+                let commitDone = ProcessInfo.processInfo.systemUptime
+                let (start, end, snaps) = try await workSession.timedCheckpoint()
+                let commitToStart = start - commitDone
+                let writeSeconds = end - start
+                maxCommitToSaveStartSeconds = max(maxCommitToSaveStartSeconds, commitToStart)
+                maxAutoSaveWriteSeconds = max(maxAutoSaveWriteSeconds, writeSeconds)
+                maxAutoSaveSeconds = max(maxAutoSaveSeconds, writeSeconds, commitToStart + writeSeconds)
+                guard let newest = snaps.first, snaps.count <= 20 else {
+                    throw fail("mixed checkpoint missing or snapshots unbounded: \(snaps.count)")
+                }
+                lastSavedVolume = committed.volume
+                lastSavedBodies = committed.bodies.count
+                lastSavedURL = newest
+                checkpoints += 1
+            }
+
+            var maxEditGroupSeconds = 0.0
+            while ProcessInfo.processInfo.systemUptime - started < duration {
+                let groupStart = ProcessInfo.processInfo.systemUptime
                 let poolSlot = cycles % 12
                 switch poolSlot {
                 case 0, 10:
@@ -9874,7 +9910,7 @@ struct ContentView: View {
                         ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: delta))
                     committed = st
                     edits += 1
-                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    try await saveCommitted()
                     guard st.bodies.count == bodiesBefore,
                           abs(st.volume - (volBefore + top.size * delta)) < max(0.1, top.size * 0.002) else {
                         throw fail("pushPull volume mismatch slot \(poolSlot): \(st.volume) vs \(volBefore)")
@@ -9898,7 +9934,7 @@ struct ContentView: View {
                     committed = st
                     paramWidth = nextW
                     edits += 1
-                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    try await saveCommitted()
                     guard st.bodies.count == bodiesBefore, st.bodies.contains(where: { $0.body == paramBodyID }),
                           abs((st.volume - volBefore) - expectedDelta) < max(0.05, abs(expectedDelta) * 0.002) else {
                         throw fail("dimension rebuild lost or mis-sized param body: delta=\(st.volume - volBefore), expected=\(expectedDelta), thickness=\(paramTop.z), width \(prevW)->\(nextW)")
@@ -9922,8 +9958,9 @@ struct ContentView: View {
                           st.bodies.count == bodiesBefore else {
                         throw fail("through cut removed \(removed) mm³, expected \(expectedRemoved) mm³: \(st.volume) from \(volBefore)")
                     }
+                    try await saveCommitted()
                     committed = try await undoBack(workSession, volBefore, bodiesBefore)
-                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    try await saveCommitted()
 
                 case 3:
                     guard let top = topFace(committed, mainBodyID) else { throw fail("main top face missing for blind cut") }
@@ -9938,8 +9975,9 @@ struct ContentView: View {
                     guard st.volume < volBefore - 100, st.volume > volBefore - 400, st.bodies.count == bodiesBefore else {
                         throw fail("blind cut volume out of range: \(st.volume) from \(volBefore)")
                     }
+                    try await saveCommitted()
                     committed = try await undoBack(workSession, volBefore, bodiesBefore)
-                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    try await saveCommitted()
 
                 case 4, 5:
                     // Fillet (4) / chamfer (5) with preview precheck on live edge IDs.
@@ -9966,11 +10004,12 @@ struct ContentView: View {
                         let st = try await commitEdit(workSession, chosen)
                         committed = st
                         edits += 1
-                        if pendingCommitDone == nil { pendingCommitDone = Date() }
+                        try await saveCommitted()
                         guard st.bodies.count == bodiesBefore, abs(st.volume - volBefore) > 1e-3 else {
                             throw fail("\(op) commit changed topology unexpectedly")
                         }
                         committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                        try await saveCommitted()
                     } else {
                         // Topology-dependent target not valid right now: fall back to a real pushPull.
                         guard let top = topFace(committed, mainBodyID) else { throw fail("fallback top missing") }
@@ -9978,8 +10017,9 @@ struct ContentView: View {
                             ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: 0.2))
                         committed = st
                         edits += 1
-                        if pendingCommitDone == nil { pendingCommitDone = Date() }
+                        try await saveCommitted()
                         committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                        try await saveCommitted()
                     }
 
                 case 6:
@@ -10006,17 +10046,19 @@ struct ContentView: View {
                         let st = try await commitEdit(workSession, shellCmd)
                         committed = st
                         edits += 1
-                        if pendingCommitDone == nil { pendingCommitDone = Date() }
+                        try await saveCommitted()
                         guard st.volume < volBefore - 10 else { throw fail("shell commit did not thin body") }
                         committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                        try await saveCommitted()
                     } else {
                         guard let top = topFace(committed, mainBodyID) else { throw fail("shell fallback top missing") }
                         let st = try await commitEdit(workSession,
                             ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: 0.2))
                         committed = st
                         edits += 1
-                        if pendingCommitDone == nil { pendingCommitDone = Date() }
+                        try await saveCommitted()
                         committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                        try await saveCommitted()
                     }
 
                 case 7:
@@ -10043,8 +10085,8 @@ struct ContentView: View {
                         }) == true else { throw fail("constraint add did not take effect") }
                     }
                     edits += 1
-                    if pendingCommitDone == nil { pendingCommitDone = Date() }
-                    if cycles % 2 == 1 {
+                    try await saveCommitted()
+                    if (cycles / 12).isMultiple(of: 2) {
                         var d = Draft(plane: 0)
                         d.id = auxSketchID
                         d.name = "soak-aux-circle"
@@ -10065,6 +10107,8 @@ struct ContentView: View {
                         }
                     }
 
+                    try await saveCommitted()
+
                 case 8:
                     // Multi-body copy, visibility toggle off/on, then revert to baseline body set.
                     let volBefore = committed.volume
@@ -10074,22 +10118,25 @@ struct ContentView: View {
                         ModelEdit(op: .copy, body: mainBodyID, vector: SIMD3(-140, 0, 0)))
                     committed = copied
                     edits += 1
-                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    try await saveCommitted()
                     guard copied.bodies.count == bodiesBefore + 1,
                           let newBodyID = copied.bodies.first(where: { !knownIDs.contains($0.body) })?.body else {
                         throw fail("copy did not create one distinct new body")
                     }
                     let hidden = try await commitEdit(workSession, ModelEdit(op: .visibility, body: newBodyID))
                     committed = hidden
+                    try await saveCommitted()
                     guard abs(hidden.bodies.first(where: { $0.body == newBodyID })?.amount ?? 1) < 0.5 else {
                         throw fail("visibility toggle did not hide copied body")
                     }
                     let shown = try await commitEdit(workSession, ModelEdit(op: .visibility, body: newBodyID))
                     committed = shown
+                    try await saveCommitted()
                     guard abs(shown.bodies.first(where: { $0.body == newBodyID })?.amount ?? 0) > 0.5 else {
                         throw fail("visibility toggle did not restore copied body")
                     }
                     committed = try await undoBack(workSession, volBefore, bodiesBefore)
+                    try await saveCommitted()
                     guard Set(committed.bodies.map { $0.body }) == knownIDs else {
                         throw fail("copy undo did not restore original body IDs")
                     }
@@ -10104,8 +10151,9 @@ struct ContentView: View {
                     guard st.bodies.count == bodiesBefore + 1, st.volume > volBefore + 150 else {
                         throw fail("separate body extrude failed")
                     }
+                    try await saveCommitted()
                     committed = try await undoBack(workSession, volBefore, bodiesBefore)
-                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    try await saveCommitted()
 
                 default:
                     // Secondary body pushPull keeps multi-body parametric edits active.
@@ -10118,7 +10166,7 @@ struct ContentView: View {
                         ModelEdit(op: .pushPull, body: paramBodyID, face: Int32(top.element), amount: delta))
                     committed = st
                     edits += 1
-                    if pendingCommitDone == nil { pendingCommitDone = Date() }
+                    try await saveCommitted()
                     guard st.bodies.count == bodiesBefore,
                           abs(st.volume - (volBefore + top.size * delta)) < max(0.1, top.size * 0.01) else {
                         throw fail("param body pushPull volume mismatch: \(st.volume) vs \(volBefore)")
@@ -10128,30 +10176,10 @@ struct ContentView: View {
                 edit = nil
                 cycles += 1
 
-                let now = Date()
-                // Throttled real forced checkpoint: separate write time and commit->save start latency.
-                if now.timeIntervalSince(lastAutoSave) >= 0.8 {
-                    let saveStart = Date()
-                    let commitToStart = pendingCommitDone.map { saveStart.timeIntervalSince($0) } ?? 0
-                    maxCommitToSaveStartSeconds = max(maxCommitToSaveStartSeconds, commitToStart)
-                    let writeStart = Date()
-                    let snaps = try await workSession.checkpoint("自动保存", force: true)
-                    let writeSeconds = Date().timeIntervalSince(writeStart)
-                    maxAutoSaveWriteSeconds = max(maxAutoSaveWriteSeconds, writeSeconds)
-                    maxAutoSaveSeconds = max(maxAutoSaveSeconds, writeSeconds, commitToStart + writeSeconds)
-                    guard let newest = snaps.first, snaps.count <= 20 else {
-                        throw fail("mixed checkpoint missing or snapshots unbounded: \(snaps.count)")
-                    }
-                    lastSavedVolume = committed.volume
-                    lastSavedBodies = committed.bodies.count
-                    lastSavedURL = newest
-                    lastAutoSave = Date()
-                    pendingCommitDone = nil
-                    checkpoints += 1
-                }
-
+                let now = ProcessInfo.processInfo.systemUptime
+                maxEditGroupSeconds = max(maxEditGroupSeconds, ProcessInfo.processInfo.systemUptime - groupStart)
                 // Recovery spot check against the exact last checkpoint state.
-                if now.timeIntervalSince(lastRecoveryCheck) >= 8, let savedURL = lastSavedURL {
+                if now - lastRecoveryCheck >= 8, let savedURL = lastSavedURL {
                     let snaps = try await workSession.snapshots()
                     guard snaps.count <= 20, snaps.contains(where: { $0.path == savedURL.path }) else {
                         throw fail("recovery snapshots missing or unbounded: \(snaps.count)")
@@ -10167,7 +10195,7 @@ struct ContentView: View {
                 }
 
                 // Fixed 4-slot save with proper diskRevision + independent reopen verification.
-                if now.timeIntervalSince(lastSlotSave) >= 4 {
+                if now - lastSlotSave >= 4 {
                     let slotIndex = reopenCursor % 4
                     reopenCursor += 1
                     let savedVol = try await workSession.currentVolume()
@@ -10185,7 +10213,7 @@ struct ContentView: View {
                 }
 
                 // STEP/STL export + independent STEP readback.
-                if now.timeIntervalSince(lastExport) >= 9 {
+                if now - lastExport >= 9 {
                     for item in committed.bodies where item.amount == 0 {
                         committed = try await commitEdit(workSession, ModelEdit(op: .visibility, body: item.body))
                     }
@@ -10197,7 +10225,7 @@ struct ContentView: View {
                 }
 
                 // Expected failures must be refused without touching formal geometry/history.
-                if now.timeIntervalSince(lastReject) >= 5 {
+                if now - lastReject >= 5 {
                     guard let top = topFace(committed, mainBodyID) else { throw fail("reject top face missing") }
                     let volBefore = try await workSession.currentVolume()
                     let revBefore = await workSession.currentRevision()
@@ -10231,7 +10259,7 @@ struct ContentView: View {
                 }
 
                 // Simulated background/foreground notifications: preview must not auto-commit.
-                if now.timeIntervalSince(lastLifecycle) >= 15 {
+                if now - lastLifecycle >= 15 {
                     guard let top = topFace(committed, mainBodyID) else { throw fail("lifecycle top face missing") }
                     let volBefore = try await workSession.currentVolume()
                     let revBefore = await workSession.currentRevision()
@@ -10262,19 +10290,20 @@ struct ContentView: View {
                 }
 
                 // Periodic memory sampling and ~4 s progress snapshot.
-                if now.timeIntervalSince(lastMemory) >= 2 {
+                if now - lastMemory >= 2 {
                     let mb = residentMemoryMB()
                     let fp = memoryFootprintMB()
                     residentPeak = max(residentPeak, mb)
                     footprintPeak = max(footprintPeak, fp)
-                    memorySamples.append((now.timeIntervalSince(started), fp, mb))
+                    memorySamples.append((now - started, fp, mb))
                     lastMemory = now
                 }
-                if now.timeIntervalSince(lastProgress) >= 4 {
+                if now - lastProgress >= 4 {
                     let h = await workSession.historyStats()
                     writeSoakProgress(
-                        "elapsed=\(f1(now.timeIntervalSince(started))) cycles=\(cycles) residentMB=\(f1(residentMemoryMB())) " +
+                        "elapsed=\(f1(now - started)) cycles=\(cycles) residentMB=\(f1(residentMemoryMB())) " +
                         "footprintMB=\(f1(memoryFootprintMB())) maxAutoSave=\(f3(maxAutoSaveSeconds)) ops=\(edits) " +
+                        "maxGroup=\(f3(maxEditGroupSeconds)) maxWait=\(f3(maxCommitToSaveStartSeconds)) maxWrite=\(f3(maxAutoSaveWriteSeconds)) " +
                         "historySteps=\(h.steps) reopens=\(reopens) expectedRejects=\(expectedRejects)", run: run)
                     lastProgress = now
                 }
@@ -10341,7 +10370,7 @@ struct ContentView: View {
             let endFootprint = memoryFootprintMB()
             residentPeak = max(residentPeak, endMemory)
             footprintPeak = max(footprintPeak, endFootprint)
-            let elapsed = Date().timeIntervalSince(started)
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
             memorySamples.append((elapsed, endFootprint, endMemory))
             let historyEnd = await workSession.historyStats()
 
@@ -10367,11 +10396,11 @@ struct ContentView: View {
             guard autoSaveUnder5 == 1, undo30 == 1, redo30 == 1, footprintPlateauOk == 1,
                   elapsed >= duration, edits > 0, reopens > 0, exportReadbacks > 0,
                   expectedRejects >= 3, lifecycleNotifications >= 4, checkpoints > 0, recoveryChecks > 0 else {
-                throw fail("final gates not met: autoSave=\(autoSaveUnder5) undo30=\(undo30) redo30=\(redo30) footprintPlateau=\(footprintPlateauOk) elapsed=\(f2(elapsed))/\(f2(duration)) reopens=\(reopens) exports=\(exportReadbacks) rejects=\(expectedRejects) lifecycle=\(lifecycleNotifications) recoveryChecks=\(recoveryChecks)")
+                throw fail("final gates not met: maxWait=\(f3(maxCommitToSaveStartSeconds)) maxWrite=\(f3(maxAutoSaveWriteSeconds)) maxTotal=\(f3(maxAutoSaveSeconds)) autoSave=\(autoSaveUnder5) undo30=\(undo30) redo30=\(redo30) footprintPlateau=\(footprintPlateauOk) elapsed=\(f2(elapsed))/\(f2(duration)) reopens=\(reopens) exports=\(exportReadbacks) rejects=\(expectedRejects) lifecycle=\(lifecycleNotifications) recoveryChecks=\(recoveryChecks)")
             }
 
             writeMixedReport(
-                "PASS mixedSoak seconds=\(f2(elapsed)) edits=\(edits) cycles=\(cycles) " +
+                "PASS mixedSoak seconds=\(f2(elapsed)) clock=uptime edits=\(edits) cycles=\(cycles) maxGroup=\(f3(maxEditGroupSeconds)) " +
                 "autoSaveUnder5=\(autoSaveUnder5) undo30=\(undo30) redo30=\(redo30) " +
                 "residentBaselineMB=\(f2(baseline)) residentPeakMB=\(f2(residentPeak)) residentEndMB=\(f2(endMemory)) " +
                 "physFootprintBaselineMB=\(f2(footprintBaseline)) physFootprintPeakMB=\(f2(footprintPeak)) physFootprintEndMB=\(f2(endFootprint)) " +

@@ -222,14 +222,18 @@ def main(argv=None):
               "bundle LICENSE is empty or not the MPL-2.0 text")
 
     binary = None
-    if info is not None and isinstance(info.get("CFBundleExecutable"), str):
+    executable = info.get("CFBundleExecutable") if info else None
+    if (not isinstance(executable, str) or not executable.strip()
+            or "/" in executable or chr(0) in executable):
+        errors.append("missing or invalid CFBundleExecutable")
+    else:
         binary_path = (app / info["CFBundleExecutable"]).resolve()
         try:
             binary_path.relative_to(app.resolve())
             inside_bundle = True
         except ValueError:
             inside_bundle = False
-        if inside_bundle and binary_path.is_file():
+        if inside_bundle and binary_path.is_file() and not (app / executable).is_symlink():
             binary = binary_path.read_bytes()
         else:
             errors.append(f"executable binary missing or outside bundle: {info['CFBundleExecutable']}")
@@ -266,7 +270,7 @@ def main(argv=None):
                 continue
             if entry.name in forbidden_fixture_names and entry.name != "Assets.car":
                 errors.append(f"bundled test fixture file is forbidden: {rel}")
-            if entry.is_file() and entry.suffix.lower() == ".rad3d":
+            if entry.suffix.lower() == ".rad3d":
                 errors.append(f"bundled .rad3d user project file is forbidden: {rel}")
 
     # Signing / provisioning profile checks.
@@ -317,10 +321,15 @@ def main(argv=None):
         dev_reasons.append("codesign entitlements get-task-allow=true")
 
     if args.require_release_signature:
+        check(profile is not None and not profile.get("ProvisionsAllDevices"),
+              "TestFlight requires an embedded non-enterprise distribution profile")
+        app_id = cs_ent.get("application-identifier")
+        check(isinstance(app_id, str) and app_id.endswith(".org.rad3d.ipad")
+              and app_id == profile_ent.get("application-identifier"),
+              "signature and profile must identify the same Rad3D app")
         check(cs_signed, "--require-release-signature requires a codesign signature")
-        check(cs_get_task_allow is False or profile_get_task_allow is False,
-              "release signature requires get-task-allow == False")
-        check(cs_get_task_allow is not True, "codesign entitlements get-task-allow must not be true")
+        check(cs_ent.get("get-task-allow", False) is False and profile_get_task_allow is False,
+              "release requires get-task-allow=false in profile and no debug entitlement")
         for reason in dev_reasons:
             check(False, f"release signature rejects development material: {reason}")
         signing_label = "release-verified"

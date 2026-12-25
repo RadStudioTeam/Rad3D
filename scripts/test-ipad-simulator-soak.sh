@@ -14,8 +14,10 @@ if (( $# > 2 )); then
     exit 2
 fi
 seconds=${1:-1800}
-case "$seconds" in ''|*[!0-9]*) echo 'SECONDS must be a positive integer' >&2; exit 2 ;; esac
-if (( seconds <= 0 )); then echo 'SECONDS must be > 0' >&2; exit 2; fi
+if [[ ! "$seconds" =~ ^[1-9][0-9]{0,3}$ ]] || (( seconds > 3600 )); then
+    echo 'SECONDS must be 1..3600' >&2
+    exit 2
+fi
 if (( seconds < 1800 )) && [[ "${RAD3D_ALLOW_SHORT_SOAK:-0}" != 1 ]]; then
     echo 'FAIL sim soak acceptance requires SECONDS >= 1800; set RAD3D_ALLOW_SHORT_SOAK=1 only for a short diagnostic probe' >&2
     exit 2
@@ -44,69 +46,7 @@ out="build/ipad-simulator-soak/$run"
 mkdir -p "$out"
 
 validate_soak_report() {
-    python3 - "$1" "$report_prefix" "$seconds" <<'PY'
-import math
-import sys
-
-path, prefix, requested_raw = sys.argv[1:4]
-requested = float(requested_raw)
-effective_requested = min(max(requested, 5.0), 3600.0)
-with open(path, encoding="utf-8", errors="replace") as handle:
-    text = handle.read().strip()
-if not text.startswith(prefix) or "FAIL" in text:
-    sys.exit(f"FAIL soak report is not a clean {prefix!r} report: {text[:200]!r}")
-fields = {}
-for token in text.split():
-    if "=" in token:
-        key, value = token.split("=", 1)
-        fields[key] = value
-if "seconds" not in fields:
-    sys.exit("FAIL soak report missing seconds")
-try:
-    elapsed = float(fields["seconds"])
-except ValueError as exc:
-    sys.exit(f"FAIL soak non-numeric seconds: {exc}")
-if not math.isfinite(elapsed) or elapsed <= 0:
-    sys.exit(f"FAIL soak seconds must be positive and finite, got {elapsed}")
-min_elapsed = max(0.0, 0.99 * effective_requested - 2.0)
-if elapsed < min_elapsed:
-    sys.exit(f"FAIL soak seconds={elapsed:g} below minimum {min_elapsed:g} for requested {requested:g}s")
-required_one = ["autoSaveUnder5", "undo30", "redo30"]
-if prefix == "PASS mixedSoak ":
-    required_one.append("footprintPlateauOk")
-for key in required_one:
-    if fields.get(key) != "1":
-        sys.exit(f"FAIL soak requires {key}=1, got {fields.get(key)!r}")
-if prefix == "PASS mixedSoak ":
-    numeric_nonnegative = (
-        "residentBaselineMB", "residentPeakMB", "residentEndMB",
-        "physFootprintBaselineMB", "physFootprintPeakMB", "physFootprintEndMB",
-        "maxAutoSaveSeconds", "maxAutoSaveWriteSeconds", "maxCommitToSaveStartSeconds",
-    )
-    for key in numeric_nonnegative:
-        if key not in fields:
-            sys.exit(f"FAIL mixedSoak missing {key}")
-        try:
-            value = float(fields[key])
-        except ValueError:
-            sys.exit(f"FAIL mixedSoak non-numeric {key}: {fields[key]!r}")
-        if not math.isfinite(value) or value < 0:
-            sys.exit(f"FAIL mixedSoak {key} must be finite and non-negative, got {fields[key]!r}")
-    for key in ("maxAutoSaveSeconds", "maxAutoSaveWriteSeconds", "maxCommitToSaveStartSeconds"):
-        if float(fields[key]) >= 5:
-            sys.exit(f"FAIL mixedSoak {key}={fields[key]} must be < 5 seconds")
-    for key, minimum in (("expectedRejects", 3), ("lifecycleNotifications", 4),
-                         ("reopens", 1), ("exportReadbacks", 1),
-                         ("checkpoints", 1), ("recoveryChecks", 1), ("edits", 1)):
-        try:
-            value = float(fields.get(key, "nan"))
-        except ValueError:
-            value = float("nan")
-        if not math.isfinite(value) or value < minimum:
-            sys.exit(f"FAIL mixedSoak requires {key}>={minimum}, got {fields.get(key)!r}")
-print(f"CHECK soak report ok seconds={elapsed:g}>={min_elapsed:g} " +
-      " ".join(f"{key}=1" for key in required_one))
-PY
+    python3 scripts/check-ipad-soak.py "$1" "$report_prefix" "$seconds"
 }
 
 process_state() {

@@ -55,15 +55,18 @@ def main(argv=None):
     try:
         with open(args.report, "r", encoding="utf-8") as handle:
             raw_text = handle.read()
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         return fail(f"cannot read report {args.report}: {exc}")
 
     pass_line = None
     for line in raw_text.splitlines():
         stripped = line.strip()
+        if stripped.startswith("FAIL inputLatency"):
+            return fail("report includes failed inputLatency run")
         if stripped.startswith("PASS inputLatency "):
+            if pass_line is not None:
+                return fail("multiple inputLatency runs in report")
             pass_line = stripped
-            break
     if pass_line is None:
         return fail("report has no line starting with 'PASS inputLatency '")
     if "FAIL" in pass_line:
@@ -73,6 +76,8 @@ def main(argv=None):
     for token in pass_line.split()[2:]:
         if "=" in token:
             key, value = token.split("=", 1)
+            if key in fields:
+                return fail(f"duplicate field {key}")
             fields[key] = value
 
     required_keys = [f"{prefix}{suffix}" for prefix, _, _ in METRICS for suffix in REQUIRED_SUFFIXES]
@@ -97,6 +102,10 @@ def main(argv=None):
         n = numbers[f"{prefix}N"]
         p95 = numbers[f"{prefix}P95Ms"]
         limit = limits[prefix]
+        if not n.is_integer():
+            return fail(f"{prefix}N must be an integer")
+        if not 0 <= numbers[prefix + "P50Ms"] <= p95 <= numbers[prefix + "MaxMs"]:
+            return fail(f"{prefix} requires 0 <= P50 <= P95 <= Max")
         if n < args.min_samples:
             return fail(f"{prefix}N={n:g} below minimum samples {args.min_samples:g}")
         expected_ok = 1 if p95 <= limit else 0

@@ -1,0 +1,72 @@
+"""Offline regression cases for iPad Beta validation scripts."""
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ReleaseChecks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def check_report(self, script, text, expected, *args):
+        report = self.root / "report.txt"
+        report.write_text(text, encoding="utf-8")
+        result = subprocess.run([sys.executable, ROOT / "scripts" / script, report, *args],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        if expected:
+            self.assertIn("FAIL", result.stderr)
+
+    def test_latency(self):
+        valid = "PASS inputLatency " + " ".join(
+            f"{metric}N=100 {metric}P50Ms=10 {metric}P95Ms=20 {metric}MaxMs=50"
+            for metric in ("inputFrame", "dragPreview", "cutVisible"))
+        self.check_report("check-ipad-perf.py", valid, 0)
+        for bad in (valid + " inputFrameN=100", valid + "\nFAIL inputLatency timeout",
+                    valid + "\n" + valid, valid.replace("N=100", "N=100.5"),
+                    valid.replace("Ms=10", "Ms=-1"), valid.replace("Ms=50", "Ms=15"),
+                    valid.replace("Ms=20", "Ms=31")):
+            with self.subTest(report=bad):
+                self.check_report("check-ipad-perf.py", bad, 1)
+
+    def test_duration(self):
+        for duration, expected in (("1780", 1), ("1799.99", 1), ("1800", 0)):
+            self.check_report("check-ipad-soak.py",
+                              f"PASS soak seconds={duration} autoSaveUnder5=1 undo30=1 redo30=1",
+                              expected, "PASS soak ", "1800")
+
+    def test_mixed_soak(self):
+        valid = (
+            "PASS mixedSoak seconds=1800 clock=uptime maxGroup=7 autoSaveUnder5=1 "
+            "undo30=1 redo30=1 footprintPlateauOk=1 residentBaselineMB=100 "
+            "residentPeakMB=120 residentEndMB=110 physFootprintBaselineMB=30 "
+            "physFootprintPeakMB=50 physFootprintEndMB=40 maxAutoSaveSeconds=4.9 "
+            "maxAutoSaveWriteSeconds=1 maxCommitToSaveStartSeconds=3.9 expectedRejects=3 "
+            "lifecycleNotifications=4 reopens=1 exportReadbacks=1 checkpoints=1 recoveryChecks=1 edits=10")
+        for report, expected in ((valid, 0), (valid.replace("clock=uptime", ""), 1),
+                                 (valid.replace("1800", "1799"), 1),
+                                 (valid.replace("4.9", "5.121"), 1),
+                                 (valid.replace("undo30=1", "undo30=0"), 1)):
+            with self.subTest(report=report):
+                self.check_report("check-ipad-soak.py", report, expected, "PASS mixedSoak ", "1800")
+
+    def test_bundle(self):
+        (self.root / "Info.plist").write_bytes(plistlib.dumps({}))
+        (self.root / "sample.rad3d").mkdir()
+        result = subprocess.run([sys.executable, ROOT / "scripts/check-ipad-beta.py",
+                                 self.root, "--require-release-signature"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        for message in ("invalid CFBundleExecutable", "bundled .rad3d", "requires a codesign signature"):
+            self.assertIn(message, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
