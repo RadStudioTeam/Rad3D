@@ -1,6 +1,6 @@
 # iPad Beta · T0 至 T2 开发与验收
 
-基线 `bd410b0`，对应[语言、主题和打开计划](../09-ipad-language-theme-files.md)第 0 至 2 阶段。T3 明暗画布见[T3 记录](ipad-t3.md)，T4 全界面翻译单独验收。
+基线 `bd410b0`，对应[语言、主题和打开计划](../engineering/ipad-language-theme-files.md)第 0 至 2 阶段。T3 明暗画布见[T3 记录](ipad-t3.md)，T4 全界面翻译单独验收。
 
 ## T0 · 基线与回归约定
 

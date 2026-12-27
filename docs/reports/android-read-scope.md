@@ -1,6 +1,6 @@
 # Android 首个编辑范围：任意名称的无约束直线草图
 
-2026-12-22 · [移动端交付计划](../07-mobile-delivery-plan.md) · [Android 说明](../../apps/android/README.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [执行计划](../engineering/plan.md) · [Android 说明](../../apps/android/README.md) · [当前状态](../../STATUS.md)
 
 > **2026-12-24 现行行为更新（取代下文 `refusedArc` 拒绝打开与整草图 `reshape` 的描述）**
 >

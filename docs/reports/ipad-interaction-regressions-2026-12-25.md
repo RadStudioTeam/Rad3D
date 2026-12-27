@@ -14,7 +14,7 @@
 3. **左右工具栏文字跑到图标下方**
    - `ToolRailItem` 被改成了 44×44 内的 `VStack`（9pt 标题在图标下）。修复为 44pt 图标栏 + 外侧 74pt 文字列：左侧工具栏标签在右、右侧工具栏标签在左；13pt 短标题和 10pt 状态副行复用 `SketchStyle.Chrome` token。
    - 左手布局时整套工具栏交换位置，标签列与 44pt 底板一起镜像，始终留在画布一侧。画布浮动控件、约束面板与顶栏选择卡按 `railPanelWidth + railOuterPadding = 136pt` 避让两侧条形栏。
-   - `docs/sketch-style-tokens.md`、`docs/06-interaction-rules.md`、`docs/04-development-plan.md` 同步新规格。
+   - `docs/sketch-style-tokens.md`、`docs/06-interaction-rules.md`、当时的设计待办同步新规格。现行要求见[图标接入](../engineering/style.md#图标接入)。
 
 ## 验证
 

@@ -1,6 +1,6 @@
 # 通用建模 B：英寸 STEP 导入、副本切槽、隐藏原件与仅导出新体
 
-2026-12-22 · [通用建模 A](ipad-general-modeling-a.md) · [通用建模 C](ipad-general-modeling-c.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [通用建模 A](ipad-general-modeling-a.md) · [通用建模 C](ipad-general-modeling-c.md) · [执行计划](../engineering/plan.md) · [iPad 计划](../guides/ipad.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

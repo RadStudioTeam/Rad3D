@@ -13,7 +13,7 @@
 - 主机回归 **40/40**、共享交互 **7/7**，iPad 模拟器完整自检与独立的 Bambu Studio STL 切片/Gmsh STEP 回读全部通过；当前无签名设备 Release 包检查通过，应用内离线开源许可页补充 MPL-2.0 全文并随包分发。
 - 修复区域候选吞普通三维选择/双击、非法内嵌轮廓被部分选区静默忽略、导出先覆盖目标后校验且多 solid/隐藏原件处理不一致、保存模板与打开不变量不对称、引用缺陷工程被打开、幂等对齐写入重复历史、reshape 满撤销预算多吞一条快照及共享交互 C 导出异常可能越界等问题。
 - 性能/长稳/发布门禁接入自动回归：输入/拖动/切孔可见各 100 样本门禁、混合长稳内存平台与最短时长校验、设备包隐私/许可/无自检标志检查。31 秒 mixed 诊断通过，但**不构成 30 分钟 Q04 验收**。
-- 当前仍不满足公开发布条件：没有签名 Archive/TestFlight、当前候选真机复测、真人 Apple Pencil 与用户测试结果。完整证据见 [复验记录](docs/reports/ipad-beta-recheck-2026-12-25.md) 与 [已知问题](docs/reports/ipad-beta-known-issues.md)。
+- 当前仍不满足公开发布条件：没有签名 Archive/TestFlight、当前候选真机复测、真人 Apple Pencil 与用户测试结果。完整证据见 [复验记录](docs/reports/ipad-beta-recheck-2026-12-25.md) 与 [已知问题](docs/engineering/beta-known-issues.md)。
 
 ### 新增
 

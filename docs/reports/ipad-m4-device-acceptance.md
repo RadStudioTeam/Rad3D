@@ -1,6 +1,6 @@
 # Rad3D iPad 真机验收（M4）
 
-2026-12-22 · [M4 完成报告](m4-shared-picking-interop.md) · [M3 完成报告](m3-shared-interaction.md) · [iPad 开发计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [M4 完成报告](m4-shared-picking-interop.md) · [M3 完成报告](m3-shared-interaction.md) · [iPad 开发计划](../guides/ipad.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

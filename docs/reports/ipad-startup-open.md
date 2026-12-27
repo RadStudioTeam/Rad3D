@@ -1,6 +1,6 @@
 # 启动/打开性能预探针：应用初始化、打开通用工程与小模型时间（非 Q05/Q06）
 
-2026-12-22 · [帧率探针](ipad-frame-rate.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [帧率探针](ipad-frame-rate.md) · [执行计划](../engineering/plan.md) · [iPad 计划](../guides/ipad.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

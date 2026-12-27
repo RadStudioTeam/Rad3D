@@ -1,6 +1,6 @@
 # 独立切片器回读：Bambu Studio 读取并切片通用 A 的 STL 导出
 
-2026-12-22 · [通用建模 A](ipad-general-modeling-a.md) · [通用建模 C](ipad-general-modeling-c.md) · [B 首轮](ipad-step-import-b.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [通用建模 A](ipad-general-modeling-a.md) · [通用建模 C](ipad-general-modeling-c.md) · [B 首轮](ipad-step-import-b.md) · [执行计划](../engineering/plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

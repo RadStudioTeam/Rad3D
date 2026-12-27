@@ -1,6 +1,6 @@
 # iPad 本地工程管理首轮（R01 复制/重命名/回收站）
 
-2026-12-22 · [移动端交付计划](../07-mobile-delivery-plan.md) · [文件交付首轮](ipad-file-delivery.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [执行计划](../engineering/plan.md) · [文件交付首轮](ipad-file-delivery.md) · [iPad 计划](../guides/ipad.md) · [当前状态](../../STATUS.md)
 
 ## 范围
 
@@ -54,4 +54,4 @@ PASS fileDelivery export=1 readback=1 import=1 collision=1 copy=1 rename=1 trash
 - 人工触屏验收：子菜单、重命名输入/取消/非法名/同名提示、回收站确认、关闭当前工程后新建、恢复后的选择和高亮。
 - 空回收站/永久删除、撤销一次误删、工程页缩略图/最近项目、外部「文件」文件的重命名（导入后在应用库内可重命名，外部原件不改）。
 - 当前打开工程重命名后继续建模并保存的完整 UI 流程尚未自动化；夹具只验证了重命名文件的打开与几何。
-- B/C 任务、独立 CAD/切片器回读、真实磁盘满/后台中断、性能与 Android 相关范围仍未完成，见 [移动端交付计划](../07-mobile-delivery-plan.md)。
+- B/C 任务、独立 CAD/切片器回读、真实磁盘满/后台中断、性能与 Android 相关范围仍未完成，见 [执行计划](../engineering/plan.md)。

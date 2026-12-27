@@ -1,6 +1,6 @@
 # 通用建模 A 样件端到端自动验收（无向导/无预制板坯）
 
-2026-12-22 · [方向纠正](ipad-general-modeling-direction.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [方向纠正](https://github.com/RadStudioTeam/Rad3D/blob/19f3eafd7a1445d7b79fe63677cf67551197cbfd/docs/reports/ipad-general-modeling-direction.md) · [执行计划](../engineering/plan.md) · [iPad 计划](../guides/ipad.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 
@@ -25,7 +25,7 @@ blank XY sketch
 PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 autoSaveSeconds=0.041 volume=23482.407105255377
 ```
 
-这补上了 [方向纠正报告](ipad-general-modeling-direction.md) 指出的缺口：此前 free modeling 的矩形/拉伸、独立圆草图、面上圆贯穿和四边圆角分别由 `uiFlowSelfCheck`、`sample()`/kernel 测试覆盖，现在有一条**同一空白工程开始、同一状态流结束**的 A 样件路径。
+这补上了 [方向纠正报告](https://github.com/RadStudioTeam/Rad3D/blob/19f3eafd7a1445d7b79fe63677cf67551197cbfd/docs/reports/ipad-general-modeling-direction.md) 指出的缺口：此前 free modeling 的矩形/拉伸、独立圆草图、面上圆贯穿和四边圆角分别由 `uiFlowSelfCheck`、`sample()`/kernel 测试覆盖，现在有一条**同一空白工程开始、同一状态流结束**的 A 样件路径。
 
 > 后续已在该路径追加 C 的过大圆角拒绝、自动保存、恢复副本读取和恢复 STEP 导出，见 [通用建模 C 自动验收](ipad-general-modeling-c.md)。上面的输出行是当前包含 C 标记的完整结果。
 
@@ -48,7 +48,7 @@ PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measu
 - [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) `generalModelingSelfCheck`（位于 simulator/device 自检块）与 `writeGeneralModelingReport`。
 - `ContentView.startupTasks` 新增 `--verify-general-modeling` 入口，写 `tmp/general-modeling-<run>.txt`。
 - [test-ipad.sh](../../scripts/test-ipad.sh) 与 [test-ipad-device.sh](../../scripts/test-ipad-device.sh) 在 kernel/pick/reopen/fileDelivery 之后、ui-flow 之前运行并检查 `PASS generalModeling ` 前缀。
-- 产品 UI 的安装板向导入口/板坯参数面板已在本轮之前移除，见 [方向纠正报告](ipad-general-modeling-direction.md) 和提交 `59f195f`；旧板件命令只出现在 `--verify-kernel`/`--verify-reopen`/旧文件交付夹具中，不在通用 A 路径中调用。
+- 产品 UI 的安装板向导入口/板坯参数面板已在本轮之前移除，见 [方向纠正报告](https://github.com/RadStudioTeam/Rad3D/blob/19f3eafd7a1445d7b79fe63677cf67551197cbfd/docs/reports/ipad-general-modeling-direction.md) 和提交 `59f195f`；旧板件命令只出现在 `--verify-kernel`/`--verify-reopen`/旧文件交付夹具中，不在通用 A 路径中调用。
 
 ## 验证
 

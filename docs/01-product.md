@@ -1,6 +1,8 @@
 # Rad3D 产品需求文档
 
-规划稿 v0.1 · [愿景、免费原则与商业化规划](vision.md) · [技术架构](02-architecture.md) · [开发计划](03-roadmap.md)
+> 产品范围与样件要求。统一入口见[文档中心](README.md)，下一步见[执行计划](engineering/plan.md)，当前产品状态见[STATUS](../STATUS.md)。
+
+规划稿 v0.1 · [愿景、免费原则与商业化规划](vision.md) · [技术架构](02-architecture.md) · [开发计划](engineering/plan.md)
 
 ## 1. 产品决策
 

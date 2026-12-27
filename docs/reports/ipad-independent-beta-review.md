@@ -7,8 +7,8 @@
 | 范围 | 仅 iPad。暂停 Android 开发，双端互读不作为本次发布条件 |
 | 兼容性 | 发布前允许破坏性更新，不要求兼容历史工程格式。当前版本必须保证保存、重开、恢复及导出正确 |
 | 审查基线 | 分支 `codex/ipad-pencil-modeling`，提交 `d40e7f3` 加审查期间的工作区修改。验收时须另记实际候选版本 |
-| 依据 | [基础审查](mobile-completion-review.md) · [产品标准](../01-product.md) · [iPad 计划](../05-ipad-plan.md) · [交互规则](../06-interaction-rules.md) · [草图样式规范](../sketch-style-tokens.md) |
-| 原标签复验（历史） | 2026-12-25 · 候选提交标签 `beta-0.0.1-candidate-20261225` · 主机 40/40、交互 7/7、模拟器完整自检与独立回读通过；**签名/TestFlight、当前真机、30 分钟长稳与真人验收仍未完成**，详见[复验记录](ipad-beta-recheck-2026-12-25.md)与[已知问题](ipad-beta-known-issues.md) |
+| 依据 | [基础审查](https://github.com/RadStudioTeam/Rad3D/blob/19f3eafd7a1445d7b79fe63677cf67551197cbfd/docs/reports/mobile-completion-review.md) · [产品标准](../01-product.md) · [iPad 计划](../guides/ipad.md) · [交互规则](../06-interaction-rules.md) · [草图样式规范](../sketch-style-tokens.md) |
+| 原标签复验（历史） | 2026-12-25 · 候选提交标签 `beta-0.0.1-candidate-20261225` · 主机 40/40、交互 7/7、模拟器完整自检与独立回读通过；**签名/TestFlight、当前真机、30 分钟长稳与真人验收仍未完成**，详见[复验记录](ipad-beta-recheck-2026-12-25.md)与[已知问题](../engineering/beta-known-issues.md) |
 
 ## 上线复核（2026-12-25，fa6bdf5 加本轮差异）
 
@@ -68,7 +68,7 @@
 
 **推荐解决方案**
 
-串联空白工程、平面选择、草图编辑、退出草图、区域选取、成型、实体修改及文件交付。逐步排查只能通过内部状态执行的操作。参考[样件 A 自动路径](ipad-general-modeling-a.md)和[人工清单](ipad-manual-acceptance-checklist.md)。
+串联空白工程、平面选择、草图编辑、退出草图、区域选取、成型、实体修改及文件交付。逐步排查只能通过内部状态执行的操作。参考[样件 A 自动路径](ipad-general-modeling-a.md)和[人工清单](../guides/ipad-manual-acceptance.md)。
 
 **验收标准**
 
@@ -676,7 +676,7 @@
 
 ### 2026-12-25 原标签复验（本轮工作区结果见文首）
 
-完整命令、数字、边界与未测项见 [复验记录](ipad-beta-recheck-2026-12-25.md)，发布限制见 [已知问题](ipad-beta-known-issues.md)。
+完整命令、数字、边界与未测项见 [复验记录](ipad-beta-recheck-2026-12-25.md)，发布限制见 [已知问题](../engineering/beta-known-issues.md)。
 
 | 项目 | 当前候选结果 |
 |---|---|
@@ -699,8 +699,8 @@
 
 1. 检查 `git status --short` 和现有差异，保留工作区已有修改。查看 `build/beta-*.log`，优先确认 `build/beta-sim.log`、`build/beta-core.log` 和新增磁盘不足测试的最终结果。
 2. 核对日志与候选版本是否一致。首轮分项通过不能替代最新版本的整套回归。缺少完整证据的项目重新运行。
-3. 依照 [iPad 构建与真机计划](../05-ipad-plan.md)准备验证。物理设备仅使用用户指定的 iPad Air 11 英寸（M4），不在 A16 真机上部署。真机脚本会重装开发版并重启应用，执行前确认当前工程已保存、设备已连接并解锁。
-4. 结合[首轮人工反馈](ipad-manual-feedback-round1.md)与[人工验收清单](ipad-manual-acceptance-checklist.md)复测，重点覆盖 A2/A3 成型、A4 多选边、A5 整体选择、A8 工程管理。
+3. 依照 [iPad 构建与真机计划](../guides/ipad.md)准备验证。物理设备仅使用用户指定的 iPad Air 11 英寸（M4），不在 A16 真机上部署。真机脚本会重装开发版并重启应用，执行前确认当前工程已保存、设备已连接并解锁。
+4. 结合[首轮人工反馈](ipad-manual-feedback-round1.md)与[人工验收清单](../guides/ipad-manual-acceptance.md)复测，重点覆盖 A2/A3 成型、A4 多选边、A5 整体选择、A8 工程管理。
 5. 回填各任务证据，汇总阻断问题和已接受限制。独立 Beta 发布范围内不安排 Android 开发或验收。
 
 ### 常用验证入口

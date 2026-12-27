@@ -1,6 +1,6 @@
 # Q04 首轮：30 分钟连续编辑长稳（真机）
 
-2026-12-22 · [内存探针](ipad-memory-12.md) · [内存归因诊断](ipad-soak-diagnostic.md) · [视口复用对照](ipad-viewport-reuse.md) · [通用建模 C](ipad-general-modeling-c.md) · [撤销深度](ipad-undo-depth.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [内存探针](ipad-memory-12.md) · [内存归因诊断](ipad-soak-diagnostic.md) · [视口复用对照](ipad-viewport-reuse.md) · [通用建模 C](ipad-general-modeling-c.md) · [撤销深度](ipad-undo-depth.md) · [执行计划](../engineering/plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

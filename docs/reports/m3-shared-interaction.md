@@ -1,6 +1,6 @@
 # Rad3D M3：共享交互工具迁移完成报告
 
-2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [第一阶段：共享命中、选择与标注锚点](m3-shared-hit-selection.md) · [M2 Android](m2-android.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [第一阶段：共享命中、选择与标注锚点](https://github.com/RadStudioTeam/Rad3D/blob/19f3eafd7a1445d7b79fe63677cf67551197cbfd/docs/reports/m3-shared-hit-selection.md) · [M2 Android](m2-android.md) · [当前状态](../../STATUS.md)
 
 > 后续：M4 已补充共享三维选择/面推拉与双端 C ABI 互读，见 [M4 报告](m4-shared-picking-interop.md)；本报告保留 M3 交付时的范围与未覆盖项。
 

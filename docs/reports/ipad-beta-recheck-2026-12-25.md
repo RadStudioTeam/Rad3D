@@ -1,6 +1,6 @@
 # iPad 独立 Beta 发布前复验记录（2026-12-25）
 
-对应 [审查报告](ipad-independent-beta-review.md) 与 [已知问题](ipad-beta-known-issues.md)。
+对应 [审查报告](ipad-independent-beta-review.md) 与 [已知问题](../engineering/beta-known-issues.md)。
 
 | 项目 | 记录 |
 |---|---|

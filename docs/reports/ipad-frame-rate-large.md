@@ -1,6 +1,6 @@
 # Q01 首轮大模型：约 10 万三角面 / 60 秒真实 MTKView 绘制
 
-2026-12-22 · [小模型帧率探针](ipad-frame-rate.md) · [内存探针](ipad-memory-12.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [小模型帧率探针](ipad-frame-rate.md) · [内存探针](ipad-memory-12.md) · [执行计划](../engineering/plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

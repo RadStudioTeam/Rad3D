@@ -1,6 +1,6 @@
 # 长稳内存归因诊断：history 步数/字节、resident 与 phys_footprint
 
-2026-12-22 · [30 分钟长稳](ipad-soak-30min.md) · [视口复用对照](ipad-viewport-reuse.md) · [Allocations 补记](ipad-memory-instruments.md) · [内存探针](ipad-memory-12.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [30 分钟长稳](ipad-soak-30min.md) · [视口复用对照](ipad-viewport-reuse.md) · [Allocations 补记](ipad-memory-instruments.md) · [内存探针](ipad-memory-12.md) · [执行计划](../engineering/plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

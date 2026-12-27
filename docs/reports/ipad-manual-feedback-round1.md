@@ -1,6 +1,6 @@
 # 人工验收反馈第 1 轮与修复记录
 
-2026-12-22 · [人工验收清单](ipad-manual-acceptance-checklist.md) · [通用建模 A](ipad-general-modeling-a.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [人工验收清单](../guides/ipad-manual-acceptance.md) · [通用建模 A](ipad-general-modeling-a.md) · [执行计划](../engineering/plan.md) · [当前状态](../../STATUS.md)
 
 ## 用户回传结果（实测，非自动推断）
 

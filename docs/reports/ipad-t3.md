@@ -1,6 +1,6 @@
 # iPad Beta · T3 明暗外观开发与验收
 
-基线为 T0–T2 工作区，对应[语言、主题和打开计划](../09-ipad-language-theme-files.md)第 3 阶段。T4 全界面翻译单独验收。
+基线为 T0–T2 工作区，对应[语言、主题和打开计划](../engineering/ipad-language-theme-files.md)第 3 阶段。T4 全界面翻译单独验收。
 
 ## 行为约定
 

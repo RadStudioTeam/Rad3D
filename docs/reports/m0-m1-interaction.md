@@ -1,6 +1,6 @@
 # Rad3D M0/M1：交互回放与共享拖动
 
-2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [iPad 计划](../guides/ipad.md) · [当前状态](../../STATUS.md)
 
 > 后续进展（2026-12-22）：Android M2 首轮模拟器验证已完成，见 [Android M2 报告](m2-android.md)。本报告其余内容保留 M0/M1 当时范围；Android 实体触笔设备仍未验证。
 

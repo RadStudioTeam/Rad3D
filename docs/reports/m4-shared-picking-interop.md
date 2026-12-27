@@ -1,6 +1,6 @@
 # Rad3D M4 收尾：共享三维选择/面推拉与双端互读
 
-2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [M3 完成报告](m3-shared-interaction.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [跨平台交互规则](../06-interaction-rules.md) · [M3 完成报告](m3-shared-interaction.md) · [iPad 计划](../guides/ipad.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

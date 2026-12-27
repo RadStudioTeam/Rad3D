@@ -1,6 +1,6 @@
 # Q05 首轮静态审计：离线/无上传、无笔、左手、主题与读屏
 
-2026-12-22 · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md) · [30 分钟长稳](ipad-soak-30min.md)
+2026-12-22 · [执行计划](../engineering/plan.md) · [当前状态](../../STATUS.md) · [30 分钟长稳](ipad-soak-30min.md)
 
 ## 结论
 

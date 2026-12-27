@@ -1,6 +1,8 @@
-# 实体、草图与变换对标及开发计划
+# 编辑工具阶段验收记录
 
-当前排期见[下一阶段计划](#10-t3-收尾与-t4-实体编辑)。第 1 节为 74a7d94 时的历史快照。下表对照 Shapr3D 官方帮助中心与 Rad3D 代码。已有表示找到了可执行路径，不能代表参数、性能或持笔体验相同。未接入指 iPad 产品路径未找到。Android 仍须分别验收原生探针和界面。
+> 历史证据。文内排期与能力表仅适用于当时的修订。当前任务见[执行计划](../engineering/plan.md)。
+
+当时排期见[下一阶段计划](#10-t3-收尾与-t4-实体编辑)。第 1 节为 74a7d94 时的历史快照。下表对照 Shapr3D 官方帮助中心与 Rad3D 代码。已有表示找到了可执行路径，不能代表参数、性能或持笔体验相同。未接入指 iPad 产品路径未找到。Android 仍须分别验收原生探针和界面。
 
 ## 1. 功能与差距
 
@@ -8,11 +10,11 @@
 |---|---|---|
 | [拉伸](https://support.shapr3d.com/hc/en-us/articles/7874453786908-Tools-menu-Extrude-tool)、[偏移面](https://support.shapr3d.com/hc/en-us/articles/7874400678428-Tools-menu-Offset-Face-tool) | iPad 支持带符号的平面推拉、闭合区域加料和切除、贯穿和旋转。面上草图的方向判断依赖当前支撑面 | 持久化支撑关系、按选区成型、多面偏移、曲面与相切传播、拉伸至目标面 |
 | [圆角](https://support.shapr3d.com/hc/en-us/articles/31608086220188-Tools-menu-Fillet-tool)、[抽壳](https://support.shapr3d.com/hc/en-us/articles/7874427098268-Tools-menu-Shell-tool) | 单体多边圆角、倒角、抽壳、并差交已有命令，部分历史数值可重建 | 双距离倒角、多半径圆角、布尔源体保留策略、失败边定位 |
-| [扫掠](https://support.shapr3d.com/hc/en-us/articles/7874456833948-Tools-menu-Sweep-tool)、[分割实体](https://support.shapr3d.com/hc/en-us/articles/7874462683036-Tools-menu-Split-Body-tool) | [advanced.hpp](../core/include/rad3d/advanced.hpp) 与 [测试](../tests/advanced.cpp) 已有单路径扫掠和双截面放样 | 缺移动端选择、命令和历史回放。分割需新增几何及多结果引用 |
-| [草图绘制](https://support.shapr3d.com/hc/en-us/articles/18816009328284-Sketching-in-Shapr3D)、[约束](https://support.shapr3d.com/hc/en-us/articles/7873983670044-Constraints-overview) | [SketchModel](../apps/ipad/Rad3D/SketchModel.swift) 支持直线、圆弧、圆、矩形、端点与成组移动。存在水平、竖直、等长、平行、垂直、同心、相切、重合和尺寸约束 | 椭圆、样条、构造线、锁定及自由度反馈。腰形槽已具备生成器，仍需产品入口验收 |
+| [扫掠](https://support.shapr3d.com/hc/en-us/articles/7874456833948-Tools-menu-Sweep-tool)、[分割实体](https://support.shapr3d.com/hc/en-us/articles/7874462683036-Tools-menu-Split-Body-tool) | [advanced.hpp](../../core/include/rad3d/advanced.hpp) 与 [测试](../../tests/advanced.cpp) 已有单路径扫掠和双截面放样 | 缺移动端选择、命令和历史回放。分割需新增几何及多结果引用 |
+| [草图绘制](https://support.shapr3d.com/hc/en-us/articles/18816009328284-Sketching-in-Shapr3D)、[约束](https://support.shapr3d.com/hc/en-us/articles/7873983670044-Constraints-overview) | [SketchModel](../../apps/ipad/Rad3D/SketchModel.swift) 支持直线、圆弧、圆、矩形、端点与成组移动。存在水平、竖直、等长、平行、垂直、同心、相切、重合和尺寸约束 | 椭圆、样条、构造线、锁定及自由度反馈。腰形槽已具备生成器，仍需产品入口验收 |
 | [修剪](https://support.shapr3d.com/hc/en-us/articles/7874324658204-Sketch-menu-Trim-tool)、[偏移边](https://support.shapr3d.com/hc/en-us/articles/7874298998172-Sketch-menu-Offset-Edge-tool) | 能拖动端点和调整弧半径。未找到按交点删除区间和整链偏移入口 | 直线、弧、圆求交与拆分，约束重映射，闭环、自交和退化提示 |
-| [草图镜像](https://support.shapr3d.com/hc/en-us/articles/31608150812572-Sketch-menu-Mirror-tool)、[圆周阵列](https://support.shapr3d.com/hc/en-us/articles/31608099119772-Sketch-menu-Pattern-Circular-tool) | [共享运动](../core/interaction/motion.cpp) 有拖动、方向传播和吸附 | 数值平移见首批。后续需基点旋转、镜像、复制、线性与圆周阵列及关联约束 |
-| [实体变换](https://support.shapr3d.com/hc/en-us/sections/7768328803228-Transform-menu)、[阵列](https://support.shapr3d.com/hc/en-us/articles/7874397541532-Transform-menu-Pattern-tool) | [实体内核](../core/geometry/solid.cpp) 有移动、复制、旋转、镜像、线性及圆周阵列。基线 iPad 仅提供前五项 | 首批接通单体圆周阵列。仍缺多体、面阵列、方向保持、总范围分布、双点平移和任意轴 |
+| [草图镜像](https://support.shapr3d.com/hc/en-us/articles/31608150812572-Sketch-menu-Mirror-tool)、[圆周阵列](https://support.shapr3d.com/hc/en-us/articles/31608099119772-Sketch-menu-Pattern-Circular-tool) | [共享运动](../../core/interaction/motion.cpp) 有拖动、方向传播和吸附 | 数值平移见首批。后续需基点旋转、镜像、复制、线性与圆周阵列及关联约束 |
+| [实体变换](https://support.shapr3d.com/hc/en-us/sections/7768328803228-Transform-menu)、[阵列](https://support.shapr3d.com/hc/en-us/articles/7874397541532-Transform-menu-Pattern-tool) | [实体内核](../../core/geometry/solid.cpp) 有移动、复制、旋转、镜像、线性及圆周阵列。基线 iPad 仅提供前五项 | 首批接通单体圆周阵列。仍缺多体、面阵列、方向保持、总范围分布、双点平移和任意轴 |
 | [对齐](https://support.shapr3d.com/hc/en-us/articles/7874398317596-Transform-menu-Align-tool)、[缩放](https://support.shapr3d.com/hc/en-us/articles/7874396722460-Transform-menu-Scale-tool) | 有面边点拾取、相机缩放，未找到实体对齐或比例变换命令 | 参考几何配对、翻转与偏距、等比及分轴缩放 |
 
 ## 2. 执行顺序与验收
@@ -109,7 +111,7 @@
 
 ### 首批先验证选区成型
 
-[beginRegion](../apps/ipad/Rad3D/Rad3DApp.swift) 用 regionProfile 校验和高亮轮廓，随后提交草图 ID。[rad3d_sketch_form](../core/api/c_api.cpp) 没有选区参数，[文档重建](../core/document/document.cpp) 已支持 regions。应先用自动化验证高亮、预览和结果是否一致。轮廓下标不能直接当作包含孔洞的区域编号。
+[beginRegion](../../apps/ipad/Rad3D/Rad3DApp.swift) 用 regionProfile 校验和高亮轮廓，随后提交草图 ID。[rad3d_sketch_form](../../core/api/c_api.cpp) 没有选区参数，[文档重建](../../core/document/document.cpp) 已支持 regions。应先用自动化验证高亮、预览和结果是否一致。轮廓下标不能直接当作包含孔洞的区域编号。
 
 1. 在同一草图放两个分离的矩形，尺寸分别为 10 × 10 和 20 × 10 mm。Pencil 仅选后者拉伸 5 mm，预览与提交均应为 1000 mm³。再选前者应为 500 mm³。将轮廓顺序反转重测。
 2. 画半径 10 和 5 mm 的同心圆，分别选圆环和内盘拉伸 10 mm，预期体积为 750π 和 250π mm³。分别检查高亮范围、孔洞、箭头和保存重开结果。补充加料、定深切除、贯穿与旋转成型用例。
@@ -122,17 +124,17 @@
 |---|---|---|
 | T3 收尾，与首批并行 | 真机用 Pencil 连续完成线弧画圆、偏移、切换工具、双向阵列改参和连续修剪 | 空草图阵列灰显，工具栏常驻，手柄不遮挡，切换取消旧预览，单次应用只撤销一次。记录真人结果 |
 | T4.1 选区与支撑 | 先交付选区成型，再单独提交支撑面持久化 | 上述矩形、带孔、拓扑变化、旧工程和回滚用例通过 |
-| T4.2 双截面放样 | Pencil 依次选两个闭合截面，显示顺序并允许重选，预览后在手柄旁确认 | 复用 [loft](../core/include/rad3d/advanced.hpp)。两个 10 mm 正方形相距 10 mm 得 1000 mm³。先支持两个圆或两个无孔闭链，拒绝混合类型。修改任一截面后重建 |
-| T4.3 单路径扫掠 | 先选闭合截面再选连续直线或圆弧路径，显示起点与方向 | 复用 sweep 和 [解析体积样例](../tests/advanced.cpp)。验证直管、弯管、断链边定位、截面或路径修改后重建 |
+| T4.2 双截面放样 | Pencil 依次选两个闭合截面，显示顺序并允许重选，预览后在手柄旁确认 | 复用 [loft](../../core/include/rad3d/advanced.hpp)。两个 10 mm 正方形相距 10 mm 得 1000 mm³。先支持两个圆或两个无孔闭链，拒绝混合类型。修改任一截面后重建 |
+| T4.3 单路径扫掠 | 先选闭合截面再选连续直线或圆弧路径，显示起点与方向 | 复用 sweep 和 [解析体积样例](../../tests/advanced.cpp)。验证直管、弯管、断链边定位、截面或路径修改后重建 |
 | T4.4 分割与直接编辑 | 先按平面二分，再做多面偏移、缩放、对齐 | 两个结果可独立选取，总体积守恒，撤销及重开保留引用。多面操作任一失败时整体回滚 |
 
-每批沿用[交互规则](06-interaction-rules.md)。手柄和标注先于几何拾取，Pencil 操作，手指导航，空白清选，尺寸使用浮动计算器。每批独立提交。共享改动运行交互和 macOS 核心回归、iPad 模拟器及 Android 原生探针。涉及文件格式时加旧工程和跨端互读，成型功能增加 STEP 回读。开发 iPad 自动自检与真人持笔结果分开记录。
+每批沿用[交互规则](../06-interaction-rules.md)。手柄和标注先于几何拾取，Pencil 操作，手指导航，空白清选，尺寸使用浮动计算器。每批独立提交。共享改动运行交互和 macOS 核心回归、iPad 模拟器及 Android 原生探针。涉及文件格式时加旧工程和跨端互读，成型功能增加 STEP 回读。开发 iPad 自动自检与真人持笔结果分开记录。
 
 ## 11. T4.1 首轮 · 精确选区成型
 
 以第 10 节验收样例为准，本轮打通“选区拾取 → 预览 → 提交 → 历史回放 → 保存重开”。旧工程和未传选区的调用保持整草图成型语义。
 
-- [regions](../core/geometry/regions.cpp) 为每个轮廓记录直接包含它的容器，`cell(outer)` 返回外轮廓及其直接孔洞。奇偶层不再只暴露偶层区域：孔内岛屿可单独选中，孔洞区域不会被误当成独立实体。`rad3d_sketches_json` 在多轮廓草图输出 `parents`，iPad 用同一包含关系决定命中选区，绘制顺序不再影响选择。
+- [regions](../../core/geometry/regions.cpp) 为每个轮廓记录直接包含它的容器，`cell(outer)` 返回外轮廓及其直接孔洞。奇偶层不再只暴露偶层区域：孔内岛屿可单独选中，孔洞区域不会被误当成独立实体。`rad3d_sketches_json` 在多轮廓草图输出 `parents`，iPad 用同一包含关系决定命中选区，绘制顺序不再影响选择。
 - 新增 `rad3d_sketch_form_region(..., contour)`，`-1` 等价旧接口。首次请求从当前草图解析并记录显式 `cell` 到特征历史；原 `regions` 仍保留给旧特征。回放和换草图重建都按 `cell` 选取轮廓。换草图时轮廓数量、类型或可辨识顺序变化会拒绝并保留原文档。
 - 工程文件在存在 `cell` 时写 schema 9 与 `sketch-cell-v1` 标记；schema 9 只接受该标记及可选的 `sketch-patterns-v1`。旧版客户端无法安全读取显式选区特征时会拒绝打开，不会退化为整草图。
 - iPad 在三维世界点选闭合区域时按笔尖所在 U/V 反算所属选区，点击立即以该选区启动拉伸。拖动箭头或尺寸时实时预览同一选区；确认写入一次撤销。正在编辑草图并暂停时，直接点闭合区域进入拉伸；多轮廓草图在未选中区域时提示先退出草图再点选。高亮会扣除已选区域的直接孔洞，箭头经实际点选位置投影，避免落在孔中央。

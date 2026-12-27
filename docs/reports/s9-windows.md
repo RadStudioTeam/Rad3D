@@ -1,17 +1,15 @@
-# S9 最终报告 · 工程缩略图、受限插件、中英文界面与 1.0.0 发布（Windows x64）
+# S9 · Windows 工程与国际化回归基线
 
-日期：2026-12-21 · 版本：Rad3D **1.0.0** · 已验证平台：Windows x64 Release · 未验证平台：Android / iPad
+[当前执行计划](../engineering/plan.md) · [术语表](../i18n-glossary.md)
 
-[开发计划](../04-development-plan.md) · [1.0.0 发布说明](../releases/1.0.0.md) · [变更记录](../../CHANGELOG.md) · [阶段 A 报告](s9-prelim.md) · [S8 报告](s8-windows.md)
-
-> **平台声明**：本报告只对 Windows x64 的 1.0.0 验证负责。Android 与 iPad 无构建工具链/真机环境，未构建、未测试、未发布；不声称双端 1.0 已验收。
+仅保留仍有参考价值的历史验证证据。当前产品面向平板。
 
 ## 1. 结果摘要
 
 | 项目 | 结果 |
 |---|---|
 | Release 构建（MSVC 14.44 / CMake 3.31.6 / OCCT 8.0.2） | 成功；core、示例插件 DLL、verify、viewer |
-| 全量 CTest（[日志](../../build/windows-x64/ctest-1.0.0.txt)） | **28 / 28 通过，55.07 秒** |
+| 全量 CTest（日志（历史本地产物 `build/windows-x64/ctest-1.0.0.txt`，未随仓库分发）） | **28 / 28 通过，55.07 秒** |
 | `viewer.windows`（中文原生窗口，隐藏） | **238 项 PASS / 0 FAIL**，41.41 s |
 | `viewer.i18n`（英文原生窗口，`--verify-i18n`） | **20 项 PASS / 0 FAIL**，2.16 s；8 个 UI 状态、113 条可见控件文本、0 中文残留、`missingKeys=0` |
 | `geometry.i18n` | **234 项 PASS** |
@@ -21,7 +19,6 @@
 | `geometry.threemf` / `advanced` / `appearance_io` | 127 断言 / 453 / 223 PASS |
 | 其余 17 项（plate/step/invalid/modeling/files/tools/sketch/sketch_objects/constraints/constraints_r17/constraints_io/regions/s3/s4/s5/recovery/preview） | 全部通过 |
 | 启动器 | 中文标题 `未命名 — Rad3D 1.0.0 · 草图与实体建模`；`RAD3D_LANG=en` 标题 `Untitled — Rad3D 1.0.0 · Sketch and solid modeling`；响应与正常关闭通过 |
-| 便携包 | `dist/Rad3D-1.0.0-windows-x64.zip`；解压后独立启动验证（见第 5 节） |
 | 独立 3MF | Python `zipfile`/`ElementTree` 验证样例：ZIP 无错、3 条目、毫米、3 对象、1876 三角形；未用第三方切片器 |
 
 ## 2. 工程缩略图（R20 收尾，0.1.0 起）
@@ -77,14 +74,7 @@
 - 中文 `viewer.windows` 238 项全部回归通过（翻译后中文模式源键原样返回）；`geometry.i18n` 234 项（含环境/保存/原子写/并发/缺失键）通过；三语言启动标题/关闭实测见摘要。
 - **未做/限制**：英文模式仅检查控件文本与未翻译键，未逐屏截图检查极长文案/窗口最小尺寸下的实际裁切（代理按 GDI 字体宽度实测排布；超长实体名/极长错误仍可能截断）；未自动弹出文件菜单/对话框逐项检查（其文案经静态键覆盖审计 + 目录注册）；元素编辑/约束编辑/所有工具类的子状态、带历史的特征页、测量结果/错误、项目长列表等动态子状态未逐一在英文窗口走查；语言运行时切换不即时重排（重启生效）；不含繁体/其他语言；用户数据与旧工程已存中文诊断不翻译；底层 OCCT 异常为英文技术文本；未做真实桌面人工走查/多语言字体可用性评估。
 
-## 5. 1.0.0 发布工程
-
-- 版本同步：`CMakeLists.txt` 1.0.0、`Rad3D.cmd`、窗口标题/翻译键、插件 `kHostVersion="1.0.0"`（示例 `minHostVersion="0.0.9"`）、插件 README/tests、README/计划/报告/CHANGELOG。
-- [CHANGELOG.md](../../CHANGELOG.md) 与 [docs/releases/1.0.0.md](../releases/1.0.0.md)：功能范围、平台状态、验证矩阵、已知限制、复现/打包、发布检查清单（未完成项明确：移动端、第三方切片器、许可证/签名/安装器评审）。
-- `scripts/release-windows.ps1`：配置/构建/CTest（可 `-SkipBuild/-SkipTests`）、暂存 `dist/Rad3D-1.0.0-windows-x64/`（`Rad3D.exe`、全部 OCCT 运行库 DLL、`rad3d_example_plugin.dll`、便携 `Rad3D.cmd`、README/CHANGELOG/发布说明/术语表/报告、示例插件源码与 README、`samples/` 3MF/BMP/样例工程、`SHA256SUMS.txt`），生成 `dist/Rad3D-1.0.0-windows-x64.zip` 与 SHA256。
-- 便携包复验：`scripts/release-windows.ps1 -SkipBuild -SkipTests` 生成 zip **约 30.7 MiB**（暂存目录约 77 MiB；166 个文件、150 个 DLL，含 149 个 OCCT 运行库 + 示例插件）。`Expand-Archive` 到 `%TEMP%\rad3d-pkg-verify\Rad3D-1.0.0-windows-x64` 后从解压目录独立运行包内 `Rad3D.cmd`（不依赖仓库/`.deps`）：中文标题 `未命名 — Rad3D 1.0.0 · 草图与实体建模`、`RAD3D_LANG=en` 标题 `Untitled — Rad3D 1.0.0 · Sketch and solid modeling`，均 `responding=True` 且正常关闭；`samples/example-bracket.3mf`、`samples/thumbnail-sample.bmp`、`samples/sample-mounting-plate.rad3d`、`docs/releases-1.0.0.md`、`SHA256SUMS.txt` 均存在。zip 的 SHA256 由脚本输出并写入 `dist/Rad3D-1.0.0-windows-x64.zip.sha256`（文档亦在包内，故不在被包内文档中固化 zip 哈希）；暂存目录顶层文件哈希记录于包内 `SHA256SUMS.txt`。
-
-## 6. 故障/边界与回归矩阵（最终）
+## 5. 故障/边界与回归矩阵（最终）
 
 | 场景 | 结果 |
 |---|---|
@@ -96,13 +86,3 @@
 | 核心诊断纯英文 + UI UTF-8 解码 + 旧 v7 非 ASCII 错误往返 | features 242、features_io 382 通过 |
 | v1–v7 迁移/严格拒绝/坏包/损坏/未来版本 | 既有 10 项 IO/项目/恢复/约束测试全部通过 |
 | 1.0.0 中文/英文启动器 | 标题/响应/正常关闭通过 |
-| 便携包解压独立启动 | 约 30.7 MiB zip / 166 文件；解压到临时目录后中文与英文启动、响应、关闭均通过；zip 哈希见脚本/`.sha256` 文件 |
-
-## 7. 发布后仍未完成/未验证（如实）
-
-1. **移动端（Android/iPad）**：无工具链/真机，未构建未验收；双端 1.0 未达成。
-2. **第三方切片器**：未安装 Cura/PrusaSlicer/Bambu/3D Builder，3MF 仅内部 `inspect3mf` + 独立 Python ZIP/XML 验证。
-3. **真实桌面人工走查**：中文/英文窗口由隐藏自动化 + 标题检查驱动；未做可见桌面逐屏截图/点击验收，英文布局裁切未逐控件验证。
-4. **许可证/签名/安装器/自动更新/崩溃报告**：未附许可证，需独立评审；便携包为 zip + cmd，无 MSI/签名。
-5. **既有功能边界**：特征删除/重排/抑制、Shell 面稳定引用、布尔/基元特征化、放样/扫掠作为参数特征与异步预览、闭合扫掠重度自重叠检测、GDI/大历史/大库性能基准等未扩展。
-6. **插件**：开发环境原型，安全/隔离/分发/UI 入口/崩溃隔离未实现。

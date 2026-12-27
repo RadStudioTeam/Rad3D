@@ -1,0 +1,29 @@
+# Rad3D contributor quickstart
+
+[Project](../../README.en.md) · [Current status](../../STATUS.md) · [Engineering map](structure.md) · [Work queue](plan.md) · [Review requirements](review.md)
+
+Rad3D targets iPad and Android tablets. Windows material is historical. The approved [architecture](../10-production-architecture.md) describes a migration. Do not assume planned commands, Agent features or directories exist. The Chinese engineering documents contain the detailed acceptance rules.
+
+For device setup see the [iPad guide](../guides/ipad.md) or [Android guide](../../apps/android/README.md). Check the [document index](../catalog.md) and [documentation rules](../../AGENTS.md#文档组织与清理规则) before adding or retiring a page.
+
+## Run the shared tests first
+
+From the repository root, use CMake 3.25 or later, a C++20 compiler, a build tool, RapidJSON headers and Python 3. Ubuntu packages include cmake, build-essential, clang, python3 and rapidjson-dev. On macOS use Xcode command line tools and Homebrew cmake and rapidjson. This path needs neither OCCT nor a mobile SDK.
+
+```sh
+cmake -S . -B build/docs-quickstart -DRAD3D_INTERACTION_ONLY=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/docs-quickstart --parallel 4
+ctest --test-dir build/docs-quickstart --output-on-failure --no-tests=error
+```
+
+Expect seven tests at this baseline. Trace [selection tests](../../tests/interaction_selection.cpp) to the [public header](../../core/include/rad3d/selection.h), [implementation](../../core/interaction/selection.cpp) and [iPad adapter](../../apps/ipad/Rad3D/SharedSelection.swift). For full geometry tests use the [macOS instructions](../../DEVELOPMENT.md) with OCCT 8.0.2, RapidJSON and zlib. Keep separate build directories for each SDK.
+
+## Select the relevant platform
+
+- iPad requires Xcode and a booted test iPad simulator. Run `./scripts/build-ipad.sh iphonesimulator` then `./scripts/test-ipad.sh`. Device installation can replace the app. Back up data first.
+- Android requires JDK 17 and the [documented SDK, NDK and emulator](../../apps/android/README.md). Run the Android build script with interaction, occt and app in order, then `./scripts/test-android.sh`. Use `./scripts/test-interop.sh` for file exchange with the iPad simulator. Native probes do not establish Android UI or physical stylus support.
+- Pencil handles drawing and selection. Fingers navigate. Blank taps clear selection. Keep numerical input attached to the object using DimensionPad. A preview cannot change the document. A successful edit has one undo step. Failure or cancellation adds none.
+
+## Submit evidence
+
+Read [AGENTS](../../AGENTS.md) and [contribution terms](../../CONTRIBUTING.md). Identify the user scenario, affected platforms, expected behavior, reproduction, compatibility and rollback. Report exact commands, results and gaps separately for host, simulator, physical device automation and manual use. For documentation alone verify links, privacy and the Markdown diff. Keep private designs, device identifiers, signing details and raw strokes out of public reports. Contributions follow [MPL 2.0](../../LICENSE) unless otherwise agreed in writing.

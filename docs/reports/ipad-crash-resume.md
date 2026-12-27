@@ -1,6 +1,6 @@
 # C 跨进程恢复：新应用进程读取 `.recovery` 并导出通用建模状态
 
-2026-12-22 · [通用建模 C 首轮](ipad-general-modeling-c.md) · [通用建模 A](ipad-general-modeling-a.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [通用建模 C 首轮](ipad-general-modeling-c.md) · [通用建模 A](ipad-general-modeling-a.md) · [执行计划](../engineering/plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

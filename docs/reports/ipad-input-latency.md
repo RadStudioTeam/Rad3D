@@ -1,6 +1,6 @@
 # Q02 首轮内部延迟探针：笔迹跟踪、识别与草图提交的 CPU 路径
 
-2026-12-22 · [帧率探针](ipad-frame-rate.md) · [10 万面探针](ipad-frame-rate-large.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [帧率探针](ipad-frame-rate.md) · [10 万面探针](ipad-frame-rate-large.md) · [执行计划](../engineering/plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

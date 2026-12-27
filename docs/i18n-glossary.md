@@ -2,7 +2,7 @@
 
 本表是 Rad3D R21「中英文界面和术语表」的术语基线，供后续 `core/i18n/strings_*.cpp` 与 `apps/windows` 的英文文案编写、评审和窗口测试使用。中文列给出中文界面原文或术语词根；实际注册源键必须与界面显示的中文逐字符一致，英文列是英文界面应采用的译法。
 
-- **效力与现状（1.0.0 更新）**：核心国际化基础设施（[i18n.hpp](../core/include/rad3d/i18n.hpp)、[i18n.cpp](../core/i18n/i18n.cpp)、[核心测试](../tests/i18n.cpp) 234 项）与本术语表已在 1.0.0 接入全部 UI 文案：四组 `core/i18n/strings_*.cpp` 共 600 条 / 588 唯一键；`viewer.i18n` 在 8 个 UI 状态扫描 113 条可见控件文本无中文残留、`missingKeys=0`；中文 `viewer.windows` 238 项回归通过。实际英文文案以 `core/i18n/strings_*.cpp` 与窗口实现为准；本表是术语与一致性规则，功能范围与限制以 [README](../README.md)、[1.0.0 发布说明](releases/1.0.0.md) 与 [S9 最终报告](reports/s9-windows.md) 为准。**已知例外/说明**：① 用户自定义/工程数据中的材质名不翻译，但外观页内置材质预设（如 钢/Stainless steel、树脂/Resin）在英文模式显示并写入本地化预设名；② core 自动生成的 ToolApply 特征名仅做英文显示层本地化（不改存储数据）；③ 核心特征错误诊断统一为纯英文技术文本，旧工程错误字符串按数据保留；④ 语言切换下一次启动生效；未做逐屏英文布局截图验收。
+- **效力与现状（1.0.0 更新）**：核心国际化基础设施（[i18n.hpp](../core/include/rad3d/i18n.hpp)、[i18n.cpp](../core/i18n/i18n.cpp)、[核心测试](../tests/i18n.cpp) 234 项）与本术语表已在 1.0.0 接入全部 UI 文案：四组 `core/i18n/strings_*.cpp` 共 605 条 / 593 唯一键；`python3 scripts/check-i18n-keys.py` 核对 Windows 文案调用与动态约束名称均有英文条目、占位符顺序一致且无重复键冲突；`viewer.i18n` 在 8 个 UI 状态扫描 113 条可见控件文本无中文残留、`missingKeys=0`；中文 `viewer.windows` 238 项回归通过。实际英文文案以 `core/i18n/strings_*.cpp` 与窗口实现为准；本表是术语与一致性规则，功能范围与限制以 [README](../README.md)、[当前状态](../STATUS.md) 与 [S9 回归基线](reports/s9-windows.md) 为准。**已知例外/说明**：① 用户自定义/工程数据中的材质名不翻译，但外观页内置材质预设（如 钢/Stainless steel、树脂/Resin）在英文模式显示并写入本地化预设名；② core 自动生成的 ToolApply 特征名仅做英文显示层本地化（不改存储数据）；③ 核心特征错误诊断统一为纯英文技术文本，旧工程错误字符串按数据保留；④ 语言切换下一次启动生效；未做逐屏英文布局截图验收。
 - **范围**：只约定界面文案的译法、标点、占位符与歧义词。`contour`、`region`、`solid`、`body` 等 C++ 标识符、工程格式字段名与命令行参数不在本表约束内，保持原样。
 
 ## 1. 文案范围与一致性规则

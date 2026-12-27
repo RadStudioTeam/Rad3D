@@ -1,6 +1,6 @@
 # C 撤销深度：30 次有效修改、30 次撤销、30 次重做
 
-2026-12-22 · [通用建模 C 首轮](ipad-general-modeling-c.md) · [跨进程恢复](ipad-crash-resume.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [通用建模 C 首轮](ipad-general-modeling-c.md) · [跨进程恢复](ipad-crash-resume.md) · [执行计划](../engineering/plan.md) · [当前状态](../../STATUS.md)
 
 ## 结论
 

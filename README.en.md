@@ -1,5 +1,7 @@
 [简体中文](README.md) · **English**
 
+> [Contributor quickstart](docs/engineering/quickstart.en.md) · [Documentation map](docs/README.md) · [Contribution policy](CONTRIBUTING.md)
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/Rad3D/Rad3D-horizontal-dark.svg">
@@ -46,10 +48,10 @@ cd Rad3D
 
 | Goal | Start here |
 | --- | --- |
-| Build or debug the iPad client | [iPad build and development plan](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/docs/05-ipad-plan.md) |
-| Build or debug the Android client | [Android build and emulator self-check](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/apps/android/README.md) |
-| Understand the shared kernel, tests, and development conventions | [Development guide](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/DEVELOPMENT.md) · [Architecture](docs/02-architecture.md) |
-| Work on touch, sketches, or constraints | [Cross-platform interaction and sketch rules](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/docs/06-interaction-rules.md) |
+| Build or debug the iPad client | [iPad build and development plan](docs/guides/ipad.md) |
+| Build or debug the Android client | [Android build and emulator self-check](apps/android/README.md) |
+| Understand the shared kernel, tests, and development conventions | [Development guide](docs/engineering/quickstart.en.md) · [Architecture](docs/02-architecture.md) |
+| Work on touch, sketches, or constraints | [Cross-platform interaction and sketch rules](docs/06-interaction-rules.md) |
 | Improve the website | [Website source guide](website/README.md) |
 
 The website is a bilingual static site that can be served without a build step:
@@ -66,7 +68,7 @@ Rad3D is still early. Feedback from real use, documentation fixes, and reproduci
 - **Share a real use case.** Open an [issue](https://github.com/RadStudioTeam/Rad3D/issues/new) and tell us what you want to model, which tablet you use, and where the workflow gets in the way.
 - **Report a reproducible bug.** Include the device model, OS version, input method, steps to reproduce, expected result, and actual result. Use a simple sample part.
 - **Improve docs and translations.** Fix terminology or steps in Chinese or English, or share a clear modeling tutorial.
-- **Contribute code.** Read the [development guide](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/DEVELOPMENT.md) and [architecture](docs/02-architecture.md), then start with a small, clearly testable change.
+- **Contribute code.** Read the [development guide](docs/engineering/quickstart.en.md) and [architecture](docs/02-architecture.md), then start with a small, clearly testable change.
 - **Add validation evidence.** The Android interaction canvas and physical stylus, plus manual iPad stylus and system file picker testing, all need more real devices and use cases.
 - **Improve the website.** Accessibility, responsive layout, accurate copy, and contribution-friendly docs are welcome; start with the [website source guide](website/README.md).
 

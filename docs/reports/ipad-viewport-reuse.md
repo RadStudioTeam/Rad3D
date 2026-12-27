@@ -1,6 +1,6 @@
 # 视口复用优化：避免每次提交重建 MTKView，并做 5 分钟内存对照
 
-2026-12-22 · [长稳内存归因](ipad-soak-diagnostic.md) · [30 分钟长稳](ipad-soak-30min.md) · [帧率探针](ipad-frame-rate.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [长稳内存归因](ipad-soak-diagnostic.md) · [30 分钟长稳](ipad-soak-30min.md) · [帧率探针](ipad-frame-rate.md) · [执行计划](../engineering/plan.md) · [当前状态](../../STATUS.md)
 
 ## 改动
 

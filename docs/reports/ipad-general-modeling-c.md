@@ -1,6 +1,6 @@
 # 通用建模 C：过大圆角拒绝、自动保存与恢复副本自动验收
 
-2026-12-22 · [通用建模 A](ipad-general-modeling-a.md) · [跨进程恢复补充](ipad-crash-resume.md) · [撤销深度补充](ipad-undo-depth.md) · [移动端交付计划](../07-mobile-delivery-plan.md) · [iPad 计划](../05-ipad-plan.md) · [当前状态](../../STATUS.md)
+2026-12-22 · [通用建模 A](ipad-general-modeling-a.md) · [跨进程恢复补充](ipad-crash-resume.md) · [撤销深度补充](ipad-undo-depth.md) · [执行计划](../engineering/plan.md) · [iPad 计划](../guides/ipad.md) · [当前状态](../../STATUS.md)
 
 ## 范围
 
