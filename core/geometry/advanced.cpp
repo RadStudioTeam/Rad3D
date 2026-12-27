@@ -3,6 +3,7 @@
 #include <rad3d/regions.hpp>
 
 #include "occt_display.hpp"
+#include "spline_curve.hpp"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -92,7 +93,6 @@ bool finite(UV p) {
 // ---------------------------------------------------------------------------
 
 gp_Vec vec(const Point& p) { return {p.x, p.y, p.z}; }
-gp_Vec vec(const UV& p) { return {p.u, p.v, 0.0}; }
 gp_Vec vec(const gp_Pnt& p) { return {p.X(), p.Y(), p.Z()}; }
 
 gp_Vec planeRight(const Plane& plane) { return vec(plane.right); }
@@ -110,9 +110,29 @@ gp_Pnt worldPoint(const Plane& plane, UV p) {
 // sections, so an approximate centroid is sufficient.
 gp_Vec worldCentre(const Sketch& sketch) {
     const Profile& profile = sketch.profiles.front();
-    if (profile.radius != 0) return vec(worldPoint(sketch.plane, profile.start));
+    if (profile.ellipse || profile.radius != 0) return vec(worldPoint(sketch.plane, profile.start));
     const std::size_t n = profile.chain.size();
     if (n == 0) return vec(worldPoint(sketch.plane, profile.start));
+    if (std::any_of(profile.chain.begin(), profile.chain.end(),
+                    [](const Segment& s) { return s.splineLike(); })) {
+        gp_Vec sum(0.0, 0.0, 0.0);
+        int count = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Segment& segment = profile.chain[i];
+            if (segment.splineLike()) {
+                const auto def=spline::definition(profile.from(i),segment.spline,
+                                                  segment.splineHandles,segment.splineKind,segment.end);
+                for (const UV& p : spline::samples(def, 8)) {
+                    sum += vec(worldPoint(sketch.plane, p));
+                    ++count;
+                }
+            } else {
+                sum += vec(worldPoint(sketch.plane, profile.vertex(i)));
+                ++count;
+            }
+        }
+        return count ? sum / double(count) : vec(worldPoint(sketch.plane, profile.start));
+    }
     gp_Vec sum(0.0, 0.0, 0.0);
     for (std::size_t i = 0; i < n; ++i)
         sum += vec(worldPoint(sketch.plane, profile.vertex(i)));
@@ -123,11 +143,15 @@ gp_Vec worldCentre(const Sketch& sketch) {
 // contour is traversed counter-clockwise in (u, v), i.e. its right-hand loop
 // normal in world space equals the sketch plane normal.
 double signedArea(const Profile& profile) {
+    if (profile.ellipse) return kPi*profile.ellipse->x*profile.ellipse->y;
     if (profile.radius > 0) return kPi * profile.radius * profile.radius;
     double area = 0;
     for (std::size_t i = 0; i < profile.chain.size(); ++i) {
         auto p0 = profile.from(i), p1 = profile.chain[i].end;
-        if (auto m = profile.chain[i].through) {
+        if (profile.chain[i].splineLike()) {
+            area += spline::signedArea(spline::definition(
+                p0,profile.chain[i].spline,profile.chain[i].splineHandles,profile.chain[i].splineKind,p1), {0, 0});
+        } else if (auto m = profile.chain[i].through) {
             auto cross = [](UV a, UV b) { return a.u * b.v - a.v * b.u; };
             double d = 2 * (cross(p0, *m) + cross(*m, p1) + cross(p1, p0));
             if (std::abs(d) <= 1e-18) continue;
@@ -161,6 +185,21 @@ Profile reversedProfile(const Profile& profile) {
         Segment segment;
         segment.end = k == 0 ? profile.start : profile.chain[k - 1].end;
         segment.through = profile.chain[k].through;
+        segment.splineKind = profile.chain[k].splineKind;
+        segment.spline = profile.chain[k].spline;
+        std::reverse(segment.spline.begin(), segment.spline.end());
+        segment.splineHandles = profile.chain[k].splineHandles;
+        if (profile.chain[k].splineLike() && !segment.splineHandles.empty()) {
+            const std::size_t knots = 2 + segment.spline.size();
+            if (segment.splineHandles.size() == 2 * knots) {
+                std::vector<UV> reversed(2 * knots);
+                for (std::size_t j = 0; j < knots; ++j) {
+                    reversed[2 * j] = segment.splineHandles[2 * (knots - 1 - j) + 1];
+                    reversed[2 * j + 1] = segment.splineHandles[2 * (knots - 1 - j)];
+                }
+                segment.splineHandles = std::move(reversed);
+            }
+        }
         out.chain.push_back(std::move(segment));
     }
     return out;
@@ -181,6 +220,9 @@ Profile rotatedProfile(const Profile& profile, std::size_t shift) {
         Segment segment;
         segment.end = profile.chain[source].end;
         segment.through = profile.chain[source].through;
+        segment.splineKind = profile.chain[source].splineKind;
+        segment.spline = profile.chain[source].spline;
+        segment.splineHandles = profile.chain[source].splineHandles;
         out.chain.push_back(std::move(segment));
     }
     return out;
@@ -284,7 +326,7 @@ std::optional<Failure> checkSection(const Sketch& sketch, const std::string& lab
         return Failure{AdvancedIssue::InvalidSection, contour, -1, std::move(message)};
     }
     const Profile& profile = sketch.profiles.front();
-    if (profile.radius == 0 && profile.chain.empty())
+    if (!profile.ellipse && profile.radius == 0 && profile.chain.empty())
         return Failure{AdvancedIssue::InvalidSection, 1, -1,
                        label + ": profile 1 is empty (neither a circle nor a chain)"};
     if (profile.radius != 0 && (!std::isfinite(profile.radius) || !(profile.radius > Precision::Confusion())))
@@ -355,11 +397,11 @@ std::optional<Failure> checkPath(const Sketch& sketch) {
                                + "; the path must be one continuous chain without restarts"};
         }
     }
-    if (profile.radius == 0 && profile.chain.empty())
+    if (!profile.ellipse && profile.radius == 0 && profile.chain.empty())
         return Failure{AdvancedIssue::InvalidPath, 1, -1,
                        "path profile 1 is empty (neither a circle nor a chain)"};
-    if (profile.radius != 0) {
-        if (!std::isfinite(profile.radius) || !(profile.radius > Precision::Confusion()))
+    if (profile.ellipse || profile.radius != 0) {
+        if (!profile.ellipse && (!std::isfinite(profile.radius) || !(profile.radius > Precision::Confusion())))
             return Failure{AdvancedIssue::InvalidPath, 1, -1,
                            "path profile 1 is a circle with an invalid radius (it must be finite and positive)"};
         // Structural validation checks the finite centre and positive radius.
@@ -423,7 +465,14 @@ std::optional<Failure> checkPath(const Sketch& sketch) {
         // circle), so let the planar analysis decide: straight chains that
         // fold back on themselves have zero enclosed area and are rejected.
         try {
-            const auto analysis = regions::analyze(sketch.profiles);
+            // Sweep paths are guide curves: construction geometry never bounds
+            // a section region, but a closed construction chain is still a
+            // valid geometric loop. Evaluate the loop on a non-construction
+            // copy so self-intersection and folded zero-area loops are still
+            // rejected without reporting "no profiles".
+            std::vector<Profile> loopProfiles = sketch.profiles;
+            loopProfiles.front().construction = false;
+            const auto analysis = regions::analyze(loopProfiles);
             if (!analysis.ok()) {
                 const regions::Issue& issue = analysis.issues.front();
                 const int edge = issue.edge >= 0 ? issue.edge + 1 : -1;
@@ -560,7 +609,7 @@ AdvancedOutcome loft(const Sketch& sectionA, const Sketch& sectionB) {
         return failed(std::move(*problem));
     const Profile& a = sectionA.profiles.front();
     const Profile& b = sectionB.profiles.front();
-    const bool circleA = a.radius != 0, circleB = b.radius != 0;
+    const bool circleA = a.ellipse || a.radius != 0, circleB = b.ellipse || b.radius != 0;
     if (circleA != circleB) {
         const std::string kindA = circleA ? "a circle" : "a closed chain";
         const std::string kindB = circleB ? "a circle" : "a closed chain";

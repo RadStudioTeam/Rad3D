@@ -1,0 +1,53 @@
+plugins {
+    id 'com.android.application'
+}
+
+def repoRoot = rootProject.projectDir.parentFile.parentFile
+def rapidJson = System.getenv('RAPIDJSON_INCLUDE_DIR') ?: '/opt/homebrew/include'
+
+android {
+    namespace 'org.rad3d.android'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    ndkVersion '27.0.12077973'
+
+    defaultConfig {
+        applicationId 'org.rad3d.android'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0-m2'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments.addAll(
+                        '-DRAD3D_ANDROID_CLIENT=ON',
+                        '-DRAD3D_INTERACTION_ONLY=OFF',
+                        '-DBUILD_TESTING=OFF',
+                        '-DOpenCASCADE_DIR=' + new File(repoRoot, 'build/occt-android-arm64').absolutePath,
+                        '-DRAPIDJSON_INCLUDE_DIR=' + rapidJson,
+                        '-DANDROID_STL=c++_shared')
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('../../../CMakeLists.txt')
+            version '3.31.6'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+        }
+    }
+}

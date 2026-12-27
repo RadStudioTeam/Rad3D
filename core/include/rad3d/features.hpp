@@ -7,7 +7,7 @@
 
 namespace rad3d {
 
-enum class FeatureKind : unsigned char { SketchForm=0, ToolApply=1 };
+enum class FeatureKind : unsigned char { SketchForm=0, ToolApply=1, Loft=2, Sweep=3 };
 enum class FeatureOp : unsigned char { NewBody=0, Merge=1, CutDepth=2, ThroughCut=3 };
 
 // Stable reference for a fillet/chamfer/shell edge. originalIndex is the
@@ -33,7 +33,7 @@ struct Feature {
     int form=0;                    // 0 Extrude, 1 RevolveU, 2 RevolveV
     FeatureOp operation=FeatureOp::NewBody;
     double extent=0;               // signed mm (unused for ThroughCut)
-    bool reverse=false;            // ThroughCut direction
+    bool reverse=false;            // ThroughCut direction; CutDepth flips signed extent direction
     std::vector<int> regions;      // chosen region indices
 
     // ToolApply: params applied to targetBodyId. For modifiers (Fillet,
@@ -48,6 +48,12 @@ struct Feature {
     // Rebuild diagnostics. broken/error are updated by updateFeature/rebuild.
     bool broken=false;
     std::string error;
+    std::vector<int> cell; // explicit outer profile followed by its direct holes
+    // Loft: two sections. Sweep: section then path. profileA/profileB are zero-based
+    // contour indices in sketchId/sketchIdB; the feature creates resultBodyId.
+    int sketchIdB=0;
+    int profileA=0;
+    int profileB=0;
 };
 
 struct SketchFeatureRequest {
@@ -59,6 +65,11 @@ struct SketchFeatureRequest {
     std::vector<int> regions;
     int targetBodyId=0;
     std::wstring name;
+    // Sketch objects are independent document objects.  Desktop preview tools
+    // hide the source sketch after forming; the iPad workspace keeps it
+    // editable and visible on the canvas after the feature is committed.
+    bool keepSketchVisible=false;
+    std::vector<int> cell;
 };
 
 } // namespace rad3d

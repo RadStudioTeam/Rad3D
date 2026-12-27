@@ -1,6 +1,10 @@
 #include "occt_display.hpp"
+#include "ellipse.hpp"
+#include "spline_curve.hpp"
 #include <rad3d/regions.hpp>
 #include <BRepAdaptor_Surface.hxx>
+#include <GeomLib_IsPlanarSurface.hxx>
+#include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -20,8 +24,14 @@
 #include <TopoDS_Wire.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <gp_Circ.hxx>
+#include <gp.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <NCollection_Array1.hxx>
+#include <NCollection_HArray1.hxx>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -37,20 +47,258 @@ gp_Pnt point(const gp_Ax2& a,UV p) {
     if (!std::isfinite(p.u) || !std::isfinite(p.v)) throw std::invalid_argument("Nonfinite point");
     return a.Location().Translated(gp_Vec(a.XDirection())*p.u+gp_Vec(a.YDirection())*p.v);
 }
+} // namespace
+namespace spline {
+std::vector<UV> points(const UV& start,const std::vector<UV>& interior,const UV& end) {
+    std::vector<UV> out;
+    out.reserve(interior.size()+2);
+    out.push_back(start);
+    out.insert(out.end(),interior.begin(),interior.end());
+    out.push_back(end);
+    return out;
+}
+bool closed(const std::vector<UV>& pts) {
+    return pts.size()>2 && std::hypot(pts.front().u-pts.back().u,pts.front().v-pts.back().v)<=1e-7;
+}
+std::vector<UV> samples(const std::vector<UV>& pts,int perSpan) {
+    if (pts.size()<2) return pts;
+    perSpan=std::clamp(perSpan,2,256);
+    const bool periodic=closed(pts);
+    try {
+        const int count=int(pts.size())-(periodic?1:0);
+        occ::handle<NCollection_HArray1<gp_Pnt>> array=new NCollection_HArray1<gp_Pnt>(1,count);
+        for (int i=0;i<count;++i) array->SetValue(i+1,gp_Pnt(pts[size_t(i)].u,pts[size_t(i)].v,0.0));
+        GeomAPI_Interpolate interp(array,periodic,1e-7);
+        interp.Perform();
+        if (!interp.IsDone() || interp.Curve().IsNull()) return pts;
+        const auto curve=interp.Curve();
+        const int spans=int(pts.size())-1;
+        const int total=spans*perSpan;
+        const double first=curve->FirstParameter(),last=curve->LastParameter();
+        std::vector<UV> out;
+        out.reserve(size_t(total+1));
+        for (int i=0;i<=total;++i) {
+            const gp_Pnt p=curve->Value(first+(last-first)*double(i)/double(total));
+            out.push_back({p.X(),p.Y()});
+        }
+        if (periodic) { out.front()=pts.front(); out.back()=pts.front(); }
+        return out;
+    } catch (...) { return pts; }
+}
+double length(const std::vector<UV>& pts) {
+    const auto path=samples(pts,24);
+    double total=0;
+    for (size_t i=1;i<path.size();++i)
+        total+=std::hypot(path[i].u-path[i-1].u,path[i].v-path[i-1].v);
+    return total;
+}
+double signedArea(const std::vector<UV>& pts,const UV& origin) {
+    if (pts.size()<2) return 0;
+    const auto path=samples(pts,16);
+    double twice=0;
+    for (size_t i=1;i<path.size();++i) {
+        const double au=path[i-1].u-origin.u,av=path[i-1].v-origin.v;
+        const double bu=path[i].u-origin.u,bv=path[i].v-origin.v;
+        twice+=au*bv-bu*av;
+    }
+    return 0.5*twice;
+}
+TopoDS_Edge edge3d(const std::vector<UV>& pts,const gp_Ax2& axes) {
+    if (pts.size()<3) throw std::invalid_argument("Invalid spline");
+    const bool periodic=closed(pts);
+    const int count=int(pts.size())-(periodic?1:0);
+    occ::handle<NCollection_HArray1<gp_Pnt>> array=new NCollection_HArray1<gp_Pnt>(1,count);
+    for (int i=0;i<count;++i) array->SetValue(i+1,point(axes,pts[size_t(i)]));
+    GeomAPI_Interpolate interp(array,periodic,1e-7);
+    interp.Perform();
+    if (!interp.IsDone() || interp.Curve().IsNull()) throw std::invalid_argument("Invalid spline");
+    occ::handle<Geom_Curve> curve=interp.Curve();
+    BRepBuilderAPI_MakeEdge build(curve);
+    if (!build.IsDone()) throw std::invalid_argument("Invalid spline edge");
+    return build.Edge();
+}
+TopoDS_Edge edge2d(const std::vector<UV>& pts) {
+    return edge3d(pts,gp_Ax2(gp::Origin(),gp::DZ(),gp::DX()));
+}
+
+Definition definition(const UV& start,const std::vector<UV>& interior,
+                      const std::vector<UV>& handles,SplineKind kind,const UV& end) {
+    Definition out;
+    out.kind=kind;
+    out.points.reserve(interior.size()+2);
+    out.points.push_back(start);
+    out.points.insert(out.points.end(),interior.begin(),interior.end());
+    out.points.push_back(end);
+    out.handles=handles;
+    return out;
+}
+bool closed(const Definition& def) {
+    return def.points.size()>2 &&
+           std::hypot(def.points.front().u-def.points.back().u,
+                      def.points.front().v-def.points.back().v)<=1e-7;
+}
+namespace {
+// A fit spline is a cubic Hermite chain. Two-point control splines before the
+// first extension use the same preliminary Hermite representation; once a
+// third control point exists the whole curve is a single N-degree Bezier.
+bool fitGeometry(const Definition& def) {
+    return def.kind==SplineKind::Fit ||
+           (def.kind==SplineKind::Control && !def.handles.empty());
+}
+std::vector<UV> fitPoles(const Definition& def) {
+    if (def.points.size()<2 || def.handles.size()!=def.points.size()*2)
+        throw std::invalid_argument("Invalid fit spline handles");
+    std::vector<UV> poles;
+    poles.reserve(def.points.size()*3-2);
+    poles.push_back(def.points.front());
+    for (size_t i=0;i+1<def.points.size();++i) {
+        poles.push_back(def.handles[2*i+1]);
+        poles.push_back(def.handles[2*(i+1)]);
+        poles.push_back(def.points[i+1]);
+    }
+    return poles;
+}
+template<class Map>
+occ::handle<Geom_BSplineCurve> fitCurve(const Definition& def,Map map) {
+    const auto uvPoles=fitPoles(def);
+    const int spans=int(def.points.size())-1;
+    NCollection_Array1<gp_Pnt> poles(1,int(uvPoles.size()));
+    for (int i=0;i<int(uvPoles.size());++i) poles.SetValue(i+1,map(uvPoles[size_t(i)]));
+    NCollection_Array1<double> knots(1,spans+1);
+    NCollection_Array1<int> mult(1,spans+1);
+    for (int i=0;i<=spans;++i) {
+        knots.SetValue(i+1,double(i));
+        mult.SetValue(i+1,(i==0||i==spans)?4:3);
+    }
+    return new Geom_BSplineCurve(poles,knots,mult,3,false);
+}
+template<class Map>
+occ::handle<Geom_BezierCurve> bezierCurve(const Definition& def,Map map) {
+    if (def.points.size()<2 || def.points.size()>25)
+        throw std::invalid_argument("Invalid Bezier spline");
+    NCollection_Array1<gp_Pnt> poles(1,int(def.points.size()));
+    for (size_t i=0;i<def.points.size();++i) poles.SetValue(int(i)+1,map(def.points[i]));
+    return new Geom_BezierCurve(poles);
+}
+// Uniform open knot vector, clamped to both ends. The first five poles
+// reproduce the degree 1..4 Bezier cases; further poles add local spans.
+template<class Map>
+occ::handle<Geom_BSplineCurve> controlCurve(const Definition& def, Map map) {
+    const int n=int(def.points.size()), degree=std::min(n-1,4), spans=n-degree;
+    if (n<2 || n>65 || !def.handles.empty()) throw std::invalid_argument("Invalid control B-spline");
+    NCollection_Array1<gp_Pnt> poles(1,n);
+    for (int i=0;i<n;++i) poles.SetValue(i+1,map(def.points[i]));
+    NCollection_Array1<double> knots(1,spans+1);
+    NCollection_Array1<int> mult(1,spans+1);
+    for (int i=0;i<=spans;++i) {
+        knots.SetValue(i+1,double(i)/spans);
+        mult.SetValue(i+1,i==0 || i==spans ? degree+1 : 1);
+    }
+    return new Geom_BSplineCurve(poles,knots,mult,degree,false);
+}
+gp_Pnt identityPoint(UV p) { return gp_Pnt(p.u,p.v,0.0); }
+} // namespace
+
+std::vector<UV> samples(const Definition& def,int perSpan) {
+    if (def.points.size()<2) return def.points;
+    perSpan=std::clamp(perSpan,2,256);
+    if (def.kind==SplineKind::Interpolating) return samples(def.points,perSpan);
+    try {
+        if (fitGeometry(def)) {
+            const auto curve=fitCurve(def,identityPoint);
+            const int spans=int(def.points.size())-1;
+            const int total=spans*perSpan;
+            std::vector<UV> out;
+            out.reserve(size_t(total+1));
+            for (int i=0;i<=total;++i) {
+                const gp_Pnt p=curve->Value(double(i)/double(perSpan));
+                out.push_back({p.X(),p.Y()});
+            }
+            return out;
+        }
+        if (def.kind==SplineKind::ControlBSpline) {
+            const auto curve=controlCurve(def,identityPoint);
+            const int total=std::max(perSpan,8*(int(def.points.size())-1));
+            std::vector<UV> out;
+            out.reserve(total+1);
+            for (int i=0;i<=total;++i) {
+                const auto p=curve->Value(double(i)/total);
+                out.push_back({p.X(),p.Y()});
+            }
+            return out;
+        }
+        const auto curve=bezierCurve(def,identityPoint);
+        const int degree=std::max(1,int(def.points.size())-1);
+        const int total=std::max(perSpan,8*degree);
+        std::vector<UV> out;
+        out.reserve(size_t(total+1));
+        for (int i=0;i<=total;++i) {
+            const gp_Pnt p=curve->Value(double(i)/double(total));
+            out.push_back({p.X(),p.Y()});
+        }
+        return out;
+    } catch (...) { return def.points; }
+}
+double length(const Definition& def) {
+    const auto path=samples(def,24);
+    double total=0;
+    for (size_t i=1;i<path.size();++i)
+        total+=std::hypot(path[i].u-path[i-1].u,path[i].v-path[i-1].v);
+    return total;
+}
+double signedArea(const Definition& def,const UV& origin) {
+    const auto path=samples(def,16);
+    double twice=0;
+    for (size_t i=1;i<path.size();++i) {
+        const double au=path[i-1].u-origin.u,av=path[i-1].v-origin.v;
+        const double bu=path[i].u-origin.u,bv=path[i].v-origin.v;
+        twice+=au*bv-bu*av;
+    }
+    return 0.5*twice;
+}
+TopoDS_Edge edge3d(const Definition& def,const gp_Ax2& axes) {
+    if (def.kind==SplineKind::Interpolating) return edge3d(def.points,axes);
+    occ::handle<Geom_Curve> curve;
+    if (fitGeometry(def)) {
+        const auto built=fitCurve(def,[&](UV p){ return point(axes,p); });
+        curve=occ::handle<Geom_Curve>(built);
+    } else if (def.kind==SplineKind::ControlBSpline) {
+        const auto built=controlCurve(def,[&](UV p){ return point(axes,p); });
+        curve=occ::handle<Geom_Curve>(built);
+    } else {
+        const auto built=bezierCurve(def,[&](UV p){ return point(axes,p); });
+        curve=occ::handle<Geom_Curve>(built);
+    }
+    BRepBuilderAPI_MakeEdge build(curve);
+    if (!build.IsDone()) throw std::invalid_argument("Invalid spline edge");
+    return build.Edge();
+}
+TopoDS_Edge edge2d(const Definition& def) {
+    return edge3d(def,gp_Ax2(gp::Origin(),gp::DZ(),gp::DX()));
+}
+} // namespace spline
+namespace {
 TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
     auto last=point(a,profile.start);
     BRepBuilderAPI_MakeWire build;
-    if (profile.radius!=0) {
+    if (profile.ellipse) {
+        build.Add(BRepBuilderAPI_MakeEdge(ellipseGeometry(a,profile)).Edge());
+    } else if (profile.radius!=0) {
         if (!profile.chain.empty() || !std::isfinite(profile.radius) || profile.radius<=Precision::Confusion())
             throw std::invalid_argument("Invalid circle");
         auto center=a;
         center.SetLocation(last);
         build.Add(BRepBuilderAPI_MakeEdge(gp_Circ(center,profile.radius)).Edge());
     }
-    for (auto& segment:profile.chain) {
+    for (size_t i=0;i<profile.chain.size();++i) {
+        const auto& segment=profile.chain[i];
         auto end=point(a,segment.end);
-        if (last.Distance(end)<=Precision::Confusion()) throw std::invalid_argument("Short edge");
-        if (segment.through) {
+        if (segment.splineLike()) {
+            if (segment.through) throw std::invalid_argument("Spline cannot have a through point");
+            build.Add(spline::edge3d(spline::definition(
+                profile.from(i),segment.spline,segment.splineHandles,segment.splineKind,segment.end),a));
+        } else if (last.Distance(end)<=Precision::Confusion()) throw std::invalid_argument("Short edge");
+        else if (segment.through) {
             GC_MakeArcOfCircle arc(last,point(a,*segment.through),end);
             if (!arc.IsDone()) throw std::invalid_argument("Invalid arc");
             build.Add(BRepBuilderAPI_MakeEdge(arc.Value()).Edge());
@@ -63,11 +311,15 @@ TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
 
 double signedArea(const Profile& profile) {
     constexpr double pi=std::numbers::pi;
+    if (profile.ellipse) return pi*profile.ellipse->x*profile.ellipse->y;
     if (profile.radius>0) return pi*profile.radius*profile.radius;
     double area=0;
     for (size_t i=0;i<profile.chain.size();++i) {
         auto p0=profile.from(i),p1=profile.chain[i].end;
-        if (auto m=profile.chain[i].through) {
+        if (profile.chain[i].splineLike()) {
+            area+=spline::signedArea(spline::definition(
+                p0,profile.chain[i].spline,profile.chain[i].splineHandles,profile.chain[i].splineKind,p1),{0,0});
+        } else if (auto m=profile.chain[i].through) {
             auto cross=[](UV a,UV b){return a.u*b.v-a.v*b.u;};
             double d=2*(cross(p0,*m)+cross(*m,p1)+cross(p1,p0));
             if (std::abs(d)<=1e-18) throw std::invalid_argument("Collinear arc");
@@ -110,7 +362,7 @@ TopoDS_Face regionFace(const gp_Ax2& a,const std::vector<Profile>& profiles,
 std::vector<int> selectedRegions(const regions::Result& analysis,const std::vector<int>& selected) {
     if (!analysis.ok()) {
         const auto& issue=analysis.issues.front();
-        throw std::invalid_argument(issue.message.empty()?"Invalid sketch region":issue.message);
+        throw std::invalid_argument(issue.diagnostic().empty()?"Invalid sketch region":issue.diagnostic());
     }
     std::vector<int> ids;
     if (selected.empty()) {
@@ -158,20 +410,118 @@ Plane Plane::base(int i) {
     throw std::invalid_argument("Unknown plane");
 }
 
+bool OcctDisplay::facePlane(const TopoDS_Face& f, Plane& out, Point* location) {
+    if (f.IsNull()) return false;
+    BRepAdaptor_Surface surface(f);
+    gp_Pln plane;
+    const auto type = surface.GetType();
+    if (type == GeomAbs_Plane) {
+        plane = surface.Plane();
+    } else if (type == GeomAbs_BSplineSurface || type == GeomAbs_BezierSurface ||
+               type == GeomAbs_SurfaceOfExtrusion || type == GeomAbs_OffsetSurface ||
+               type == GeomAbs_OtherSurface) {
+        try {
+            // Affine transforms, lofts, sweeps, offsets and imported STEP faces
+            // can encode an exact plane as a non-analytic surface.
+            const auto geom = BRep_Tool::Surface(f);
+            if (geom.IsNull()) return false;
+            GeomLib_IsPlanarSurface test(geom, 1e-6);
+            if (!test.IsPlanar()) return false;
+            plane = test.Plan();
+            const double uMid = 0.5 * (surface.FirstUParameter() + surface.LastUParameter());
+            const double vMid = 0.5 * (surface.FirstVParameter() + surface.LastVParameter());
+            if (std::isfinite(uMid) && std::isfinite(vMid)) {
+                gp_Pnt point;
+                gp_Vec du, dv;
+                surface.D1(uMid, vMid, point, du, dv);
+                const gp_Vec cross = du.Crossed(dv);
+                if (cross.SquareMagnitude() > 1e-18 &&
+                    cross.Dot(gp_Vec(plane.Axis().Direction())) < 0) {
+                    plane.UReverse();
+                }
+            }
+        } catch (...) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    auto n = plane.Axis().Direction();
+    if (!plane.Direct()) n.Reverse();
+    if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+    // Project the world origin and a stable world axis onto the support plane.
+    auto o = n.XYZ() * plane.Location().XYZ().Dot(n.XYZ());
+    gp_Dir x = std::abs(n.X()) < 0.99 ? gp::DX() : gp::DY();
+    auto u = gp_Ax2(gp_Pnt(o), n, x).XDirection();
+    out = {{o.X(), o.Y(), o.Z()}, {n.X(), n.Y(), n.Z()}, {u.X(), u.Y(), u.Z()}};
+    if (location) {
+        if (type == GeomAbs_Plane) {
+            const auto loc = plane.Location();
+            *location = {loc.X(), loc.Y(), loc.Z()};
+        } else {
+            Bnd_Box box;
+            BRepBndLib::Add(f, box);
+            if (!box.IsVoid()) {
+                double xmin = 0, ymin = 0, zmin = 0, xmax = 0, ymax = 0, zmax = 0;
+                box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+                const gp_XYZ c((xmin + xmax) * 0.5, (ymin + ymax) * 0.5, (zmin + zmax) * 0.5);
+                const gp_XYZ projected = c - n.XYZ() * (c.Dot(n.XYZ()) - o.Dot(n.XYZ()));
+                *location = {projected.X(), projected.Y(), projected.Z()};
+            } else {
+                const auto loc = plane.Location();
+                *location = {loc.X(), loc.Y(), loc.Z()};
+            }
+        }
+    }
+    return true;
+}
+
 Plane Solid::facePlane(int face) const {
     NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> map;
     TopExp::MapShapes(OcctDisplay::shape(*this),TopAbs_FACE,map);
     if (face<1 || face>map.Extent()) throw std::invalid_argument("Missing face");
-    auto f=TopoDS::Face(map(face));
-    BRepAdaptor_Surface surface(f);
-    if (surface.GetType()!=GeomAbs_Plane) throw std::invalid_argument("Select a flat face");
-    auto n=surface.Plane().Axis().Direction();
-    if (f.Orientation()==TopAbs_REVERSED) n.Reverse();
-    // Project the world origin and a stable world axis onto the support plane.
-    auto o=n.XYZ()*surface.Plane().Location().XYZ().Dot(n.XYZ());
-    gp_Dir x=std::abs(n.X())<0.99?gp::DX():gp::DY();
-    auto u=gp_Ax2(gp_Pnt(o),n,x).XDirection();
-    return {{o.X(),o.Y(),o.Z()},{n.X(),n.Y(),n.Z()},{u.X(),u.Y(),u.Z()}};
+    Plane out;
+    if (!OcctDisplay::facePlane(TopoDS::Face(map(face)), out))
+        throw std::invalid_argument("Select a flat face");
+    return out;
+}
+
+std::vector<FaceFingerprint> Solid::planarFaceFingerprints() const {
+    NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> map;
+    TopExp::MapShapes(OcctDisplay::shape(*this),TopAbs_FACE,map);
+    std::vector<FaceFingerprint> result;
+    result.reserve(map.Extent());
+    auto dot=[](const Point& a,const Point& b) { return a.x*b.x+a.y*b.y+a.z*b.z; };
+    auto cross=[](const Point& a,const Point& b) {
+        return Point{a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};
+    };
+    auto sub=[](const Point& a,const Point& b) { return Point{a.x-b.x,a.y-b.y,a.z-b.z}; };
+    auto add=[](const Point& a,const Point& b) { return Point{a.x+b.x,a.y+b.y,a.z+b.z}; };
+    auto scale=[](const Point& a,double s) { return Point{a.x*s,a.y*s,a.z*s}; };
+    for (int i=1;i<=map.Extent();++i) {
+        auto face=TopoDS::Face(map(i));
+        Plane p;
+        if (!OcctDisplay::facePlane(face, p)) continue;
+        Bnd_Box box;
+        BRepBndLib::Add(face,box);
+        if (box.IsVoid()) continue;
+        double xmin=0,ymin=0,zmin=0,xmax=0,ymax=0,zmax=0;
+        box.Get(xmin,ymin,zmin,xmax,ymax,zmax);
+        const Point center{(xmin+xmax)*0.5,(ymin+ymax)*0.5,(zmin+zmax)*0.5};
+        const Point rel=sub(center,p.origin);
+        const Point up=cross(p.normal,p.right);
+        // Anchor lives on the supporting plane; moving the plane along its
+        // normal leaves this tangential reference point unchanged.
+        const Point anchor=add(p.origin,add(scale(p.right,dot(rel,p.right)),scale(up,dot(rel,up))));
+        FaceFingerprint fp;
+        fp.index=i;
+        fp.normal=p.normal;
+        fp.planeOrigin=p.origin;
+        fp.right=p.right;
+        fp.anchor=anchor;
+        result.push_back(fp);
+    }
+    return result;
 }
 
 Profile Profile::rectangle(UV a,UV b) {
@@ -182,21 +532,22 @@ Profile Profile::circle(UV center,double r) {
     return {center,{},r};
 }
 bool Profile::closed() const {
-    if (radius>0) return true;
-    if (chain.size()<2) return false;
+    if (radius>0 || ellipse) return true;
+    if (chain.empty()) return false;
+    if (chain.size()<2 && !chain.front().splineLike()) return false;
     for (const auto& e:chain) if (e.restart) return false;
     auto end=chain.back().end;
     return std::hypot(start.u-end.u,start.v-end.v)<=Precision::Confusion();
 }
 
 size_t Profile::vertexCount() const {
-    if (radius>0) return 1;
-    if (chain.empty()) return 0;
+    if (radius>0 || ellipse) return 1;
+    if (chain.empty()) return standalonePoint ? 1 : 0;
     return closed() ? chain.size() : chain.size()+1;
 }
 
 UV Profile::vertex(size_t index) const {
-    if (radius>0) {
+    if (radius>0 || ellipse) {
         if (index) throw std::out_of_range("Vertex index");
         return start;
     }
@@ -207,7 +558,7 @@ UV Profile::vertex(size_t index) const {
 void Profile::setVertex(size_t index,UV position) {
     if (!std::isfinite(position.u) || !std::isfinite(position.v))
         throw std::invalid_argument("Nonfinite point");
-    if (radius>0) {
+    if (radius>0 || ellipse) {
         if (index) throw std::out_of_range("Vertex index");
         start=position;
         return;
@@ -254,16 +605,49 @@ void Sketch::validate() const {
     for (const auto& profile:profiles) {
         if (!finite(profile.start) || !std::isfinite(profile.radius) || profile.chain.size()>10000)
             throw std::invalid_argument("Invalid profile");
+        if (profile.ellipse && !validEllipse(profile)) throw std::invalid_argument("Invalid ellipse");
+        if (profile.standalonePoint) {
+            if (profile.radius!=0 || !profile.chain.empty()) throw std::invalid_argument("Invalid standalone point");
+            continue;
+        }
         if (profile.radius!=0) {
             if (!profile.chain.empty() || !(profile.radius>Precision::Confusion()))
                 throw std::invalid_argument("Invalid circle");
         } else {
-            if (profile.chain.empty() || profile.chain.front().restart)
+            if (!profile.ellipse && (profile.chain.empty() || profile.chain.front().restart))
                 throw std::invalid_argument("Invalid profile");
             for (const auto& segment:profile.chain) {
                 if (!finite(segment.end)) throw std::invalid_argument("Invalid point");
                 if (segment.through && !finite(*segment.through)) throw std::invalid_argument("Invalid arc point");
                 if (segment.restart && !finite(*segment.restart)) throw std::invalid_argument("Invalid restart");
+                if (segment.splineKind<SplineKind::Interpolating || segment.splineKind>SplineKind::ControlBSpline)
+                    throw std::invalid_argument("Invalid spline kind");
+                if (segment.splineLike()) {
+                    if (segment.through) throw std::invalid_argument("Invalid spline");
+                    const UV start=profile.from(size_t(&segment-profile.chain.data()));
+                    const auto def=spline::definition(
+                        start,segment.spline,segment.splineHandles,segment.splineKind,segment.end);
+                    if (def.points.size()<2 || def.points.size()>65)
+                        throw std::invalid_argument("Invalid spline point count");
+                    for (size_t k=0;k<def.points.size();++k) {
+                        if (!finite(def.points[k])) throw std::invalid_argument("Invalid spline");
+                        if (k && std::hypot(def.points[k].u-def.points[k-1].u,
+                                            def.points[k].v-def.points[k-1].v)<=1e-9)
+                            throw std::invalid_argument("Invalid spline knot");
+                    }
+                    if (def.kind==SplineKind::Fit ||
+                        (def.kind==SplineKind::Control && !def.handles.empty())) {
+                        if (def.handles.size()!=def.points.size()*2)
+                            throw std::invalid_argument("Invalid spline handles");
+                        for (const UV& handle:def.handles)
+                            if (!finite(handle)) throw std::invalid_argument("Invalid spline handle");
+                    } else {
+                        if (!def.handles.empty())
+                            throw std::invalid_argument("Unexpected spline handles");
+                        if (def.kind==SplineKind::Control && def.points.size()>25)
+                            throw std::invalid_argument("Too many Bezier control points");
+                    }
+                }
             }
         }
         try { OcctDisplay::outline(plane,profile); }
@@ -289,12 +673,17 @@ void Sketch::validate() const {
         auto straight=[&](int contour,int edge) {
             if (contour<0 || contour>=int(profiles.size())) return false;
             const auto& p=profiles[size_t(contour)];
-            return p.radius<=0 && edge>=0 && size_t(edge)<p.chain.size() && !p.chain[size_t(edge)].through;
+            return p.radius<=0 && edge>=0 && size_t(edge)<p.chain.size() &&
+                   !p.chain[size_t(edge)].through && !p.chain[size_t(edge)].splineLike();
         };
         auto circle=[&](int contour) {
             return contour>=0 && contour<int(profiles.size()) && profiles[size_t(contour)].radius>0;
         };
         switch (constraint.kind) {
+        case ConstraintKind::Midpoint:
+            if (!straight(constraint.a.contour,constraint.edge) || !ref(constraint.b))
+                throw std::invalid_argument("Midpoint requires line and point");
+            break;
         case ConstraintKind::Coincident:
             break;
         case ConstraintKind::Horizontal:
@@ -310,6 +699,7 @@ void Sketch::validate() const {
             break;
         case ConstraintKind::Parallel:
         case ConstraintKind::Perpendicular:
+        case ConstraintKind::Symmetry:
         case ConstraintKind::EqualLength:
             if (!straight(constraint.a.contour,constraint.edge) ||
                 !straight(constraint.b.contour,constraint.edgeB))
@@ -339,6 +729,34 @@ void Sketch::validate() const {
             break;
         }
     }
+    const auto& sketchSupport=this->support;
+    if (sketchSupport.bound()) {
+        if (sketchSupport.datumBound()) {
+            if (sketchSupport.datum>2 || sketchSupport.body!=0 || sketchSupport.face!=0)
+                throw std::invalid_argument("Invalid datum support");
+            const Plane base=Plane::base(sketchSupport.datum);
+            auto samePoint=[](Point a,Point b) {
+                return std::abs(a.x-b.x)<=1e-8 && std::abs(a.y-b.y)<=1e-8 && std::abs(a.z-b.z)<=1e-8;
+            };
+            if (!samePoint(plane.origin,base.origin) || !samePoint(plane.normal,base.normal) ||
+                !samePoint(plane.right,base.right))
+                throw std::invalid_argument("Datum support plane mismatch");
+        } else {
+            if (sketchSupport.datum!=-1 || sketchSupport.body<=0 || sketchSupport.face<=0)
+                throw std::invalid_argument("Invalid face support");
+            auto subtract=[](Point a,Point b){ return Point{a.x-b.x,a.y-b.y,a.z-b.z}; };
+            auto length=[](Point a){ return std::sqrt(a.x*a.x+a.y*a.y+a.z*a.z); };
+            if (!valid(sketchSupport.origin) || !valid(sketchSupport.normal) || !valid(sketchSupport.anchor) ||
+                std::abs(dot(sketchSupport.normal,sketchSupport.normal)-1.0)>1e-8)
+                throw std::invalid_argument("Invalid support fingerprint");
+            if (dot(plane.normal,sketchSupport.normal)<1.0-1e-8 ||
+                length(subtract(plane.origin,sketchSupport.origin))>1e-6 ||
+                std::abs(dot(subtract(sketchSupport.anchor,sketchSupport.origin),sketchSupport.normal))>1e-6)
+                throw std::invalid_argument("Sketch plane does not match support face");
+        }
+    } else if (sketchSupport.datum!=-1 || sketchSupport.body!=0 || sketchSupport.face!=0) {
+        throw std::invalid_argument("Invalid sketch support");
+    }
 }
 
 UV Profile::from(size_t i) const {
@@ -361,7 +779,7 @@ void Profile::erase(size_t i) {
 }
 
 void Profile::movePoint(size_t vertex,UV pos) {
-    bool seam=closed() && !radius && (vertex==0 || vertex==chain.size());
+    bool seam=closed() && !ellipse && !radius && (vertex==0 || vertex==chain.size());
     if (vertex==0 || seam) start=pos;
     if (seam) chain.back().end=pos;
     else if (vertex) chain.at(vertex-1).end=pos;
@@ -369,15 +787,18 @@ void Profile::movePoint(size_t vertex,UV pos) {
 
 bool Profile::rectangleShape() const {
     if (chain.size()!=4 || !closed()) return false;
-    for (auto& e:chain) if (e.through) return false;
+    for (auto& e:chain) if (e.through || e.splineLike() || e.restart) return false;
     auto same=[](double a,double b){return std::abs(a-b)<=Precision::Confusion();};
     return same(start.v,chain[0].end.v) && same(chain[0].end.u,chain[1].end.u) &&
            same(chain[1].end.v,chain[2].end.v) && same(chain[2].end.u,start.u);
 }
 
 double Profile::dimension(size_t i) const {
+    if (ellipse) throw std::invalid_argument("Use ellipse axes");
     if (radius) return radius;
     auto a=from(i),b=chain.at(i).end;
+    if (chain[i].splineLike()) return spline::length(spline::definition(
+        a,chain[i].spline,chain[i].splineHandles,chain[i].splineKind,b));
     if (auto m=chain[i].through) {
         auto length=[](UV p,UV q){return std::hypot(p.u-q.u,p.v-q.v);};
         double cross=(b.u-a.u)*(m->v-a.v)-(b.v-a.v)*(m->u-a.u);
@@ -390,6 +811,7 @@ double Profile::dimension(size_t i) const {
 void Profile::resizeElement(size_t i,double size) {
     if (!(size>Precision::Confusion()) || !std::isfinite(size)) throw std::invalid_argument("Invalid size");
     if (radius) { radius=size; return; }
+    if (chain.at(i).splineLike()) throw std::invalid_argument("样条不支持尺寸调整，请拖动插值点或手柄");
     auto a=from(i),b=chain.at(i).end;
     double x=b.u-a.u,y=b.v-a.v,len=std::hypot(x,y);
     if (auto m=chain[i].through) {

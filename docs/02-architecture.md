@@ -1,10 +1,12 @@
 # Rad3D 技术架构设计
 
-规划稿 v0.1 · [产品需求与样件](01-product.md) · [开发计划](03-roadmap.md)
+[通用三维建模架构与迁移计划（方向已批准）](10-production-architecture.md)
+
+规划稿 v0.1 · [产品需求与样件](01-product.md) · [当前执行计划](engineering/plan.md)
 
 ## 1. 架构边界
 
-主线采用 C++20、CMake、OCCT 精确实体和原生客户端。Android 先跑通输入到显示的完整流程，iPad 在同一原型阶段验证。两端共享命令、文档、几何、草图和交互状态机。以下接口和目录为设计草案，尚未实现。
+主线采用 C++20、CMake、OCCT 精确实体和原生客户端。按 [iPad 专项计划](guides/ipad.md) 先验证 iPad，再接 Android。命令、文档、几何及草图求解已有共享实现；交互状态机已开始迁移，M3 共享层覆盖选择/多选、命中、端点传播与成组拖动、弧变径、笔迹识别、数值意图、标注锚点与腰形槽生成，iPad 默认使用、Android 以原生 C ABI 探针复用，见 [M3 完成报告](reports/m3-shared-interaction.md) 与 [M0/M1 报告](reports/m0-m1-interaction.md)。M4 增加共享三维选择 tap/最近 ID/面推拉投影，并通过同一 C ABI 验证 iPad/Android `.rad3d` 新建、板件编辑、回存和互读，见 [M4 报告](reports/m4-shared-picking-interop.md)；iPad Air 11-inch (M4) 真机自动验收与真机互读见 [真机报告](reports/ipad-m4-device-acceptance.md)。Android M2 的同一 CMake/JNI 最小验证见 [Android M2 报告](reports/m2-android.md)（模拟器已验证，实体触笔待验；Android 交互 UI 仍是最小直线演示，未接全部 M3/M4 工具；产品级移动验收未完成）。输入、图元与约束的职责和迁移顺序见 [跨平台交互与草图开发规则](06-interaction-rules.md)。下文为目标架构，实际 C ABI 以 [c_api.h](../core/include/rad3d/c_api.h) 和实现为准。
 
 ```mermaid
 flowchart TB
@@ -57,7 +59,7 @@ flowchart TB
 | core/interaction、selection | 输入状态机、工具推荐、吸附、命中排序、操纵柄 |
 | core/exchange、storage | STEP/STL 适配、工程打包、校验、迁移和恢复 |
 | renderer | 视口、网格缓存、线条、材质、选中、相机和 GPU 生命周期 |
-| bindings、apps | C ABI、平台桥接、无障碍、文件选择器、系统生命周期（仅面向 iPad 与 Android 产品） |
+| bindings、apps | C ABI、平台桥接、无障碍、文件选择器、系统生命周期（仅面向 iPad 与 Android） |
 | tests、examples、scripts | 样件生成、回归、性能、跨平台读写及可复现构建脚本 |
 
 核心不引用 Swift、Kotlin、Filament 或平台图形句柄。通过独立场景增量传递几何显示数据，渲染后端可替换。依赖检查禁止 UI 直接包含 OCCT 头文件。
@@ -105,7 +107,7 @@ C 边界采用固定宽度类型、ABI 版本和结构长度。捕获 Standard_F
 
 ### 从输入到提交
 
-1. 平台将逻辑坐标按屏幕比例、视口偏移和方向转换为像素。交互层区分绘制、导航、选择、预览和提交，笔划取消时恢复工具快照。
+1. 平台将事件归一到视口逻辑坐标，像素比例另传给渲染与拾取。交互层区分绘制、导航、选择、预览和提交，笔划取消时恢复工具快照。
 2. 用屏幕距离筛选投影点和边，结合网格 BVH 射线命中和遮挡计算排序，按工具过滤候选。尺寸和精确吸附回到解析几何求值。重叠时允许手动切换。
 3. 拖动时仅更新局部网格或操纵柄。精确预览合并为最新请求，用 revision 与 previewSeq 丢弃过期结果。近似预览明确标识。
 4. 确认时检查版本、目标类型、参数范围及引用。建模执行器在隔离副本上调用内核，检查算法状态、结果类型、有效性、实体数量及操作语义。
@@ -158,7 +160,7 @@ MVP 仅记录操作期间来源关系，换版后清除无效选择，重开时�
 
 ## 8. 测试、构建与发布
 
-- 每个合并请求执行共享核心构建、样件几何断言、命令回滚和格式迁移测试，并执行 Android ARM64 与 macOS/Xcode 的 iPad 构建，定期安排真机运行。模拟器不能替代真机性能结果；项目不提供桌面产品版本。
+- 持续集成执行共享核心构建、样件几何断言、命令回滚和格式迁移测试，并执行 Android ARM64 与 macOS/Xcode 的 iPad 构建。平台特有测试与真机验证分别记录，模拟器不能替代真机性能结果。项目不提供桌面产品版本。
 - 固定 OCCT、编译器、SDK、NDK、CMake 和依赖校验值，记录裁剪配置。Android 输出原生库，iPad 以静态库或 XCFramework 验证，独立构建模拟器与设备切片。
 - 夜间跑 A/B 双向互读、C 故障注入、重复编辑和畸形文件回归。比较解析尺寸、体积、有效性和实体数，避免依赖三角形顺序。失败案例归档最小输入、命令序列和版本。
 - 发布保留第三方清单、许可证、修改源码、构建说明和可替换 OCCT 的重建材料，独立环境演练重建。针对静态链接、签名和应用商店分发完成专项审查。未解决时不进入商店发布。

@@ -1,6 +1,7 @@
 #include <rad3d/constraints.hpp>
 #include <rad3d/document.hpp>
 #include <rad3d/files.hpp>
+#include <rad3d/regions.hpp>
 #include <rad3d/sketch.hpp>
 #include "../core/storage/archive.hpp"
 
@@ -470,6 +471,83 @@ void verifyConstraintsIO() {
         TempDir temp;
         tempPath=temp.path;
         verifyAllKindsRoundTrip(temp);
+        {
+            Document doc;
+            Sketch s;
+            s.name=L"rail-relations";
+            s.plane=Plane::base(0);
+            s.profiles={Profile::rectangle({0,0},{10,10}),Profile::rectangle({5,-5},{8,0})};
+            s.constraints={constrain(1,ConstraintKind::Midpoint,0,0,1,0),
+                           constrain(2,ConstraintKind::Symmetry,0,0,1,3)};
+            s.constraints[0].b.vertex=3;
+            doc.putSketch(s);
+            const auto path=temp.path/"relations.rad3d";
+            files::save(doc,path);
+            int version=0;
+            auto reopened=files::open(path,&version);
+            const auto& restored=reopened.sketches().at(0).constraints;
+            check(version==18 && restored.size()==2 && sameConstraint(s.constraints[0],restored[0]) &&
+                  sameConstraint(s.constraints[1],restored[1]),"roundtrip midpoint and symmetry");
+        }
+        {
+            Document doc;
+            Sketch s;
+            s.name=L"points";
+            s.plane=Plane::base(0);
+            s.profiles={Profile{{3,7},{},0,true},Profile::circle({10,3},2)};
+            doc.putSketch(s);
+            const auto path=temp.path/"points.rad3d";
+            files::save(doc,path);
+            int version=0;
+            auto restored=files::open(path,&version).sketches().at(0);
+            check(version==19 && restored.profiles[0].standalonePoint &&
+                  restored.profiles[0].vertex(0).v==7,"roundtrip standalone point");
+            auto regions=rad3d::regions::analyze(restored.profiles);
+            check(regions.ok() && regions.cell(0).empty() && regions.cell(1)==std::vector<int>{1},
+                  "standalone point does not break region selection");
+            constraints::eraseSelection(restored,{{0,0}});
+            check(restored.profiles.size()==1 && restored.profiles[0].radius==2,"erase only standalone point");
+        }
+        {
+            Document doc;
+            Sketch sketch;
+            sketch.name=L"ellipse";
+            sketch.plane=Plane::base(2);
+            Profile oval{{4,5}};
+            oval.ellipse=Ellipse{3,7,0.4};
+            sketch.profiles={oval,Profile::circle({4,5},1)};
+            doc.putSketch(sketch);
+            const auto path=temp.path/"ellipse.rad3d";
+            files::save(doc,path);
+            int version=0;
+            auto saved=files::open(path,&version).sketches().at(0);
+            const auto& profile=saved.profiles[0];
+            check(version==20 && profile.ellipse && profile.chain.empty() && profile.ellipse->angle==0.4 &&
+                  profile.ellipse->x==3 && profile.ellipse->y==7,"analytic ellipse roundtrip");
+            const auto analysis=regions::analyze(saved.profiles);
+            check(analysis.cell(0)==std::vector<int>{0,1} && std::abs(analysis.regions[0].area-20*std::acos(-1.0))<1e-8,
+                  "rotated ellipse with circular hole");
+            const auto prism=Solid::form(saved.plane,profile,Form::Extrude,5);
+            check(std::abs(prism.metrics().volume_mm3-105*std::acos(-1.0))<1e-5,"ellipse extrusion volume");
+        }
+        {
+            Document doc;
+            Sketch s;
+            s.name=L"polygon guides";
+            s.plane=Plane::base(0);
+            Profile triangle{{0,0},{{{2,0}},{{1,std::sqrt(3.)}},{{0,0}}}};
+            triangle.guideIsIncircle=false;
+            s.profiles.push_back(triangle);
+            triangle.guideIsIncircle=true;
+            s.profiles.push_back(triangle);
+            doc.putSketch(s);
+            const auto path=temp.path/"polygon-guides.rad3d";
+            files::save(doc,path);
+            const auto saved=files::open(path).sketches().at(0);
+            check(saved.profiles.size()==2 && saved.profiles[0].guideIsIncircle==false &&
+                  saved.profiles[1].guideIsIncircle==true && saved.profiles[1].chain.size()==3,
+                  "polygon guides roundtrip without additional geometry");
+        }
         verifyOptionalFields(temp);
         verifySchemaGating(temp);
         verifyFieldValidation(temp);

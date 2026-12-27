@@ -93,8 +93,13 @@ public:
         return cv_.wait_for(lock, timeout, [this] { return open_; });
     }
     bool waitOrStop(std::stop_token token, milliseconds timeout) {
+        // Synchronize notification with the predicate-to-wait transition.
+        // Register before locking: an already stopped token invokes it inline.
+        std::stop_callback wake(token, [this] {
+            std::lock_guard<std::mutex> guard(mutex_);
+            cv_.notify_all();
+        });
         std::unique_lock<std::mutex> lock(mutex_);
-        std::stop_callback wake(token, [this] { cv_.notify_all(); });
         return cv_.wait_for(lock, timeout, [&] { return open_ || token.stop_requested(); });
     }
 private:

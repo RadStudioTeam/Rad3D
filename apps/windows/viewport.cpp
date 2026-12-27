@@ -57,7 +57,7 @@ TopoDS_Shape profileGroup(const rad3d::Plane& plane,const std::vector<rad3d::Pro
     builder.MakeCompound(group);
     bool any=false;
     for (const auto& profile:profiles) {
-        if (profile.radius==0 && profile.chain.empty()) {
+        if (profile.radius==0 && !profile.ellipse && profile.chain.empty()) {
             auto p=a.Location().Translated(gp_Vec(a.XDirection())*profile.start.u+
                                           gp_Vec(a.YDirection())*profile.start.v);
             builder.Add(group,BRepBuilderAPI_MakeVertex(p).Shape());

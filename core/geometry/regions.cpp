@@ -1,4 +1,6 @@
 #include <rad3d/regions.hpp>
+#include "spline_curve.hpp"
+#include "ellipse.hpp"
 
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -163,6 +165,9 @@ double arcArea(const UV& origin, const Arc& arc) {
 struct Piece {
     UV a{}, b{}, through{};
     bool arc = false;
+    bool spline = false;
+    std::vector<UV> path;
+    spline::Definition splineDef;
     Arc geom;
     Box box;
 };
@@ -219,6 +224,24 @@ Issue invalid(int contour, int edge) {
 bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
     const bool hasChain = !p.chain.empty();
 
+    if (p.ellipse) {
+        if (!finite(p.start) || !validEllipse(p)) { out=degenerate(ci,-1); return false; }
+        try {
+            const auto curve=ellipseGeometry(gp_Ax2(gp::Origin(),gp::DZ(),gp::DX()),p);
+            BRepBuilderAPI_MakeEdge edge(curve);
+            if (!edge.IsDone()) { out=degenerate(ci,-1); return false; }
+            const auto& e=*p.ellipse;
+            const double x=std::cos(e.angle), y=std::sin(e.angle);
+            const double du=std::hypot(e.x*x,e.y*y), dv=std::hypot(e.x*y,e.y*x);
+            c.area=kPi*e.x*e.y;
+            c.sample={p.start.u+e.x*x,p.start.v+e.x*y};
+            include(c.box,p.start.u-du,p.start.v-dv);
+            include(c.box,p.start.u+du,p.start.v+dv);
+            c.edges.push_back(edge.Edge());
+            c.boxes.push_back(c.box);
+            return true;
+        } catch (const Standard_Failure&) { out=degenerate(ci,-1); return false; }
+    }
     // A circle is stored as radius != 0; radius == 0 with no chain is empty.
     if (p.radius != 0.0 || !hasChain) {
         c.circle = true;
@@ -257,6 +280,7 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
     std::vector<UV> starts(n), ends(n), throughs(n);
     std::vector<Arc> arcs(n);
     std::vector<char> isArc(n, 0);
+    std::vector<char> isSpline(n, 0);
 
     // Per-edge geometry validation and error localisation.
     for (int i = 0; i < n; ++i) {
@@ -269,7 +293,50 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
             out = degenerate(ci, i);
             return false;
         }
-        if (distance(a, b) <= kCloseTol) {
+        if (s.through && s.splineLike()) {
+            out = degenerate(ci, i);
+            return false;
+        }
+        if (s.splineLike()) {
+            if (s.spline.size() > 64) {
+                out = degenerate(ci, i);
+                return false;
+            }
+            isSpline[i] = 1;
+            const auto def = spline::definition(a, s.spline, s.splineHandles, s.splineKind, b);
+            if (def.points.size() < 2 || def.points.size() > 65) {
+                out = degenerate(ci, i);
+                return false;
+            }
+            bool valid = true;
+            UV previous = a;
+            for (size_t k = 1; k + 1 < def.points.size(); ++k) {
+                const UV& knot = def.points[k];
+                if (!finite(knot) || distance(previous, knot) <= kCloseTol) {
+                    valid = false;
+                    break;
+                }
+                previous = knot;
+            }
+            if (!valid || distance(previous, b) <= kCloseTol) {
+                out = degenerate(ci, i);
+                return false;
+            }
+            const bool handleMode = def.kind == SplineKind::Fit ||
+                (def.kind == SplineKind::Control && !def.handles.empty());
+            if (handleMode) {
+                if (def.handles.size() != def.points.size() * 2) {
+                    out = degenerate(ci, i);
+                    return false;
+                }
+                for (const UV& h : def.handles)
+                    if (!finite(h)) { out = degenerate(ci, i); return false; }
+            } else if (!def.handles.empty() ||
+                       (def.kind == SplineKind::Control && def.points.size() > 25)) {
+                out = degenerate(ci, i);
+                return false;
+            }
+        } else if (distance(a, b) <= kCloseTol) {
             out = degenerate(ci, i);
             return false;
         }
@@ -289,7 +356,8 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
         }
     }
 
-    if (n < 2) {
+    const bool singleClosedSpline = n == 1 && isSpline[0];
+    if (n < 2 && !singleClosedSpline) {
         out = open(ci, 0);
         return false;
     }
@@ -330,8 +398,24 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
         s.a = starts[i];
         s.b = ends[i];
         s.arc = isArc[i] != 0;
+        s.spline = isSpline[i] != 0;
         s.through = throughs[i];
-        if (s.arc) {
+        if (s.spline) {
+            const auto& source = p.chain[size_t(i)];
+            s.splineDef = spline::definition(s.a, source.spline, source.splineHandles,
+                                             source.splineKind, s.b);
+            s.path = spline::samples(s.splineDef, 16);
+            const auto& path = s.path;
+            s.box = Box{};
+            for (const UV& point : path) include(s.box, point.u, point.v);
+            double twice = 0;
+            for (size_t j = 1; j < path.size(); ++j) {
+                const double au = path[j - 1].u - origin.u, av = path[j - 1].v - origin.v;
+                const double bu = path[j].u - origin.u, bv = path[j].v - origin.v;
+                twice += au * bv - bu * av;
+            }
+            twiceArea += twice;
+        } else if (s.arc) {
             s.geom = arcs[i];
             s.box = arcBox(s.a, s.b, s.geom);
             twiceArea += 2 * arcArea(origin, s.geom);
@@ -356,7 +440,9 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
     // A point strictly on the boundary of this contour, used to test whether
     // it lies inside the other contours. Pick the interior of the first edge.
     const Piece& first = c.segments[0];
-    if (first.arc) {
+    if (first.spline) {
+        c.sample = first.path.size() > 1 ? first.path[first.path.size() / 3] : first.a;
+    } else if (first.arc) {
         const double t = first.geom.start + 0.5 * first.geom.sweep;
         c.sample = {first.geom.center.u + first.geom.radius * std::cos(t),
                     first.geom.center.v + first.geom.radius * std::sin(t)};
@@ -369,7 +455,9 @@ bool parseContour(const Profile& p, int ci, Contour& c, Issue& out) {
         const Piece& s = c.segments[i];
         try {
             TopoDS_Edge edge;
-            if (s.arc) {
+            if (s.spline) {
+                edge = spline::edge2d(s.splineDef);
+            } else if (s.arc) {
                 GC_MakeArcOfCircle arc(gp_Pnt(s.a.u, s.a.v, 0.0),
                                        gp_Pnt(s.through.u, s.through.v, 0.0),
                                        gp_Pnt(s.b.u, s.b.v, 0.0));
@@ -491,19 +579,183 @@ TopAbs_State classify(const TopoDS_Face& face, const UV& point, double tolerance
     }
 }
 
+// Conservative bounds for a profile that may be rejected before a wire/face
+// can be built (open chain, self-intersection, overlap, degenerate input).
+// Used only to decide whether a clean partial cell is guaranteed disjoint
+// from every invalid/reference-excluded contour; false means "unknown", which
+// disables partial selection rather than silently dropping that contour.
+bool profileBounds(const Profile& p, Box& box) {
+    box = Box{};
+    if (p.standalonePoint) return false;
+    try {
+        if (p.ellipse) {
+            const auto& e = *p.ellipse;
+            const UV center = p.start;
+            const double r = std::max(std::abs(e.x), std::abs(e.y));
+            if (!finite(center) || !std::isfinite(r)) return false;
+            include(box, center.u - r, center.v - r);
+            include(box, center.u + r, center.v + r);
+            return box.valid;
+        }
+        if (p.radius != 0.0 || p.chain.empty()) {
+            if (!finite(p.start) || !std::isfinite(p.radius)) return false;
+            const double r = std::abs(p.radius);
+            include(box, p.start.u - r, p.start.v - r);
+            include(box, p.start.u + r, p.start.v + r);
+            return box.valid;
+        }
+        UV a = p.start;
+        for (const Segment& seg : p.chain) {
+            if (seg.restart) a = *seg.restart;
+            const UV b = seg.end;
+            if (!finite(a) || !finite(b)) return false;
+            include(box, a.u, a.v);
+            include(box, b.u, b.v);
+            if (seg.through) {
+                if (!finite(*seg.through)) return false;
+                include(box, seg.through->u, seg.through->v);
+                const Arc arc = arcThrough(a, *seg.through, b);
+                if (arc.ok) merge(box, arcBox(a, b, arc));
+            } else if (seg.splineLike()) {
+                try {
+                    const auto def = spline::definition(a, seg.spline, seg.splineHandles,
+                                                        seg.splineKind, b);
+                    for (const UV& point : spline::samples(def, 16))
+                        if (finite(point)) include(box, point.u, point.v);
+                } catch (...) {
+                    // The control points below still bound a polynomial spline
+                    // conservatively enough when a definition cannot be built.
+                }
+                for (const UV& point : seg.spline)
+                    if (finite(point)) include(box, point.u, point.v);
+                for (const UV& point : seg.splineHandles)
+                    if (finite(point)) include(box, point.u, point.v);
+            }
+            a = b;
+        }
+        return box.valid;
+    } catch (...) {
+        return false;
+    }
+}
+
+void fillPartialCells(const std::vector<Profile>& profiles, Result& result) {
+    const int count = static_cast<int>(profiles.size());
+    result.parents.assign(count, -1);
+    result.partialCells.assign(count, {});
+    std::vector<char> clean(count, 1), refOnly(count, 0);
+    for (int i = 0; i < count; ++i) {
+        refOnly[i] = profiles[i].standalonePoint || profiles[i].construction;
+        if (refOnly[i]) {
+            clean[i] = 0;
+            result.parents[i] = profiles[i].construction ? -3 : -2;
+        }
+    }
+    for (const auto& issue : result.issues) {
+        if (issue.contour >= 0 && issue.contour < count) clean[issue.contour] = 0;
+        if (issue.otherContour >= 0 && issue.otherContour < count) clean[issue.otherContour] = 0;
+    }
+    std::vector<Contour> contours(count);
+    Issue scratch;
+    for (int i = 0; i < count; ++i) {
+        if (!clean[i]) continue;
+        if (!parseContour(profiles[i], i, contours[i], scratch) ||
+            selfIntersects(contours[i], i, scratch)) clean[i] = 0;
+    }
+    for (int i = 0; i < count; ++i)
+        for (int j = i + 1; j < count; ++j) {
+            if (!clean[i] || !clean[j]) continue;
+            if (overlaps(contours[i], i, contours[j], j, scratch)) clean[i] = clean[j] = 0;
+        }
+    for (int i = 0; i < count; ++i)
+        if (clean[i] && !buildFace(contours[i], i, scratch)) clean[i] = 0;
+    std::vector<int> depth(count, 0);
+    std::vector<char> inside(static_cast<size_t>(count) * count, 0);
+    for (int i = 0; i < count; ++i) {
+        if (!clean[i]) continue;
+        for (int j = 0; j < count; ++j) {
+            if (!clean[j] || i == j || !pointInBox(contours[i].sample, contours[j].box, kContactTol)) continue;
+            TopAbs_State state = classify(contours[j].face, contours[i].sample, kCloseTol);
+            if (state != TopAbs_IN && state != TopAbs_OUT)
+                state = classify(contours[j].face, contours[i].sample, 0.0);
+            if (state == TopAbs_IN) {
+                inside[static_cast<size_t>(j) * count + i] = 1;
+                ++depth[i];
+            } else if (state != TopAbs_OUT) {
+                clean[i] = 0;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        if (!clean[i]) continue;
+        if (depth[i] == 0) { result.parents[i] = -1; continue; }
+        int best = -1;
+        for (int j = 0; j < count; ++j) {
+            if (!clean[j] || !inside[static_cast<size_t>(j) * count + i]) continue;
+            if (best < 0 || depth[j] > depth[best]) best = j;
+        }
+        if (best < 0 || depth[best] != depth[i] - 1) { clean[i] = 0; continue; }
+        result.parents[i] = best;
+    }
+    std::vector<char> selectable = clean;
+    std::vector<Box> badBounds(count);
+    std::vector<char> unknownBad(count, 0);
+    for (int bad = 0; bad < count; ++bad) {
+        if (clean[bad] || refOnly[bad]) continue;
+        if (!profileBounds(profiles[bad], badBounds[bad])) unknownBad[bad] = 1;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (!selectable[i]) continue;
+        for (int bad = 0; bad < count; ++bad) {
+            if (clean[bad] || refOnly[bad]) continue;
+            // Any overlap of bounds (including one box containing the other)
+            // is ambiguous: the invalid contour may be inside the selected
+            // region or surround it. Never silently drop such a defect.
+            if (unknownBad[bad] ||
+                boxesWithin(contours[i].box, badBounds[bad], kContactTol)) {
+                selectable[i] = 0;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        result.partialCells[i].clear();
+        if (refOnly[i]) continue;
+        if (!selectable[i]) {
+            result.parents[i] = -1;
+            continue;
+        }
+        result.partialCells[i].push_back(i);
+    }
+    for (int j = 0; j < count; ++j) {
+        if (!selectable[j]) continue;
+        const int p = result.parents[j];
+        if (p >= 0 && p < count && selectable[p]) result.partialCells[p].push_back(j);
+    }
+}
+
 } // namespace
 
-Result analyze(const std::vector<Profile>& profiles) {
+Result analyzeCore(const std::vector<Profile>& profiles) {
     Result result;
-    if (profiles.empty()) {
+    const auto referenceOnly = [&](int i) {
+        return profiles[i].standalonePoint || profiles[i].construction;
+    };
+    if (profiles.empty() || std::ranges::all_of(profiles, [&](const Profile& p) {
+            return p.standalonePoint || p.construction;
+        })) {
         result.issues.push_back(makeIssue(IssueKind::Empty, -1, -1, -1, -1, "no profiles"));
         return result;
     }
     const int count = static_cast<int>(profiles.size());
     std::vector<Contour> contours(count);
 
-    // 1. Validate every contour and build its curve edges.
+    // 1. Validate every contour and build its curve edges. Construction
+    // geometry is reference-only: it keeps its profile index for citations,
+    // but never becomes a region, hole or containment parent.
     for (int i = 0; i < count; ++i) {
+        if (referenceOnly(i)) continue;
         Issue problem;
         if (!parseContour(profiles[i], i, contours[i], problem)) result.issues.push_back(std::move(problem));
     }
@@ -511,6 +763,7 @@ Result analyze(const std::vector<Profile>& profiles) {
 
     // 2. Self-intersections inside each contour, in contour order.
     for (int i = 0; i < count; ++i) {
+        if (referenceOnly(i)) continue;
         Issue problem;
         if (selfIntersects(contours[i], i, problem)) {
             result.issues.push_back(std::move(problem));
@@ -522,6 +775,7 @@ Result analyze(const std::vector<Profile>& profiles) {
     for (int i = 0; i < count; ++i)
         for (int j = i + 1; j < count; ++j) {
             Issue problem;
+            if (referenceOnly(i) || referenceOnly(j)) continue;
             if (overlaps(contours[i], i, contours[j], j, problem)) {
                 result.issues.push_back(std::move(problem));
                 return result;
@@ -531,6 +785,7 @@ Result analyze(const std::vector<Profile>& profiles) {
     // 4. Containment hierarchy. With pairwise-disjoint boundaries, a boundary
     //    point of contour i is inside contour j iff the whole contour is.
     for (int i = 0; i < count; ++i) {
+        if (referenceOnly(i)) continue;
         Issue problem;
         if (!buildFace(contours[i], i, problem)) {
             result.issues.push_back(std::move(problem));
@@ -541,7 +796,7 @@ Result analyze(const std::vector<Profile>& profiles) {
     std::vector<char> inside(static_cast<size_t>(count) * count, 0); // [j][i]: i inside j
     for (int i = 0; i < count; ++i) {
         for (int j = 0; j < count; ++j) {
-            if (i == j || !pointInBox(contours[i].sample, contours[j].box, kContactTol)) continue;
+            if (i == j || referenceOnly(i) || referenceOnly(j) || !pointInBox(contours[i].sample, contours[j].box, kContactTol)) continue;
             TopAbs_State state = classify(contours[j].face, contours[i].sample, kCloseTol);
             if (state != TopAbs_IN && state != TopAbs_OUT)
                 state = classify(contours[j].face, contours[i].sample, 0.0);
@@ -557,16 +812,19 @@ Result analyze(const std::vector<Profile>& profiles) {
         }
     }
 
-    // 5. Immediate parent of each odd-depth contour (the innermost container).
-    std::vector<int> parent(count, -1);
+    // 5. Every contour can be picked, including the interior of a hole.
+    auto& parent = result.parents;
+    parent.assign(count,-1);
     for (int i = 0; i < count; ++i) {
-        if (depth[i] % 2 == 0) continue;
+        if (profiles[i].construction) { parent[i] = -3; continue; }
+        if (profiles[i].standalonePoint) { parent[i] = -2; continue; }
+        if (depth[i] == 0) continue;
         int best = -1;
         for (int j = 0; j < count; ++j) {
             if (!inside[static_cast<size_t>(j) * count + i]) continue;
             if (best < 0 || depth[j] > depth[best]) best = j;
         }
-        if (best < 0 || depth[best] != depth[i] - 1 || depth[best] % 2 != 0) {
+        if (best < 0 || depth[best] != depth[i] - 1) {
             result.issues.push_back(invalid(i, -1));
             return result;
         }
@@ -577,7 +835,7 @@ Result analyze(const std::vector<Profile>& profiles) {
     //    are holes, and the region's net area removes each hole's full area.
     std::vector<int> regionOf(count, -1);
     for (int i = 0; i < count; ++i) {
-        if (depth[i] % 2 != 0) continue;
+        if (referenceOnly(i) || depth[i] % 2 != 0) continue;
         Region region;
         region.outer = i;
         region.area = contours[i].area;
@@ -591,6 +849,116 @@ Result analyze(const std::vector<Profile>& profiles) {
         region.area -= contours[i].area;
     }
     return result;
+}
+
+Result analyze(const std::vector<Profile>& profiles) {
+    Result result = analyzeCore(profiles);
+    if (!result.ok()) fillPartialCells(profiles, result);
+    return result;
+}
+
+std::string Issue::diagnostic() const {
+    std::string text;
+    switch (kind) {
+        case IssueKind::Empty: text = "草图没有可识别的封闭轮廓"; break;
+        case IssueKind::Open:
+            text = "第 " + std::to_string(contour+1) + " 个轮廓（index " + std::to_string(contour) + "）未闭合";
+            if (edge >= 0) text += "（边 " + std::to_string(edge) + " 处断开）";
+            break;
+        case IssueKind::Degenerate:
+            text = "第 " + std::to_string(contour+1) + " 个轮廓（index " + std::to_string(contour) + "）存在退化几何";
+            if (edge >= 0) text += "（边 " + std::to_string(edge) + "）";
+            break;
+        case IssueKind::SelfIntersection:
+            text = "第 " + std::to_string(contour+1) + " 个轮廓（index " + std::to_string(contour) + "）自相交（边 " +
+                   std::to_string(edge) + " 与边 " + std::to_string(otherEdge) + "）";
+            break;
+        case IssueKind::Overlap:
+            text = "第 " + std::to_string(contour+1) + " 个轮廓（index " + std::to_string(contour) + "）（边 " + std::to_string(edge) +
+                   "）与轮廓 " + std::to_string(otherContour) + "（边 " +
+                   std::to_string(otherEdge) + "）相交或重叠";
+            break;
+        case IssueKind::Invalid:
+        case IssueKind::None:
+            text = "第 " + std::to_string(contour+1) + " 个轮廓（index " + std::to_string(contour) + "）几何无效";
+            if (edge >= 0) text += "（边 " + std::to_string(edge) + "）";
+            break;
+    }
+    if (kind == IssueKind::Open) text += "，请闭合轮廓或改选其他封闭区域";
+    else if (kind == IssueKind::SelfIntersection) text += "，请修正交叉线段后重新选择";
+    else if (kind == IssueKind::Overlap) text += "，请消除重叠或改选互不重叠的区域";
+    if (!message.empty()) text += " [" + message + "]";
+    return text;
+}
+
+std::vector<int> Result::cell(int outer) const {
+    if (outer<0 || outer>=int(parents.size())) return {};
+    if (!ok()) {
+        if (outer>=int(partialCells.size())) return {};
+        return partialCells[outer];
+    }
+    if (parents[outer]<-1) return {};
+    std::vector<int> ids{outer};
+    for (int i=0;i<int(parents.size());++i)
+        if (parents[i]==outer) ids.push_back(i);
+    return ids;
+}
+
+CellSelection selectCell(const Result& analysis, int outer) {
+    CellSelection out;
+    const int count = static_cast<int>(analysis.parents.size());
+    if (outer < 0 || outer >= count) {
+        out.reason = "轮廓编号超出范围，请选择有效的草图轮廓";
+        return out;
+    }
+    if (analysis.parents[outer] == -3) {
+        out.reason = "构造线（轮廓 " + std::to_string(outer) + "）仅作参考，不能形成实体区域";
+        return out;
+    }
+    if (analysis.parents[outer] == -2) {
+        out.reason = "独立点（轮廓 " + std::to_string(outer) + "）仅作参考，不能形成封闭选区";
+        return out;
+    }
+    out.contours = analysis.cell(outer);
+    if (out.contours.empty()) {
+        if (!analysis.ok()) {
+            for (const auto& issue : analysis.issues) {
+                if (issue.contour == outer || issue.otherContour == outer) {
+                    out.reason = issue.diagnostic();
+                    break;
+                }
+            }
+            if (out.reason.empty())
+                out.reason = "轮廓 " + std::to_string(outer) + " 与异常或未闭合轮廓接触/相交，请检查边界后重新选择";
+        } else {
+            out.reason = "轮廓 " + std::to_string(outer) + " 不是可独立选区的封闭外环，请点击有效封闭区域";
+        }
+        return out;
+    }
+    out.ok = true;
+    out.outer = outer;
+    for (size_t k = 1; k < out.contours.size(); ++k) out.holes.push_back(out.contours[k]);
+    if (analysis.ok()) {
+        for (const auto& region : analysis.regions) {
+            if (region.outer == outer) { out.area = region.area; break; }
+        }
+    }
+    return out;
+}
+
+CellSelection selectCell(const std::vector<Profile>& profiles, int outer) {
+    Result analysis = analyze(profiles);
+    CellSelection out = selectCell(analysis, outer);
+    if (out.ok) {
+        std::vector<Profile> picked;
+        for (int index : out.contours) {
+            if (index >= 0 && index < static_cast<int>(profiles.size()))
+                picked.push_back(profiles[index]);
+        }
+        Result sub = analyze(picked);
+        if (sub.ok() && !sub.regions.empty()) out.area = sub.regions[0].area;
+    }
+    return out;
 }
 
 } // namespace rad3d::regions

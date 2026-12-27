@@ -14,6 +14,8 @@ struct SaveOptions {
     std::optional<std::string> expectedDocumentId;
     bool mustNotExist=false;
     bool backup=true;
+    // Optional plate recipe in mm: L,W,H[,X,Y,diameter[,radius]].
+    std::vector<double> plate;
 };
 struct SaveReceipt {
     std::uint64_t revision=0;
@@ -33,7 +35,10 @@ SaveReceipt save(const Document&,const Path&,const SaveOptions& = {});
 FileInfo inspect(const Path&);
 // Atomic same-directory replacement of a small metadata/text file.
 void writeAtomic(const Path&,const std::string& bytes);
-Document open(const Path&,int* version=nullptr);
+// Atomically commits an already-written same-directory staging file into
+// target after fsyncing its contents and syncing the parent directory.
+void commitStagedFile(const Path& staged,const Path& target);
+Document open(const Path&,int* version=nullptr,std::vector<double>* plate=nullptr);
 int importFile(Document&,const Path&,double stlScale=1);
 // id == 0 exports visible objects.
 void exportFile(const Document&,const Path&,int id=0,bool fine=true);

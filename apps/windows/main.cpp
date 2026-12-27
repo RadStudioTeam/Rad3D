@@ -1,11 +1,14 @@
 #include "viewport.hpp"
 #include "panel.hpp"
 #include "ui_text.hpp"
+#include "resource.h"
 #ifdef _MSC_VER
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #endif
 #include <Aspect_Window.hxx>
 #include <windowsx.h>
+#include <gdiplus.h>
+#include <shlwapi.h>
 #include <cmath>
 #include <iomanip>
 #include <fstream>
@@ -26,6 +29,42 @@ constexpr int minimumWidth = 1152;
 struct Tool { const wchar_t* label; int key; };
 constexpr Tool tools[] = {{L"选面  1",'1'}, {L"选边  2",'2'}, {L"网格  G",'G'},
                           {L"适配  F",'F'}, {L"俯视  T",'T'}, {L"等轴  H",'H'}};
+
+struct GdiplusSession {
+    ULONG_PTR token = 0;
+    GdiplusSession() {
+        Gdiplus::GdiplusStartupInput input;
+        if (Gdiplus::GdiplusStartup(&token,&input,nullptr) != Gdiplus::Ok) token = 0;
+    }
+    ~GdiplusSession() { if (token) Gdiplus::GdiplusShutdown(token); }
+    GdiplusSession(const GdiplusSession&) = delete;
+    GdiplusSession& operator=(const GdiplusSession&) = delete;
+};
+
+bool drawWordmark(HDC dc,int x,int y,int width,int height) {
+    HRSRC resource = FindResourceW(nullptr,MAKEINTRESOURCEW(IDR_RAD3D_LOGO),RT_RCDATA);
+    HGLOBAL loaded = resource ? LoadResource(nullptr,resource) : nullptr;
+    const void* bytes = loaded ? LockResource(loaded) : nullptr;
+    const DWORD size = resource ? SizeofResource(nullptr,resource) : 0;
+    if (!bytes || !size) return false;
+    IStream* stream = SHCreateMemStream(static_cast<const BYTE*>(bytes),size);
+    if (!stream) return false;
+    bool drawn = false;
+    {
+        Gdiplus::Bitmap bitmap(stream,FALSE);
+        if (bitmap.GetLastStatus() == Gdiplus::Ok) {
+            Gdiplus::Graphics graphics(dc);
+            graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+            graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+            drawn = graphics.DrawImage(&bitmap,Gdiplus::Rect(x,y,width,height),
+                                       0,0,INT(bitmap.GetWidth()),INT(bitmap.GetHeight()),
+                                       Gdiplus::UnitPixel) == Gdiplus::Ok;
+        }
+    }
+    stream->Release();
+    return drawn;
+}
 
 struct Workspace {
     HWND frame{}, canvas{};
@@ -142,17 +181,18 @@ void Workspace::paint() {
         DeleteObject(font);
     };
     constexpr auto ink = RGB(34,52,75), blue = RGB(24,100,211);
-    text({20,0,120,header},L"Rad3D",22,blue,DT_LEFT);
-    RECT fileButton{117,13,216,47};
+    if (!drawWordmark(dc,16,14,102,32))
+        text({20,0,120,header},L"Rad3D",22,blue,DT_LEFT);
+    RECT fileButton{132,13,231,47};
     fill(fileButton,RGB(239,243,248));
     text(fileButton,ui::tr(L"文件  ▾"),15,ink,DT_CENTER);
-    RECT toolButton{224,13,322,47};
+    RECT toolButton{239,13,337,47};
     fill(toolButton,blue);
     text(toolButton,ui::tr(L"工具  M"),15,RGB(255,255,255),DT_CENTER);
-    RECT sketchButton{330,13,424,47};
+    RECT sketchButton{345,13,439,47};
     fill(sketchButton,panel.drawing?ink:blue);
     text(sketchButton,ui::tr(L"草图  S"),15,RGB(255,255,255),DT_CENTER);
-    RECT measureButton{432,13,528,47};
+    RECT measureButton{447,13,543,47};
     fill(measureButton,panel.measuring?blue:RGB(239,243,248));
     text(measureButton,ui::tr(L"测量  D"),15,panel.measuring?RGB(255,255,255):ink,DT_CENTER);
     const int toolSize=rad3d::i18n::language()==rad3d::i18n::Language::English ? 13 : 14;
@@ -219,10 +259,10 @@ LRESULT Workspace::input(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         case WM_PAINT: paint(); return 0;
         case WM_LBUTTONDOWN:
             if (panel.projectMode || panel.featureMode || panel.appearanceMode || panel.advancedMode) return 0;
-            if (x>=432 && x<528 && y>=13 && y<47) { action('D'); return 0; }
-            if (x>=330 && x<424 && y>=13 && y<47 && !panel.measuring) { action('S'); return 0; }
-            if (x>=224 && x<322 && y>=13 && y<47 && !panel.measuring) { action('M'); return 0; }
-            if (x>=117 && x<216 && y>=13 && y<47 && !panel.editing && !panel.drawing && !panel.measuring) { panel.fileMenu(); return 0; }
+            if (x>=447 && x<543 && y>=13 && y<47) { action('D'); return 0; }
+            if (x>=345 && x<439 && y>=13 && y<47 && !panel.measuring) { action('S'); return 0; }
+            if (x>=239 && x<337 && y>=13 && y<47 && !panel.measuring) { action('M'); return 0; }
+            if (x>=132 && x<231 && y>=13 && y<47 && !panel.editing && !panel.drawing && !panel.measuring) { panel.fileMenu(); return 0; }
             for (int i = 0; i < int(std::size(tools)); ++i) {
                 auto b = button(i,client(frame).right);
                 if (PtInRect(&b,{x,y})) action(tools[i].key);
@@ -398,10 +438,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         if (app.checking) rad3d::i18n::setLanguage(rad3d::i18n::Language::Chinese);
         if (app.i18nChecking) rad3d::i18n::setLanguage(rad3d::i18n::Language::English);
         SetProcessDPIAware();
+        [[maybe_unused]] GdiplusSession gdiplus;
         WNDCLASSW cls{};
         cls.lpfnWndProc = dispatch;
         cls.hInstance = instance;
         cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        cls.hIcon = reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_RAD3D_ICON),
+            IMAGE_ICON,GetSystemMetrics(SM_CXICON),GetSystemMetrics(SM_CYICON),LR_DEFAULTCOLOR|LR_SHARED));
+        cls.hIconSm = reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(IDI_RAD3D_ICON),
+            IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_DEFAULTCOLOR|LR_SHARED));
         cls.lpszClassName = L"Rad3DFrame";
         if (!RegisterClassW(&cls)) throw std::runtime_error(narrow(ui::tr(L"主窗口注册失败")));
         cls.style = CS_OWNDC;

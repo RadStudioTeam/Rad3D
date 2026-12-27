@@ -4,6 +4,31 @@
 /out/
 /.vs/
 /website/node_modules/
-/.wrangler/
 /CMakeUserPresets.json
 *.user
+/apps/android/.gradle/
+/apps/android/build/
+/apps/android/local.properties
+/apps/android/app/.cxx/
+/apps/android/app/build/
+.DS_Store
+.wrangler/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+**/xcuserdata/
+*.xcuserstate
+
+# Local brand image exports
+/docs/brand/**/*.png
+/docs/brand/**/*.jpg
+/docs/brand/**/*.jpeg
+/docs/brand/**/*.webp
+
+# TLS / origin certificates — never commit private keys
+radstudio.app.pem
+radstudio.app.key
+*.pem
+*.key

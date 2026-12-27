@@ -39,9 +39,9 @@ public:
     const Sketches& sketches() const { return drawings; }
     const Sketch& sketch(int id) const;
     int nextSketchId() const { return serial; }
-    int putSketch(Sketch sketch);
-    int copySketch(int id);
-    void removeSketch(int id);
+    int putSketch(Sketch sketch,bool independent=false);
+    int copySketch(int id,bool independent=false);
+    void removeSketch(int id,bool independent=false);
     int formSketch(Sketch sketch,Solid solid,std::wstring name,int cutTarget=0);
     // Adds the sketch to the document hidden and fuses the tool into target in
     // the same undo step. The target must be visible and remain a larger solid.
@@ -84,6 +84,13 @@ public:
     // Apply and record a sketch-based feature. Throws without changing the
     // document on geometry/reference failure. Returns the result body id.
     int applySketchFeature(const SketchFeatureRequest& request);
+    // Sweeps one closed contour along one chain in a separate sketch.
+    int applySweepFeature(int section,int contour,int path,int chain);
+    // Adds a parametric two-section loft between one closed region of each
+    // sketch and returns the new body id. Each region must be a single closed
+    // contour without holes; the two sections must be compatible (two circles
+    // or two closed chains with the same edge count).
+    int applyLoftFeature(int sketchA,int profileA,int sketchB,int profileB);
     // Apply a tool operation and record it (fillet/chamfer/shell use stable
     // edge references; copy/array/move/rotate/mirror are replayed as-is).
     int applyToolFeature(int target,const ToolParams& tool);
@@ -95,10 +102,26 @@ public:
     // Rebuild using the stored recipe (e.g. retry/reselect or after a feature
     // sketch was edited). Same failure semantics as updateFeature.
     bool rebuildFeatureHistory(std::string& error);
+    bool updateFeatureSketch(const Sketch& replacement,std::string& error);
+    // Binds a sketch's optional datum or face support against the current
+    // bodies (used by editor put commands before the sketch is stored).
+    // Datum support canonicalizes the base plane; face support binds to the
+    // exact one-based face index and captures its plane and anchor. Returns
+    // false with an explanation when the body/face is missing or non-planar.
+    bool bindSketchSupport(Sketch& sketch,std::string& error) const;
+    // Relocates an already-bound datum or face sketch against the current
+    // bodies using its captured fingerprint. Diagnostics and tests use this;
+    // editor commands bind a new attachment with bindSketchSupport.
+    bool resolveSketchSupport(Sketch& sketch,std::string& error) const;
+    // Replaces an existing sketch (or creates one when id==0).  When
+    // rebuildIfReferenced is set, every feature referencing the sketch is
+    // replayed in the same undo step.  On failure the document is unchanged.
+    bool replaceSketch(const Sketch& replacement,bool rebuildIfReferenced,std::string& error);
     // Used by the persistence layer after open() to restore a saved feature
     // history. Does not change revision or create an undo step.
     void setFeatureHistory(FeatureHistory history);
 private:
+    int applyProfilePair(FeatureKind kind,int sketchA,int profileA,int sketchB,int profileB);
     struct Snapshot { Bodies bodies; Sketches sketches; FeatureHistory features; std::size_t bytes=0; };
     void commit(Bodies next);
     void commit(Bodies next,Sketches sketches);
@@ -115,8 +138,9 @@ private:
     Bodies current;
     std::vector<Snapshot> past, future;
     FeatureHistory features;
-    bool featureCommit=false;
     void markDetachedIfActive(const char* reason);
-    bool rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error);
+    bool rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error,const Sketch* replacement=nullptr);
+    bool resolveSketchSupport(const Bodies& bodies,Sketch& sketch,std::string& error) const;
+    bool refreshSketchSupports(const Bodies& bodies,Sketches& sketches,bool allowMissing,std::string& error) const;
 };
 }

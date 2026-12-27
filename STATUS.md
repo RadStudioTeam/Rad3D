@@ -1,4 +1,4 @@
-# Rad3D 当前状态（2026-12-24）
+# Rad3D 当前状态
 
 > **对外版本：Beta 0.0.1，即将上线。** 下载入口尚未开放；本项目仅面向 **iPad 与 Android 平板**，不提供桌面产品版本、安装包或下载入口。
 
@@ -14,6 +14,16 @@
 | 社区版 | 核心建模、本地保存与高精度 STEP / STL 导出永久免费；未来付费项目尚未开售 |
 
 对外说明以 [官网开发进度](website/roadmap.html)、[官网产品能力](website/features.html)、[CHANGELOG](CHANGELOG.md) 和 [版权与第三方声明](THIRD_PARTY_NOTICES.md) 为准。
+
+**2026-12-25 发布前复验**：当时的候选主机测试 40/40、共享交互 7/7、iPad 模拟器完整自检及独立 STEP/STL 回读、无签名设备 Release 包检查通过；仍缺签名归档/TestFlight、当前候选真机复测、30 分钟长稳与真人 Apple Pencil/用户测试，尚不能宣布公开发布。详见 [复验记录](docs/reports/ipad-beta-recheck-2026-12-25.md)、[审查清单](docs/reports/ipad-independent-beta-review.md) 与 [已知问题](docs/engineering/beta-known-issues.md)。
+
+## 工作区与下一步
+
+当前优先推进 [ARCH-E0 至 E7](docs/engineering/plan.md)。[工程目录与迁移清单](docs/engineering/e0.md)待审查，尚未按清单移动源码。E7 签收后再正式锁定 Beta 候选。
+
+[后续 T4/P2 报告](docs/reports/ipad-t4-p2.md)记录了双语、外观、文件路由、错误提示与许可页的模拟器和 M4 真机自动检查。报告覆盖未提交工作区，不能转签为最终发布包。仍需锁定候选、远程 CI、签名归档和 TestFlight、真机性能长稳、Pencil 与系统文件提供者人工验收、VoiceOver、离线及独立用户测试。
+
+[生产建模架构](docs/10-production-architecture.md)方向已批准。共享事务、完整持久引用和 Agent 建模仍属路线图。见[执行计划与证据](docs/engineering/plan.md)及[文档中心](docs/README.md)。
 
 ## 证据口径
 

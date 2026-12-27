@@ -1,5 +1,7 @@
 **简体中文** · [English](README.en.md)
 
+> [开发者快速开始](DEVELOPMENT.md) · [文档中心](docs/README.md) · [开发任务与验收](docs/engineering/plan.md) · [参与贡献](CONTRIBUTING.md)
+
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/Rad3D/Rad3D-horizontal-dark.svg">
@@ -46,10 +48,10 @@ cd Rad3D
 
 | 想做什么 | 从哪里开始 |
 | --- | --- |
-| 构建或调试 iPad 客户端 | [iPad 构建与开发计划](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/docs/05-ipad-plan.md) |
-| 构建或调试 Android 客户端 | [Android 构建与模拟器自检](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/apps/android/README.md) |
-| 了解共享内核、测试与开发约定 | [开发指南](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/DEVELOPMENT.md) · [技术架构](docs/02-architecture.md) |
-| 修改触控、草图或约束功能 | [跨平台交互与草图开发规则](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/docs/06-interaction-rules.md) |
+| 构建或调试 iPad 客户端 | [iPad 构建与开发计划](docs/guides/ipad.md) |
+| 构建或调试 Android 客户端 | [Android 构建与模拟器自检](apps/android/README.md) |
+| 了解共享内核、测试与开发约定 | [开发指南](DEVELOPMENT.md) · [技术架构](docs/02-architecture.md) |
+| 修改触控、草图或约束功能 | [跨平台交互与草图开发规则](docs/06-interaction-rules.md) |
 | 改进官网 | [官网源码说明](website/README.md) |
 
 官网是无需构建即可部署的中英双语静态站点，可在本地预览：
@@ -66,7 +68,7 @@ Rad3D 仍处于早期阶段，真实使用反馈、文档纠错和可复现问�
 - **分享真实场景**　在 [Issues](https://github.com/RadStudioTeam/Rad3D/issues/new) 告诉我们你想做什么模型、使用哪台平板、哪一步最费力。
 - **报告可复现问题**　附上设备型号、系统版本、输入方式、复现步骤、预期结果与实际结果；请使用简单样件。
 - **改进文档与翻译**　修正中英文术语、补充步骤，或分享一个简明的建模教程。
-- **贡献代码**　先读[开发指南](https://github.com/RadStudioTeam/Rad3D/blob/codex/ipad-pencil-modeling/DEVELOPMENT.md)与[技术架构](docs/02-architecture.md)，再从一个清晰、可验证的小改动开始。
+- **贡献代码**　先读[开发指南](DEVELOPMENT.md)与[技术架构](docs/02-architecture.md)，再从一个清晰、可验证的小改动开始。
 - **补足验证证据**　Android 完整画布与真机触笔、iPad 人工持笔和系统文件选择器等，都需要更多实际设备与使用场景。
 - **改进官网**　无障碍、响应式布局、文案准确性与可访问性都欢迎贡献，入口见[官网源码说明](website/README.md)。
 

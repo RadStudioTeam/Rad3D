@@ -1,9 +1,12 @@
 #include <rad3d/constraints.hpp>
+#include <rad3d/c_api.h>
 #include <rad3d/document.hpp>
 #include <rad3d/files.hpp>
 #include <rad3d/projects.hpp>
+#include <rad3d/regions.hpp>
 #include <rad3d/sketch.hpp>
 #include "../core/storage/archive.hpp"
+#include "../core/sketch/edit_tools.hpp"
 
 #include <cmath>
 #include <filesystem>
@@ -30,6 +33,12 @@ void check(bool ok,const std::string& what) {
 bool contains(const std::string& text,const std::string& part) {
     return text.find(part)!=std::string::npos;
 }
+int countOf(const std::string& text,const std::string& part) {
+    int count=0;
+    for (size_t at=0;(at=text.find(part,at))!=std::string::npos;at+=part.size()) ++count;
+    return count;
+}
+bool nearValue(double a,double b,double eps=1e-3) { return std::abs(a-b)<=eps; }
 std::string narrow(const std::wstring& text) {
     auto bytes=files::Path(text).u8string();
     return {bytes.begin(),bytes.end()};
@@ -1013,6 +1022,7 @@ void verifySyntheticHistories(const TempDir& temp,const Scenario& scenario) {
     Feature healthyEmptyName;
     healthyEmptyName.id=h.nextFeatureId++;
     healthyEmptyName.kind=FeatureKind::SketchForm;
+    healthyEmptyName.sketchId=1;
     healthyEmptyName.name=L"";
     healthyEmptyName.operation=FeatureOp::NewBody;
     healthyEmptyName.extent=2.0;
@@ -1540,6 +1550,1084 @@ void verifyRejections(const TempDir& temp,const Scenario& scenario) {
     expectOpenRejected(truncated,"a truncated v7 history archive cannot be opened");
     check(readBytes(validPath)==validBytes,"the rejection baseline file is never modified");
 }
+void verifySketchSupports() {
+    constexpr double pi=std::numbers::pi;
+    auto volumeOf=[](const Document& current) {
+        double total=0;
+        for (const auto& body:current.bodies()) total+=body.solid.metrics().volume_mm3;
+        return total;
+    };
+    auto near=[](double a,double b,double eps=1e-4) { return std::abs(a-b)<=eps; };
+    auto topFace=[](const Document& current,int bodyId) {
+        FaceFingerprint found;
+        for (const auto& face:current.get(bodyId).solid.planarFaceFingerprints())
+            if (face.normal.z>0.999 && face.planeOrigin.z>1e-6) { found=face; break; }
+        return found;
+    };
+
+    Document doc;
+    SketchFeatureRequest base;
+    base.sketch.name=L"底座";
+    base.sketch.plane=Plane::base(0);
+    base.sketch.support.datum=0;
+    base.sketch.profiles={Profile::rectangle({0,0},{40,30})};
+    base.name=L"底座拉伸";
+    base.operation=FeatureOp::NewBody;
+    base.form=0;
+    base.extent=10;
+    base.keepSketchVisible=true;
+    const int bodyId=doc.applySketchFeature(base);
+    check(bodyId==1 && doc.sketches().size()==1 && doc.sketch(1).support.datumBound() &&
+          doc.sketch(1).support.datum==0 && near(volumeOf(doc),12000),
+          "datum-supported base extrusion has analytic volume");
+
+    const FaceFingerprint top=topFace(doc,bodyId);
+    check(top.index>0 && near(top.planeOrigin.z,10) && near(top.anchor.x,20) && near(top.anchor.y,15),
+          "bind captures the planar face plane and bounds centre");
+    Sketch hole;
+    hole.name=L"顶面切槽";
+    hole.plane=Plane{top.planeOrigin,top.normal,top.right};
+    hole.profiles={Profile::circle({20,15},5)};
+    hole.support.datum=-1;
+    hole.support.body=bodyId;
+    hole.support.face=top.index;
+    SketchFeatureRequest pocket;
+    pocket.sketch=hole;
+    pocket.name=L"顶面切槽";
+    pocket.operation=FeatureOp::CutDepth;
+    pocket.targetBodyId=bodyId;
+    pocket.extent=-4.0;
+    const int cutResult=doc.applySketchFeature(pocket);
+    const double initial=12000-25*pi*4;
+    check(cutResult==bodyId && near(volumeOf(doc),initial) &&
+          doc.sketch(2).support.faceBound() && doc.sketch(2).support.body==bodyId &&
+          near(doc.sketch(2).plane.origin.z,10) && near(doc.sketch(2).support.anchor.x,20),
+          "face-supported pocket binds its support and has analytic volume");
+
+    Feature extended=doc.feature(1);
+    extended.extent=20;
+    std::string error;
+    check(doc.updateFeature(1,extended,error) && error.empty(), "height update rebuilds");
+    const double moved=40.0*30.0*20.0-25*pi*4;
+    check(near(volumeOf(doc),moved), "downstream cut follows the moved support face");
+    check(near(doc.sketch(2).plane.origin.z,20) && near(doc.sketch(2).support.origin.z,20) &&
+          near(doc.sketch(2).support.anchor.x,20) && near(doc.sketch(2).support.anchor.y,15),
+          "face sketch relocates with the moved face");
+    const int movedFace=doc.sketch(2).support.face;
+    check(near(doc.get(bodyId).solid.facePlane(movedFace).origin.z,20),
+          "relocated sketch references the current top face");
+    doc.undo();
+    check(near(volumeOf(doc),initial) && near(doc.sketch(2).plane.origin.z,10) &&
+          near(doc.sketch(2).support.origin.z,10),
+          "undo restores geometry and support plane together");
+    doc.redo();
+    check(near(volumeOf(doc),moved) && near(doc.sketch(2).plane.origin.z,20),
+          "redo restores the rebuilt support plane");
+
+    TempDir temp;
+    const auto path=temp.path/"support.rad3d";
+    files::save(doc,path);
+    int version=0;
+    auto reopened=files::open(path,&version);
+    check(version==10 && reopened.sketch(1).support.datum==0 &&
+          reopened.sketch(2).support.faceBound() && reopened.sketch(2).support.body==bodyId &&
+          near(reopened.sketch(2).plane.origin.z,20) && near(reopened.sketch(2).support.anchor.y,15),
+          "schema 10 persists datum and face support fingerprints");
+    Feature again=reopened.feature(1);
+    again.extent=30;
+    check(reopened.updateFeature(1,again,error) && error.empty() &&
+          near(volumeOf(reopened),40.0*30.0*30.0-25*pi*4) &&
+          near(reopened.sketch(2).plane.origin.z,30),
+          "reopened project rebuilds with support binding");
+
+    Document guarded=reopened;
+    const double guardedVolume=volumeOf(guarded);
+    const uint64_t guardedRevision=guarded.revision();
+    const size_t guardedHistory=guarded.historySteps();
+    const size_t guardedFeatures=guarded.featureHistory().list.size();
+    const auto oldPlane=guarded.sketch(2).plane;
+    Sketch changed=guarded.sketch(1);
+    changed.profiles[0]=Profile::rectangle({0,0},{50,30});
+    std::string failure;
+    const bool rebuilt=guarded.updateFeatureSketch(changed,failure);
+    check(!rebuilt && contains(failure,"support face") &&
+          guarded.revision()==guardedRevision && near(volumeOf(guarded),guardedVolume) &&
+          guarded.historySteps()==guardedHistory &&
+          guarded.featureHistory().list.size()==guardedFeatures &&
+          guarded.sketch(2).plane.origin.z==oldPlane.origin.z,
+          "lost face mapping rejects the rebuild without modifying document or undo stack");
+    files::save(guarded,temp.path/"guarded.rad3d");
+    auto reopenedGuarded=files::open(temp.path/"guarded.rad3d");
+    check(near(volumeOf(reopenedGuarded),guardedVolume),
+          "failed rebuild leaves a saveable document");
+
+    Document empty;
+    Sketch stale;
+    stale.name=L"失联";
+    stale.plane=Plane::base(0);
+    stale.profiles={Profile::rectangle({0,0},{10,10})};
+    stale.support.datum=-1;
+    stale.support.body=7;
+    stale.support.face=1;
+    check(!empty.bindSketchSupport(stale,error) && contains(error,"support body"),
+          "missing support body is rejected on bind");
+    Sketch wrongDatum=stale;
+    wrongDatum.support=SketchSupport{};
+    wrongDatum.support.datum=1;
+    check(!empty.bindSketchSupport(wrongDatum,error) && contains(error,"datum support"),
+          "datum support with a mismatched plane is rejected");
+    Sketch datumOk;
+    datumOk.name=L"基准";
+    datumOk.plane=Plane::base(2);
+    datumOk.profiles={Profile::rectangle({0,0},{10,10})};
+    datumOk.support.datum=2;
+    check(empty.bindSketchSupport(datumOk,error) && datumOk.support.datum==2,
+          "datum support binds the canonical base plane");
+
+    Solid stacked=Solid::box(10,10,5).combine(BooleanOp::Fuse,Solid::box(10,10,5,{0,0,10}));
+    Document ambiguous;
+    const int stackedId=ambiguous.add(L"叠块",stacked);
+    Sketch ambiguousSketch;
+    ambiguousSketch.name=L"歧义";
+    ambiguousSketch.plane={Point{0,0,8},Point{0,0,1},Point{1,0,0}};
+    ambiguousSketch.profiles={Profile::rectangle({0,0},{10,10})};
+    ambiguousSketch.support.datum=-1;
+    ambiguousSketch.support.body=stackedId;
+    ambiguousSketch.support.face=1;
+    ambiguousSketch.support.origin={0,0,8};
+    ambiguousSketch.support.normal={0,0,1};
+    ambiguousSketch.support.anchor={5,5,8};
+    check(!ambiguous.resolveSketchSupport(ambiguousSketch,error) && contains(error,"ambiguous"),
+          "two candidate faces with the same normal and anchor are reported ambiguous");
+    ambiguousSketch.support.origin={0,0,5};
+    ambiguousSketch.plane.origin={0,0,5};
+    ambiguousSketch.support.anchor={5,5,5};
+    check(ambiguous.resolveSketchSupport(ambiguousSketch,error) && error.empty() &&
+          near(ambiguousSketch.plane.origin.z,5),
+          "an exact same-plane candidate resolves without ambiguity");
+
+    // iPad general-modeling chain: datum extrusion, face sketch, signed
+    // previews, through cut, rigid edge rotation, four-edge fillet and
+    // top-face push-pull. Rigid transforms carry the face sketch along.
+    {
+        Document chain;
+        SketchFeatureRequest first;
+        first.name=L"底座";
+        first.sketch.name=L"草图 01";
+        first.sketch.plane=Plane::base(0);
+        first.sketch.support.datum=0;
+        first.sketch.profiles={Profile::rectangle({0,0},{80,50})};
+        first.operation=FeatureOp::NewBody;
+        first.form=0;
+        first.extent=6;
+        first.keepSketchVisible=true;
+        const int body=chain.applySketchFeature(first);
+        const FaceFingerprint top=topFace(chain,body);
+        check(top.index>0 && near(top.anchor.x,40) && near(top.anchor.y,25),
+              "general chain starts from the top support face");
+
+        SketchFeatureRequest hole;
+        hole.name=L"顶面孔";
+        hole.sketch.name=L"草图 02";
+        hole.sketch.plane=Plane{top.planeOrigin,top.normal,top.right};
+        hole.sketch.profiles={Profile::circle({40,25},5)};
+        hole.sketch.support.datum=-1;
+        hole.sketch.support.body=body;
+        hole.sketch.support.face=top.index;
+        hole.keepSketchVisible=true;
+        check(chain.bindSketchSupport(hole.sketch,error) && error.empty(),
+              "general chain face sketch binds");
+        chain.putSketch(hole.sketch,true);
+
+        for (double distance : {2.0,-2.0}) {
+            Document preview=chain;
+            SketchFeatureRequest extra;
+            extra.name=L"预览";
+            extra.sketch=preview.sketch(2);
+            extra.operation=distance>0 ? FeatureOp::Merge : FeatureOp::CutDepth;
+            extra.extent=distance>0 ? distance : -std::abs(distance);
+            extra.targetBodyId=body;
+            extra.keepSketchVisible=true;
+            preview.applySketchFeature(extra);
+            check(near(volumeOf(preview),24000+25*pi*distance) &&
+                  near(preview.sketch(2).plane.origin.z,6),
+                  "signed preview on a face sketch keeps the support face");
+        }
+
+        Document fresh=chain;
+        SketchFeatureRequest through;
+        through.name=L"通孔";
+        through.sketch=fresh.sketch(2);
+        through.operation=FeatureOp::ThroughCut;
+        through.extent=1;
+        through.targetBodyId=body;
+        through.keepSketchVisible=true;
+        fresh.applySketchFeature(through);
+        const double holed=6*(4000-25*pi);
+        check(near(volumeOf(fresh),holed) && near(fresh.sketch(2).plane.origin.z,6),
+              "through cut keeps the bound top face");
+
+        std::vector<int> edges;
+        for (int i=1;i<=fresh.get(body).solid.edgeCount();++i) {
+            const auto fp=fresh.get(body).solid.edgeFingerprint(i);
+            if (!fp.straight || std::abs(fp.length-6)>0.1) continue;
+            if (std::abs(fp.start.x-fp.end.x)<1e-4 && std::abs(fp.start.y-fp.end.y)<1e-4 &&
+                (std::abs(fp.start.x)<1e-4 || std::abs(fp.start.x-80)<1e-4))
+                edges.push_back(i);
+        }
+        check(edges.size()==4,"general chain finds four outer vertical edges");
+
+        Document rotated=fresh;
+        ToolParams turn;
+        turn.kind=ToolKind::RotateEdge;
+        turn.elements={edges.front()};
+        turn.value=pi/2;
+        rotated.applyToolFeature(body,turn);
+        const FaceFingerprint rotatedTop=topFace(rotated,body);
+        check(near(volumeOf(rotated),holed) && rotated.sketch(2).support.faceBound() &&
+              near(rotated.sketch(2).plane.origin.z,6) &&
+              near(rotated.sketch(2).support.anchor.x,rotatedTop.anchor.x) &&
+              near(rotated.sketch(2).support.anchor.y,rotatedTop.anchor.y),
+              "rigid edge rotation carries the face support");
+        rotated.undo();
+        check(near(rotated.sketch(2).support.anchor.x,40) &&
+              near(rotated.sketch(2).support.anchor.y,25),
+              "undo restores the rotated support anchor");
+
+        ToolParams fillet;
+        fillet.kind=ToolKind::Fillet;
+        fillet.value=3;
+        fillet.elements=edges;
+        fresh.applyToolFeature(body,fillet);
+        const double rounded=6*(4000-(4-pi)*9-25*pi);
+        check(near(volumeOf(fresh),rounded) && near(fresh.sketch(2).plane.origin.z,6),
+              "four-edge fillet keeps the face support");
+        const FaceFingerprint ptop=topFace(fresh,body);
+        ToolParams push;
+        push.kind=ToolKind::PushPull;
+        push.elements={ptop.index};
+        push.vector=ptop.normal;
+        push.value=1;
+        fresh.applyToolFeature(body,push);
+        check(near(volumeOf(fresh),rounded*7/6) && near(fresh.sketch(2).plane.origin.z,7),
+              "top-face push-pull slides the bound sketch");
+    }
+}
+
+void verifyAdvancedSolids() {
+    Document d;
+    int a=d.add(L"Block",Solid::box(10,10,10));
+    int target=d.add(L"Target",Solid::box(10,10,10,{30,0,0}));
+    SketchFeatureRequest round;
+    round.sketch.name=L"Circle";
+    round.sketch.plane=Plane::base(0);
+    round.sketch.profiles={Profile::circle({40,25},5)};
+    round.name=L"Cylinder";
+    round.operation=FeatureOp::NewBody;
+    round.form=0;
+    round.extent=10;
+    int cylinder=d.applySketchFeature(round);
+    ToolParams split;
+    split.kind=ToolKind::Split;
+    const double angle=std::numbers::pi/180;
+    split.vector={std::cos(35*angle)*std::sin(60*angle),std::sin(35*angle)*std::sin(60*angle),std::cos(60*angle)};
+    auto reject=[&](int id,ToolParams invalid) {
+        const auto count=d.featureHistory().list.size();
+        const auto volume=d.get(id).solid.metrics().volume_mm3;
+        try { d.applyToolFeature(id,invalid); }
+        catch (const std::exception&) {
+            return d.featureHistory().list.size()==count &&
+                   std::abs(d.get(id).solid.metrics().volume_mm3-volume)<1e-6;
+        }
+        return false;
+    };
+    split.value=20;
+    check(reject(a,split),"reject outside oblique cut");
+    split.value=0;
+    int b=d.applyToolFeature(a,split);
+    for (int id:{a,b}) check(std::abs(d.get(id).solid.metrics().volume_mm3-500)<1e-5,"oblique halves");
+    ToolParams scale;
+    scale.kind=ToolKind::Scale;
+    scale.vector={2,0,0.5};
+    check(reject(b,scale),"reject collapsed axis");
+    scale.vector={2,3,0.5};
+    d.applyToolFeature(b,scale);
+    check(std::abs(d.get(b).solid.metrics().volume_mm3-1500)<1e-4,"affine volume");
+    check(!d.get(b).solid.planarFaceFingerprints().empty(),"scaled planes remain selectable");
+    ToolParams mate;
+    mate.kind=ToolKind::Align;
+    mate.elements={target};
+    for (auto f:d.get(a).solid.planarFaceFingerprints())
+        if (f.normal.z < -0.99) mate.elements.push_back(f.index);
+    for (auto f:d.get(target).solid.planarFaceFingerprints())
+        if (f.normal.x < -0.99) mate.elements.push_back(f.index);
+    check(mate.elements.size()==3,"mate refs");
+    auto invalid=mate;
+    invalid.elements[0]=a;
+    check(reject(a,invalid),"reject self mate");
+    d.applyToolFeature(a,mate);
+    auto matches=[&](const Document& doc){
+        for (auto f:doc.get(a).solid.planarFaceFingerprints())
+            if (f.normal.x>0.99 && std::abs(f.anchor.x-30)<1e-6) return true;
+        return false;
+    };
+    check(matches(d) && std::abs(d.get(target).solid.center().x-35)<1e-6,"face contact");
+    d.undo();
+    check(!matches(d),"undo mate");
+    d.redo();
+    check(matches(d),"redo mate");
+    ToolParams offset;
+    offset.kind=ToolKind::OffsetFaces;
+    offset.elements={1};
+    offset.value=1;
+    auto missing=offset;
+    missing.elements.push_back(999);
+    check(reject(cylinder,missing),"invalid second face rejects curved offset");
+    d.applyToolFeature(cylinder,offset);
+    auto radius=[&](const Document& doc,double r){
+        return std::abs(doc.get(cylinder).solid.metrics().volume_mm3-10*r*r*std::numbers::pi)<1e-4;
+    };
+    check(radius(d,6),"offset cylinder");
+    auto sphere=Solid::sphere(5);
+    offset.value=-1;
+    auto inner=sphere.evaluate(offset).front();
+    check(std::abs(inner.metrics().volume_mm3-256*std::numbers::pi/3)<1e-4,"inward sphere");
+    d.undo();
+    check(radius(d,5),"undo cylinder");
+    d.redo();
+    TempDir temp;
+    auto path=temp.path/"advanced.rad3d";
+    files::save(d,path);
+    int schema=0;
+    auto opened=files::open(path,&schema);
+    std::string error;
+    check(schema==14 && opened.rebuildFeatureHistory(error) && matches(opened) && radius(opened,6),"advanced replay");
+}
+
+void verifyDirectEdits() {
+    Document doc;
+    int a=doc.add(L"Block",Solid::box(10,10,10));
+    ToolParams cut;
+    cut.kind=ToolKind::Split;
+    cut.value=1;
+    auto tangent=cut;
+    tangent.value=5;
+    bool missed=false;
+    try { doc.applyToolFeature(a,tangent); } catch (const std::exception&) { missed=true; }
+    check(missed && doc.bodies().size()==1 && doc.featureHistory().list.empty(),"reject tangent split");
+    int b=doc.applyToolFeature(a,cut);
+    auto volume=[](const Document& d,int id,double v) {
+        return std::abs(d.get(id).solid.metrics().volume_mm3-v)<1e-5;
+    };
+    check(a!=b && volume(doc,a,600) && volume(doc,b,400),"split volume");
+    doc.undo();
+    check(doc.bodies().size()==1 && volume(doc,a,1000),"undo split");
+    doc.redo();
+    ToolParams offset;
+    offset.kind=ToolKind::OffsetFaces;
+    offset.value=1;
+    for (auto f:doc.get(a).solid.planarFaceFingerprints())
+        if (f.normal.x>0.9 || f.normal.y>0.9) offset.elements.push_back(f.index);
+    auto invalid=offset;
+    invalid.elements.push_back(999);
+    bool failed=false;
+    try { doc.applyToolFeature(a,invalid); } catch (const std::exception&) { failed=true; }
+    check(failed && volume(doc,a,600) && doc.featureHistory().list.size()==1,"offset rollback");
+    auto inward=offset;
+    inward.value=-1;
+    doc.applyToolFeature(a,inward);
+    check(volume(doc,a,486),"inward offset");
+    doc.undo();
+    check(volume(doc,a,600) && volume(doc,b,400),"one undo restores both faces");
+    doc.applyToolFeature(a,offset);
+    check(volume(doc,a,726),"adjacent face offset");
+    ToolParams scale;
+    scale.kind=ToolKind::Scale;
+    scale.value=2;
+    doc.applyToolFeature(b,scale);
+    ToolParams align;
+    align.kind=ToolKind::Align;
+    align.elements={a};
+    align.axis=0;
+    doc.applyToolFeature(b,align);
+    TempDir temp;
+    auto path=temp.path/"direct.rad3d";
+    files::save(doc,path);
+    int schema=0;
+    auto opened=files::open(path,&schema);
+    std::string error;
+    check(schema==13 && opened.rebuildFeatureHistory(error) && volume(opened,a,726) &&
+          volume(opened,b,3200) && std::abs(opened.get(b).solid.center().x-5.5)<1e-6,"split replay");
+}
+
+void verifySweepFeature() {
+    constexpr double pi=std::numbers::pi;
+    Document doc;
+    Sketch section, path;
+    section.name=L"截面";
+    section.plane=Plane::base(0);
+    section.profiles={Profile::circle({0,0},2)};
+    path.name=L"路径";
+    path.plane=Plane::base(1);
+    path.profiles={Profile{{0,20},{{{7,20}}}},Profile{{0,0},{{{10,0}}}}};
+    const int a=doc.putSketch(section,true), b=doc.putSketch(path,true);
+    const int body=doc.applySweepFeature(a,0,b,1);
+    auto near=[&](const Document& d,double v) {
+        return std::abs(d.get(body).solid.metrics().volume_mm3-v)<1e-4;
+    };
+    check(near(doc,40*pi) && doc.feature(1).kind==FeatureKind::Sweep,"sweep uses selected path only");
+    doc.undo();
+    check(doc.bodies().empty(),"one undo removes sweep");
+    doc.redo();
+    TempDir temp;
+    auto file=temp.path/"sweep.rad3d";
+    files::save(doc,file);
+    int schema=0;
+    auto opened=files::open(file,&schema);
+    check(schema==12 && opened.feature(1).profileB==1 && near(opened,40*pi),"schema 12 sweep roundtrip");
+    auto curve=opened.sketch(b);
+    curve.profiles[1]=Profile{{0,0},{{{20,0},UV{10,10}}}};
+    std::string error;
+    check(opened.replaceSketch(curve,false,error) && near(opened,40*pi*pi),"sweep follows semicircle");
+    const auto step=temp.path/"sweep.step";
+    files::exportFile(opened,step,body);
+    Document imported;
+    const int roundtrip=files::importFile(imported,step);
+    check(std::abs(imported.get(roundtrip).solid.metrics().volume_mm3-40*pi*pi)<1e-4,
+          "STEP preserves semicircular sweep volume");
+    auto resized=opened.sketch(a);
+    resized.profiles[0].radius=1;
+    check(opened.replaceSketch(resized,false,error) && near(opened,10*pi*pi),"sweep follows section radius");
+    const auto rev=opened.revision();
+    auto swapped=curve;
+    std::swap(swapped.profiles[0],swapped.profiles[1]);
+    bool refused=false;
+    try { refused=!opened.replaceSketch(swapped,false,error); }
+    catch (const std::invalid_argument&) { refused=true; }
+    check(refused && opened.revision()==rev,"reordered path cannot steal a sweep reference");
+    curve.profiles[1].chain.push_back({{30,0},{},UV{24,0}});
+    check(!opened.replaceSketch(curve,false,error) && contains(error,"第 2") &&
+          opened.revision()==rev && near(opened,10*pi*pi),"sweep rejects break at edge 2 atomically");
+    opened.undo();
+    check(near(opened,40*pi*pi),"failed sweep leaves undo intact");
+}
+
+void verifyLoftFeature() {
+    constexpr double pi=std::numbers::pi;
+    auto volumeOf=[](const Document& current) {
+        double total=0;
+        for (const auto& body:current.bodies()) total+=body.solid.metrics().volume_mm3;
+        return total;
+    };
+    auto near=[](double a,double b,double eps=1e-4) { return std::abs(a-b)<=eps; };
+    auto planeAt=[](double z) { return Plane{Point{0,0,z},Point{0,0,1},Point{1,0,0}}; };
+
+    Document doc;
+    Sketch a;
+    a.name=L"截面 A";
+    a.plane=Plane::base(0);
+    a.support.datum=0;
+    a.profiles={Profile::rectangle({0,0},{10,10})};
+    const int aid=doc.putSketch(a,true);
+    Sketch b;
+    b.name=L"截面 B";
+    b.plane=planeAt(10);
+    b.profiles={Profile::rectangle({0,0},{10,10})};
+    const int bid=doc.putSketch(b,true);
+    const int body=doc.applyLoftFeature(aid,0,bid,0);
+    check(body==1 && near(volumeOf(doc),1000),"two aligned 10x10 squares loft to 1000 mm3");
+    check(doc.feature(1).kind==FeatureKind::Loft && doc.feature(1).sketchId==aid &&
+          doc.feature(1).sketchIdB==bid && doc.feature(1).profileA==0 &&
+          doc.feature(1).profileB==0 && doc.feature(1).resultBodyId==body,
+          "loft feature records both sections and the result body");
+    const auto metrics=doc.get(body).solid.metrics();
+    check(near(metrics.size_mm[0],10) && near(metrics.size_mm[1],10) &&
+          near(metrics.size_mm[2],10),"loft spans both section planes");
+
+    Sketch wider=doc.sketch(aid);
+    wider.profiles[0]=Profile::rectangle({0,0},{20,10});
+    std::string error;
+    check(doc.updateFeatureSketch(wider,error) && error.empty() && near(volumeOf(doc),1500),
+          "editing loft section A rebuilds the tapered solid");
+    Sketch taller=doc.sketch(bid);
+    taller.plane=planeAt(20);
+    check(doc.updateFeatureSketch(taller,error) && error.empty() && near(volumeOf(doc),3000),
+          "moving loft section B rebuilds over the new distance");
+    doc.undo();
+    check(near(volumeOf(doc),1500),"loft section edit is one undo step");
+    doc.redo();
+    check(near(volumeOf(doc),3000),"loft section edit redo restores the rebuilt solid");
+
+    TempDir temp;
+    const auto path=temp.path/"loft.rad3d";
+    files::save(doc,path);
+    int version=0;
+    auto reopened=files::open(path,&version);
+    check(version==11 && reopened.feature(1).kind==FeatureKind::Loft &&
+          reopened.feature(1).sketchId==aid && reopened.feature(1).sketchIdB==bid &&
+          near(volumeOf(reopened),3000),
+          "schema 11 persists the parametric loft feature");
+    Sketch back=reopened.sketch(bid);
+    back.plane=planeAt(10);
+    check(reopened.updateFeatureSketch(back,error) && error.empty() && near(volumeOf(reopened),1500),
+          "reopened loft rebuilds after its section plane is edited");
+    Sketch holed=reopened.sketch(aid);
+    holed.profiles.push_back(Profile::circle({5,5},2));
+    const double guardedVolume=volumeOf(reopened);
+    const uint64_t guardedRevision=reopened.revision();
+    const size_t guardedFeatures=reopened.featureHistory().list.size();
+    const bool rebuilt=reopened.updateFeatureSketch(holed,error);
+    check(!rebuilt && contains(error,"without holes") &&
+          near(volumeOf(reopened),guardedVolume) && reopened.revision()==guardedRevision &&
+          reopened.featureHistory().list.size()==guardedFeatures,
+          "a hole added to a loft section is rejected without modifying the document");
+
+    Document bad;
+    Sketch square;
+    square.name=L"方形";
+    square.plane=Plane::base(0);
+    square.profiles={Profile::rectangle({0,0},{10,10})};
+    const int sid=bad.putSketch(square,true);
+    Sketch circle;
+    circle.name=L"圆形";
+    circle.plane=planeAt(10);
+    circle.profiles={Profile::circle({5,5},4)};
+    const int cid=bad.putSketch(circle,true);
+    Sketch holedSection;
+    holedSection.name=L"带孔";
+    holedSection.plane=planeAt(10);
+    holedSection.profiles={Profile::rectangle({0,0},{10,10}),Profile::circle({5,5},2)};
+    const int hid=bad.putSketch(holedSection,true);
+    Sketch triangle;
+    triangle.name=L"三角";
+    triangle.plane=planeAt(10);
+    triangle.profiles={Profile{{0,0},{{{10,0}},{{0,10}},{{0,0}}}}};
+    const int tid=bad.putSketch(triangle,true);
+    Sketch samePlane;
+    samePlane.name=L"同面";
+    samePlane.plane=Plane::base(0);
+    samePlane.profiles={Profile::rectangle({0,0},{8,8})};
+    const int qid=bad.putSketch(samePlane,true);
+    auto rejectsLoft=[&](int sa,int pa,int sb,int pb,const char* needle,const char* what) {
+        const uint64_t before=bad.revision();
+        try {
+            bad.applyLoftFeature(sa,pa,sb,pb);
+            check(false,what);
+        } catch (const std::exception& e) {
+            check(contains(e.what(),needle) && bad.revision()==before &&
+                  bad.featureHistory().list.empty() && bad.bodies().empty(),what);
+        }
+    };
+    rejectsLoft(sid,0,cid,0,"incompatible section kinds","mixed circle and chain sections are rejected");
+    rejectsLoft(sid,0,hid,0,"without holes","loft rejects a section with an inner hole");
+    rejectsLoft(sid,0,tid,0,"edge count","loft rejects sections with different edge counts");
+    rejectsLoft(sid,0,qid,0,"same plane","loft rejects coplanar sections");
+    rejectsLoft(sid,0,cid,7,"out of range","loft rejects an out-of-range section contour");
+    check(near(volumeOf(bad),0),"failed loft attempts leave the document empty");
+}
+
+Profile splineLoop() {
+    constexpr double pi=std::numbers::pi;
+    Profile p;
+    p.start={10,0};
+    std::vector<UV> interior;
+    for (int i=1;i<8;++i) {
+        const double angle=i*pi/4;
+        interior.push_back({10*std::cos(angle),10*std::sin(angle)});
+    }
+    p.chain.push_back(Segment{p.start,std::nullopt,std::nullopt,interior});
+    return p;
+}
+
+void verifySplineFeature() {
+    constexpr double pi=std::numbers::pi;
+    auto volumeOf=[](const Document& current) {
+        double total=0;
+        for (const auto& body:current.bodies()) total+=body.solid.metrics().volume_mm3;
+        return total;
+    };
+    Profile loop=splineLoop();
+    check(loop.closed() && loop.chain.size()==1 && loop.vertexCount()==1 &&
+          loop.chain[0].spline.size()==7,"spline loop is one closed vertex-less-edge chain");
+    check(nearValue(loop.dimension(0),2*pi*10,1.0),"spline dimension follows its arc length");
+    check(nearValue(loop.chain[0].end.u,loop.start.u) &&
+          nearValue(loop.chain[0].end.v,loop.start.v),
+          "closed spline stores start as its endpoint");
+
+    const auto analysis=regions::analyze({loop});
+    check(analysis.ok() && analysis.regions.size()==1 && !analysis.regions[0].holes.size(),
+          "closed spline is a valid single region");
+    const double area=analysis.regions[0].area;
+    std::cout<<"INFO spline area "<<area<<" length "<<loop.dimension(0)<<std::endl;
+    check(area>295 && area<330,"closed spline area approximates the drawn circle");
+    {
+        std::vector<double> input;
+        auto add=[&](const UV& point) {
+            input.push_back(point.u);
+            input.push_back(point.v);
+        };
+        add(loop.start);
+        for (const UV& point : loop.chain[0].spline) add(point);
+        add(loop.start);
+        const int perSpan=8;
+        const int capacity=(int(input.size())/2-1)*perSpan+1;
+        std::vector<double> out(size_t(capacity)*2,0);
+        const int wrote=rad3d_spline_samples_v1(input.data(),int(input.size()/2),1,perSpan,
+                                                out.data(),capacity);
+        bool onCircle=true;
+        for (int i=0;i<wrote;++i)
+            if (!nearValue(std::hypot(out[2*i],out[2*i+1]),10,0.4)) onCircle=false;
+        check(wrote==capacity && nearValue(out[0],10) && nearValue(out[1],0) &&
+              onCircle && nearValue(out[2*(wrote-1)],10),
+              "C ABI spline samples span the closed loop and stay on the drawn circle");
+    }
+    Solid solid=Solid::form(Plane::base(0),loop,Form::Extrude,10);
+    const double volume=solid.metrics().volume_mm3;
+    std::cout<<"INFO spline volume "<<volume<<std::endl;
+    check(nearValue(volume,area*10,area*0.08) && volume>2950 && volume<3300,
+          "a closed spline extrudes to a valid solid");
+
+    {
+        Sketch bad;
+        bad.plane=Plane::base(0);
+        Profile k=loop;
+        k.chain[0].through=UV{0,0};
+        bad.profiles={k};
+        bool rejected=false;
+        try { bad.validate(); } catch (const std::exception&) { rejected=true; }
+        check(rejected,"spline with an arc through point is rejected");
+        bad.profiles={loop};
+        bad.profiles[0].chain[0].spline[2]=bad.profiles[0].chain[0].spline[1];
+        rejected=false;
+        try { bad.validate(); } catch (const std::exception&) { rejected=true; }
+        check(rejected,"spline with a repeated knot is rejected");
+        bad.profiles={loop};
+        Constraint c;
+        c.kind=ConstraintKind::Horizontal;
+        c.a.contour=0; c.a.vertex=0; c.edge=0;
+        check(!constraints::add(bad,c).ok() &&
+              constraints::editDimension(bad,0,0,5).code==constraints::Code::InvalidReference,
+              "splines reject straight-line constraints and numeric dimensions");
+    }
+
+    Document doc;
+    SketchFeatureRequest request;
+    request.sketch.plane=Plane::base(0);
+    request.sketch.name=L"样条轮廓";
+    request.sketch.visible=true;
+    request.sketch.profiles={loop};
+    request.operation=FeatureOp::NewBody;
+    request.form=0;
+    request.extent=10;
+    request.name=L"样条实体";
+    request.keepSketchVisible=true;
+    const int body=doc.applySketchFeature(request);
+    const double initial=doc.get(body).solid.metrics().volume_mm3;
+    check(body>0 && doc.sketches().size()==1 && nearValue(initial,volume,1e-6),
+          "document forms a solid from the spline sketch");
+
+    TempDir temp;
+    const auto path=temp.path/"spline.rad3d";
+    files::save(doc,path);
+    const auto bytes=readBytes(path);
+    check(contains(bytes,"\"schemaVersion\":15") && contains(bytes,"\"sketch-spline-v1\"") &&
+          contains(bytes,"\"spline\""),"spline saves as schema 15 with the sketch-spline feature");
+    int schema=0;
+    auto opened=files::open(path,&schema);
+    check(schema==15 && opened.sketches().size()==1 &&
+          opened.sketches()[0].profiles.size()==1 &&
+          opened.sketches()[0].profiles[0].closed() &&
+          opened.sketches()[0].profiles[0].chain[0].spline.size()==7,
+          "schema 15 reopens the spline with all interior knots");
+    std::string reason;
+    check(opened.rebuildFeatureHistory(reason) && nearValue(volumeOf(opened),initial,1e-3),
+          "spline extrusion rebuilds from persisted geometry");
+
+    // Transforms (rotate/mirror/pattern instances) must carry the spline knots.
+    Sketch rotated=opened.sketch(opened.sketches()[0].id);
+    auto rotate=sketch_tools::Request{"rotate"};
+    rotate.contours={0};
+    rotate.value=90;
+    sketch_tools::apply(rotated,rotate);
+    check(rotated.profiles.size()==1 && rotated.profiles[0].chain[0].spline.size()==7 &&
+          nearValue(rotated.profiles[0].chain[0].spline[0].u,-7.0710678,1e-2) &&
+          nearValue(rotated.profiles[0].chain[0].spline[0].v,7.0710678,1e-2) &&
+          nearValue(rotated.profiles[0].chain[0].spline[1].u,-10,1e-2) &&
+          nearValue(rotated.profiles[0].chain[0].spline[1].v,0,1e-2),
+          "rotate transforms interior spline knots with the curve");
+    Sketch patterned=opened.sketch(opened.sketches()[0].id);
+    auto pattern=sketch_tools::Request{"linearPattern"};
+    pattern.contours={0};
+    pattern.count=2;
+    pattern.point={30,0};
+    sketch_tools::apply(patterned,pattern);
+    check(patterned.profiles.size()==2 && patterned.profiles[1].chain[0].spline.size()==7 &&
+          nearValue(patterned.profiles[1].start.u,40,1e-5) &&
+          nearValue(patterned.profiles[1].chain[0].spline[0].u,37.0710678,1e-2),
+          "linear pattern copies the spline knots shifted with its instance");
+    Sketch trimmed=opened.sketch(opened.sketches()[0].id);
+    auto trim=sketch_tools::Request{"trim"};
+    trim.contours={0};
+    trim.edge=0;
+    trim.point={10,0};
+    bool trimRejected=false;
+    try { sketch_tools::apply(trimmed,trim); } catch (const std::exception& e) {
+        trimRejected=std::string(e.what()).find("样条暂不支持修剪")!=std::string::npos;
+    }
+    check(trimRejected,"trim rejects spline edges with a clear message");
+    bool offsetRejected=false;
+    auto offset=sketch_tools::Request{"offset"};
+    offset.contours={0};
+    offset.value=1;
+    try { sketch_tools::apply(trimmed,offset); } catch (const std::exception& e) {
+        offsetRejected=std::string(e.what()).find("样条暂不支持偏移")!=std::string::npos;
+    }
+    check(offsetRejected,"offset rejects spline edges with a clear message");
+}
+
+Profile splineChain() {
+    Profile p;
+    p.start={0,20};
+    p.chain.push_back(Segment{{20,20}});
+    p.chain.push_back(Segment{{30,35},std::nullopt,std::nullopt,{{23,31},{27,34}}});
+    p.chain.push_back(Segment{{0,20}});
+    return p;
+}
+
+void verifyEraseSelection() {
+    Sketch s;
+    s.plane=Plane::base(0);
+    s.name=L"删除测试";
+    s.profiles={Profile::rectangle({0,0},{20,10}),Profile::circle({50,0},5),splineChain()};
+    Constraint c;
+    c.kind=ConstraintKind::Horizontal; c.a.contour=0; c.a.vertex=0; c.edge=0; c.id=1;
+    check(constraints::add(s,c).ok(),"erase fixture: horizontal constraint accepted");
+    c=Constraint{}; c.kind=ConstraintKind::Radius; c.a.contour=1; c.a.vertex=0; c.id=2; c.value=5;
+    check(constraints::add(s,c).ok(),"erase fixture: radius constraint accepted");
+    c=Constraint{}; c.kind=ConstraintKind::Horizontal; c.a.contour=2; c.a.vertex=0; c.edge=0; c.id=3;
+    check(constraints::add(s,c).ok(),"erase fixture: spline-chain horizontal constraint accepted");
+    check(constraints::check(s).ok(),"erase fixture: initial sketch checks clean");
+
+    Sketch batch=s;
+    constraints::eraseSelection(batch,{{0,0},{1,0}});
+    check(batch.profiles.size()==2 && batch.profiles[0].chain.size()==3 && !batch.profiles[0].closed(),
+          "batch erase drops the selected edge and circle and keeps the spline chain");
+    check(batch.profiles[1].chain.size()==3 && batch.profiles[1].chain[1].spline.size()==2,
+          "batch erase leaves an untouched spline chain and its knots intact");
+    check(batch.constraints.size()==1 && batch.constraints[0].id==3 &&
+          batch.constraints[0].a.contour==1,
+          "batch erase prunes edited contours and shifts higher constraint references");
+    batch.validate();
+    check(constraints::check(batch).ok(),"batch-erased sketch remains valid");
+
+    Sketch rect;
+    rect.plane=Plane::base(0);
+    rect.name=L"矩形";
+    rect.profiles={Profile::rectangle({0,0},{20,10})};
+    constraints::eraseSelection(rect,{{0,0},{0,2}});
+    check(rect.profiles.size()==1 && rect.profiles[0].chain.size()==2 &&
+          !rect.profiles[0].closed() &&
+          nearValue(rect.profiles[0].start.u,20) && nearValue(rect.profiles[0].start.v,0) &&
+          nearValue(rect.profiles[0].chain[0].end.u,20) && nearValue(rect.profiles[0].chain[0].end.v,10) &&
+          rect.profiles[0].chain[1].restart.has_value() &&
+          nearValue(rect.profiles[0].chain[1].restart->u,0) &&
+          nearValue(rect.profiles[0].chain[1].restart->v,10) &&
+          nearValue(rect.profiles[0].chain[1].end.u,0) && nearValue(rect.profiles[0].chain[1].end.v,0),
+          "two non-adjacent edges of one closed chain leave two marked runs");
+    rect.validate();
+    constraints::eraseSelection(rect,{{0,0}});
+    check(rect.profiles.empty(),
+          "erasing one of two remaining edges removes the whole profile");
+
+    // C ABI: one batch command is one undo step; legacy single erase still works.
+    Document doc;
+    std::string error;
+    check(doc.replaceSketch(s,false,error),"sketch-only document created for C ABI erase");
+    TempDir temp;
+    const auto path=temp.path/"erase.rad3d";
+    files::save(doc,path);
+    rad3d_session* raw=rad3d_open_project(path.string().c_str());
+    check(raw!=nullptr,"schema 15 sketch-only project opens through the C API");
+    struct Closer { rad3d_session* p; ~Closer(){ if(p) rad3d_session_destroy(p); } } closer{raw};
+    const std::string before=rad3d_sketches_json(raw);
+    const char* picks=R"({"action":"erase","id":1,"picks":[{"kind":"edge","contour":0,"index":0},{"kind":"circle","contour":1,"index":0}]})";
+    rad3d_session* erased=rad3d_sketch_next(raw,rad3d_revision(raw),picks);
+    check(erased!=nullptr,"C ABI erases a batch of sketch elements");
+    if (erased) {
+        const std::string after=rad3d_sketches_json(erased);
+        check(countOf(after,"\"radius\":")==2 && contains(after,"\"spline\"") &&
+              !contains(after,"\"kind\":\"radius\"") && contains(after,"\"contour\":1"),
+              "C ABI batch erase returns the edited sketch in one snapshot");
+        check(rad3d_undo(erased)==0 && rad3d_sketches_json(erased)==before,
+              "one undo restores every element removed by the batch");
+        check(rad3d_can_redo(erased)==1 &&
+              rad3d_redo(erased)==0 && rad3d_sketches_json(erased)==after,
+              "batch erase is a single redo step");
+        rad3d_session_destroy(erased);
+    }
+    rad3d_session* legacy=rad3d_sketch_next(raw,rad3d_revision(raw),
+        R"({"action":"erase","id":1,"contour":0,"edge":0})");
+    check(legacy!=nullptr && countOf(rad3d_sketches_json(legacy),"\"radius\":")==3,
+          "legacy single-element erase C ABI remains supported");
+    if (legacy) {
+        check(rad3d_undo(legacy)==0 && rad3d_sketches_json(legacy)==before,
+              "legacy erase still has a single undo step");
+        rad3d_session_destroy(legacy);
+    }
+    rad3d_session* vertex=rad3d_sketch_next(raw,rad3d_revision(raw),
+        R"({"action":"erase","id":1,"picks":[{"kind":"vertex","contour":0,"index":0}]})");
+    check(vertex==nullptr &&
+          std::string(rad3d_last_error()).find("请选择独立点、边或圆")!=std::string::npos,
+          "vertex-only delete is rejected without changing the source");
+    if (vertex) rad3d_session_destroy(vertex);
+    rad3d_session_destroy(raw);
+    closer.p=nullptr;
+}
+
+void verifyHandledSplines() {
+    auto makeFit=[](const std::vector<UV>& full,const std::vector<UV>& handles) {
+        Profile p;
+        p.start=full.front();
+        Segment s;
+        s.end=full.back();
+        s.splineKind=SplineKind::Fit;
+        s.spline.assign(full.begin()+1,full.end()-1);
+        s.splineHandles=handles;
+        p.chain={s};
+        return p;
+    };
+    auto makeControl=[](const std::vector<UV>& control) {
+        Profile p;
+        p.start=control.front();
+        Segment s;
+        s.end=control.back();
+        s.splineKind=SplineKind::Control;
+        s.spline.assign(control.begin()+1,control.end()-1);
+        p.chain={s};
+        return p;
+    };
+    auto profileSamples=[](const Profile& profile,int perSpan) {
+        const Segment& segment=profile.chain[0];
+        std::vector<double> uv,handles;
+        auto add=[&](const UV& point){ uv.push_back(point.u); uv.push_back(point.v); };
+        add(profile.start);
+        for (const UV& knot:segment.spline) add(knot);
+        add(segment.end);
+        for (const UV& handle:segment.splineHandles) { handles.push_back(handle.u); handles.push_back(handle.v); }
+        const int count=int(uv.size()/2);
+        const int spans=std::max(1,count-1);
+        const int effective=segment.splineKind==SplineKind::Control
+            ? std::max(perSpan,8*spans) : spans*perSpan;
+        const int capacity=effective+1;
+        std::vector<double> out(size_t(capacity)*2,0);
+        const int wrote=rad3d_spline_samples_v2(uv.data(),count,
+            handles.empty()?nullptr:handles.data(),int(handles.size()/2),
+            int(segment.splineKind),perSpan,out.data(),capacity);
+        std::vector<UV> points;
+        for (int i=0;i<wrote;++i) points.push_back({out[2*i],out[2*i+1]});
+        return points;
+    };
+    {
+        double points[]={0,0, 3,4, 12,-2, 20,3};
+        double arms[16]{};
+        unsigned char pins[4]{};
+        check(rad3d_spline_fit_v1(points,4,arms,pins,0)==1,"centripetal natural fit");
+        for (int i=1;i<3;++i) {
+            auto chord=[&](int j){return std::hypot(points[2*j]-points[2*j-2],points[2*j+1]-points[2*j-1]);};
+            for (int axis=0;axis<2;++axis) {
+                const int k=4*i+axis;
+                const double p=points[2*i+axis];
+                check(nearValue((p-arms[k])/std::sqrt(chord(i)),(arms[k+2]-p)/std::sqrt(chord(i+1)),1e-8),
+                      "first derivatives match");
+                check(nearValue((p-2*arms[k]+arms[k-2])/chord(i),(p-2*arms[k+2]+arms[k+4])/chord(i+1),1e-8),
+                      "second derivatives match");
+            }
+        }
+        pins[1]=1;
+        arms[4]=2; arms[5]=4; arms[6]=5; arms[7]=4;
+        check(rad3d_spline_fit_v1(points,4,arms,pins,0) && arms[4]==2 && arms[6]==5 &&
+              rad3d_spline_fit_v1(points,4,arms,pins,1) && !pins[0] && pins[1] && !pins[2] && !pins[3],
+              "manual tangent is preserved and recovered");
+        points[2]=points[3]=0;
+        check(!rad3d_spline_fit_v1(points,4,arms,pins,0),"reject coincident fit points");
+    }
+    {
+        auto local=makeControl({{0,0},{5,4},{10,6},{15,1},{20,7},{25,6},{30,1},{35,0}});
+        local.chain[0].splineKind=SplineKind::ControlBSpline;
+        const auto before=profileSamples(local,80);
+        local.chain[0].spline[0].v+=5;
+        const auto after=profileSamples(local,80);
+        check(before.size()==81 && after.size()==81 && !nearValue(before[10].v,after[10].v) &&
+              nearValue(before[60].v,after[60].v,1e-9),"bounded control spline has local support");
+        Sketch sketch;
+        sketch.name=L"控制曲线";
+        sketch.plane=Plane::base(0);
+        sketch.profiles={local};
+        Document doc;
+        std::string why;
+        check(doc.replaceSketch(sketch,false,why),"control B-spline accepted");
+        TempDir dir;
+        const auto file=dir.path/"control4.rad3d";
+        files::save(doc,file);
+        int schema=0;
+        auto opened=files::open(file,&schema);
+        check(schema==17 && opened.sketches().at(0).profiles.at(0).chain.at(0).splineKind==SplineKind::ControlBSpline,
+              "control B-spline schema 17 roundtrip");
+    }
+    const std::vector<UV> fitKnots={{0,0},{10,10},{20,0}};
+    const std::vector<UV> fitHandles={{0,0},{4,0},{6,10},{14,10},{16,0},{20,0}};
+    Profile fit=makeFit(fitKnots,fitHandles);
+    check(!fit.closed() && fit.chain.size()==1 && !fit.chain[0].spline.empty(),
+          "fit spline stores on-curve knots and tangent handles");
+    check(fit.dimension(0)>20,"fit spline dimension follows the Hermite curve");
+    {
+        Sketch sk;
+        sk.name=L"拟合样条";
+        sk.plane=Plane::base(0);
+        sk.profiles={fit};
+        sk.validate();
+        const auto samples=profileSamples(sk.profiles[0],8);
+        check(samples.size()==(fitKnots.size()-1)*8+1 &&
+              nearValue(samples.front().u,0) && nearValue(samples.back().u,20),
+              "fit cubic Hermite chain samples both spans");
+        check(nearValue(samples[4].u,5,0.2) && samples[4].v>2.0,
+              "fit spline passes through its interior knot neighborhood");
+        Profile closed;
+        closed.start=fit.start;
+        closed.chain=fit.chain;
+        closed.chain.push_back(Segment{closed.start});
+        const auto analysis=regions::analyze({closed});
+        check(analysis.ok() && analysis.regions.size()==1 && analysis.regions[0].area>40,
+              "fit spline plus closing line forms a valid region");
+        Solid solid=Solid::form(Plane::base(0),closed,Form::Extrude,10);
+        check(nearValue(solid.metrics().volume_mm3,analysis.regions[0].area*10,analysis.regions[0].area*0.2),
+              "fit spline region extrudes through the shared OCCT curve");
+    }
+    // Quadratic and cubic Bezier control polygons: A,C are on-curve endpoints,
+    // B (and C) are external control points; the whole curve is one Bezier.
+    Profile quad=makeControl({{0,0},{10,12},{20,0}});
+    {
+        Sketch sk;
+        sk.name=L"控制样条";
+        sk.plane=Plane::base(0);
+        sk.profiles={quad};
+        sk.validate();
+        const auto samples=profileSamples(quad,16);
+        check(samples.size()==17 && nearValue(samples[8].u,10,1e-6) && nearValue(samples[8].v,6,1e-6),
+              "quadratic Bezier A-B-C has its midpoint at (A+2B+C)/4");
+        Profile closed;
+        closed.start=quad.start;
+        closed.chain=quad.chain;
+        closed.chain.push_back(Segment{closed.start});
+        const auto analysis=regions::analyze({closed});
+        check(analysis.ok() && analysis.regions.size()==1 && analysis.regions[0].area>50,
+              "quadratic Bezier plus closing line forms a valid region");
+        Solid solid=Solid::form(Plane::base(0),closed,Form::Extrude,10);
+        check(nearValue(solid.metrics().volume_mm3,analysis.regions[0].area*10,analysis.regions[0].area*0.2),
+              "quadratic Bezier region extrudes through the shared OCCT curve");
+    }
+    Profile cubic=makeControl({{0,0},{8,15},{14,-5},{24,6}});
+    {
+        Sketch sk;
+        sk.name=L"三次控制样条";
+        sk.plane=Plane::base(0);
+        sk.profiles={cubic};
+        sk.validate();
+        const auto samples=profileSamples(cubic,16);
+        const size_t mid=samples.size()/2;
+        const double ex=(0+3*8+3*14+24)/8.0, ey=(0+3*15+3*(-5)+6)/8.0;
+        check(samples.size()%2==1 && nearValue(samples[mid].u,ex,1e-6) && nearValue(samples[mid].v,ey,1e-6),
+              "cubic Bezier A-B-C-D has its midpoint at (A+3B+3C+D)/8");
+    }
+    Profile quartic=makeControl({{0,0},{4,8},{10,-4},{16,10},{24,0}});
+    {
+        Sketch sk;
+        sk.name=L"四次控制样条";
+        sk.plane=Plane::base(0);
+        sk.profiles={quartic};
+        sk.validate();
+        const auto samples=profileSamples(quartic,16);
+        check(samples.size()>=33 && quartic.chain[0].spline.size()==3,
+              "five control points form a quartic Bezier (N-degree continuation)");
+    }
+    {
+        Sketch bad;
+        bad.name=L"坏手柄";
+        bad.plane=Plane::base(0);
+        Profile broken=fit;
+        broken.chain[0].splineHandles.pop_back();
+        bad.profiles={broken};
+        bool rejected=false;
+        try { bad.validate(); } catch (const std::exception&) { rejected=true; }
+        check(rejected,"fit spline rejects a mismatched handle list");
+        bad.profiles={quad};
+        bad.profiles[0].chain[0].splineHandles={{0,0},{1,1},{2,2},{3,3},{4,4}};
+        rejected=false;
+        try { bad.validate(); } catch (const std::exception&) { rejected=true; }
+        check(rejected,"control spline rejects a mismatched handle list");
+    }
+    // Mode-aware samples and schema 16 round trip.
+    {
+        std::vector<double> full={0,0,10,10,20,0};
+        std::vector<double> handles={0,0,4,0,6,10,14,10,16,0,20,0};
+        std::vector<double> out(17*2,0);
+        const int wrote=rad3d_spline_samples_v2(full.data(),3,handles.data(),6,1,8,out.data(),17);
+        check(wrote==17 && nearValue(out[0],0) && nearValue(out[32],20),
+              "C ABI v2 samples a fit Hermite chain");
+        std::vector<double> control={0,0,10,12,20,0};
+        const int quadWrote=rad3d_spline_samples_v2(control.data(),3,nullptr,0,2,16,out.data(),17);
+        check(quadWrote==17 && nearValue(out[16],10,1e-6) && nearValue(out[17],6,1e-6),
+              "C ABI v2 samples a quadratic Bezier control polygon");
+    }
+    {
+        Document doc;
+        Sketch sk;
+        sk.name=L"两种样条模式";
+        sk.plane=Plane::base(0);
+        sk.profiles={fit,quad,cubic,quartic};
+        std::string error;
+        check(doc.replaceSketch(sk,false,error),"mode spline document created");
+        TempDir temp;
+        const auto path=temp.path/"modes.rad3d";
+        files::save(doc,path);
+        const auto bytes=readBytes(path);
+        check(contains(bytes,"\"schemaVersion\":16") && contains(bytes,"\"sketch-spline-modes-v1\"") &&
+              contains(bytes,"\"splineKind\":\"fit\"") && contains(bytes,"\"splineKind\":\"control\"") &&
+              contains(bytes,"\"splineHandles\""),
+              "fit/control splines persist as schema 16 with the mode feature flag");
+        int schema=0;
+        auto opened=files::open(path,&schema);
+        check(schema==16 && opened.sketches().size()==1 &&
+              opened.sketches()[0].profiles.size()==4 &&
+              opened.sketches()[0].profiles[0].chain[0].splineKind==SplineKind::Fit &&
+              opened.sketches()[0].profiles[0].chain[0].splineHandles.size()==6 &&
+              opened.sketches()[0].profiles[1].chain[0].splineKind==SplineKind::Control &&
+              opened.sketches()[0].profiles[3].chain[0].spline.size()==3,
+              "schema 16 reopens fit knots, handles and N-degree Bezier control polygons");
+        rad3d_session* raw=rad3d_open_project(path.string().c_str());
+        check(raw!=nullptr,"schema 16 project opens through the C API");
+        if (raw) rad3d_session_destroy(raw);
+        auto rotated=opened.sketch(opened.sketches()[0].id);
+        auto rotate=sketch_tools::Request{"rotate"};
+        rotate.contours={0,1};
+        rotate.value=90;
+        sketch_tools::apply(rotated,rotate);
+        check(rotated.profiles[0].chain[0].splineKind==SplineKind::Fit &&
+              rotated.profiles[0].chain[0].splineHandles.size()==6 &&
+              nearValue(rotated.profiles[0].chain[0].splineHandles[1].u,0,1e-2) &&
+              nearValue(rotated.profiles[0].chain[0].splineHandles[1].v,4,1e-2) &&
+              rotated.profiles[1].chain[0].splineKind==SplineKind::Control &&
+              nearValue(rotated.profiles[1].chain[0].spline[0].u,-12,1e-2),
+              "rotate transforms fit handles and control points with their mode");
+        auto trim=sketch_tools::Request{"trim"};
+        trim.contours={0}; trim.edge=0; trim.point={0,0};
+        bool trimRejected=false;
+        try { sketch_tools::apply(rotated,trim); } catch (const std::exception& e) {
+            trimRejected=std::string(e.what()).find("样条暂不支持修剪")!=std::string::npos;
+        }
+        check(trimRejected,"trim rejects fit splines with a clear message");
+    }
+}
 } // namespace
 
 void verifyFeaturesIO() {
@@ -1547,6 +2635,26 @@ void verifyFeaturesIO() {
     {
         TempDir temp;
         tempPath=temp.path;
+        Document rotor;
+        const int id=rotor.add(L"绕边",Solid::box(20,10,5));
+        ToolParams turn;
+        turn.kind=ToolKind::RotateEdge;
+        turn.elements={1};
+        turn.value=std::numbers::pi/2;
+        auto axis=rotor.get(id).solid.edgeFingerprint(1);
+        rotor.applyToolFeature(id,turn);
+        const auto path=temp.path/"axis.rad3d";
+        files::save(rotor,path);
+        auto reopened=files::open(path);
+        check(reopened.feature(1).tool.kind==ToolKind::RotateEdge &&
+              reopened.feature(1).edgeRefs.size()==1,"edge rotation persists reference");
+        auto changed=reopened.feature(1);
+        changed.tool.value=-std::numbers::pi/2;
+        std::string reason;
+        check(reopened.updateFeature(1,changed,reason),"edge rotation rebuilds");
+        const auto fixed=reopened.get(id).solid.edgeFingerprint(1);
+        check(std::hypot(fixed.midpoint.x-axis.midpoint.x,fixed.midpoint.y-axis.midpoint.y,
+                         fixed.midpoint.z-axis.midpoint.z)<1e-6,"rotation preserves axis midpoint");
         auto scenario=buildScenario();
         verifyV5Fixtures(temp);
         verifyV6Fixtures(temp);
@@ -1555,6 +2663,14 @@ void verifyFeaturesIO() {
         verifyBrokenAndFlags(temp,scenario);
         verifySyntheticHistories(temp,scenario);
         verifyRejections(temp,scenario);
+        verifySketchSupports();
+        verifySplineFeature();
+        verifyEraseSelection();
+        verifyHandledSplines();
+        verifyAdvancedSolids();
+        verifyDirectEdits();
+        verifySweepFeature();
+        verifyLoftFeature();
     }
     check(!std::filesystem::exists(tempPath),"temporary features IO directory is removed");
     std::cout<<"Features IO checks: PASS ("<<passed<<")"<<std::endl;
