@@ -55,3 +55,5 @@ RAPIDJSON_INCLUDE_DIR="$(brew --prefix rapidjson)/include" ./scripts/build-ipad.
 | 自检卡住或拿错包 | 核对 Xcode 开发目录、模拟器启动状态、构建配置和运行目标。保留失败阶段日志，勿盲目清空用户数据 |
 
 接任务先看[目录与调用路径](docs/engineering/structure.md)，填写[工作单](docs/templates/task.md)。交付时附实际命令、结果、未验项与回退办法。只有文档变化时按[文档审查](docs/engineering/review.md)检查链接、状态和改动范围。
+
+结构或路径变更后运行 `python3 -B scripts/check-structure.py`；CI 在干净检出中执行同一检查，负向注入只在临时副本中进行。

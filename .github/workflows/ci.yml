@@ -145,10 +145,33 @@ jobs:
           cmake --build build/mac --parallel 4
           ctest --test-dir build/mac --output-on-failure --no-tests=error
 
+      - name: Create isolated Gmsh venv and verify initialize/finalize
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv build/gmsh-venv
+          build/gmsh-venv/bin/python -m pip install --no-cache-dir "gmsh==4.15.2"
+          echo "$PWD/build/gmsh-venv/bin" >> "$GITHUB_PATH"
+          build/gmsh-venv/bin/python - <<'PY'
+          import gmsh
+          gmsh.initialize()
+          gmsh.finalize()
+          print(f"PASS isolated gmsh venv version={gmsh.__version__}")
+          PY
+
       - name: Verify STEP hole position including mirrored counterexample
         shell: bash
         run: |
-          python3 -m pip install --no-cache-dir --target build/pydeps "gmsh==4.15.2"
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          import gmsh
+          if "build/gmsh-venv" not in sys.executable:
+              raise SystemExit(f"Gmsh venv interpreter not active across steps: {sys.executable}")
+          gmsh.initialize()
+          gmsh.finalize()
+          print(f"PASS step interpreter gmsh version={gmsh.__version__}")
+          PY
           bash scripts/test-step-hole.sh build/mac
 
       - name: Run static iPad Q05 offline/privacy audit
@@ -240,9 +263,19 @@ jobs:
         shell: bash
         run: brew install rapidjson
 
-      - name: Install Gmsh Python binding into build/pydeps
+      - name: Create isolated Gmsh venv and verify initialize/finalize
         shell: bash
-        run: python3 -m pip install --no-cache-dir --target build/pydeps "gmsh==4.15.2"
+        run: |
+          set -euo pipefail
+          python3 -m venv build/gmsh-venv
+          build/gmsh-venv/bin/python -m pip install --no-cache-dir "gmsh==4.15.2"
+          echo "$PWD/build/gmsh-venv/bin" >> "$GITHUB_PATH"
+          build/gmsh-venv/bin/python - <<'PY'
+          import gmsh
+          gmsh.initialize()
+          gmsh.finalize()
+          print(f"PASS isolated gmsh venv version={gmsh.__version__}")
+          PY
 
       - name: Read pinned OCCT revision
         id: occt
@@ -273,6 +306,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          import gmsh
+          if "build/gmsh-venv" not in sys.executable:
+              raise SystemExit(f"Gmsh venv interpreter not active across steps: {sys.executable}")
+          gmsh.initialize()
+          gmsh.finalize()
+          print(f"PASS simulator interpreter gmsh version={gmsh.__version__}")
+          PY
           udid=""
           cleanup() {
             if [[ -n "$udid" ]]; then
@@ -307,8 +349,13 @@ jobs:
                        and (not supported or d["identifier"] in supported)]
               if not ipads:
                   continue
+              # Prefer a fixed smaller-screen iPad mini on the same runtime for CI perf stability.
+              mini = [d for d in ipads if d["name"] == "iPad mini (A17 Pro)"]
+              if not mini:
+                  mini = sorted([d for d in ipads if d["name"].startswith("iPad mini")],
+                                key=lambda d: d["name"])
               preferred = [d for d in ipads if d["name"] == "iPad Air 11-inch (M4)"]
-              chosen = preferred[0] if preferred else sorted(ipads, key=lambda d: d["name"])[0]
+              chosen = (mini or preferred or sorted(ipads, key=lambda d: d["name"]))[0]
               print(f"{chosen['identifier']}\t{runtime['identifier']}\t{chosen['name']}\t{runtime.get('name', '')}")
               break
           else:
@@ -325,6 +372,8 @@ jobs:
           echo "Created CI simulator $udid ($dev_name, $runtime_name)"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
+          # Let first-boot launchd/SpringBoard background work settle before UI and perf probes.
+          sleep 30
           ./scripts/test-ipad.sh "$udid"
 
       - name: Independently read back CI simulator STEP exports with Gmsh

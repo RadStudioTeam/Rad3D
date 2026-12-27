@@ -11,7 +11,7 @@
 2. 阅读[文档中心](docs/README.md)、[当前状态](STATUS.md)和[执行计划](docs/engineering/plan.md)。从[工程地图](docs/engineering/structure.md)核对实际入口。首次参与见[开发指南](DEVELOPMENT.md)。
 3. 生产架构 A–E 方向已批准，见[决策记录](docs/decisions/0001-modeling.md)。[迁移计划](docs/10-production-architecture.md)中的拟议能力不可当作已实现。这里的 Agent 指协助开发的参与者，产品内建模 Agent 属于后续能力。
 4. 按[工作单](docs/templates/task.md)说明范围、不变行为、风险、验收与回退。小改动直接在交接说明中写清。涉及文件、公开接口、模型引用、导出或权限时，明确旧工程、失败和授权边界。
-5. 按[审查矩阵](docs/engineering/review.md)选择与变更相符的检查。只改规范文字时核对文档和真实实现，不因提及草图就声称修改了草图功能。涉及用户可见界面时遵守[样式与文案](docs/engineering/style.md)。
+5. 按[审查矩阵](docs/engineering/review.md)选择与变更相符的检查。只改规范文字时核对文档和真实实现，不因提及草图就声称修改了草图功能。涉及用户可见界面时遵守[样式与文案](docs/engineering/style.md)。涉及工程结构、CMake 或迁移路径时运行 `python3 -B scripts/check-structure.py`；CI 在干净检出中执行同一检查。
 6. 交接列出本次文件、实际命令及结果、未验证项和下一步。历史报告、未提交工作区和最终候选分别记录。取得新证据后更新[报告索引](docs/reports/README.md)与对应计划，不改写历史结论。
 
 
