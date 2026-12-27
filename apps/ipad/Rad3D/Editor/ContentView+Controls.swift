@@ -514,11 +514,14 @@ extension ContentView {
     }
 
     var orientationControl: some View {
-        ZStack(alignment: .top) {
-            ViewCube(camera: showingSketch ? sketchViewCubeCamera : camera) { direction in
-                if showingSketch { resetSketchToPlanarView() }
+        let cubeCamera = showingSketch ? sketchViewCubeCamera : camera
+        let cubeSelectsSketchView = showingSketch
+        return ZStack(alignment: .top) {
+            ViewCube(yaw: cubeCamera.yaw, tilt: cubeCamera.tilt,
+                     selectsSketchView: cubeSelectsSketchView, light: SketchStyle.isLight) { direction in
+                if cubeSelectsSketchView { resetSketchToPlanarView() }
                 else { selectView(direction) }
-            }
+            }.equatable()
             HStack(spacing: 54) {
                 ForEach([-1,1], id: \.self) { sign in
                     Button { rotateWorkspace(CGFloat(sign)) } label: {

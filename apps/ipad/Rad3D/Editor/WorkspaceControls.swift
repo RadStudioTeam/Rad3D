@@ -474,9 +474,21 @@ private struct CubeFace: Identifiable {
     var id: Direction { direction }
 }
 
-struct ViewCube: View {
-    let camera: Camera
+struct ViewCube: View, Equatable {
+    // Only yaw/tilt orient the cube. Keeping pan/zoom out of its stored inputs
+    // lets SwiftUI skip redrawing the cube while the viewport camera pans.
+    let yaw: Float
+    let tilt: Float
+    let selectsSketchView: Bool
+    let light: Bool
     let onSelect: (Direction) -> Void
+
+    // The callback's branch is selected by `selectsSketchView`; its actions read
+    // stable state storage, so closure identity alone must not redraw the cube.
+    static func == (lhs: ViewCube, rhs: ViewCube) -> Bool {
+        lhs.yaw == rhs.yaw && lhs.tilt == rhs.tilt
+            && lhs.selectsSketchView == rhs.selectsSketchView && lhs.light == rhs.light
+    }
 
     private let cubeFaces: [CubeFace] = [
         .init(direction: .right, normal: [1, 0, 0], vertices: [[1, -1, -1], [1, -1, 1], [1, 1, 1], [1, 1, -1]], label: AppText.text("Right")),
@@ -488,7 +500,7 @@ struct ViewCube: View {
     ]
 
     private func rotate(_ p: SIMD3<Float>) -> SIMD3<Float> {
-        let a = camera.yaw, b = camera.tilt
+        let a = yaw, b = tilt
         let xy = SIMD2(cos(a) * p.x - sin(a) * p.y, sin(a) * p.x + cos(a) * p.y)
         return SIMD3(xy.x, cos(b) * xy.y - sin(b) * p.z, sin(b) * xy.y + cos(b) * p.z)
     }
@@ -516,7 +528,7 @@ struct ViewCube: View {
             let points = face.vertices.map { project($0, in: size) }
             let center = CGPoint(x: points.map(\.x).reduce(0, +) / CGFloat(points.count),
                                  y: points.map(\.y).reduce(0, +) / CGFloat(points.count))
-            let base = SketchStyle.isLight ? 0.70 : 0.14
+            let base = light ? 0.70 : 0.14
             return ProjectedFace(direction: face.direction, label: face.label, points: points,
                                  center: center, depth: normal.z, shade: base + Double(normal.z) * 0.15)
         }.sorted { $0.depth < $1.depth }
@@ -597,7 +609,17 @@ struct SketchOverlay: View {
         camera.project(world, mesh: mesh, viewport: viewport)
     }
 
-    var body: some View {
+    /// An empty camera-following Canvas still invalidates and redraws whenever
+    /// the camera changes. Only mount it when the overlay has visible content;
+    /// keep this predicate in sync with the Canvas paint branches below.
+    private var hasVisibleContent: Bool {
+        showConstructionPlanes || activeSketchPlane != nil || showAxes
+            || !pairPicks.isEmpty
+            || (extrudeArrowOrigin != nil && extrudeArrowNormal != nil)
+            || sketches.contains { $0.visible && !$0.profiles.isEmpty }
+    }
+
+    @ViewBuilder private var content: some View {
         GeometryReader { geometry in
             Canvas { context, size in
                 let axisLength = max(20, min(80, mesh.radius * 0.8))
@@ -771,6 +793,10 @@ struct SketchOverlay: View {
             }
             .allowsHitTesting(false)
         }
+    }
+
+    var body: some View {
+        if hasVisibleContent { content }
     }
 }
 

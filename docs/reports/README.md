@@ -64,6 +64,7 @@
 - [Q04 首轮：30 分钟连续编辑长稳（真机）](ipad-soak-30min.md)
 - [长稳内存归因诊断：history 步数/字节、resident 与 phys_footprint](ipad-soak-diagnostic.md)
 - [视口复用优化：避免每次提交重建 MTKView，并做 5 分钟内存对照](ipad-viewport-reuse.md)
+- [iPad 模拟器输入延迟返工验收](../engineering/plan.md#ipad-模拟器输入延迟返工验收)
 
 ## 交互、建模与界面
 

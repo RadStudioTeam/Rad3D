@@ -388,6 +388,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
 
     @objc private func interruptPull() {
+        requiresSystemDraw = true
         guard dragging != nil else { return }
         dragging = nil
         guide.isHidden = true
@@ -507,6 +508,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             occludedDepth = device.makeDepthStencilState(descriptor: d)
             NotificationCenter.default.addObserver(self,selector:#selector(interruptPull),
                 name:UIApplication.willResignActiveNotification,object:nil)
+            NotificationCenter.default.addObserver(self,selector:#selector(appDidBecomeActive),
+                name:UIApplication.didBecomeActiveNotification,object:nil)
             let pull = ThresholdPanGestureRecognizer(target:self,action:#selector(pullFace))
             pull.minimumDistance = 6
             pull.maximumNumberOfTouches = 1
@@ -609,6 +612,11 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         setNeedsDisplay()
     }
 
+    @objc private func appDidBecomeActive() {
+        requiresSystemDraw = true
+        setNeedsDisplay()
+    }
+
     struct RenderSignature: Equatable {
         let identity: UUID
         let previewID: UUID?
@@ -623,6 +631,75 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var appliedAppearance: UIUserInterfaceStyle?
     var lastAccessibilityKey: (UUID, Selection)?
     var lastRenderSignature: RenderSignature?
+    private var isDrawingFrame = false
+    private var hasScheduledSystemDraw = false
+    private var requiresSystemDraw = true
+    private var frameSubmissions: UInt64 = 0
+    private var lastSubmittedSignature: RenderSignature?
+    private var lastSubmittedBoundsSize: CGSize = .zero
+    private var lastSubmittedDrawableSize: CGSize = .zero
+    private var lastSubmittedScale: CGFloat = 0
+
+    override func setNeedsDisplay() {
+        hasScheduledSystemDraw = true
+        super.setNeedsDisplay()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        requiresSystemDraw = true
+        if window == nil {
+            hasScheduledSystemDraw = false
+        } else {
+            setNeedsDisplay()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let scale = contentScaleFactor
+        if bounds.size != lastSubmittedBoundsSize
+            || drawableSize != lastSubmittedDrawableSize
+            || scale != lastSubmittedScale {
+            requiresSystemDraw = true
+            setNeedsDisplay()
+        }
+    }
+
+    private var canDrawImmediately: Bool {
+        guard !isDrawingFrame, !hasScheduledSystemDraw, !requiresSystemDraw else { return false }
+        guard let window, !window.isHidden,
+              window.windowScene?.activationState == .foregroundActive else { return false }
+        let scale = contentScaleFactor
+        guard bounds.width > 0, bounds.height > 0, scale > 0,
+              drawableSize.width > 0, drawableSize.height > 0,
+              bounds.size == lastSubmittedBoundsSize,
+              drawableSize == lastSubmittedDrawableSize,
+              scale == lastSubmittedScale else { return false }
+        return true
+    }
+
+    /// First non-empty mesh, layout and lifecycle changes stay on UIKit's draw
+    /// path. Once a frame has been submitted in a stable scene, camera/preview
+    /// updates can submit now; any failure falls back to setNeedsDisplay().
+    private func requestDisplayUpdate() {
+        if hasScheduledSystemDraw { return }
+        if requiresSystemDraw {
+            setNeedsDisplay()
+            return
+        }
+        guard lastSubmittedSignature != lastRenderSignature else { return }
+        guard canDrawImmediately else {
+            requiresSystemDraw = true
+            setNeedsDisplay()
+            return
+        }
+        let submittedBefore = frameSubmissions
+        draw()
+        if frameSubmissions == submittedBefore {
+            setNeedsDisplay()
+        }
+    }
 
     func syncDisplayState(mesh: SceneMesh, identity: UUID, previewID: UUID?,
                           camera: Camera, selection: Selection, grid: Bool,
@@ -642,7 +719,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         )
         if lastRenderSignature != signature {
             lastRenderSignature = signature
-            setNeedsDisplay()
+            requestDisplayUpdate()
         }
     }
 
@@ -663,11 +740,13 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     /// state (the previous `.id(viewportState.id)` path).
     func setMesh(_ scene: SceneMesh, identity: UUID) {
         guard meshIdentity != identity else { return }
-        do { try loadMesh(scene, identity: identity) }
+        // updateUIView calls syncDisplayState next, so that single display
+        // request submits the new mesh together with the latest view state.
+        do { try loadMesh(scene, identity: identity, scheduleRedraw: false) }
         catch { onInvalidFace?() }
     }
 
-    func loadMesh(_ scene: SceneMesh, identity: UUID) throws {
+    func loadMesh(_ scene: SceneMesh, identity: UUID, scheduleRedraw: Bool = true) throws {
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         if ProcessInfo.processInfo.arguments.contains("--verify-kernel"),
            let vertices = scene.buffers["vertices"], !vertices.isEmpty { testScene = scene }
@@ -676,6 +755,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
                               userInfo: [NSLocalizedDescriptionKey: AppText.text("Could not create the Metal viewport or load the mesh")])
         currentScene = scene
         guard let device else { throw failure }
+        let hadGeometry = (vertices?.length ?? 0) > 0
         let mesh = scene.buffers["vertices"] ?? Data()
         let shading = scene.buffers["normals"] ?? Data()
         let ids = scene.buffers["faces"] ?? Data()
@@ -722,7 +802,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
                              Float(max(0.001, scene.radius)))
         metrics = scene.metrics
         meshIdentity = identity
-        setNeedsDisplay()
+        let hasGeometry = !mesh.isEmpty
+        if hadGeometry != hasGeometry { requiresSystemDraw = true }
+        if scheduleRedraw { setNeedsDisplay() }
     }
 
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) { onShortcut?(false) }
@@ -889,6 +971,10 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 #endif
 
     override func draw(_ rect: CGRect) {
+        hasScheduledSystemDraw = false
+        guard !isDrawingFrame else { return }
+        isDrawingFrame = true
+        defer { isDrawingFrame = false }
         guard bounds.width > 0, bounds.height > 0,
               let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
               let cmd = queue?.makeCommandBuffer(),
@@ -898,6 +984,12 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         encoder.endEncoding()
         cmd.present(drawable)
         cmd.commit()
+        frameSubmissions &+= 1
+        lastSubmittedSignature = lastRenderSignature
+        lastSubmittedBoundsSize = bounds.size
+        lastSubmittedDrawableSize = drawableSize
+        lastSubmittedScale = contentScaleFactor
+        requiresSystemDraw = false
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         verifyPicking()
         if ViewportFrameProbe.active {
