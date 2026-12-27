@@ -2,7 +2,7 @@
 
 [Project](../../README.en.md) · [Current status](../../STATUS.md) · [Engineering map](structure.md) · [Work queue](plan.md) · [Review requirements](review.md)
 
-Rad3D targets iPad and Android tablets. Windows material is historical. The approved [architecture](../10-production-architecture.md) describes a migration. Do not assume planned commands, Agent features or directories exist. The Chinese engineering documents contain the detailed acceptance rules.
+Rad3D targets iPad and Android tablets. Windows material is historical. Current engineering migration status, the E7 handoff and unresolved blockers are maintained in the [work queue](plan.md); the [ARCH-E7 closeout report](../reports/arch-e7-closeout.md) contains the handoff evidence. The approved [architecture](../10-production-architecture.md) also describes future features; do not assume commands, Agent capabilities or directories beyond the recorded handoff exist. The Chinese engineering documents contain the detailed acceptance rules.
 
 For device setup see the [iPad guide](../guides/ipad.md) or [Android guide](../../apps/android/README.md). Check the [document index](../catalog.md) and [documentation rules](../../AGENTS.md#文档组织与清理规则) before adding or retiring a page.
 

@@ -2,7 +2,7 @@
 
 [按任务阅读](README.md) · [证据索引](reports/README.md) · [组织与清理规则](../AGENTS.md#文档组织与清理规则)
 
-共 **89 份**。按实际存在的已跟踪和未忽略新增文件统计，包含本页、许可和网站文档。历史修订通过 Git 查阅。
+共 **90 份**。按实际存在的已跟踪和未忽略新增文件统计，包含本页、许可和网站文档。历史修订通过 Git 查阅。
 
 ## 仓库根目录（8）
 
@@ -61,12 +61,13 @@
 
 - [docs/references/a2-144/README.md](references/a2-144/README.md) · Rad3D A2 · 144 枚按钮图标定稿
 
-## docs/reports（48）
+## docs/reports（49）
 
 - [docs/reports/README.md](reports/README.md) · 验证报告索引
 - [docs/reports/android-read-scope.md](reports/android-read-scope.md) · Android 首个编辑范围：任意名称的无约束直线草图
 - [docs/reports/android-sketch-switch.md](reports/android-sketch-switch.md) · Android 多草图切换与只读提示（AND-1 增量）
-- [docs/reports/arch-p0.1-baseline.md](reports/arch-p0.1-baseline.md) · ARCH-P0.1 基线入口与当前工作区指纹
+- [docs/reports/arch-e7-closeout.md](reports/arch-e7-closeout.md) · ARCH-E7 工程收口交接报告
+- [docs/reports/arch-p0.1-baseline.md](reports/arch-p0.1-baseline.md) · ARCH-P0.1 基线入口与工作区指纹（2026-12-27 历史基线）
 - [docs/reports/arch-p0.2-pending-rebuild-export.md](reports/arch-p0.2-pending-rebuild-export.md) · 待重建导出
 - [docs/reports/arch-p0.3-hole.md](reports/arch-p0.3-hole.md) · STEP 孔位反例
 - [docs/reports/arch-p0.3-topology-readback.md](reports/arch-p0.3-topology-readback.md) · ARCH-P0.3 补充：拓扑与尺寸夹具复现

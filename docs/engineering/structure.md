@@ -20,7 +20,7 @@
 | [tests](../../tests)、[scripts](../../scripts)、[CI](../../.github/workflows/ci.yml) | `tests/core` 主机核心/几何/存储/API 测试，`tests/interaction` 共享交互测试，`tests/release` 发布脚本回归；`tests/fixtures` 夹具原位只读保留；构建产物留在 build/ | 根 CMake 注册、脚本入口与实际日志 |
 | [website](../../website)、[licenses](../../licenses)、[plugins](../../plugins)、[apps/windows](../../apps/windows) | 对外内容、第三方声明、样例和历史工程 | 发布口径与许可。桌面历史不扩展移动承诺 |
 
-ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁移验收通过；ARCH-E3 iPad 迁移验收通过（模拟器、M4 自动回归与独立回读通过；未人工持笔）；ARCH-E4 Android 迁移验收通过（三次构建、26 个 JNI 导出匹配、AVD 只读与草图切换及跨端互读含 sweep 重建通过），详见 [E4 交接记录](plan.md#arch-e4-交接记录)；ARCH-E5 测试迁移验收通过（验收人提供），详见 [E5 交接记录](plan.md#arch-e5-交接记录)；ARCH-E6 工程边界检查已实现待签收（非正式签收），详见 [E6 交接记录](plan.md#arch-e6-交接记录)；E7 未开始。
+ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁移验收通过；ARCH-E3 iPad 迁移验收通过（模拟器、M4 自动回归与独立回读通过；未人工持笔）；ARCH-E4 Android 迁移验收通过（三次构建、26 个 JNI 导出匹配、AVD 只读与草图切换及跨端互读含 sweep 重建通过），详见 [E4 交接记录](plan.md#arch-e4-交接记录)；ARCH-E5 测试迁移验收通过（验收人提供），详见 [E5 交接记录](plan.md#arch-e5-交接记录)；ARCH-E6 工程边界检查验收通过（独立验收人 Codex；同 SHA 第 3 轮 CI 52122359444 六项全过），详见 [E6 交接记录](plan.md#arch-e6-交接记录)；ARCH-E7 收口已交验，待维护者签收，详见 [ARCH-E7 交接报告](../reports/arch-e7-closeout.md)；Beta 未锁定、未发布。
 
 ### ARCH-E3 打开/预览/确认/取消调用链与写入点
 
@@ -35,11 +35,19 @@ ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁�
 
 `tests/core` 承载 31 个主机核心/几何/存储/API 测试，`tests/interaction` 承载 8 个共享交互测试，`tests/release/ipad_release_checks.py` 以 `ROOT` 指向仓库根；`tests/fixtures` 与 `docs/examples` 原位保留且字节不变。测试通过编译定义只读打开夹具；写盘与加锁测试使用临时目录、副本或构建目录，`docs/examples` 回放/STEP 输入不在源树写入。既有 `tests/fixtures/arch-p1.1-broken.rad3d.lock` 原位保留，`.gitignore` 忽略 `*.rad3d.lock`。
 
+### ARCH-E4 Android JNI 注册与关闭顺序
+
+[NativeEngine.java](../../apps/android/app/src/main/java/org/rad3d/android/NativeEngine.java) 以 `System.loadLibrary("rad3d_android")` 加载库；[rad3d_jni.cpp](../../apps/android/app/src/main/cpp/rad3d_jni.cpp) 使用 `Java_org_rad3d_android_NativeEngine_native*` 导出符号名解析（无 `JNI_OnLoad`/`RegisterNatives`）。`nativeCreate`/`nativeOpen` 返回句柄；`NativeEngine.close()` 先清零 Java 句柄再调用 `nativeDestroy`，C++ `Engine` 析构先销毁活动 drag 再销毁 C API session；[MainActivity.java](../../apps/android/app/src/main/java/org/rad3d/android/MainActivity.java) 在 `onDestroy` 先取消活动拖动再关闭 engine，重置/重开先建立新 engine、关闭旧 engine 再替换。范围与限制见 [Android 读写范围](../reports/android-read-scope.md)、[M4 互读报告](../reports/m4-shared-picking-interop.md) 与 [多草图切换](../reports/android-sketch-switch.md)。
+
 ### ARCH-E6 结构边界检查与 CI
 
 - [scripts/check-structure.py](../../scripts/check-structure.py) 在干净检出执行静态边界检查：CMake 源清单存在/重复/大小写、动态 beta suite、正式 iPad 43 个 Swift 与预览 2 个 Swift 逐目标缺失/重复、公开/私有头与 include 解析、内核反向依赖、目标链接图无环与 `rad3d_interaction` 独立链接、Android/网站结构、遗留路径、Markdown 本地目标与 CI 接入。
 - 已知依赖例外精确到文件/头对，输出 source、target、reason、owner、configs、ptask、review；当前为 10 项依赖例外与 1 项公开头冻结注释例外，无目录豁免。历史报告 `ipad-beta-recheck-2026-12-25.md` 的 10 个 `build/` 日志链接改为行内代码路径并保留结论；本地链接校验不豁免 `build/`、`.deps/`。
 - [CI](../../.github/workflows/ci.yml) 在 interaction-and-guards、ipad-core、ipad-release、ipad-simulator 与新增 android-structure 任务调用检查；website-build 按锁文件执行 `npm ci`、`npm run build` 并核对 `assets/js/site.js`。CI 运行结果由验收人复验。
+
+### ARCH-E7 收口与责任边界
+
+[ARCH-E7 收口交接报告](../reports/arch-e7-closeout.md) 汇总目标树、契约兼容表、迁移差异、未解除依赖例外、平台日志、责任人与逐批回退。E7 仅做文档、索引、状态与活动链接收口，已交验待维护者签收；E0 目标树与冻结清单的历史记录保留，Beta 候选未锁定、未发布，mixedSoak、MPL 逐文件声明、签名与人工验收等阻塞保留。
 
 ### ARCH-E2 跨域私有依赖
 

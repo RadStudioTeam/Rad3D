@@ -2,7 +2,7 @@
 
 [English quickstart](docs/engineering/quickstart.en.md) · [文档中心](docs/README.md) · [当前进度与下一步](docs/engineering/plan.md) · [贡献约定](CONTRIBUTING.md) · [Agent 规则](AGENTS.md)
 
-从仓库根目录执行。第一次贡献推荐先跑不依赖移动 SDK 的共享交互测试。产品支持范围与发布状态见 [STATUS](STATUS.md)，CMake 版本号及历史 Windows 版本不代表移动产品版本。
+从仓库根目录执行。当前长期开发分支为 `develop`。第一次贡献推荐先跑不依赖移动 SDK 的共享交互测试。产品支持范围与发布状态见 [STATUS](STATUS.md)；工程重构各批验收、E7 交接与未解除阻塞以[执行计划](docs/engineering/plan.md)为准。CMake 版本号及历史 Windows 版本不代表移动产品版本。
 
 ## 1. 最小可运行路径
 
@@ -30,7 +30,7 @@ cmake --build build/docs-host --parallel 4
 ctest --test-dir build/docs-host --output-on-failure --no-tests=error
 ```
 
-用 `ctest --test-dir build/docs-host -N` 查看注册项。仅编译一个目标不能证明完整套件已更新。新用例同步注册到[根 CMake](CMakeLists.txt)。
+用 `ctest --test-dir build/docs-host -N` 查看注册项。仅编译一个目标不能证明完整套件已更新。新用例在 [cmake/Tests.cmake](cmake/Tests.cmake) 注册；根 [CMakeLists.txt](CMakeLists.txt) 只装配各模块。
 
 ## 3. 平板开发
 

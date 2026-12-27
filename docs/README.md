@@ -4,7 +4,7 @@
 
 [完整文档目录](catalog.md) · [决策模板](templates/decision.md)
 
-当前优先审查 [ARCH-E0 工程结构](engineering/e0.md) 与[文件迁移清单](engineering/e0-files.md)。
+工程重构 E1–E6 已验收，E7 收口已交验待维护者签收：见 [ARCH-E7 收口交接报告](reports/arch-e7-closeout.md)、[执行计划](engineering/plan.md)、[E0 工程结构](engineering/e0.md) 与[文件迁移清单](engineering/e0-files.md)。Beta 未锁定、未发布，mixedSoak、MPL 与人工验收等阻塞保留。
 
 ## 根据问题选择入口
 

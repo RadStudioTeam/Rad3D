@@ -19,9 +19,9 @@
 
 ## 工作区与下一步
 
-当前优先推进 [ARCH-E0 至 E7](docs/engineering/plan.md)。[工程目录与迁移清单](docs/engineering/e0.md)待审查，尚未按清单移动源码。E7 签收后再正式锁定 Beta 候选。
+工程重构已按 E0 完成各批实施：E1–E6 已验收，E7 收口已交验待维护者签收，详见 [ARCH-E7 收口交接报告](docs/reports/arch-e7-closeout.md)、[执行计划](docs/engineering/plan.md) 与 [工程目录/冻结清单](docs/engineering/e0.md)。Beta 候选尚未锁定，尚未开放下载或发布。
 
-[后续 T4/P2 报告](docs/reports/ipad-t4-p2.md)记录了双语、外观、文件路由、错误提示与许可页的模拟器和 M4 真机自动检查。报告覆盖未提交工作区，不能转签为最终发布包。仍需锁定候选、远程 CI、签名归档和 TestFlight、真机性能长稳、Pencil 与系统文件提供者人工验收、VoiceOver、离线及独立用户测试。
+[后续 T4/P2 报告](docs/reports/ipad-t4-p2.md)记录了双语、外观、文件路由、错误提示与许可页的模拟器和 M4 真机自动检查。报告覆盖未提交工作区，不能转签为最终发布包。仍需锁定最终候选及最终候选远程 CI、签名归档和 TestFlight、mixedSoak 面引用失效复测与真机长稳、MPL 逐文件声明补齐、Pencil 与系统文件提供者人工验收、VoiceOver、离线及独立用户测试；Android 完整交互 UI/实体触笔/真机、Windows 实机与旧 Air 模拟器性能仍未验或未解除。
 
 [生产建模架构](docs/10-production-architecture.md)方向已批准。共享事务、完整持久引用和 Agent 建模仍属路线图。见[执行计划与证据](docs/engineering/plan.md)及[文档中心](docs/README.md)。
 

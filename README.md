@@ -39,10 +39,10 @@ Rad3D 把常用的零件设计流程留在平板上：用笔绘制轮廓，用�
 
 ## 从源码开始
 
-`main` 分支承载官网与公开文档。iPad 与 Android 客户端实现、平台构建指南和阶段验证记录目前在[移动开发分支 `codex/ipad-pencil-modeling`](https://github.com/RadStudioTeam/Rad3D/tree/codex/ipad-pencil-modeling)：
+`develop` 是当前长期开发分支，承载官网、公开文档以及 iPad 与 Android 客户端实现、平台构建指南和阶段验证记录（[在 GitHub 查看 develop](https://github.com/RadStudioTeam/Rad3D/tree/develop)）：
 
 ```sh
-git clone --branch codex/ipad-pencil-modeling https://github.com/RadStudioTeam/Rad3D.git
+git clone --branch develop https://github.com/RadStudioTeam/Rad3D.git
 cd Rad3D
 ```
 

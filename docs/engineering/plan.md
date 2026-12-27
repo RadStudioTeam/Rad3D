@@ -23,7 +23,7 @@
 
 各批须同时满足 [全仓工程架构与依赖验收](e0.md#全仓工程架构与依赖验收)，覆盖构建、核心、双端、数据、工具、网站、许可、发布和交接。仅完成文件移动不能签收。
 
-E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0–E7 已纳入正式计划。E1 构建配置验收通过（Windows 实机未测），E2 核心迁移验收通过，E3 iPad 迁移验收通过（模拟器、M4 自动回归与独立回读通过；未人工持笔），E4 Android 迁移验收通过（三次构建、26 个 JNI 导出匹配、AVD 只读与草图切换及跨端互读含 sweep 重建通过），E5 测试迁移验收通过（验收人提供：两次运行 host 42、interaction 7、release 5 项、STEP 孔位正反例通过，源哈希与 mtime 稳定），E6 工程边界检查已实现待签收（见[交接记录](#arch-e6-交接记录)）；E0 审查状态单列，E0 与 E6 未正式签收。暂停新增大规模功能，保留已有 P 阶段成果和失败证据。
+E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0–E7 已纳入正式计划。E1 构建配置验收通过（Windows 实机未测），E2 核心迁移验收通过，E3 iPad 迁移验收通过（模拟器、M4 自动回归与独立回读通过；未人工持笔），E4 Android 迁移验收通过（三次构建、26 个 JNI 导出匹配、AVD 只读与草图切换及跨端互读含 sweep 重建通过），E5 测试迁移验收通过（验收人提供：两次运行 host 42、interaction 7、release 5 项、STEP 孔位正反例通过，源哈希与 mtime 稳定），E6 工程边界检查验收通过（独立验收人 Codex；同 SHA 第 3 轮 CI 52122359444 六项全过），E7 收口工程实施及 QA 已完成（2026-12-28 独立验收人 Codex 验收通过），待维护者各角色签收（见[E7 交接报告](../reports/arch-e7-closeout.md)）；E0 审查状态单列，Beta 未锁定、未发布，mixedSoak、MPL 与人工验收等阻塞保留。
 
 | 任务 | 前置与状态 | 主责和交付物 | 退出条件 |
 |---|---|---|---|
@@ -33,8 +33,8 @@ E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0�
 | ARCH-E3 iPad | 验收通过（验收人提供；未人工持笔）；[交接记录](#arch-e3-交接记录) | iPad 维护者按职责归组，更新 CMake 与扫描 | 预览、模拟器、设备构建和受影响真机路径复验 |
 | ARCH-E4 Android | 验收通过（验收人提供）；[交接记录](#arch-e4-交接记录) | Android 维护者迁入标准 JNI 目录，核对包边界 | APK 加载、受限编辑、只读与互读复验 |
 | ARCH-E5 测试 | 验收通过（验收人提供）；[交接记录](#arch-e5-交接记录) | QA 分组测试、隔离夹具，维护脚本入口 | 测试集合无丢失，连续运行不修改源树 |
-| ARCH-E6 约束 | 已实现待签收（待独立验收）；[交接记录](#arch-e6-交接记录) | 工程维护者接入边界检查和 CI | 正例通过，违规样例被拒，同修订 CI 可追溯 |
-| ARCH-E7 收口 | E6 通过，待开始 | 维护者与独立评审人核对文件、规则及证据 | 活动旧路径清零，交接和回退可复核，签收后解除候选锁定限制 |
+| ARCH-E6 约束 | 验收通过（独立验收人 Codex；CI 52122359444 第 3 轮六项全过）；[交接记录](#arch-e6-交接记录) | 工程维护者接入边界检查和 CI | 正例通过，违规样例被拒，同修订 CI 可追溯 |
+| ARCH-E7 收口 | 工程实施及 QA 已完成（2026-12-28 Codex 独立验收通过），待维护者各角色签收；[报告](../reports/arch-e7-closeout.md) | 维护者与独立评审人核对文件、规则及证据 | 活动旧路径清零，交接和回退可复核，签收后解除候选锁定限制 |
 
 ### 与 ARCH-P 和 Beta 的先后关系
 
@@ -49,7 +49,7 @@ E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0�
 
 | 工作项 | 状态与前置 | 责任范围及交付物 | 退出条件 |
 |---|---|---|---|
-| ARCH-P0.1 基线与入口 | 进行中，[基线入口与指纹](../reports/arch-p0.1-baseline.md) | 内核与 QA 记录构建、命令写入口、公开 ABI、旧文件夹具和真机预算 | 当前工作区指纹（224 文件，见基线报告）与命令/历史样件覆盖表已记录，仍需正式候选及同设备性能基线 |
+| ARCH-P0.1 基线与入口 | 进行中，[基线入口与指纹](../reports/arch-p0.1-baseline.md) | 内核与 QA 记录构建、命令写入口、公开 ABI、旧文件夹具和真机预算 | 2026-12-27 当时输入指纹为 224 文件（历史基线，见报告），当前实测以工作区输出为准（E7 输入为 228 项）；命令/历史样件覆盖表已记录，仍需正式候选及同设备性能基线 |
 | ARCH-P0.2 待重建导出 | 已实现待验，[报告](../reports/arch-p0.2-pending-rebuild-export.md) | 复现并补回归：保存原有检查；导出在待重建时拒绝，iPad 映射与模拟器检查通过 | T4 的待重建分支已分 STEP/STL 和 API/UI 记录；超大圆角失败分支主机通过，Android 常规探针与 iPad 独立回读通过，真机待补 |
 | ARCH-P0.3 拓扑与尺寸 | 已实现待验：[首轮 T2/T3/T7 样件](../reports/arch-p0.3-hole.md) 与[补充拓扑回读夹具](../reports/arch-p0.3-topology-readback.md)；双端模拟器回归和互读通过，真机与写盘中断待验 | 内核建立错孔位、非平面重排、轮廓拆分、旧工程回读夹具 | T2/T3/T7 已有对照组与反例；轮廓重排/拆边/相似面缺口已由 ARCH-P1.2 修复并回归 |
 | ARCH-P1.1 交付状态检查 | 已实现待验（[P0.2 报告](../reports/arch-p0.2-pending-rebuild-export.md)、[修复流程](../reports/arch-p1.1-broken-repair.md)） | G/I：统一待重建及失败特征检查，保留诊断副本读写，iPad 标示失败编号并通过特征历史参数编辑修复诊断工程 | 待重建时 STEP/STL/保存均拒绝且旧字节不变；诊断副本在 iPad 模拟器打开、拒绝导出、改圆角参数重建并回读成功；Android 修复流程与真机待验 |
@@ -71,13 +71,13 @@ E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0�
 
 ## ARCH-E1 交接记录
 
-状态：**已实现待签收**；E0 仍待审查，未开始 E2。仅涉及构建配置拆分与指纹范围变更，不改变业务代码、ABI、数据格式或既有未提交工作。
+状态（E1 交接时快照）：**已实现待签收**；E0 仍待审查，未开始 E2。仅涉及构建配置拆分与指纹范围变更，不改变业务代码、ABI、数据格式或既有未提交工作。当前结论：E1 验收通过（Windows 实机未测）；E2–E7 的后续状态见计划总表及各批记录。
 
 - 实际入口：[根 CMakeLists.txt](../../CMakeLists.txt) 保留 project、选项、顺序控制与提前返回；[Dependencies.cmake](../../cmake/Dependencies.cmake)、[Core.cmake](../../cmake/Core.cmake)、[Platforms.cmake](../../cmake/Platforms.cmake)、[Tests.cmake](../../cmake/Tests.cmake) 分别负责依赖发现、交互与内核目标、平台分支/插件/Windows 历史目标、测试注册。`enable_language(RC)` 仍在根作用域 `WIN32 AND NOT CMAKE_CROSSCOMPILING` 条件内。
 - 指纹：[workspace-fingerprint.py](../../scripts/workspace-fingerprint.py) 范围新增 `cmake/`，算法不变；旧指纹 `7410cf772eb351a1f3343e7103741cad36fd59c87164fb0fd873bf8f6203ba6e`（224 项）→ 新指纹 `0165daec44012aac03fb6b0af80bc860f8c10abab72e0eaa1322cde3fd1832db`（228 项）。
 - 实施人实际命令（独立目录 `build/dsh-e1-interaction`、`build/dsh-e1-host`，OCCT 在 `build/occt-macos`）：`cmake -S . -B build/dsh-e1-interaction -DRAD3D_INTERACTION_ONLY=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release`、增量构建、`ctest --test-dir build/dsh-e1-interaction --output-on-failure --no-tests=error` 7/7；`cmake -S . -B build/dsh-e1-host -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DOpenCASCADE_DIR="$PWD/build/occt-macos" -DRAPIDJSON_INCLUDE_DIR="$(brew --prefix rapidjson)/include"`、增量构建、`ctest --test-dir build/dsh-e1-host --output-on-failure --no-tests=error` 42/42；拆分前后测试名称/顺序与编译命令一致。
 - 验收人提供（独立在 `build/e1-baseline.WESeDabI` 复核，非实施人自测）：交互 7/7、主机 42/42、增量构建成功；iPad 预览、模拟器、iphoneos 与 Android CMake 配置均通过；前后三种 iPad 目标类型、源列表及构建设置对比一致，Android 与主机编译链接参数一致。
-- 未验证：Windows 实机、移动端完整编译运行、远程 CI。E0 与 E1 均未正式签收，未开始 E2。
+- 未验证（E1 交接时）：Windows 实机、移动端完整编译运行、远程 CI；当时 E0 与 E1 均未正式签收、未开始 E2。后续 E1 验收通过（Windows 实机未测），E0 审查与 E7 维护者签收仍待办。
 - 回退边界：仅回退根 `CMakeLists.txt`、四个 `cmake/*.cmake` 与 `scripts/workspace-fingerprint.py` 的本次变更，保留 `core/document/dependencies.cpp` 及两项新增测试等既有未提交工作；不改变已有目标、链接、编译参数、平台条件与提前返回。
 
 ## ARCH-E2 交接记录
@@ -132,15 +132,30 @@ E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0�
 
 ## ARCH-E6 交接记录
 
-状态：**已实现待签收**（待验收人独立复验，非正式签收）；前置 E5 验收通过，E7 未开始。仅新增结构检查器与 CI 接入并修正历史日志链接呈现，不改业务代码、测试、夹具、冻结映射或既有迁移结论。
+状态：**验收通过**（独立验收人 Codex 本地复核通过；`f97f9bdf277ccf3edf93c9c4463d2ceb26290d04` 同 SHA 第 3 轮 CI 52122359444 六项全过）；前置 E5 验收通过，后续 E7 工程实施及 QA 已完成、待维护者各角色签收。仅新增结构检查器与 CI 接入并修正历史日志链接呈现，不改业务代码、测试、夹具、冻结映射或既有迁移结论。
 
 - 检查器：新增 [scripts/check-structure.py](../../scripts/check-structure.py)（仅标准库，静态解析实际 CMake 目标/源清单、include 与链接声明）：校验源清单存在/重复/大小写、四个 beta suite 动态路径、正式 iPad 43 个 Swift 与预览 2 个 Swift 的逐目标缺失/重复、公开/私有头与 include 解析、内核反向依赖、目标链接图无环与 `rad3d_interaction` 独立链接、Android/网站结构、遗留路径、Markdown 本地目标与 CI 接入。已知例外精确到文件/头对并输出 source、target、reason、owner、configs、ptask、review（10 项依赖例外 + 1 项公开头冻结注释例外），无目录豁免。
 - 历史报告与链接：`docs/reports/ipad-beta-recheck-2026-12-25.md` 的 10 个 `build/` 日志链接改为行内代码路径，正文与历史结论未改；本地 Markdown 目标检查恢复严格存在性校验，不豁免 `build/` 或 `.deps/`。
 - CI：[.github/workflows/ci.yml](../../.github/workflows/ci.yml) 在 interaction-and-guards、ipad-core、ipad-release、ipad-simulator 四个既有任务及新增 android-structure 任务调用检查（Android 任务逐个 `bash -n` 三份脚本）；新增 website-build 任务按 `package-lock.json` 执行 `npm ci`、`npm run build` 并核对生成的 `assets/js/site.js`。CI 未由实施人运行，由验收人复验。
 - 实际自查命令与结果：当前工作区 `python3 -B scripts/check-structure.py` 通过：`PASS structure targets=22 interaction_sources=7 swift_formal=43 swift_preview=2 known_exceptions=10 test_private_includes=16 dependency_exceptions=10`；按 `git ls-files --cached --others --exclude-standard` 中实际存在文件构造的无 ignored/build 目录干净副本（438 文件）正例通过；在干净临时副本中注入旧路径、正式/预览漏列 Swift、正式/预览重复 Swift、重复 C++ 源、动态 beta 旧路径、核心反向 include、公开头私有头泄露、公开 include 泄漏、interaction 链接依赖、interaction OCCT include、CI 检查缺失、文件名大小写错误及缺失 `build/` 日志链接，均非零退出并指出文件/目标；工作区源码未被负向测试修改。
+- 远程 CI 与返工：基线 `207f4d4` 的 [CI 52113721706](https://github.com/RadStudioTeam/Rad3D/actions/runs/52113721706) 保留为失败记录——主机 42 项通过后因 Gmsh 库缺失失败，模拟器两轮延迟门槛失败；返工 `f97f9bdf277ccf3edf93c9c4463d2ceb26290d04` 的 [CI 52122359444](https://github.com/RadStudioTeam/Rad3D/actions/runs/52122359444) 在运行器短缺后同 SHA 第 3 轮总结果 **success，六项全过**。返工仅调整隔离 venv Gmsh 与模拟器环境，不放宽阈值、不跳过测试；旧 Air 模拟器超限与 Gmsh 失败链接保留，不宣称 Air 性能已解决。
+- 独立验收人 Codex 提供（本地复核）：从索引文件集合导出干净副本通过；11 项违规注入被拒绝；CMake File API 核对 `rad3d_interaction` 7 个源无外部依赖；网站 `npm ci`/`npm run build` 生成产物一致。返工后按工作流隔离 venv 安装 Gmsh 4.15.2，`initialize`/`finalize` 成功；STEP 孔位 6/8 及镜像反例通过；专用 iPad mini (A17 Pro) / iOS 27.3 模拟器完整回归通过，100 样本 P95：input 27.597 ms、drag 38.771 ms、cut 41.084 ms；Bambu Studio 与 Gmsh 双样件独立回读通过。此结果为本次模拟器回归，区别于此前 M4 真机自动验收，不含人工持笔。
 - 指纹：E6 迁移前工作区 `12079942ff3a315e756d1c1f9a9a7d545d69ee12f876123f26c01985733b7960`（227 项）→ E6 后 `2fb151bd6d4316cb4f13182896f8c5a7a90dfad53ac06199d1fbba8130dbe8d9`（228 项）；范围与算法沿用 E1。
-- 未验证：完整主机/交互/iPad/Android 构建与测试、实际 CI 运行、网站 npm build 执行、真机/人工持笔、Windows 实机与远程 CI；E6 待验收人独立复验。
+- 指纹补充：CI 环境返工前 `2fb151bd6d4316cb4f13182896f8c5a7a90dfad53ac06199d1fbba8130dbe8d9`（228 项）→ 返工后 `2b3207904f2c6aa8229ceb37246e6439fa992c2e97aba34cf62877423d11ff42`（228 项）；E6 迁移前基线 `12079942ff3a315e756d1c1f9a9a7d545d69ee12f876123f26c01985733b7960`（227 项）保留。
+- 最终远程验收：`f97f9bdf…` 第 3 轮 CI 52122359444 主机 42 与 STEP 孔位 6/8 镜像拒绝、模拟器 iPad mini (A17 Pro) / iOS 26.5 完整回归通过（100 样本 P95：input 27.450、drag 42.136、cut 50.570 ms）、双 STEP/STL 独立回读通过；此前 M4 真机自动验收与本次模拟器结果分开记录，未做人工持笔。
+- 复验与未验证：独立验收人 Codex 本地复核与最终 CI 见上；E6 已验收通过；旧 Air 模拟器超限与 Gmsh 失败记录保留；人工持笔、Windows 实机及发布级验收仍未完成，E7 工程实施及 QA 已完成、待维护者各角色签收。
 - 回退边界：移除 `scripts/check-structure.py`，恢复 `.github/workflows/ci.yml` 原有任务/步骤、历史报告原链接呈现及活动文档/计划记录；保留此前全部迁移成果、测试、夹具、`.gitignore` 锁规则与冻结映射；不改变业务代码、测试断言、构建参数或历史结论。
+
+## ARCH-E7 交接记录
+
+状态：**工程实施及 QA 已完成（2026-12-28 独立验收人 Codex 验收通过），待维护者各角色签收**（E0 审查状态保留、未代签、未锁定 Beta、未发布）；E1–E6 验收通过，E7 仅做文档、索引、状态与活动链接收口。完整交接见 [ARCH-E7 收口交接报告](../reports/arch-e7-closeout.md)。
+
+- 基线与盘点：同批实现 `207f4d4`、返修 `f97f9bdf277ccf3edf93c9c4463d2ceb26290d04`；E7 输入指纹 `2b3207904f2c6aa8229ceb37246e6439fa992c2e97aba34cf62877423d11ff42`（228 文件）；E7 原盘点 434，排除锁 1，保留 323，迁移 110，另增 4 个 cmake 模块与检查器共 438（本报告另计）；验收实测 439 文件（含本报告）、Markdown 90 份。代码与 CI 基线仍为 `f97f9bd`，最终文档提交号由验收人提交后给出，不预造。前后指纹链保留：`12079942…`（227）→ `2fb151bd…`（228）→ `2b320790…`（228）。
+- 核对：E0 目标树、契约兼容表、迁移差异、精确依赖例外（10 项 + 1 项公开头冻结注释）、各平台日志、责任人与逐批回退已写入报告；iPad 打开/预览/确认/取消调用链与正式写入点见[工程地图](structure.md#arch-e3-打开预览确认取消调用链与写入点)；Android JNI 注册/关闭顺序见报告与现有源码/文档。
+- 验证口径：E6 最终 CI 第 3 轮六项全过；本地 QA 证据路径以行内代码记录于报告，不建本地链接。E7 **实施方**仅做文档/链接改动，未重跑构建、设备或 CI，未联网；**独立验收人 Codex** 另于 2026-12-28 从 `f97f9bdf277ccf3edf93c9c4463d2ceb26290d04` 的 `git archive` 干净副本按 DEVELOPMENT.md 复核：`docs-quickstart` 交互 7/7、单跑 `interaction.selection` 1/1、复用已构建 OCCT 8.0.2 的 `docs-host` 42/42、`ipad_release_checks.py` 5/5、`test-step-hole.sh build/docs-host` 厚 6/8 与镜像拒绝通过；日志与口径见[E7 报告](../reports/arch-e7-closeout.md)，本地日期与 2026-12-27 CI 分开记录。后续独立验收于 2026-12-28 确认工程实施及 QA 完成、验收通过，详细实测与检查见报告。
+- 未解除阻塞：mixedSoak 推拉特征 #5 面引用失效待复现/全时长重测；MPL 逐文件声明缺口未放宽；签名归档/TestFlight、真实 Apple Pencil 与人工验收、系统文件选择器、真机长稳/性能、Q05 飞行模式/VoiceOver、离线与独立用户测试未完成；Android 完整 UI/实体触笔/真机、Windows 实机、旧 Air 模拟器性能未验或未解除。
+- 责任人与签收：产品维护者及各角色签收仍待办，未代签；工程/内核/iPad/Android 维护者按报告职责表确认；QA/独立验收人 Codex 的 E6 与 E7 独立验收均已完成（E7 为 2026-12-28），两者记录区分；E0 审查状态保留；发布维护者未锁定候选、未发布。保留当前未提交记录。
+- 回退边界：E7 仅涉及 Markdown 与四个官网 HTML 的活动分支链接；回退只撤销本批文档/链接并恢复索引/状态，不影响 E1–E6 代码、测试、夹具、构建参数、冻结映射与历史结论。
 
 
 ## Beta 发布待办

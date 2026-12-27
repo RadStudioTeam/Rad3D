@@ -39,10 +39,10 @@ Both platforms share the C++ geometry and interaction layer through a C ABI. See
 
 ## Getting started
 
-The `main` branch hosts the website and public documentation. iPad and Android client implementations, platform build guides, and stage validation records currently live on the [mobile development branch `codex/ipad-pencil-modeling`](https://github.com/RadStudioTeam/Rad3D/tree/codex/ipad-pencil-modeling):
+`develop` is the current long-lived development branch for the website, public documentation, iPad and Android client implementations, platform build guides, and stage validation records ([view develop on GitHub](https://github.com/RadStudioTeam/Rad3D/tree/develop)):
 
 ```sh
-git clone --branch codex/ipad-pencil-modeling https://github.com/RadStudioTeam/Rad3D.git
+git clone --branch develop https://github.com/RadStudioTeam/Rad3D.git
 cd Rad3D
 ```
 
