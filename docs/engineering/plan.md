@@ -8,7 +8,7 @@
 
 | 范围 | 已有依据 | 未签收或边界 |
 |---|---|---|
-| 主机内核 | [本轮重建](../reports/engineering-baseline.md)，[特征测试](../../tests/features.cpp)、[文件往返](../../tests/features_io.cpp) | 40 项覆盖特定夹具。持久引用、批事务、全部制造场景仍待验证 |
+| 主机内核 | [本轮重建](../reports/engineering-baseline.md)，[特征测试](../../tests/core/features.cpp)、[文件往返](../../tests/core/features_io.cpp) | 40 项覆盖特定夹具。持久引用、批事务、全部制造场景仍待验证 |
 | 共享交互 M0–M4 | [拖动](../reports/m0-m1-interaction.md)、[选择与运动](../reports/m3-shared-interaction.md)、[三维拾取及互读](../reports/m4-shared-picking-interop.md) | 原生探针与自动文件互读不能替代两端实际界面 |
 | iPad 编辑 | [编辑专题](../reports/editing-milestones.md)、[通用 A](../reports/ipad-general-modeling-a.md)、[STEP B](../reports/ipad-step-import-b.md)、[恢复 C](../reports/ipad-general-modeling-c.md) | 样条、放样、扫掠及直接编辑按具体样例看证据，继续补人工回归 |
 | 文件、恢复、交付 | [工程管理](../reports/ipad-project-management.md)、[跨进程恢复](../reports/ipad-crash-resume.md)、[STEP](../reports/ipad-independent-step.md)、[STL](../reports/ipad-independent-readback.md) | 补系统文件提供者、真实故障和关键尺寸反例，未证明所有下游工艺 |
@@ -23,16 +23,16 @@
 
 各批须同时满足 [全仓工程架构与依赖验收](e0.md#全仓工程架构与依赖验收)，覆盖构建、核心、双端、数据、工具、网站、许可、发布和交接。仅完成文件移动不能签收。
 
-E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0–E7 已纳入正式计划。当前仅交付 E0 审查稿，审查通过且取得实施授权后再启动 E1。暂停新增大规模功能，保留已有 P 阶段成果和失败证据。
+E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0–E7 已纳入正式计划。E1 构建配置验收通过（Windows 实机未测），E2 核心迁移验收通过，E3 iPad 迁移验收通过（模拟器、M4 自动回归与独立回读通过；未人工持笔），E4 Android 迁移验收通过（三次构建、26 个 JNI 导出匹配、AVD 只读与草图切换及跨端互读含 sweep 重建通过），E5 测试迁移已实现待签收（见[交接记录](#arch-e5-交接记录)）；E0 审查状态单列，E0 与 E5 未正式签收。暂停新增大规模功能，保留已有 P 阶段成果和失败证据。
 
 | 任务 | 前置与状态 | 主责和交付物 | 退出条件 |
 |---|---|---|---|
 | ARCH-E0 盘点 | 已编制，待审查 | 工程维护者提交目标树、文件对照、例外及回退方案 | 清单覆盖、路径检查通过，维护者审定范围 |
-| ARCH-E1 构建 | E0 通过，待开始 | 构建维护者拆出依赖、核心、平台、测试配置 | 目标、预设、平台条件和产物路径等价 |
-| ARCH-E2 核心 | E1 通过，待开始 | 内核维护者分离公共头与实现 | ABI、主机、交互及双端桥接复验 |
-| ARCH-E3 iPad | E2 通过，待开始 | iPad 维护者按职责归组，更新 CMake 与扫描 | 预览、模拟器、设备构建和受影响真机路径复验 |
-| ARCH-E4 Android | E3 通过，待开始 | Android 维护者迁入标准 JNI 目录，核对包边界 | APK 加载、受限编辑、只读与互读复验 |
-| ARCH-E5 测试 | E4 通过，待开始 | QA 分组测试、隔离夹具，维护脚本入口 | 测试集合无丢失，连续运行不修改源树 |
+| ARCH-E1 构建 | 验收通过（Windows 实机未测），E0 仍待审查；[交接记录](#arch-e1-交接记录) | 构建维护者拆出依赖、核心、平台、测试配置 | 目标、预设、平台条件和产物路径等价 |
+| ARCH-E2 核心 | 验收通过（验收人独立复验）；[交接记录](#arch-e2-交接记录) | 内核维护者分离公共头与实现 | ABI、主机、交互及双端桥接复验 |
+| ARCH-E3 iPad | 验收通过（验收人提供；未人工持笔）；[交接记录](#arch-e3-交接记录) | iPad 维护者按职责归组，更新 CMake 与扫描 | 预览、模拟器、设备构建和受影响真机路径复验 |
+| ARCH-E4 Android | 验收通过（验收人提供）；[交接记录](#arch-e4-交接记录) | Android 维护者迁入标准 JNI 目录，核对包边界 | APK 加载、受限编辑、只读与互读复验 |
+| ARCH-E5 测试 | 已实现待签收（待独立验收）；[交接记录](#arch-e5-交接记录) | QA 分组测试、隔离夹具，维护脚本入口 | 测试集合无丢失，连续运行不修改源树 |
 | ARCH-E6 约束 | E5 通过，待开始 | 工程维护者接入边界检查和 CI | 正例通过，违规样例被拒，同修订 CI 可追溯 |
 | ARCH-E7 收口 | E6 通过，待开始 | 维护者与独立评审人核对文件、规则及证据 | 活动旧路径清零，交接和回退可复核，签收后解除候选锁定限制 |
 
@@ -64,10 +64,70 @@ E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0�
 
 ## ARCH-P0.2 回归复查工作单
 
-1. 先读 [C API](../../core/api/c_api.cpp) 的保存和导出、[既有待重建夹具](../../tests/features_io.cpp)、[Beta API 测试](../../tests/beta_c_api.cpp)。构建[完整主机](../../DEVELOPMENT.md)。确认公开入口是否可产生待重建状态，不绕过校验伪造产品结论。
+1. 先读 [C API](../../core/src/api/c_api.cpp) 的保存和导出、[既有待重建夹具](../../tests/core/features_io.cpp)、[Beta API 测试](../../tests/core/beta_c_api.cpp)。构建[完整主机](../../DEVELOPMENT.md)。确认公开入口是否可产生待重建状态，不绕过校验伪造产品结论。
 2. 创建已引用的草图及实体，记录已提交版本、体积、历史与文件字节。只改源草图，确认 needsRebuild 与旧形状同时存在。分别尝试保存和两种导出，目标含新路径、已有文件，另设正常重建成功的对照组。
 3. 预期未重建时不发布旧几何，旧文件原样保留，无额外历史。成功重建后回读新尺寸。若入口不可达，记录阻止条件与回归断言。主机证据不能代替 iPad 路径检查。
 4. 交付[复现报告](../templates/evidence.md)，分别列出已复现、未复现、入口不可达和缺证据。任何修复另行立项。
+
+## ARCH-E1 交接记录
+
+状态：**已实现待签收**；E0 仍待审查，未开始 E2。仅涉及构建配置拆分与指纹范围变更，不改变业务代码、ABI、数据格式或既有未提交工作。
+
+- 实际入口：[根 CMakeLists.txt](../../CMakeLists.txt) 保留 project、选项、顺序控制与提前返回；[Dependencies.cmake](../../cmake/Dependencies.cmake)、[Core.cmake](../../cmake/Core.cmake)、[Platforms.cmake](../../cmake/Platforms.cmake)、[Tests.cmake](../../cmake/Tests.cmake) 分别负责依赖发现、交互与内核目标、平台分支/插件/Windows 历史目标、测试注册。`enable_language(RC)` 仍在根作用域 `WIN32 AND NOT CMAKE_CROSSCOMPILING` 条件内。
+- 指纹：[workspace-fingerprint.py](../../scripts/workspace-fingerprint.py) 范围新增 `cmake/`，算法不变；旧指纹 `7410cf772eb351a1f3343e7103741cad36fd59c87164fb0fd873bf8f6203ba6e`（224 项）→ 新指纹 `0165daec44012aac03fb6b0af80bc860f8c10abab72e0eaa1322cde3fd1832db`（228 项）。
+- 实施人实际命令（独立目录 `build/dsh-e1-interaction`、`build/dsh-e1-host`，OCCT 在 `build/occt-macos`）：`cmake -S . -B build/dsh-e1-interaction -DRAD3D_INTERACTION_ONLY=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release`、增量构建、`ctest --test-dir build/dsh-e1-interaction --output-on-failure --no-tests=error` 7/7；`cmake -S . -B build/dsh-e1-host -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DOpenCASCADE_DIR="$PWD/build/occt-macos" -DRAPIDJSON_INCLUDE_DIR="$(brew --prefix rapidjson)/include"`、增量构建、`ctest --test-dir build/dsh-e1-host --output-on-failure --no-tests=error` 42/42；拆分前后测试名称/顺序与编译命令一致。
+- 验收人提供（独立在 `build/e1-baseline.WESeDabI` 复核，非实施人自测）：交互 7/7、主机 42/42、增量构建成功；iPad 预览、模拟器、iphoneos 与 Android CMake 配置均通过；前后三种 iPad 目标类型、源列表及构建设置对比一致，Android 与主机编译链接参数一致。
+- 未验证：Windows 实机、移动端完整编译运行、远程 CI。E0 与 E1 均未正式签收，未开始 E2。
+- 回退边界：仅回退根 `CMakeLists.txt`、四个 `cmake/*.cmake` 与 `scripts/workspace-fingerprint.py` 的本次变更，保留 `core/document/dependencies.cpp` 及两项新增测试等既有未提交工作；不改变已有目标、链接、编译参数、平台条件与提前返回。
+
+## ARCH-E2 交接记录
+
+状态：**验收通过**（验收人独立复验；Windows 实机、远程 CI 未测）；前置 E1 构建配置验收通过（Windows 实机未测），后续 E3 已开始。仅迁移、登记源清单与修正引用，不改业务逻辑、公开接口、数据格式或历史证据结论。
+
+- 迁移：按 [e0-files.md](e0-files.md) E2 清单用文件系统移动 35 项实现/私有头至 `core/src/{api,document,execution,geometry,i18n,interaction,plugins,sketch,storage,exchange}`；23 个 `core/include/rad3d` 公开头保持原位与内容不变；`e0-files.md` 冻结未改；E3–E5 文件未移动。35 项迁移前后 SHA-256 与文件模式一致；`core/document/dependencies.cpp` 等既有未提交增补随迁保留，`tests/core/dependencies.cpp` 与 `tests/core/topology_readback.cpp` 原位保持。
+- 构建与引用：`cmake/Core.cmake` 按领域登记 `RAD3D_API/DOCUMENT/EXECUTION/GEOMETRY/I18N/INTERACTION/PLUGIN/SKETCH/STORAGE/EXCHANGE_SOURCES` 并由现有 `rad3d_core`、`rad3d_interaction` 汇总；`preview_job.cpp` 仍仅非 Android、`plugins.cpp` 仍仅 WIN32。`cmake/Tests.cmake` 为需要私有头的测试目标添加 `PRIVATE` include；`cmake/Platforms.cmake` 更新历史 Windows 查看器私有 include；`tests/*.cpp` 私有头改为私有 include；`scripts/check-i18n-keys.py` 更新目录。iPad Bridge 与 Android JNI 仅含公开头，无需修改。
+- 跨域依赖：调用者、提供者、用途、公开替代与复核阶段见 [工程地图](structure.md#arch-e2-跨域私有依赖)。
+- 实际自查命令与结果：迁移脚本校验 35 项内容/模式一致、23 公开头哈希不变；`python3 -B scripts/check-i18n-keys.py` 通过（593 entries、599 literal calls、14 dynamic names）；`cmake -S . -B build/e2-selfcheck-host -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DOpenCASCADE_DIR="$PWD/build/occt-macos" -DRAPIDJSON_INCLUDE_DIR="$(brew --prefix rapidjson)/include" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` 成功并识别 OCCT 8.0.2，`ctest --test-dir build/e2-selfcheck-host -N` 注册 42 项；`cmake -S . -B build/e2-selfcheck-interaction -DRAD3D_INTERACTION_ONLY=ON -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release -DRAPIDJSON_INCLUDE_DIR="$(brew --prefix rapidjson)/include" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` 成功，`ctest -N` 注册 7 项。编译数据库核对 66 条（27 个核心/交互源）及测试私有 include 传递通过，生产目标未暴露 `core/src`。未执行完整编译或全套测试，由验收人独立构建测试。
+- 验收人提供（E2 独立验收通过）：35 文件哈希一致、公开头及全局符号不变；C11、7 项交互、42 项主机、STEP 孔位、iPad 模拟器、Android AVD 与链接修复均通过；Windows 实机、远程 CI 未测。
+- 指纹（验收口径）：验收人记录的 E2 迁移前基线为 `0165daec44012aac03fb6b0af80bc860f8c10abab72e0eaa1322cde3fd1832db`（228 项，即 E1 完成后）；E2 完成后为 `9a93f1ec9a1486af66ec331eb24b866f9d4b657fd8db61ee704850a1c59b7914`（228 项）。此前记录的 `61ac6d7c4a89a112ea21d6a9214b0ed31ee3480ae018c6d478252f4e9fefcd84` 是 E2 移动文件后、更新引用前的中间状态，不作为迁移前基线；范围（含 `cmake/`，224→228）与算法沿用 E1 不变。
+- 复验与未验证：验收结论见上；未单独覆盖的 iphoneos/完整 iPad 预览、Windows 实机与远程 CI 以对应平台记录为准。公开头注释中的旧路径文字按公开头不变要求保留。
+- 回退边界：将该 35 项移回原目录，恢复 `cmake/Core.cmake`、`cmake/Tests.cmake`、`cmake/Platforms.cmake`、测试私有 include、`scripts/check-i18n-keys.py` 及活动文档/注释路径；保留其他未提交与未跟踪成果，不回退业务逻辑、ABI、存储格式或公开头。
+
+## ARCH-E3 交接记录
+
+状态：**验收通过**（验收人提供：结构验收通过，模拟器、M4 自动回归与独立回读通过；未人工持笔；Windows 实机、远程 CI 未测）；前置 E1、E2 验收通过（Windows 实机未测），后续 E4 已开始。仅做文件迁移、构建/扫描/文档路径同步与 CMake 预览源集合修复，不改业务语义、会话实现或 Swift 源码内容。
+
+- 迁移：按 [e0-files.md](e0-files.md) E3 清单用文件系统移动 34 项 Swift 至 `apps/ipad/Rad3D/{App,Home,Editor,Projects,Adapters,DesignSystem,Localization,Licenses,Verification}`；每项迁移前后 SHA-256 与模式一致，Swift 源码内容未改；`e0-files.md` 冻结未改，E4–E7 文件未移动，原有未提交/未跟踪成果保留。
+- 构建与扫描：`apps/ipad/CMakeLists.txt` 更新全部 Swift 路径，正式版 43 个 Swift 各恰好出现一次；预览分支仅补 `Rad3D/DesignSystem/SketchStyle.swift`（修复既有预览构建在 `Rad3DApp.swift:19,21` 缺 `AppThemePreference`/`SketchStyle`），预览保持独立且不引入 OCCT/Bridge；`scripts/check-sketch-style.py` 改为递归扫描 `Editor/Tools/Sketch` 下全部 Swift（保留 `ContentView+Sketch.swift` 既有局部检查，必需路径缺失即失败），`scripts/check-ipad-i18n.py`、`scripts/audit-ipad-q05.sh` 与 `tests/release/ipad_release_checks.py` 路径同步，`check-ipad-i18n` 迁移前后扫描集合按映射一致（36 项）；活动文档路径同步，AGENTS 路径已更新；历史报告仅修 73 个链接目标（正文/结论未改）。
+- 调用链与写入点：打开/预览/确认/取消调用链、临时副本与正式写入点见 [工程地图](structure.md#arch-e3-打开预览确认取消调用链与写入点)。
+- 实际自查命令与结果：迁移清单校验 34 项哈希/模式一致；`python3 -B scripts/check-sketch-style.py` 通过（递归新增嵌套文件负例被发现、必需路径缺失负例非零退出）；`python3 -B scripts/check-ipad-i18n.py` 通过（Files=94、InfoPlist=3、UI=669、850 AppText 调用、0 硬编码中文）；`bash -n scripts/audit-ipad-q05.sh` 通过、`./scripts/audit-ipad-q05.sh` 静态通过；`python3 -B tests/release/ipad_release_checks.py` 5 项通过；`python3 -B scripts/check-i18n-keys.py` 通过（593 entries、599 calls、14 dynamic names）。未自行构建或运行设备/模拟器测试，由验收人复验。
+- 指纹：E3 迁移前工作区 `9a93f1ec9a1486af66ec331eb24b866f9d4b657fd8db61ee704850a1c59b7914`（228 项）→ E3 后 `97ce6c480fd327831b0847fb65d878beffb0fde146432804008ef92390f5a235`（228 项）；范围与算法沿用 E1 不变。
+- 复验与未验证：验收人提供 E3 结构验收通过，模拟器、M4 自动回归与独立回读通过，预览源集合修复后预览已实测编译通过；未进行人工持笔、Windows 实机与远程 CI。
+- 回退边界：将 34 项 Swift 移回原位，恢复 `apps/ipad/CMakeLists.txt`、`scripts/check-sketch-style.py`、`scripts/check-ipad-i18n.py`、`scripts/audit-ipad-q05.sh`、`tests/release/ipad_release_checks.py`、活动文档/注释路径与历史报告链接目标；保留其他未提交与未跟踪成果，不回退业务语义、会话实现、Swift 源码或公开头。
+
+## ARCH-E4 交接记录
+
+状态：**验收通过**（验收人提供：三次构建、26 个 JNI 导出匹配、AVD 只读与草图切换及跨端互读含 sweep 重建通过；未人工持笔）；前置 E3 结构验收通过，后续 E5 已开始。仅迁移 Android JNI 实现并同步路径，不改业务语义、包名、ABI、JNI 内容或 Gradle 根入口。
+
+- 迁移：按 [e0-files.md](e0-files.md) E4 清单用文件系统移动 1 项 `apps/android/native/rad3d_jni.cpp` → `apps/android/app/src/main/cpp/rad3d_jni.cpp`；迁移前后 SHA-256 与文件模式一致，JNI 内容字节未变；`e0-files.md` 冻结未改，E5–E7 文件未移动，原有未提交/未跟踪成果保留。
+- 构建与引用：`cmake/Platforms.cmake` 的 `rad3d_android` 源路径更新为新位置；`apps/android/app/build.gradle` 仍以 `path file('../../../CMakeLists.txt')` 指向根 CMake，`ndkVersion '27.0.12077973'`、`abiFilters 'arm64-v8a'` 及 Java 包名 `org.rad3d.android`/JNI 符号未改；活动文档/工程地图路径与历史报告仅 7 个链接目标同步（正文/结论未改）；AGENTS 无旧 Android 路径需改。
+- 实际自查命令与结果：迁移清单校验 1 项哈希/模式一致；CMake 新源路径存在且旧路径无引用；Gradle 根 CMake 指向与包名/ABI/JNI 静态核对一致；`bash -n scripts/build-android.sh scripts/test-android.sh scripts/test-interop.sh` 通过；全部 Markdown 本地目标核对 1243 个，缺失 0、损坏锚点 0。未自行构建或操作设备，由验收人复验。
+- 指纹：E4 迁移前工作区 `97ce6c480fd327831b0847fb65d878beffb0fde146432804008ef92390f5a235`（228 项）→ E4 后 `7997420d7fdc53df377dc6fd208ac6837d41e021f2d5e1454f39386d941c4feb`（228 项）；范围与算法沿用 E1 不变。
+- 验收人提供（E4 独立验收通过）：三次构建、26 个 JNI 导出匹配、AVD 只读与草图切换、跨端互读（含 sweep 重建）通过；未人工持笔。
+- 未验证：Android 完整构建/AVD/互读/真机/实体触笔及人工持笔、Windows 实机、远程 CI；E4 待验收人独立复验。
+- 回退边界：将 `rad3d_jni.cpp` 移回 `apps/android/native/`，恢复 `cmake/Platforms.cmake`、活动文档/工程地图路径与历史报告链接目标；保留其他未提交与未跟踪成果，不回退业务逻辑、包名、ABI、Gradle 根入口或 JNI 内容。
+
+## ARCH-E5 交接记录
+
+状态：**已实现待签收**（待验收人独立复验，非正式签收）；前置 E4 验收通过，E6 未开始。仅迁移测试文件并同步路径、CI、文档与锁忽略，不改业务语义、测试名称/断言或夹具字节。
+
+- 迁移：按 [e0-files.md](e0-files.md) E5 清单用文件系统移动 40 个测试文件：31 个至 `tests/core`、8 个至 `tests/interaction`、1 个至 `tests/release`（`ipad_release_checks.py`）；`tests/fixtures` 与 `docs/examples` 原位保留，夹具字节未改；`e0-files.md` 冻结未改，E6–E7 文件未移动，原有未提交/未跟踪成果保留。38 项迁移文件字节不变；`tests/release/ipad_release_checks.py` 仅 `ROOT` 调整为 `parents[2]`，`tests/core/recovery.cpp` 仅注释路径修正，均不改断言/行为。
+- 构建与引用：`cmake/Tests.cmake` 更新测试源路径（含四个 beta suite 动态路径 `tests/core/${beta_suite}.cpp`），目标名、CTest 名称、夹具宏路径与私有 include 保持；`.github/workflows/ci.yml` 的 Python 入口改为 `tests/release/ipad_release_checks.py`；活动文档、`core/src/document/document.cpp` 注释与 `plugins/example/README.md` 路径同步；历史报告仅 17 个链接目标同步（正文/结论未改）；AGENTS 无旧测试路径需改。`.gitignore` 新增 `*.rad3d.lock`；现有 `tests/fixtures/arch-p1.1-broken.rad3d.lock` 原位保留未改。
+- 夹具隔离核对：测试对 `RAD3D_FIXTURES`/`RAD3D_STEP_FIXTURE`/`RAD3D_STEP_PAIR_FIXTURE` 仅做只读打开/检查；需要写盘或加锁的路径使用临时目录、副本或构建目录（`step_import` 生成物仍落构建目录供 `test-step-hole.sh` 使用），无源夹具锁/写步骤；测试生成的临时输出不影响 `tests/fixtures` 字节。
+- 实际自查命令与结果：迁移清单校验 40 项哈希/模式与冻结表摘要；`cmake/Tests.cmake` 39 个 C++ 测试源（35 个显式路径 + 4 个动态 `tests/core/${beta_suite}.cpp` 的 beta suite）全部存在，14 个显式 `add_test(NAME ...)` 名称与迁移前一致；`tests/core/recovery.cpp` 注释路径同步为 `tests/core/verify.cpp`；`python3 -B tests/release/ipad_release_checks.py` 5 项通过；`git check-ignore` 确认既有 `.rad3d.lock` 被忽略；未执行构建/设备/网络操作。
+- 指纹：E5 迁移前工作区 `7997420d7fdc53df377dc6fd208ac6837d41e021f2d5e1454f39386d941c4feb`（228 项）→ E5 后 `12079942ff3a315e756d1c1f9a9a7d545d69ee12f876123f26c01985733b7960`（227 项，新增 `*.rad3d.lock` 忽略使既有锁不纳入）；范围与算法沿用 E1 不变。
+- 未验证：完整主机/交互构建与 CTest 42/7、iPad 模拟器/iphoneos、Android AVD/互读、真机/人工持笔、Windows 实机与远程 CI；E5 待验收人独立复验。
+- 回退边界：将 40 个测试文件移回 `tests/` 原路径，恢复 `cmake/Tests.cmake`、`.github/workflows/ci.yml`、`tests/release/ipad_release_checks.py` 的 `ROOT`、`tests/core/recovery.cpp` 注释、活动文档/注释与历史报告链接目标，并移除 `.gitignore` 的 `*.rad3d.lock` 规则；保留其他未提交与未跟踪成果，不回退测试断言、业务语义、夹具来源或既有锁文件。
 
 
 ## Beta 发布待办

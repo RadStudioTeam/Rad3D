@@ -19,7 +19,7 @@ PASS frameRate frames=181 fps=60.1 p50ms=16.7 p95ms=16.9 seconds=3.00 importSeco
 ## 实现
 
 - [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift)：仅测试构建内新增 `ViewportFrameProbe`（`begin`/`record`/`finish`）；`PlateView.draw` 末尾记录一次真实 draw 时间戳。
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：`frameRateSelfCheck` 导入 `inch-plate.step`、显示 3D 视口，`frameRateAnimation` 每约 8.33 ms 更新 `camera.yaw` 持续 3 秒；统计真实 draw 间隔的帧数、均值、P50/P95，并报告导入耗时与 `smallModel=1`。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift)：`frameRateSelfCheck` 导入 `inch-plate.step`、显示 3D 视口，`frameRateAnimation` 每约 8.33 ms 更新 `camera.yaw` 持续 3 秒；统计真实 draw 间隔的帧数、均值、P50/P95，并报告导入耗时与 `smallModel=1`。
 - [test-ipad.sh](../../scripts/test-ipad.sh) 在 undoDepth 之后运行 `--verify-frame-rate` 并检查 `PASS frameRate ` 前缀；[test-ipad-device.sh](../../scripts/test-ipad-device.sh) 用 `launch_test frame-rate` / `read_report frame-rate`。
 
 ## 证据

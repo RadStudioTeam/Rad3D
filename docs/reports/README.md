@@ -8,6 +8,10 @@
 
 - [ARCH-E0 工作区盘点与验收方案](../engineering/e0.md) · [逐项清单](../engineering/e0-files.md)。待审查，未形成 E1–E7 实施证据。
 
+- ARCH-E1 迁移前基线。分支 `codex/arch-e1-build` 从本地合并提交 `c2840dc` 建立。以 `git archive c2840dc` 解出的干净源树与当时工作区分别执行[主机配置](../../DEVELOPMENT.md)和 `ctest -N`，分别注册 40 和 42 项。仅工作区有 `geometry.dependencies` 和 `geometry.topology_readback`，拆分时分别对照，不能将差异归因于迁移。干净源树按开发指南配置 `RAD3D_INTERACTION_ONLY=ON`，Release 编译并以 `ctest --no-tests=error --output-on-failure` 运行，7/7 通过。完整主机套件仅核对注册，未执行，移动平台未复测。
+
+- ARCH-E1 构建拆分（**已实现待签收**，非正式签收）：实际入口为根 [CMakeLists.txt](../../CMakeLists.txt) 与 [Dependencies.cmake](../../cmake/Dependencies.cmake)、[Core.cmake](../../cmake/Core.cmake)、[Platforms.cmake](../../cmake/Platforms.cmake)、[Tests.cmake](../../cmake/Tests.cmake)；`enable_language(RC)` 留在根作用域 `WIN32 AND NOT CMAKE_CROSSCOMPILING` 条件内。[workspace-fingerprint.py](../../scripts/workspace-fingerprint.py) 范围新增 `cmake/`、算法不变，指纹 224 项 `7410cf…ba6e` → 228 项 `0165daec…32db`。实施人实际在 `build/dsh-e1-interaction`、`build/dsh-e1-host` 执行配置、构建与 `ctest`，交互 7/7、主机 42/42、增量构建成功（完整命令见[交接记录](../engineering/plan.md#arch-e1-交接记录)）。验收人提供：独立在 `build/e1-baseline.WESeDabI` 复核交互 7/7、主机 42/42、增量构建成功；iPad 预览、模拟器、iphoneos 与 Android CMake 配置通过；前后三种 iPad 目标类型、源列表及构建设置对比一致，Android 与主机编译链接参数一致。未验证 Windows 实机、移动端完整编译运行、远程 CI；回退仅限上述构建配置与指纹脚本六文件，保留既有未提交增补；未标 E0/E1 正式签收，E2 未开始。
+
 ## 主机及跨端
 
 - [Android 首个编辑范围：任意名称的无约束直线草图](android-read-scope.md)

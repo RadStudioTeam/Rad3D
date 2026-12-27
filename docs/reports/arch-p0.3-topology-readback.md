@@ -6,7 +6,7 @@
 
 ## 交付物
 
-- 新增 [tests/topology_readback.cpp](../../tests/topology_readback.cpp)，在 [根 CMakeLists](../../CMakeLists.txt) 登记为 `geometry.topology_readback`。共 122 个断言，退出码 0。
+- 新增 [tests/topology_readback.cpp](../../tests/core/topology_readback.cpp)，在 [根 CMakeLists](../../CMakeLists.txt) 登记为 `geometry.topology_readback`。共 122 个断言，退出码 0。
 - 夹具覆盖 T1 对照、T2 错孔位、T3 轮廓重排/边界变化/拆边/插入相似面/支撑面变化、T7 v1–v6 回读及未来版本拒绝。
 - `KNOWN-GAP` 断言记录当前缺陷行为；修复缺陷时必须把对应断言翻转为拒绝，不得沿用本报告的当前行为。
 
@@ -57,7 +57,7 @@ ctest --test-dir build/docs-host --output-on-failure --no-tests=error
 - **草图选区身份**：在 `core/document/document.cpp` 将原放样换序检查泛化为 `sketchReferenceError`。对 `SketchForm` 的非空 `cell` / 旧 `regions` 选区以及 `Loft` / `Sweep` 的 `profileA` / `profileB`，逐个核对旧选中轮廓在替换草图中的同一索引几何或可唯一追踪：若原轮廓被移到其他索引、替换轮廓占用了原索引而旧几何只出现在别处，`putSketch` / `replaceSketch` / `updateFeatureSketch` 在写入或重建前拒绝并给出带特征编号的 `... reference is ambiguous; reselect ...`。同索引的形状编辑（例如 10×10→15×10，或扫掠路径 10→12 mm）仍允许并正常重建；失败不改变草图、实体、revision 或撤销栈。新建 `Sweep` 夹具：10 mm 路径交换后 `putSketch` 被拒绝（`Sweep #1`），同索引改 12 mm 控制组重建为 48π mm³。旧 `Feature.regions` 的选区索引换序也被拒绝，同索引区域缩放仍重建为 750 mm³。
 - **直边引用越界**：`matchEdgeReference` 现有 overshoot/垂直偏差总分若超过 `kEdgeTolerance`（0.05 mm）就拒绝候选，不再把旧 z=0..10 完整边匹配到任一拆边片段。半径 2 与 0.5 两种拆边反例都在 Feature #3 报 `Edge reference lost: edgeRef[0] ...`，旧缺口实体、revision、撤销步数保持；重选 z=0..3 短边并改半径 0.5 后恢复成功，撤销/重做仍符合预期。
 - **相似面歧义诊断**：`matchFaceFingerprint` 不再在多个同法向同锚点候选间按旧编号兜底；精确同平面唯一候选或唯一锚点候选仍可映射，否则报 `面引用已失效或存在歧义，请重新指定 (Face reference ambiguous or lost after upstream topology change)`。通过 `updateFeatureSketch` 替换为两切片草图的新反例现在于 Feature #3 得到该显式引用诊断，不再落到 PushPull 几何失败；失败在写入前返回，旧实体 900 mm³、草图、revision、历史与 broken 标记全部不变。
-- **回归**：更新 [tests/topology_readback.cpp](../../tests/topology_readback.cpp)，原 `KNOWN-GAP` 断言改为拒绝断言，并增加同索引缩放控制组（15×10→750 mm³、两次撤销恢复原状）、扫掠路径换序/长度控制组及旧 `regions` 选区控制组。`cmake --build build/docs-host --parallel 4` 后 `ctest --test-dir build/docs-host --output-on-failure --no-tests=error` 为 **41/41 通过**；`ctest --test-dir build/docs-quickstart` 为 **7/7 通过**。夹具当前 125 个断言，通过摘要含 `t3ReorderGuard=1 t3ReorderResize=1 t3RegionsGuard=1 t3SweepGuard=1 t3SplitGuard=1 t3SplitSmallGuard=1 t3SplitRecovery=1 t3SimilarFaceGuard=1`。
+- **回归**：更新 [tests/topology_readback.cpp](../../tests/core/topology_readback.cpp)，原 `KNOWN-GAP` 断言改为拒绝断言，并增加同索引缩放控制组（15×10→750 mm³、两次撤销恢复原状）、扫掠路径换序/长度控制组及旧 `regions` 选区控制组。`cmake --build build/docs-host --parallel 4` 后 `ctest --test-dir build/docs-host --output-on-failure --no-tests=error` 为 **41/41 通过**；`ctest --test-dir build/docs-quickstart` 为 **7/7 通过**。夹具当前 125 个断言，通过摘要含 `t3ReorderGuard=1 t3ReorderResize=1 t3RegionsGuard=1 t3SweepGuard=1 t3SplitGuard=1 t3SplitSmallGuard=1 t3SplitRecovery=1 t3SimilarFaceGuard=1`。
 - **iPad 回归**：`./scripts/build-ipad.sh iphonesimulator` 后 `./scripts/test-ipad.sh` 退出 0，含 `PASS pendingRebuild`、完整 UI flow、文档路由和独立 STEP/STL 回读；未在模拟器界面手工操作这两个新反例。
 - **Android 回归**：`./scripts/build-android.sh app` 后 `./scripts/test-android.sh` 退出 0，Android 15 arm64 AVD 的 M2/M3/M4 探针与合成直线界面用例通过；未覆盖实体触笔或界面手工重排/拆边操作。
 - 最终引用唯一性改动（含扫掠轮廓、旧 regions 选区与相似面诊断）后又重跑上述 iPad（25 个 PASS 阶段、exit 0）与 Android（exit 0）回归及主机 41/41；主机 `geometry.topology_readback` 为 125 个断言。

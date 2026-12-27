@@ -4,7 +4,7 @@
 
 static NSError *Rad3DError(void) {
     const char *raw = rad3d_last_error();
-    NSString *message = (raw ? [NSString stringWithUTF8String:raw] : nil) ?: @"几何操作失败";
+    NSString *message = (raw ? [NSString stringWithUTF8String:raw] : nil) ?: @"Geometry operation failed";
     return [NSError errorWithDomain:@"com.rad3d.core" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
@@ -73,10 +73,13 @@ static NSError *Rad3DError(void) {
 }
 - (NSArray<NSArray<NSNumber *> *> *)itemsWithError:(NSError **)error {
     NSMutableArray *rows=[NSMutableArray array];
+    struct Items { rad3d_session *session; NSMutableArray *rows; } items{_session,rows};
     auto add=[](void *ctx,int idNumber,int body,int op,double value) {
-        [(__bridge NSMutableArray *)ctx addObject:@[@(idNumber),@(body),@(op),@(value)]];
+        auto& output=*static_cast<Items *>(ctx);
+        int sketch=(op==R3_NEW || op==R3_JOIN) ? rad3d_extrusion_sketch(output.session,idNumber) : 0;
+        [output.rows addObject:@[@(idNumber),@(body),@(op),@(value),@(sketch)]];
     };
-    if (!rad3d_items(_session,add,(__bridge void *)rows)) return rows;
+    if (!rad3d_items(_session,add,&items)) return rows;
     if (error) *error=Rad3DError();
     return nil;
 }
@@ -123,6 +126,23 @@ static NSError *Rad3DError(void) {
 }
 - (NSString *)sketchesJSONWithError:(NSError **)error {
     const char *json = rad3d_sketches_json(_session);
+    if (!json) {
+        if (error) *error = Rad3DError();
+        return nil;
+    }
+    return [NSString stringWithUTF8String:json];
+}
+- (NSString *)dependenciesJSONWithError:(NSError **)error {
+    const char *json = rad3d_dependencies_json(_session);
+    if (!json) {
+        if (error) *error = Rad3DError();
+        return nil;
+    }
+    return [NSString stringWithUTF8String:json];
+}
+- (NSString *)affectedFeaturesJSONForKind:(NSInteger)kind id:(NSInteger)id
+                                    error:(NSError **)error {
+    const char *json = rad3d_affected_features_json(_session, (int)kind, (int)id);
     if (!json) {
         if (error) *error = Rad3DError();
         return nil;

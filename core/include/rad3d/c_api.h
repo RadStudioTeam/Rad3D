@@ -58,6 +58,8 @@ RAD3D_C_API rad3d_session* rad3d_plate_next(const rad3d_session*, uint64_t base_
 RAD3D_C_API int rad3d_plate_stage(const rad3d_session*);
 RAD3D_C_API int rad3d_can_redo(const rad3d_session*);
 RAD3D_C_API int rad3d_can_undo(const rad3d_session*);
+// Saving and exporting reject pending or broken feature histories before
+// touching the destination. Opening diagnostic archives remains supported.
 // UTF-8 paths. New files never overwrite. Updates check identity and disk revision.
 RAD3D_C_API int rad3d_save_project(const rad3d_session*, const char* path, int create, uint64_t disk_revision);
 RAD3D_C_API rad3d_session* rad3d_open_project(const char* path);
@@ -97,8 +99,23 @@ enum rad3d_edit_operation {
 };
 RAD3D_C_API rad3d_session* rad3d_edit_next(const rad3d_session*, uint64_t revision,
     rad3d_edit edit, const double* data, size_t count);
+// Source sketch of a replayable linear extrusion, or zero.
+RAD3D_C_API int rad3d_extrusion_sketch(const rad3d_session*, int feature);
 typedef void (*rad3d_item_sink)(void*, int id, int body, int operation, double amount);
 RAD3D_C_API int rad3d_items(const rad3d_session*, rad3d_item_sink, void*);
+// Read-only dependency graph snapshot as JSON: hasFeatureHistory/detached/
+// needsRebuild/detachReason, nodes with kind/id/featureOrder/producedByFeature/
+// broken/error, and edges with from/fromId/to/toId/relation.  The returned
+// thread-local pointer is valid only until the next call; null with last_error
+// on failure.  The graph is generated from the current document and does not
+// change the document, history or file format.
+RAD3D_C_API const char* rad3d_dependencies_json(const rad3d_session* session);
+enum rad3d_dependency_kind { RAD3D_DEPENDENCY_SKETCH=0, RAD3D_DEPENDENCY_BODY=1, RAD3D_DEPENDENCY_FEATURE=2 };
+// JSON int array of affected downstream feature ids in replay order for a
+// sketch/body/feature (kind values above).  Uses the same rules as
+// DependencyGraph::affectedFeatures; thread-local pointer, null with last_error
+// for a null session or invalid kind.  Never mutates the document.
+RAD3D_C_API const char* rad3d_affected_features_json(const rad3d_session* session, int kind, int id);
 // 原地撤销/重做：返回 0 表示成功（空栈为安全 no-op，revision/历史不变），非 0 表示失败。
 // rad3d_edit_next 的 R3_UNDO/R3_REDO 为候选式同语义入口：返回独立候选 session，
 // 空栈同样返回未改变的候选（revision 与历史步数不变）。
@@ -107,6 +124,7 @@ RAD3D_C_API int rad3d_redo(rad3d_session* session);
 RAD3D_C_API int rad3d_export(rad3d_session* session, const char* path, int format);
 
 // format: 1 = STEP, 2 = STL. Return zero on success and a non-zero error code.
+
 
 // Independent sketch objects for the iPad workspace.  The returned JSON is an
 // array; every item has id, name, visible, feature, plane, profiles, constraints

@@ -8,7 +8,7 @@
   - 20×20×10 mm 方块拉伸（Feature #1），角边圆角半径 2（Feature #2），当前有效实体体积 3991.42 mm³；
   - 将 Feature #2 圆角参数改为 1000 后重建失败，`features.list` 保留 `broken/error` 诊断与上次有效实体，未发布错误几何；
   - 该文件是诊断工程，不是可直接交付的当前结果。
-- [topology_readback.cpp](../../tests/topology_readback.cpp) 新增夹具完整性及主机修复断言：
+- [topology_readback.cpp](../../tests/core/topology_readback.cpp) 新增夹具完整性及主机修复断言：
   - 打开后 Feature #1 未 broken、Feature #2 `broken=true`、错误含 `Fillet parameter too large`、`needsRebuild=false`、体积 3991.42；
   - 把 Feature #2 圆角改回 2 后 `updateFeature` 成功、`broken/error` 清空、体积仍为 3991.42，夹具源字节不变。
 

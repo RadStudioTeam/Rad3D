@@ -31,8 +31,20 @@ extension ContentView {
         let chinese = language.hasPrefix("zh")
         guard FileText.menu.text == (chinese ? "文件" : "File"),
               FileText.autoFailed.text == (chinese ? "自动保存失败" : "Autosave failed"),
-              FileText.allCases.allSatisfy({ !$0.text.isEmpty && !$0.text.hasPrefix("file.") })
+              FileText.allCases.allSatisfy({ !$0.text.isEmpty && !$0.text.hasPrefix("file.") }),
+              FileText.details.text == (chinese ? "错误详情" : "Error details"),
+              AppText.text("Recent") == (chinese ? "最近" : "Recent"),
+              AppText.format("Restore (%ld)", 2) == (chinese ? "恢复(2)" : "Restore (2)")
         else { throw fail("incomplete catalog: " + language) }
+        let rawKernel = "几何内核异常：BRep_API: command not done"
+        let mappedKernel = CoreIssue.describe(NSError(domain: "com.rad3d.core", code: 1,
+                                                      userInfo: [NSLocalizedDescriptionKey: rawKernel]))
+        guard mappedKernel.diagnostic == rawKernel,
+              mappedKernel.message == (chinese
+                                        ? "几何内核未能完成此操作，请调整草图、选择或参数后重试。"
+                                        : "The geometry kernel could not complete this operation. Adjust the sketch, selection, or parameters and try again.") else {
+            throw fail("core error localization")
+        }
 
         let sourceSession = PlateSession()
         let sample = try await sourceSession.apply(
@@ -568,7 +580,7 @@ extension ContentView {
         guard restore.entryText == "12", restore.expression.isEmpty else { return false }
         var dividedByZero = SketchPadModel()
         for key in ["1", "2", "÷", "0"] { _ = dividedByZero.press(key, rule: any) }
-        guard dividedByZero.localError == "不能除以 0",
+        guard dividedByZero.localError == AppText.text("Cannot divide by 0"),
               !dividedByZero.canSubmit(rule: any),
               dividedByZero.press("OK", rule: any) == nil else { return false }
         _ = dividedByZero.press("5", rule: any)
@@ -578,10 +590,10 @@ extension ContentView {
         for key in ["1", "+"] { _ = incomplete.press(key, rule: any) }
         guard !incomplete.canSubmit(rule: any),
               incomplete.press("OK", rule: any) == nil,
-              incomplete.localError == "请输入完整算式" else { return false }
+              incomplete.localError == AppText.text("Enter a complete expression") else { return false }
         var empty = SketchPadModel()
         guard !empty.canSubmit(rule: any), empty.press("OK", rule: any) == nil,
-              empty.localError == "请输入完整算式" else { return false }
+              empty.localError == AppText.text("Enter a complete expression") else { return false }
         guard any.validate(.nan) != nil, any.validate(.infinity) != nil,
               SketchPadRule.positive.validate(0) != nil,
               SketchPadRule.nonZero.validate(0) != nil,
@@ -1065,6 +1077,37 @@ extension ContentView {
                 throw fail("loadProject left transient residual or undo history")
             }
 
+            // One confirmation covers all selected projects, including the active edit.
+            let siblings = (0..<2).map { projDir.appendingPathComponent("batch-\($0)-\(UUID()).rad3d") }
+            for url in siblings { try fm.copyItem(at: targetURL, to: url) }
+            let batch = [siblings[0], targetURL, siblings[1]]
+            edit = psPreviewCmd
+            beginTrashProjects(batch)
+            guard trashNeedsDiscard, projectTrashTargets == batch else { throw fail("batch discard warning") }
+            commitTrashProject(discardCurrent: false)
+            guard edit != nil, batch.allSatisfy({ fm.fileExists(atPath: $0.path) }) else {
+                throw fail("batch without discard consent changed projects")
+            }
+            beginTrashProjects(batch)
+            commitTrashProject(discardCurrent: true)
+            guard await waitForIdle(), failure == nil, file == nil, empty, edit == nil,
+                  batch.allSatisfy({ !fm.fileExists(atPath: $0.path) }) else { throw fail("batch trash") }
+            let names = Set(batch.map(\.lastPathComponent))
+            let moved = trashedProjects.filter { names.contains($0.lastPathComponent) }
+            guard moved.count == 3 else { throw fail("batch trash list") }
+            restoreProjects(moved)
+            guard await waitForIdle(), failure == nil, batch.allSatisfy({ fm.fileExists(atPath: $0.path) })
+                else { throw fail("batch restore") }
+            let missing = projDir.appendingPathComponent("missing-\(UUID()).rad3d")
+            beginTrashProjects([siblings[0], missing, siblings[1]])
+            commitTrashProject(discardCurrent: false)
+            guard await waitForIdle(), failure?.contains(missing.lastPathComponent) == true,
+                  siblings.allSatisfy({ !fm.fileExists(atPath: $0.path) }) else { throw fail("partial batch") }
+            restoreProjects(trashedProjects.filter { names.contains($0.lastPathComponent) })
+            guard await waitForIdle(), failure == nil, siblings.allSatisfy({ fm.fileExists(atPath: $0.path) })
+                else { throw fail("partial batch recovery") }
+            try await loadProject(targetURL)
+
             // I. Camera yaw/tilt stable across exitSketch/region extrusion; blank keeps sketch & history.
             var sk = Draft()
             sk.name = "相机与空白验证"
@@ -1176,21 +1219,24 @@ extension ContentView {
             conflictProbe.analysisFailed = false
             conflictProbe.violated = [Int(cid)]
             let conflictSummary = constraintConflictSummary(conflictProbe)
-            guard conflictSummary.contains("约束"), conflictSummary.contains("#\(cid)"),
+            guard conflictSummary.contains(AppText.text("Constraints").lowercased()), conflictSummary.contains("#\(cid)"),
                   constraintViolationIDs(conflictProbe).contains(cid) else {
                 throw fail("conflict summary or localization missing core violated id")
             }
             conflictProbe.overConstrained = false
             conflictProbe.analysisFailed = true
-            guard constraintConflictSummary(conflictProbe).contains("分析失败") else { throw fail("analysis failure summary empty") }
+            let allIDs = conflictProbe.constraints.map { "#\($0.id)" }.joined(separator: ", ")
+            let analysisText = AppText.format("Constraint analysis failed. The core could not finish solving constraints. Current constraints: %@. Remove recently added constraints one by one to recover.", allIDs)
+            guard constraintConflictSummary(conflictProbe) == analysisText else { throw fail("analysis failure summary empty") }
 
             // Rail short titles (all <=2 Han characters, non-empty).
             let railTitles = ["线弧","样条","点","矩形","圆","椭圆","多角","槽","投影","修剪","偏移","延伸","圆角",
                               "平移","旋转","镜像","阵列","构造","普通","对象","删除","撤销","重做","继续","完成","退出",
                               "平面","标注","拉伸","成型","取消","放样","扫掠","分割","缩放","对齐","草图","推拉","抽壳",
                               "变换","布尔","吸附","网格","视图","显示","适配","约束","添加","更多","线阵","环阵"]
+            let chineseTitles = (Bundle.main.preferredLocalizations.first ?? "").hasPrefix("zh")
             guard railTitles.allSatisfy({ !$0.isEmpty && $0.count <= 2 }),
-                  ProfileTool.allCases.allSatisfy({ let t = profileRailTitle($0); return !t.isEmpty && t.count <= 2 }),
+                  ProfileTool.allCases.allSatisfy({ let t = profileRailTitle($0); return !t.isEmpty && (!chineseTitles || t.count <= 2) }),
                   !versionDisplay.isEmpty, versionDisplay.hasPrefix("Rad3D Beta ") else {
                 throw fail("rail short title or version display contract failed")
             }
@@ -1209,6 +1255,336 @@ extension ContentView {
         }
 
         return "betaPreview50=1 previewCancel=1 toolSwitchPreview=1 confirmGuard=1 throughZero=1 modelPadStaysOpen=1 calculatorModel=1 redoBranch=1 undo30Mixed=1 previewNotSaved=1 backgroundSafe=1 switchClean=1 undoStackReset=1 cameraStable=1 blankKeepsSketch=1 edgeGuard=1 cutStaysCut=1 saveStatusMachine=1 manualSaveFailKeep=1 undoCleanDirty=1 recoveryRetryUI=1 constraintRemove=1 constraintFailureKeep=1 constraintNote=1 titlesShort=1 versionText=1"
+    }
+
+    /// T4 delivery guard: a referenced-sketch edit that has not been rebuilt
+    /// must never be published as the current STEP/STL result. Exercises the
+    /// shared C ABI through the iOS bridge and the ContentView export entry,
+    /// then rebuilds through a feature parameter update and verifies readback.
+    func pendingRebuildSelfCheck(_ run: UUID) async {
+        func fail(_ message: String) -> NSError {
+            NSError(domain: "Rad3D.PendingRebuild", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent("pending-rebuild-" + run.uuidString)
+        let report = fm.temporaryDirectory.appendingPathComponent("pending-rebuild-" + run.uuidString + ".txt")
+        let recoveryDir = try? ProjectStorage.recoveryDirectory()
+        let priorRecovery = Set(recoveryDir.flatMap { try? fm.contentsOfDirectory(atPath: $0.path) } ?? [])
+        defer {
+            try? fm.removeItem(at: temp)
+            if let recoveryDir {
+                for name in ((try? fm.contentsOfDirectory(atPath: recoveryDir.path)) ?? [])
+                    where !priorRecovery.contains(name) {
+                    try? fm.removeItem(at: recoveryDir.appendingPathComponent(name))
+                }
+            }
+            exporting = nil
+            resetTransientEditingState()
+        }
+        do {
+            try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+            let coreDir = temp.appendingPathComponent("core")
+            try fm.createDirectory(at: coreDir, withIntermediateDirectories: true)
+            let stepTarget = coreDir.appendingPathComponent("target.step")
+            let stlTarget = coreDir.appendingPathComponent("target.stl")
+            let freshStep = coreDir.appendingPathComponent("fresh.step")
+            let freshStl = coreDir.appendingPathComponent("fresh.stl")
+            let existingProject = coreDir.appendingPathComponent("existing.rad3d")
+            let projectSentinel = Data("EXISTING-PROJECT-SENTINEL".utf8)
+            try projectSentinel.write(to: existingProject)
+
+            let brokenDetail = "Broken feature #37: repair and rebuild before saving or exporting"
+            let broken = CoreIssue.describe(NSError(domain: "com.rad3d.core", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: brokenDetail]))
+            guard broken.message.contains("#37"), broken.message != brokenDetail,
+                  broken.diagnostic == brokenDetail else {
+                throw fail("broken feature guidance lost the feature number or diagnostic")
+            }
+
+            // Shared C ABI through the iOS bridge: committed control first.
+            let seed = Rad3DCoreBridge()
+            let seedEdit = ModelEdit(op: .extrude, amount: 10, data: [0, 0, 40, 30])
+            let committedCore = try seed.edit(seedEdit.native, revision: 0,
+                                              values: seedEdit.data.map { NSNumber(value: $0) })
+            guard abs(try committedCore.volume().doubleValue - 12000) < 0.01 else {
+                throw fail("core committed fixture volume")
+            }
+            let dependencyJSON = try committedCore.dependenciesJSON()
+            guard let dependency = try JSONSerialization.jsonObject(
+                    with: Data(dependencyJSON.utf8)) as? [String: Any],
+                  dependency["hasFeatureHistory"] as? Bool == true,
+                  let dependencyNodes = dependency["nodes"] as? [[String: Any]],
+                  dependencyNodes.count == 3,
+                  let dependencyEdges = dependency["edges"] as? [[String: Any]],
+                  dependencyEdges.count == 2 else {
+                throw fail("iPad dependency graph C ABI mismatch")
+            }
+            let affected = try committedCore.affectedFeaturesJSON(forKind: 2, id: 1)
+            guard affected == "[1]" else {
+                throw fail("iPad affected-features C ABI mismatch: \(affected)")
+            }
+            try committedCore.exportProject(stepTarget.path, format: 1)
+            try committedCore.exportProject(stlTarget.path, format: 2)
+            let committedStep = try Data(contentsOf: stepTarget)
+            let committedStl = try Data(contentsOf: stlTarget)
+            guard !committedStep.isEmpty, !committedStl.isEmpty else {
+                throw fail("core committed export empty")
+            }
+            guard let rows = try JSONSerialization.jsonObject(
+                with: Data(try committedCore.sketchesJSON().utf8)) as? [[String: Any]],
+                let sid = (rows.first?["id"] as? NSNumber)?.intValue, sid > 0 else {
+                throw fail("core sketch id missing")
+            }
+            let pendingJSON = """
+            {"action":"put","id":\(sid),"name":"rect","visible":true,"plane":{"origin":[0,0,0],"normal":[0,0,1],"right":[1,0,0]},"profiles":[{"start":[0,0],"radius":0,"chain":[{"end":[60,0]},{"end":[60,30]},{"end":[0,30]},{"end":[0,0]}]}],"constraints":[]}
+            """
+            let pendingCore = try committedCore.sketchCommand(pendingJSON, revision: committedCore.revision())
+            guard abs(try pendingCore.volume().doubleValue - 12000) < 0.01 else {
+                throw fail("core pending session did not keep old body")
+            }
+            let pendingRevision = pendingCore.revision()
+            let pendingSteps = pendingCore.historySteps
+            let pendingBodies = pendingCore.bodyCount()
+
+            // Save and both export formats refuse an existing target and leave
+            // its bytes, the session state, and the history untouched.
+            var saveRefused = false
+            var saveMessage = ""
+            do {
+                try pendingCore.saveProject(existingProject.path, create: false,
+                                            revision: committedCore.revision())
+            } catch {
+                saveRefused = true
+                saveMessage = (error as NSError).localizedDescription
+            }
+            guard saveRefused, saveMessage.contains("重建"),
+                  try Data(contentsOf: existingProject) == projectSentinel else {
+                throw fail("core pending save guard failed")
+            }
+            for step in [true, false] {
+                let target = step ? stepTarget : stlTarget
+                let original = step ? committedStep : committedStl
+                var refused = false
+                var message = ""
+                do {
+                    try pendingCore.exportProject(target.path, format: step ? 1 : 2)
+                } catch {
+                    refused = true
+                    message = (error as NSError).localizedDescription
+                }
+                guard refused, message.contains("重建"),
+                      try Data(contentsOf: target) == original else {
+                    throw fail("core pending \(step ? "STEP" : "STL") guard or bytes failed")
+                }
+                guard pendingCore.revision() == pendingRevision,
+                      pendingCore.historySteps == pendingSteps, pendingCore.bodyCount() == pendingBodies,
+                      abs(try pendingCore.volume().doubleValue - 12000) < 0.01 else {
+                    throw fail("core pending refusal mutated session state")
+                }
+            }
+            for step in [true, false] {
+                let target = step ? freshStep : freshStl
+                var refused = false
+                var message = ""
+                do {
+                    try pendingCore.exportProject(target.path, format: step ? 1 : 2)
+                } catch {
+                    refused = true
+                    message = (error as NSError).localizedDescription
+                }
+                guard refused, message.contains("重建"), !fm.fileExists(atPath: target.path) else {
+                    throw fail("core pending \(step ? "STEP" : "STL") fresh target guard failed")
+                }
+            }
+
+            // Explicit rebuild publishes the edited 60x30 sketch (18000 mm^3)
+            // in one additional history step; targets and fresh paths update.
+            let rebuiltCore = try pendingCore.sketchCommand(
+                "{\"action\":\"rebuild\",\"id\":\(sid)}", revision: pendingCore.revision())
+            guard abs(try rebuiltCore.volume().doubleValue - 18000) < 0.01,
+                  rebuiltCore.historySteps == pendingSteps + 1,
+                  abs(try pendingCore.volume().doubleValue - 12000) < 0.01 else {
+                throw fail("core explicit rebuild state mismatch")
+            }
+            try rebuiltCore.exportProject(stepTarget.path, format: 1)
+            try rebuiltCore.exportProject(stlTarget.path, format: 2)
+            guard try Data(contentsOf: stepTarget) != committedStep,
+                  try Data(contentsOf: stlTarget) != committedStl else {
+                throw fail("core rebuilt export bytes unchanged")
+            }
+            let stepRead = try Rad3DCoreBridge().importSTEP(stepTarget.path, revision: 0)
+            let stlRead = try Rad3DCoreBridge().importSTL(stlTarget.path, revision: 0)
+            guard abs(try stepRead.volume().doubleValue - 18000) < 0.05,
+                  abs(try stlRead.volume().doubleValue - 18000) < 1.0 else {
+                throw fail("core rebuilt readback volume mismatch")
+            }
+            try rebuiltCore.exportProject(freshStep.path, format: 1)
+            try rebuiltCore.exportProject(freshStl.path, format: 2)
+            guard fm.fileExists(atPath: freshStep.path), fm.fileExists(atPath: freshStl.path) else {
+                throw fail("core rebuilt fresh exports missing")
+            }
+
+            // UI entry: a real Pencil-style stroke commit on a referenced
+            // sketch stages needsRebuild while the old body stays visible.
+            session = PlateSession()
+            committed = PlateState()
+            file = nil; savedBaseline = nil; diskRevision = nil
+            draft = nil; lastStableDraft = nil; pendingStroke = nil
+            edit = nil; preview = nil; previewedEdit = nil; validatedEdit = nil; validatedSolid = nil
+            failure = nil; message = ""; exporting = nil; fileDiagnostic = nil
+            busy = false; saving = false; recoveryFailed = false; lastSaveFailed = false
+            free = true
+            let base = try await session.apply(ModelEdit(op: .extrude, amount: 10,
+                                                         data: [0, 0, 40, 30]), revision: 0)
+            committed = base
+            guard abs(base.volume - 12000) < 0.01,
+                  let referenced = base.sketches.first(where: { $0.feature > 0 }) else {
+                throw fail("ui referenced sketch fixture missing")
+            }
+            editSketch(referenced)
+            guard let documentDraft = draft, documentDraft.id == referenced.id,
+                  documentDraft.profiles.count == 1,
+                  documentDraft.profiles[0].chain.count == 4 else {
+                throw fail("ui draft for referenced sketch missing")
+            }
+            var widened = documentDraft
+            widened.profiles[0].chain[0].end.u = 60
+            widened.profiles[0].chain[1].end.u = 60
+            draft = widened
+            persistStroke(widened)
+            guard await waitForIdle(), failure == nil,
+                  let updatedSketch = committed.sketches.first(where: { $0.id == referenced.id }),
+                  abs(updatedSketch.profiles[0].chain[0].end.u - 60) < 1e-6,
+                  abs(committed.volume - 12000) < 0.01,
+                  abs(try await session.currentVolume() - 12000) < 0.01 else {
+                throw fail("ui pending stroke state mismatch: \(failure ?? "no failure")")
+            }
+            // Auto-save must also fail closed without creating a recovery file
+            // from the stale/edited mix.
+            if let recoveryDir {
+                let afterPending = Set((try? fm.contentsOfDirectory(atPath: recoveryDir.path)) ?? [])
+                guard recoveryFailed, afterPending == priorRecovery else {
+                    throw fail("ui pending checkpoint did not fail closed")
+                }
+            }
+
+            // Both UI export menu entries refuse before presenting a picker
+            // and surface the localized rebuild message while keeping the
+            // diagnostic in fileDiagnostic.
+            let expectedFailure = AppText.text("A referenced sketch change has not been rebuilt, so the model still shows the previous shape. Undo the sketch edit or update a feature parameter to rebuild before saving or exporting.")
+            for format in ["step", "stl"] {
+                failure = nil; message = ""; exporting = nil
+                exportModelToFiles(format: format)
+                guard await waitForIdle(), failure == expectedFailure, exporting == nil,
+                      message.isEmpty, fileDiagnostic?.contains("重建") == true else {
+                    throw fail("ui pending \(format) export was not refused with localized copy: \(failure ?? "nil")")
+                }
+            }
+            for format in ["step", "stl"] {
+                var refused = false
+                do {
+                    _ = try await session.export("blocked-\(format)", format: format)
+                } catch {
+                    refused = (error as NSError).localizedDescription.contains("重建")
+                }
+                guard refused else { throw fail("ui session pending \(format) export succeeded") }
+            }
+            guard try Data(contentsOf: existingProject) == projectSentinel else {
+                throw fail("ui pending export touched sentinel project")
+            }
+
+            // Recovery through the UI feature parameter path rebuilds from the
+            // edited sketch (18000 mm^3) and restores successful export/readback.
+            guard let feature = committed.items.first(where: { $0.operation == .extrude && $0.feature > 0 }) else {
+                throw fail("ui extrude feature missing for rebuild recovery")
+            }
+            editFeature(feature)
+            guard edit != nil else { throw fail("ui editFeature did not prepare update") }
+            edit?.amount = 10
+            guard let recoveryCommand = edit else { throw fail("ui recovery command missing") }
+            updateModelPreview(recoveryCommand)
+            guard await waitForModelPreview(recoveryCommand), failure == nil else {
+                throw fail("ui recovery preview failed: \(failure ?? "no failure")")
+            }
+            guard modelConfirmEnabled(recoveryCommand) else {
+                throw fail("ui recovery preview was not confirmable")
+            }
+            runModel(recoveryCommand)
+            guard await waitForIdle(), failure == nil, edit == nil,
+                  abs(committed.volume - 18000) < 0.01 else {
+                throw fail("ui recovery rebuild did not reach 18000 mm^3: \(failure ?? "\(committed.volume)")")
+            }
+            completeSketch()
+            let recoveredStep = try await session.export("pending-recovered", format: "step")
+            let recoveredStl = try await session.export("pending-recovered", format: "stl")
+            defer {
+                try? fm.removeItem(at: recoveredStep.deletingLastPathComponent())
+                try? fm.removeItem(at: recoveredStl.deletingLastPathComponent())
+            }
+            let recoveredStepState = try await PlateSession().importStep(from: recoveredStep)
+            let recoveredStlState = try await PlateSession().importSTL(from: recoveredStl)
+            guard abs(recoveredStepState.volume - 18000) < 0.05,
+                  abs(recoveredStlState.volume - 18000) < 1.0 else {
+                throw fail("ui recovered export readback mismatch")
+            }
+
+            // P1.1 mobile repair path: open a diagnostic archive whose valid
+            // fillet body carries a broken feature #2, confirm delivery is
+            // refused with the feature number, then repair it through the
+            // normal feature-parameter preview/confirm UI path and re-export.
+            guard let brokenFixture = SelfTestFixture.url(named: "arch-p1.1-broken", ext: "rad3d") else {
+                throw fail("P1.1 broken diagnostic fixture missing")
+            }
+            let brokenSession = PlateSession()
+            let (brokenState, _) = try await brokenSession.load(brokenFixture)
+            session = brokenSession
+            committed = brokenState
+            file = nil; diskRevision = nil; savedBaseline = nil
+            draft = nil; lastStableDraft = nil; pendingStroke = nil
+            edit = nil; preview = nil; previewedEdit = nil; validatedEdit = nil; validatedSolid = nil
+            failure = nil; message = ""; exporting = nil; fileDiagnostic = nil
+            busy = false; saving = false; recoveryFailed = false; lastSaveFailed = false
+            free = true
+            let brokenVolume = committed.volume
+            guard abs(brokenVolume - (4000 - 10 * (4 - Double.pi))) < 0.05,
+                  let brokenFeature = committed.items.first(where: { $0.feature == 2 && $0.operation == .fillet }) else {
+                throw fail("P1.1 broken diagnostic fixture state mismatch")
+            }
+            exportModelToFiles(format: "step")
+            let brokenExpected = AppText.format("Feature #%@ failed to rebuild. The model shows the last valid shape. Repair the feature or open a working copy before saving or exporting.", "2")
+            guard await waitForIdle(), exporting == nil, failure == brokenExpected,
+                  fileDiagnostic?.hasPrefix("Broken feature #2") == true else {
+                throw fail("P1.1 broken export was not refused with feature number: \(failure ?? "nil")")
+            }
+            failure = nil
+            editFeature(brokenFeature)
+            guard edit != nil else { throw fail("P1.1 broken feature edit did not prepare an update") }
+            edit?.amount = 2
+            guard let repairCommand = edit else { throw fail("P1.1 repair command missing") }
+            updateModelPreview(repairCommand)
+            guard await waitForModelPreview(repairCommand), failure == nil,
+                  modelConfirmEnabled(repairCommand) else {
+                throw fail("P1.1 broken feature repair preview failed: \(failure ?? "no failure")")
+            }
+            runModel(repairCommand)
+            guard await waitForIdle(), failure == nil, edit == nil,
+                  abs(committed.volume - brokenVolume) < 0.05 else {
+                throw fail("P1.1 broken feature repair did not restore the last valid model: \(failure ?? "\(committed.volume)")")
+            }
+            let repairedStep = try await session.export("broken-repaired", format: "step")
+            let repairedReadback = try await PlateSession().importStep(from: repairedStep)
+            try? fm.removeItem(at: repairedStep.deletingLastPathComponent())
+            guard abs(repairedReadback.volume - brokenVolume) < 0.05 else {
+                throw fail("P1.1 repaired export readback mismatch")
+            }
+
+            try "PASS pendingRebuild step=1 stl=1 existingTarget=1 freshTarget=1 save=1 rebuild=1 readback=1 dependencyGraph=1 uiExport=1 uiRecovery=1 recoveryGuard=1 brokenRepair=1\n"
+                .write(to: report, atomically: true, encoding: .utf8)
+        } catch {
+            try? "FAIL pendingRebuild \(error.localizedDescription)\n"
+                .write(to: report, atomically: true, encoding: .utf8)
+        }
     }
 
     func uiFlowSelfCheck(_ run: UUID) async {
@@ -2301,9 +2677,29 @@ extension ContentView {
                 throw fail("fillet command did not receive four edges")
             }
             fillet.amount = 3
-            edit = fillet
-            updateModelPreview(fillet)
-            guard await waitForModelPreview(fillet) else { throw fail("fillet preview missing before commit") }
+            let beforeDrag = await session.historyStats().steps
+            for operation in [Operation.chamfer, .fillet] {
+                var valid = fillet
+                valid.op = operation
+                edit = valid
+                updateModelPreview(valid)
+                guard await waitForModelPreview(valid) else { throw fail("edge preview missing") }
+                edgeDragging = true
+                var oversized = valid
+                oversized.amount = 100
+                edit = oversized
+                updateModelPreview(oversized)
+                await previewTask?.value
+                guard failure != nil, previewedEdit == valid, preview != nil else {
+                    throw fail("invalid drag did not retain last valid edge preview")
+                }
+                edit = valid
+                updateModelPreview(valid)
+                finishEdgeDrag()
+                guard await waitForModelPreview(valid), await session.historyStats().steps == beforeDrag else {
+                    throw fail("edge snap-back stayed invalid or changed history")
+                }
+            }
             let filletTheme = appTheme
             let filletCamera = camera
             let filletRevision = committed.revision
@@ -2334,17 +2730,30 @@ extension ContentView {
                   let holeEdge = finalMesh.metrics.first(where: { $0.kind == 1 && abs($0.diameter - 10) < 0.01 }) else {
                 throw fail("final measurement metrics missing")
             }
+            let cap = faceCommand(ModelEdit(op: .pushPull, body: Int32(body),
+                                            face: Int32(topFace.element), amount: 2))
+            let bottom = faceCommand(ModelEdit(op: .pushPull, body: Int32(body),
+                                               face: Int32(bottomFace.element), amount: 2))
+            guard cap.capFeature != 0, cap.amount == 8, cap.faceDisplacement == 2,
+                  bottom.capFeature == 0 else { throw fail("extrusion cap selection") }
+            let resized = try await session.apply(cap, revision: committed.revision, preview: true)
+            guard resized.items.count == committed.items.count,
+                  resized.items.contains(where: { $0.feature == cap.capFeature && $0.operation == .extrude && $0.amount == 8 }),
+                  abs(resized.volume - expected * 8 / 6) < 0.05 else {
+                throw fail("resize filleted extrusion through face handle")
+            }
+            await session.discard()
             var span = Selection()
             span.kind = .face
             span.ids = [PickID(UInt32(topFace.body), UInt32(topFace.element)),
                         PickID(UInt32(bottomFace.body), UInt32(bottomFace.element))]
-            guard finalMesh.measurement(span, digits: 3).contains("间距 6.000 mm") else {
+            guard finalMesh.measurement(span, digits: 3).contains("6.000 mm") else {
                 throw fail("thickness measurement failed: \(finalMesh.measurement(span, digits: 3))")
             }
             var diameter = Selection()
             diameter.kind = .edge
             diameter.ids = [PickID(UInt32(holeEdge.body), UInt32(holeEdge.element))]
-            guard finalMesh.measurement(diameter, digits: 3).contains("直径 Ø10.000 mm") else {
+            guard finalMesh.measurement(diameter, digits: 3).contains("Ø10.000 mm") else {
                 throw fail("hole diameter measurement failed: \(finalMesh.measurement(diameter, digits: 3))")
             }
 

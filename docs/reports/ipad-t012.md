@@ -12,15 +12,15 @@
 
 ## T1 · 语言基础
 
-- [FileText.swift](../../apps/ipad/Rad3D/FileText.swift) 使用稳定的语义键。[Files.xcstrings](../../apps/ipad/Resources/Files.xcstrings) 含 94 个双语键，[InfoPlist.xcstrings](../../apps/ipad/Resources/InfoPlist.xcstrings) 含应用及两种文档的显示名。系统选择简体中文或英文，开发语言为英文。切换语言后重启应用。
+- [FileText.swift](../../apps/ipad/Rad3D/Projects/FileText.swift) 使用稳定的语义键。[Files.xcstrings](../../apps/ipad/Resources/Files.xcstrings) 含 94 个双语键，[InfoPlist.xcstrings](../../apps/ipad/Resources/InfoPlist.xcstrings) 含应用及两种文档的显示名。系统选择简体中文或英文，开发语言为英文。切换语言后重启应用。
 - 覆盖文件菜单、项目管理、回收站、保存与恢复、文件操作确认、工作区工程摘要及错误。文件操作失败时提供本地化提示，存在底层诊断时可在文件菜单查看详情。自动保存状态由 recoveryFailed 独立控制，重试成功不会清除其他错误。
 - 传入名称和路径保留原文。测试以法语地区分别启动英文和简体中文，验证 12.5 mm 几何保存与重开、中文混合名称及数字占位符。全量工具文案、画布标注、计算器和其他地区的输入验收保留给 T4/T5。
 
 ## T2 · 系统关联与数据保护
 
 - [Info.plist.in](../../apps/ipad/Resources/Info.plist.in) 声明 .rad3d 为自有类型，.step/.stp 为导入类型。只读打开，未注册 .stl 或任意文件。选择器按意图过滤，STEP 同时查询设备上已注册的同扩展名标识。
-- [FileIntake.swift](../../apps/ipad/Rad3D/FileIntake.swift) 在访问权限有效期内协调读取普通文件，复制到独立临时目录。拒绝类型冲突、目录、符号链接及不支持的扩展名。具体内容由原有几何核心判定。操作结束或取消时清理临时文件。
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) 的系统打开和应用内选择器共用入口。启动或忙碌时保留一个系统请求，同一在途请求去重。独立会话先完成工程快照或 STEP 解析，未保存时提供保存并继续、放弃、取消。确认后才将工程副本移入 Projects，重名添加数字后缀。外部 STEP 在新会话生成恢复副本。应用内 STEP 在原会话追加并保留原文件关联。
+- [FileIntake.swift](../../apps/ipad/Rad3D/Projects/FileIntake.swift) 在访问权限有效期内协调读取普通文件，复制到独立临时目录。拒绝类型冲突、目录、符号链接及不支持的扩展名。具体内容由原有几何核心判定。操作结束或取消时清理临时文件。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) 的系统打开和应用内选择器共用入口。启动或忙碌时保留一个系统请求，同一在途请求去重。独立会话先完成工程快照或 STEP 解析，未保存时提供保存并继续、放弃、取消。确认后才将工程副本移入 Projects，重名添加数字后缀。外部 STEP 在新会话生成恢复副本。应用内 STEP 在原会话追加并保留原文件关联。
 - 首轮发现 SwiftUI 延迟释放旧状态导致取消后临时副本仍存在。已显式清理并保留释放时的兜底。测试同时检查临时路径和工程列表。工程已保存时按原 URL 更新，不从显示标题重新构造路径。
 
 ## 自动验收与复现

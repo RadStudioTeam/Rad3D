@@ -18,14 +18,14 @@
 
 | 位置 | 行为 |
 |---|---|
-| [Rad3DApp.swift:177](../../apps/ipad/Rad3D/Rad3DApp.swift#L177) `trashDirectory` / `trashedProjects` | `.trash` 隐藏目录；只列 `.rad3d`；按名称排序 |
-| [Rad3DApp.swift:270](../../apps/ipad/Rad3D/Rad3DApp.swift#L270) `copyProject(_:)` | 复制到唯一 `-副本N` 名称；不改源文件 |
-| [Rad3DApp.swift:289](../../apps/ipad/Rad3D/Rad3DApp.swift#L289) `renameProject(_:to:)` | 校验名称；同路径 no-op；已存在目标拒绝；移动到新文件名 |
-| [Rad3DApp.swift:306](../../apps/ipad/Rad3D/Rad3DApp.swift#L306) `moveProjectToTrash(_:)` / `restoreProject(_:)` | 移入/移出 `.trash`；不覆盖重名，分别 `-N`/`-已恢复N` |
-| [Rad3DApp.swift:208](../../apps/ipad/Rad3D/Rad3DApp.swift#L208) `projectStem` | 清洗非法字符，并按 180 UTF-8 字节截断，避免中文长名超过文件名上限 |
+| [Rad3DApp.swift:177](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L177) `trashDirectory` / `trashedProjects` | `.trash` 隐藏目录；只列 `.rad3d`；按名称排序 |
+| [Rad3DApp.swift:270](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L270) `copyProject(_:)` | 复制到唯一 `-副本N` 名称；不改源文件 |
+| [Rad3DApp.swift:289](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L289) `renameProject(_:to:)` | 校验名称；同路径 no-op；已存在目标拒绝；移动到新文件名 |
+| [Rad3DApp.swift:306](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L306) `moveProjectToTrash(_:)` / `restoreProject(_:)` | 移入/移出 `.trash`；不覆盖重名，分别 `-N`/`-已恢复N` |
+| [Rad3DApp.swift:208](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L208) `projectStem` | 清洗非法字符，并按 180 UTF-8 字节截断，避免中文长名超过文件名上限 |
 | `ContentView` `copyProject` / `beginRenameProject` / `commitProjectRename` / `beginTrashProject` / `commitTrashProject` / `restoreProject` | 菜单动作、当前文件关联更新、脏状态保护、列表刷新和错误提示 |
-| [Rad3DApp.swift:1288](../../apps/ipad/Rad3D/Rad3DApp.swift#L1288) 附近 `fileMenu` | 工程子菜单、回收站菜单、重命名/回收站 alert |
-| [Rad3DApp.swift:884](../../apps/ipad/Rad3D/Rad3DApp.swift#L884) `verifyFileDelivery()` | 增加 copy、rename、trash、restore、长中文名检查 |
+| [Rad3DApp.swift:1288](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L1288) 附近 `fileMenu` | 工程子菜单、回收站菜单、重命名/回收站 alert |
+| [Rad3DApp.swift:884](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L884) `verifyFileDelivery()` | 增加 copy、rename、trash、restore、长中文名检查 |
 
 ## 自动夹具
 

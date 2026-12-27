@@ -16,6 +16,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 public final class MainActivity extends Activity implements SketchView.Listener {
     private NativeEngine engine;
     private SketchView view;
@@ -23,6 +26,41 @@ public final class MainActivity extends Activity implements SketchView.Listener 
 
     private float dp(float value) {
         return value * getResources().getDisplayMetrics().density;
+    }
+
+    /** Cycle to the next sketch in the document, refreshing the same view.
+     *  Read-only snapshots stay visible but never become editable here. */
+    private boolean selectNextSketch() {
+        if (engine == null || view == null) return false;
+        view.cancelActiveDrag();
+        try {
+            JSONArray sketches = new JSONArray(engine.sketchJson());
+            if (sketches.length() == 0) {
+                status.setText("没有可切换的草图");
+                return false;
+            }
+            int current = engine.sketchId();
+            int nextIndex = 0;
+            for (int i = 0; i < sketches.length(); ++i) {
+                JSONObject item = sketches.getJSONObject(i);
+                if (item.getInt("id") == current) {
+                    nextIndex = (i + 1) % sketches.length();
+                    break;
+                }
+            }
+            int nextId = sketches.getJSONObject(nextIndex).getInt("id");
+            if (!engine.selectSketch(nextId)) {
+                status.setText("切换失败: " + engine.lastError());
+                return false;
+            }
+            view.refreshDocument();
+            status.setText((engine.isReadOnly() ? "只读草图 · " + engine.readOnlyReason()
+                    : "可编辑草图") + " · id " + nextId);
+            return true;
+        } catch (Exception error) {
+            status.setText("切换失败: " + error.getMessage());
+            return false;
+        }
     }
 
     private void writeReport(String name, String text) {
@@ -122,6 +160,11 @@ public final class MainActivity extends Activity implements SketchView.Listener 
         });
         buttons.addView(undo);
 
+        Button nextSketch = new Button(this);
+        nextSketch.setText("切换草图");
+        nextSketch.setOnClickListener(v -> selectNextSketch());
+        buttons.addView(nextSketch);
+
         Button reset = new Button(this);
         reset.setText("重置");
         reset.setOnClickListener(v -> {
@@ -171,6 +214,25 @@ public final class MainActivity extends Activity implements SketchView.Listener 
                 status.setText(report.startsWith("PASS")
                         ? "UI 探针通过 · 合成触笔历史批次 → 已提交 · revision " + engine.revision()
                         : report.trim());
+            });
+        }
+        if ("ui-cycle".equals(mode)) {
+            view.post(() -> {
+                int start = engine.sketchId();
+                boolean startReadOnly = engine.isReadOnly();
+                boolean first = selectNextSketch();
+                int mid = engine.sketchId();
+                boolean midReadOnly = engine.isReadOnly();
+                String reason = engine.readOnlyReason();
+                boolean second = selectNextSketch();
+                int back = engine.sketchId();
+                boolean backReadOnly = engine.isReadOnly();
+                boolean pass = first && second && start != mid && back == start &&
+                        !startReadOnly && midReadOnly && !backReadOnly && !reason.isEmpty();
+                writeReport("ui-cycle-report.txt",
+                        (pass ? "PASS" : "FAIL") + " ui-sketch-cycle start=" + start +
+                        " mid=" + mid + " back=" + back + " midReadOnly=" +
+                        (midReadOnly ? 1 : 0) + " reason=" + reason + "\n");
             });
         }
     }

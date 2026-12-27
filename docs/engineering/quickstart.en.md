@@ -16,7 +16,7 @@ cmake --build build/docs-quickstart --parallel 4
 ctest --test-dir build/docs-quickstart --output-on-failure --no-tests=error
 ```
 
-Expect seven tests at this baseline. Trace [selection tests](../../tests/interaction_selection.cpp) to the [public header](../../core/include/rad3d/selection.h), [implementation](../../core/interaction/selection.cpp) and [iPad adapter](../../apps/ipad/Rad3D/SharedSelection.swift). For full geometry tests use the [macOS instructions](../../DEVELOPMENT.md) with OCCT 8.0.2, RapidJSON and zlib. Keep separate build directories for each SDK.
+Expect seven tests at this baseline. Trace [selection tests](../../tests/interaction/interaction_selection.cpp) to the [public header](../../core/include/rad3d/selection.h), [implementation](../../core/src/interaction/selection.cpp) and [iPad adapter](../../apps/ipad/Rad3D/Adapters/Interaction/SharedSelection.swift). For full geometry tests use the [macOS instructions](../../DEVELOPMENT.md) with OCCT 8.0.2, RapidJSON and zlib. Keep separate build directories for each SDK.
 
 ## Select the relevant platform
 

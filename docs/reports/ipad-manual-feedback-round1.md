@@ -38,7 +38,7 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 - 厚度 6 mm / 孔径 Ø10 mm 仍用面/边测量；整个实体现在可选中看尺寸/体积。
 
 ### A2/A3：完成草图后选封闭区域再成型（已按 Shapr3D 流程重构）
-- [SketchModel.swift](../../apps/ipad/Rad3D/SketchModel.swift) / [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) / [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) / [WorkspaceControls.swift](../../apps/ipad/Rad3D/WorkspaceControls.swift)：
+- [SketchModel.swift](../../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchModel.swift) / [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) / [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) / [WorkspaceControls.swift](../../apps/ipad/Rad3D/Editor/WorkspaceControls.swift)：
   - 编辑草图时不显示“拉伸/成型/贯穿切除”按钮；只有“完成草图”（可点空白网格完成）。
   - **完成草图一步回 3D**：`exitSketch()` 直接 `completeSketch()`，不再进入“继续编辑”的暂停中间界面；刚完成的草图留在 3D 中，闭合轮廓带淡蓝填充（可拉伸），开放轮廓只有描边。
   - **无实体时**也能在 3D 里操作：空白世界有网格/世界坐标轴；点闭合轮廓 → 橙色高亮 → 左侧“拉伸/成型”；`beginRegion(.extrude)` 用 body 0 创建第一个实体，不再回到草图平面选区域。
@@ -50,7 +50,7 @@ body=true bodyMeasure=尺寸 80.000 × 50.000 × 6.000 mm · 体积 23,483.161 m
 
 ### A8：项目管理页面（已完成）
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：新增 `projectBrowser` 项目管理页；「文件 → 项目管理…」打开：
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift)：新增 `projectBrowser` 项目管理页；「文件 → 项目管理…」打开：
   - 当前工程、已保存工程（名称/修改时间/大小，当前标记，打开/复制/重命名/移入回收站）；
   - 恢复副本（打开后另存）、回收站（恢复、更多 → 永久删除…、清空回收站…，均有二次确认）；
   - 新建工程、从「文件」导入工程、另存到「文件」；

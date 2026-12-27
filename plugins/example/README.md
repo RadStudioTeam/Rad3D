@@ -8,10 +8,10 @@
 | 文件 | 作用 |
 |---|---|
 | [core/include/rad3d/plugins.hpp](../../core/include/rad3d/plugins.hpp) | 公共头：C ABI（`Rad3DPluginInfo`、`Rad3DPluginHost`、3 个导出函数）与宿主 C++ API（`PluginHost`、`PluginInfo`、`PluginRunOutcome`）。只依赖标准库，前置声明 `rad3d::Document`，不包含 Document/OCCT 头。 |
-| [core/plugins/plugins.cpp](../../core/plugins/plugins.cpp) | 宿主桥接：`LoadLibraryExW` 加载、导出/ABI/元数据校验、受限 Host 表实现、暂存文档、事务提交/回滚。**唯一**把 C ABI 接到 `Document`/`Solid` 的文件。 |
+| [core/src/plugins/plugins.cpp](../../core/src/plugins/plugins.cpp) | 宿主桥接：`LoadLibraryExW` 加载、导出/ABI/元数据校验、受限 Host 表实现、暂存文档、事务提交/回滚。**唯一**把 C ABI 接到 `Document`/`Solid` 的文件。 |
 | [plugins/example/example_plugin.cpp](example_plugin.cpp) | 示例插件 DLL（`rad3d_example_plugin.dll`），只包含 `plugins.hpp`，不链接 `rad3d_core`。 |
-| [tests/plugins.cpp](../../tests/plugins.cpp) | `geometry.plugins` 测试场景（`rad3d_verify.exe plugins`）。 |
-| `CMakeLists.txt`、`tests/verify.cpp` | 接入 `rad3d_core`、示例 DLL、`rad3d_verify` 源与 `plugins` scenario。 |
+| [tests/core/plugins.cpp](../../tests/core/plugins.cpp) | `geometry.plugins` 测试场景（`rad3d_verify.exe plugins`）。 |
+| `CMakeLists.txt`、`tests/core/verify.cpp` | 接入 `rad3d_core`、示例 DLL、`rad3d_verify` 源与 `plugins` scenario。 |
 
 ---
 
@@ -54,7 +54,7 @@ ctest --preset windows-release -R "^geometry\.plugins$"
 
 - 产物：`build/windows-x64/Release/rad3d_example_plugin.dll`（以及同目录的 `.lib`/`.exp`）。
 - `rad3d_verify` 在编译期通过 `RAD3D_EXAMPLE_PLUGIN="<build>/Release/rad3d_example_plugin.dll"` 定位示例 DLL；
-  CMake 的 `RAD3D_EXAMPLE_PLUGIN` 宏由 `tests/plugins.cpp` 使用。
+  CMake 的 `RAD3D_EXAMPLE_PLUGIN` 宏由 `tests/core/plugins.cpp` 使用。
 - 示例 DLL 不链接 OCCT，运行 `rad3d_verify plugins` 仍需要 OCCT 运行时（`rad3d_core` 本身依赖 OCCT）。
 - 本轮实测（2026-12-21，Release x64）：`rad3d_verify.exe plugins` **696 项 PASS，exit 0，约 1.0–1.2 s**；
   `ctest --preset windows-release -R "^geometry\.plugins$"` 通过。详见第 7 节。
@@ -289,7 +289,7 @@ bracket: done (created 3 primitives; bodies=3)
 
 ---
 
-## 7. 测试覆盖（`tests/plugins.cpp` → `rad3d_verify plugins`）
+## 7. 测试覆盖（`tests/core/plugins.cpp` → `rad3d_verify plugins`）
 
 - **构建/ABI**：示例 DLL 存在；常量；`sizeof` 布局（64/72）；`kPluginHostRequiredSize`。
 - **inspect**：元数据全字段；`minHostVersion` 数值比较（0.0.8 拒绝、0.0.9/0.0.10/1.0.0/0.0.9.0 接受）；
@@ -343,9 +343,9 @@ bracket: done (created 3 primitives; bodies=3)
 
 ## 9. 本轮改动清单（供 lead 合并 README/报告）
 
-- 新增 `core/include/rad3d/plugins.hpp`、`core/plugins/plugins.cpp`、`plugins/example/example_plugin.cpp`、`plugins/example/README.md`、`tests/plugins.cpp`。
-- `CMakeLists.txt`：`rad3d_core` 加 `core/plugins/plugins.cpp`；新增 `rad3d_example_plugin` SHARED target（`RAD3D_PLUGIN_BUILD`、`/W4 /permissive- /utf-8`、
-  Release 输出到 `build/windows-x64/Release/rad3d_example_plugin.dll`）；`rad3d_verify` 加 `tests/plugins.cpp`、`RAD3D_EXAMPLE_PLUGIN` 宏、
+- 新增 `core/include/rad3d/plugins.hpp`、`core/src/plugins/plugins.cpp`、`plugins/example/example_plugin.cpp`、`plugins/example/README.md`、`tests/core/plugins.cpp`。
+- `CMakeLists.txt`：`rad3d_core` 加 `core/src/plugins/plugins.cpp`；新增 `rad3d_example_plugin` SHARED target（`RAD3D_PLUGIN_BUILD`、`/W4 /permissive- /utf-8`、
+  Release 输出到 `build/windows-x64/Release/rad3d_example_plugin.dll`）；`rad3d_verify` 加 `tests/core/plugins.cpp`、`RAD3D_EXAMPLE_PLUGIN` 宏、
   scenario 列表加入 `plugins`（CTest 名 `geometry.plugins`）。
-- `tests/verify.cpp`：仅新增 `verifyPlugins()` 声明与 `mode == "plugins"` 分支。
+- `tests/core/verify.cpp`：仅新增 `verifyPlugins()` 声明与 `mode == "plugins"` 分支。
 - 未改 `apps/windows`、`document.hpp`、`docs/`、根 `README.md`、其他核心/测试源。

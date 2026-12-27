@@ -24,11 +24,11 @@ PASS stepImport unitMM=1 bounds=1 sourceUnchanged=1 copy=1 slot=1 hidden=1 onlyN
 
 ## 实现
 
-- [c_api.h](../../core/include/rad3d/c_api.h) / [c_api.cpp](../../core/api/c_api.cpp)：新增 `rad3d_import_step`。校验源 revision 与扩展名，复制 session 后调用共享 `files::importFile` → `Solid::importStep`；失败返回 null 并设置 `rad3d_last_error()`。成功后实体经 `Document::append` 追加进当前文档，生成新实体 ID 并保留原有实体与历史（导入后的撤销行为未单独验收）。
+- [c_api.h](../../core/include/rad3d/c_api.h) / [c_api.cpp](../../core/src/api/c_api.cpp)：新增 `rad3d_import_step`。校验源 revision 与扩展名，复制 session 后调用共享 `files::importFile` → `Solid::importStep`；失败返回 null 并设置 `rad3d_last_error()`。成功后实体经 `Document::append` 追加进当前文档，生成新实体 ID 并保留原有实体与历史（导入后的撤销行为未单独验收）。
 - [Rad3DCoreBridge.h](../../apps/ipad/Bridge/Rad3DCoreBridge.h) / [Rad3DCoreBridge.mm](../../apps/ipad/Bridge/Rad3DCoreBridge.mm)：新增 `importSTEP:revision:error:`。
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：`PlateSession.importStep(from:)`（security-scoped 读取、扩展名校验、成功更新 core 并清空旧恢复）；文件菜单「导入 STEP 模型…」；导入前装配关系确认 alert；成功文案含新增数量、当前总数量和装配关系不保留提示；`stepImportSelfCheck` 增加双实体展开检查。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift)：`PlateSession.importStep(from:)`（security-scoped 读取、扩展名校验、成功更新 core 并清空旧恢复）；文件菜单「导入 STEP 模型…」；导入前装配关系确认 alert；成功文案含新增数量、当前总数量和装配关系不保留提示；`stepImportSelfCheck` 增加双实体展开检查。
 - [CMakeLists.txt](../../apps/ipad/CMakeLists.txt)：把 `docs/examples/inch-plate.step` 与 `docs/examples/inch-pair.step` 作为 App Bundle 资源（同现有 `sketch-drag-v1.json` 方式），供 `--verify-step-import` 读取。
-- [step_import.cpp](../../tests/step_import.cpp) + `geometry.step_import`：主机 C ABI 测试（单位换算、双实体数量/体积、`Solid::importStep` 位置中心保持、源 session 不变、旧 revision/错误扩展名拒绝、导入工程保存重开）；macOS CTest 现为 **35/35**。
+- [step_import.cpp](../../tests/core/step_import.cpp) + `geometry.step_import`：主机 C ABI 测试（单位换算、双实体数量/体积、`Solid::importStep` 位置中心保持、源 session 不变、旧 revision/错误扩展名拒绝、导入工程保存重开）；macOS CTest 现为 **35/35**。
 - `test-ipad.sh` 与 `test-ipad-device.sh` 在 generalModeling 之后运行 `--verify-step-import` 并检查 `PASS stepImport ` 前缀。
 
 ## 证据

@@ -5,13 +5,16 @@ Usage: python3 scripts/test-ipad-openurl.py DEVICE generated.rad3d
 Requires the simulator build and the synthetic plate from test-ipad.sh.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import time
+from typing import Optional
 import uuid
+import zipfile
 
 
 def main():
@@ -39,6 +42,34 @@ def main():
     if not container.is_absolute() or not (container / "tmp").is_dir():
         raise RuntimeError("No app container")
     projects = container / "Library/Application Support/Projects/.tests" / run
+    files_catalog = json.loads(
+        (Path(__file__).resolve().parents[1] / "apps/ipad/Resources/Files.xcstrings")
+        .read_text(encoding="utf-8")
+    )["strings"]
+
+    def localized_file_text(key: str) -> str:
+        return files_catalog[key]["localizations"][args.language]["stringUnit"]["value"]
+
+    def expected_project_bodies(path: Path) -> Optional[int]:
+        try:
+            with zipfile.ZipFile(path) as archive:
+                return sum(
+                    name.startswith("bodies/") and name.endswith(".brep")
+                    for name in archive.namelist()
+                )
+        except zipfile.BadZipFile:
+            return None
+
+    def read_workspace_state() -> dict[str, str]:
+        state_path = container / "tmp" / f"document-host-{run}.txt"
+        if not state_path.is_file():
+            return {}
+        result = {}
+        for line in state_path.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                result[key] = value
+        return result
 
     def wait_for(predicate, name):
         for _ in range(180):
@@ -56,18 +87,81 @@ def main():
         for source, filename in zip(sources, ("Sample.rad3d", f"Sample.{args.step_extension}")):
             target = Path(temp) / filename
             shutil.copyfile(source, target)
-            sim("openurl", target.as_uri())
+            # Put Rad3D in the background, then open the file URL through the
+            # system so the foreground transition and queued open are exercised.
+            sim("launch", "com.apple.Preferences")
+            time.sleep(1.0)
+            def delivered() -> bool:
+                if target.suffix == ".rad3d":
+                    return (projects / filename).is_file()
+                return any((projects / ".recovery").glob("*.rad3d"))
+
+            for attempt in range(3):
+                try:
+                    sim("openurl", target.as_uri())
+                    break
+                except RuntimeError:
+                    # SpringBoard can time out while the simulator is busy even
+                    # though the URL was handed off. Wait for evidence before
+                    # sending the same request again.
+                    for _ in range(20):
+                        if delivered():
+                            break
+                        time.sleep(0.25)
+                    if delivered():
+                        break
+                    if attempt == 2:
+                        raise
+                    sim("launch", "com.apple.Preferences")
+                    time.sleep(1.0)
             if target.suffix == ".rad3d":
                 wait_for((projects / filename).is_file, "local project copy")
                 if (projects / filename).read_bytes() != source.read_bytes():
                     raise RuntimeError("Project copy changed")
+                expected = {
+                    "home": "0",
+                    "title": Path(filename).stem,
+                    "file": filename,
+                    "bodies": str(expected_project_bodies(source)),
+                    "canUndo": "0",
+                    "canRedo": "0",
+                }
             else:
                 wait_for(lambda: any((projects / ".recovery").glob("*.rad3d")), "STEP recovery")
+                expected = {
+                    "home": "0",
+                    "title": localized_file_text("file.untitled"),
+                    "file": "",
+                    "bodies": "1",
+                    "canUndo": "1",
+                    "canRedo": "0",
+                }
+            state = {}
+            for _ in range(120):
+                state = read_workspace_state()
+                if state and all(state.get(key) == value for key, value in expected.items()):
+                    break
+                time.sleep(0.25)
+            else:
+                raise RuntimeError(
+                    f"Unexpected workspace state after {filename}: "
+                    f"expected {expected}, got {state}"
+                )
             if target.read_bytes() != source.read_bytes():
                 raise RuntimeError("Source changed")
             time.sleep(1)
+            state = read_workspace_state()
+            if not all(state.get(key) == value for key, value in expected.items()):
+                raise RuntimeError(
+                    f"Workspace state changed after {filename}: "
+                    f"expected {expected}, got {state}"
+                )
             sim("io", "screenshot", out / (filename + ".png"))
-            print(f"PASS openurl {filename} sourceUnchanged=1")
+            print(
+                f"PASS openurl {filename} sourceUnchanged=1 home=0 "
+                f"title={state['title']} bodies={state['bodies']} "
+                f"undo={state['canUndo']} redo={state['canRedo']}"
+            )
     print(f"Simulator screenshots in {out}")
 
 

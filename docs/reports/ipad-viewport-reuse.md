@@ -13,7 +13,7 @@
   - `loadMesh(_:identity:)` 只重新上传 vertices/faces/points/segments/edges、metrics 与 centerRadius，并清空不再存在的点/边缓冲；
   - `setMesh(_:identity:)` 按 `PlateState.id` 判断是否需要更新；
   - 新增 `Viewport.identity: UUID`。
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：传入 `identity: viewportState.id`，移除 `Viewport` 的 `.id(viewportState.id)`。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift)：传入 `identity: viewportState.id`，移除 `Viewport` 的 `.id(viewportState.id)`。
 
 ## 回归验证
 

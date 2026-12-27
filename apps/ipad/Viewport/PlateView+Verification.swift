@@ -57,12 +57,14 @@ extension PlateView {
         centerRadius.w = savedRadius
         extrudeDrag = nil
         let zoomInCam = Camera(yaw: top.yaw, tilt: top.tilt, scale: 4, offset: .zero)
+        let zoomDeepCam = Camera(yaw: top.yaw, tilt: top.tilt, scale: 20, offset: .zero)
         let zoomOutCam = Camera(yaw: top.yaw, tilt: top.tilt, scale: 0.25, offset: .zero)
+        let stepDeep = zoomDeepCam.gridStepMM(radius: Double(centerRadius.w), viewport: bounds.size)
         let stepIn = zoomInCam.gridStepMM(radius: Double(centerRadius.w), viewport: bounds.size)
         let stepMid = top.gridStepMM(radius: Double(centerRadius.w), viewport: bounds.size)
         let stepOut = zoomOutCam.gridStepMM(radius: Double(centerRadius.w), viewport: bounds.size)
         let snapped = drag.gridDistance(to: CGPoint(x: 0, y: -unit * CGFloat(stepMid * 1.4)))
-        let adaptiveGridOK = stepIn < stepMid && stepMid < stepOut && abs(snapped - stepMid) < 1e-6
+        let adaptiveGridOK = stepDeep < stepIn && stepIn < stepMid && stepMid < stepOut && abs(snapped - stepMid) < 1e-6
         let projectionOK = frozen && adaptiveGridOK && drag.distance(to:CGPoint(x:0,y:-unit*5)) == 5 &&
             drag.distance(to:CGPoint(x:0,y:unit*5)) == -5 &&
             sideDrag.distance(to:CGPoint(x:-unit*6,y:0)) == 4 &&
@@ -92,8 +94,8 @@ extension PlateView {
         let bodyHighlights = bodySel.highlightIDs
         let bodyMisses = testScene.measurementMisses
         let bodyMeasureAgain = testScene.measurement(bodySel, digits: 3)
-        let bodyOK = bodyMeasure.contains("尺寸 80.000 × 50.000 × 6.000 mm") &&
-            bodyMeasure.contains("体积") &&
+        let bodyOK = bodyMeasure.contains("80.000 × 50.000 × 6.000 mm") &&
+            bodyMeasure.contains("mm³") &&
             bodyHighlights == [PickID(1, 0)] &&
             bodyMeasureAgain == bodyMeasure && testScene.measurementMisses == bodyMisses
         let facePoint = CGPoint(x: bounds.midX + 20 * unit * top.scale + top.offset.width,
@@ -333,8 +335,11 @@ extension PlateView {
             previewPencilOK = reselected && clearedBlank && keptEdge && toggledEdge && clearedEdge
         }
         let v2 = verifySelectionPolicyV2()
-        let valid = axisOK && navigationOK && projectionOK && toggled && span == "距离 " + mm(74) && gap.hasPrefix("间距 " + mm(6)) &&
-            diameter.hasPrefix("直径 Ø" + mm(10)) && !directions.contains(0) && Set(directions).count == 6 &&
+        let valid = axisOK && navigationOK && projectionOK && toggled &&
+            span == AppText.format("Distance %@ mm", String(mm(74).dropLast(3))) &&
+            gap.contains(mm(6)) && gap.contains("mm²") &&
+            diameter.contains("Ø" + mm(10)) &&
+            !directions.contains(0) && Set(directions).count == 6 &&
             face != 0 && back != 0 && face != back && rim != 0 && lower != 0 &&
             rim != lower && hit(-5,true,top) == rim && hit(5,true,moved) == rim &&
             hit(0,false,top) == 0 && hit(20,true,top) == 0 && hit(60,false,top) == 0 &&
@@ -717,7 +722,7 @@ extension PlateView {
         _ = tapElement(PickID(8, 301), RAD_SEL3D_EDGE, edgeTool: true) // different body (8 != 5)
         let crossRejected = selection?.wrappedValue.ids == idsBeforeCross &&
             invalidEdgeCalls == invalidBeforeCross + 1 &&
-            (notices.last ?? nil)?.contains("同一实体") == true && crossBodyNoticeActive
+            (notices.last ?? nil)?.contains(AppText.text("Fillets and chamfers can select edges from only one body")) == true && crossBodyNoticeActive
         let noticeCountAfterReject = notices.count
         _ = tapElement(PickID(5, 106), RAD_SEL3D_EDGE, edgeTool: true)
         let nextSameBodyOK = selection?.wrappedValue.ids.count == keptEdgeIDs.count + 1 &&

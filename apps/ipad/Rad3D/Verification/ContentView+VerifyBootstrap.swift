@@ -551,6 +551,10 @@ extension ContentView {
                 catch { try? "FAIL fileDelivery \(error.localizedDescription)".write(to: result, atomically: true, encoding: .utf8) }
                 return
             }
+            if process.arguments.contains("--verify-pending-rebuild") {
+                await pendingRebuildSelfCheck(run)
+                return
+            }
             if process.arguments.contains("--verify-reopen") {
                 let result = FileManager.default.temporaryDirectory.appendingPathComponent("reopen-\(run.uuidString).txt")
                 do {
@@ -583,6 +587,7 @@ extension ContentView {
                     file = project
                     diskRevision = state.revision
                     committed = state
+                    guard !empty, hasBody, state.mesh != nil else { throw CocoaError(.fileReadCorruptFile) }
                     recipes = values
                     inputs = []
                     camera = Camera()

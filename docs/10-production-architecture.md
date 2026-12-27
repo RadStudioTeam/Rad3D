@@ -22,11 +22,11 @@
 
 | 优先级 | 已有实现与证据 | 缺口及首个验证 |
 |---|---|---|
-| P0 | [保存与导出](../core/api/c_api.cpp) 中 rad3d_save_project 检查 needsRebuild，rad3d_export 依可见实体计算预期值。[旧体仍存在的样例](../tests/features_io.cpp) | 导出入口未见同等待重建拦截。改已引用草图后直接导出 STEP/STL，检查是否写出旧实体。覆盖 UI、C API、内部交付路径，记录实际可达性 |
-| P0 | [重建](../core/document/document.cpp) 已支持边指纹、平面匹配和歧义失败。部分非平面目标仍按索引检查。[特征](../core/include/rad3d/features.hpp) 的放样和扫掠使用轮廓序号 | 上游插入同类曲面、重排轮廓后，索引合法也可能指向另一对象。要求证明唯一对应或明确要求重选 |
+| P0 | [保存与导出](../core/src/api/c_api.cpp) 中 rad3d_save_project 检查 needsRebuild，rad3d_export 依可见实体计算预期值。[旧体仍存在的样例](../tests/core/features_io.cpp) | 导出入口未见同等待重建拦截。改已引用草图后直接导出 STEP/STL，检查是否写出旧实体。覆盖 UI、C API、内部交付路径，记录实际可达性 |
+| P0 | [重建](../core/src/document/document.cpp) 已支持边指纹、平面匹配和歧义失败。部分非平面目标仍按索引检查。[特征](../core/include/rad3d/features.hpp) 的放样和扫掠使用轮廓序号 | 上游插入同类曲面、重排轮廓后，索引合法也可能指向另一对象。要求证明唯一对应或明确要求重选 |
 | P0 | [Document](../core/include/rad3d/document.hpp) 有身份、revision、历史预算和 FeatureHistory，直接编辑可分离历史。既有[插件](../core/include/rad3d/plugins.hpp)可暂存，但一次运行可能产生多个撤销步骤 | 不可把插件暂存直接当成 Agent 原子事务。验证第 N 步失败、重复确认、撤销后重试、历史预算耗尽 |
-| P1 | [工程存储](../core/storage/files.cpp) 支持多版 schema，当前上限 22，按内容选择写入版本，已有临时文件和原子替换机制 | 新引用、参数和依赖不可静默降级。建立按能力划分的历史夹具、未来版本拒绝和迁移失败恢复矩阵 |
-| P1 | [建模视图](../apps/ipad/Rad3D/Views/ContentView+Modeling.swift) 有单任务预览与代次校验，[会话](../apps/ipad/Rad3D/Session/PlateSession.swift) 保存候选，[根视图](../apps/ipad/Rad3D/Rad3DApp.swift) 集中管理大量状态 | 候选复用、界面清理与文件切换依赖多处协作。测试同版本不同工程、同目标连续拖动与迟到结果 |
+| P1 | [工程存储](../core/src/storage/files.cpp) 支持多版 schema，当前上限 22，按内容选择写入版本，已有临时文件和原子替换机制 | 新引用、参数和依赖不可静默降级。建立按能力划分的历史夹具、未来版本拒绝和迁移失败恢复矩阵 |
+| P1 | [建模视图](../apps/ipad/Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift) 有单任务预览与代次校验，[会话](../apps/ipad/Rad3D/Editor/Session/PlateSession.swift) 保存候选，[根视图](../apps/ipad/Rad3D/App/Rad3DApp.swift) 集中管理大量状态 | 候选复用、界面清理与文件切换依赖多处协作。测试同版本不同工程、同目标连续拖动与迟到结果 |
 | P1 | [独立 STEP](reports/ipad-independent-step.md) 和 [STL 回读](reports/ipad-independent-readback.md) 已有样件证据 | 包围盒、体积和实体数相同仍可能孔位错误。补关键尺寸、孔轴、截面和目标下游应用验收 |
 
 ## 3. 依赖方向和唯一写入者

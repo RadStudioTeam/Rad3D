@@ -19,7 +19,7 @@ PASS crashResume recovered=1 volume=27396.14162279794 export=1
 
 ## 实现
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：`recoveryResumeSelfCheck(run)` 与 `writeCrashResumeReport`；`--verify-crash-resume` 启动分支；该模式也使用 `.tests/<run>` 隔离目录（`directory()` 条件）。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift)：`recoveryResumeSelfCheck(run)` 与 `writeCrashResumeReport`；`--verify-crash-resume` 启动分支；该模式也使用 `.tests/<run>` 隔离目录（`directory()` 条件）。
 - [test-ipad.sh](../../scripts/test-ipad.sh)：在 generalModeling 成功后终止并重启应用进程，再运行 `--verify-crash-resume`，检查 `PASS crashResume ` 前缀；随后才运行 stepImport 和 ui-flow。
 - [test-ipad-device.sh](../../scripts/test-ipad-device.sh)：在 general-modeling 之后用 `launch_test crash-resume`（`--terminate-existing` 新进程）并 `read_report crash-resume 'PASS crashResume '`。
 

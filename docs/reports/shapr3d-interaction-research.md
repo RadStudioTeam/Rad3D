@@ -35,7 +35,7 @@
 
 - 新工程/新建工程/加载无实体工程不再自动进入 XY 草图，初始状态是 3D 工作区（`draft = nil`）。
 - [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) 支持空场景：`SceneMesh(center:radius:)`、`PlateView.loadMesh` 允许无 vertices/faces/segments；`encode` 在无网格时仍绘制 grid shader；世界网格用 `center/radius` 定位。
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) `worldMesh` 在没有可见实体时提供空白世界中心/尺度（无草图时原点半径 50 mm；有草图时按草图包围盒适配）；`Viewport` 始终渲染，草图画布/投影不再依赖有实体。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) `worldMesh` 在没有可见实体时提供空白世界中心/尺度（无草图时原点半径 50 mm；有草图时按草图包围盒适配）；`Viewport` 始终渲染，草图画布/投影不再依赖有实体。
 - 截图：`build/m45-blank-world.png`（空白网格 + 红/绿轴 + 左侧“草图”工具）。
 
 ### 2) 完成草图一步回 3D，不再有“继续编辑”中间屏
@@ -47,8 +47,8 @@
 
 ### 3) 3D 闭合轮廓填充与选择
 
-- [WorkspaceControls.swift](../../apps/ipad/Rad3D/WorkspaceControls.swift) `SketchOverlay`：所有闭合 profile 在 3D 中有淡蓝填充（表示可选），选中区域变橙色填充/描边；开放轮廓仍仅描边、不可选。
-- [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) `hitSketchRegion` 将候选草图的闭合轮廓按当前相机投影做命中；命中后 [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) 设置 `regionSketch`，显示自适应区域工具。
+- [WorkspaceControls.swift](../../apps/ipad/Rad3D/Editor/WorkspaceControls.swift) `SketchOverlay`：所有闭合 profile 在 3D 中有淡蓝填充（表示可选），选中区域变橙色填充/描边；开放轮廓仍仅描边、不可选。
+- [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) `hitSketchRegion` 将候选草图的闭合轮廓按当前相机投影做命中；命中后 [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) 设置 `regionSketch`，显示自适应区域工具。
 - **无实体时的第一段拉伸**也走这条 3D 路线：`beginRegion(.extrude)` 允许 `body = 0`，创建第一个实体；有实体时提供合并拉伸/定深切除/贯穿切除；`--verify-general-modeling` 第一段拉伸已改为 `exitSketch → 选 3D 区域 → beginRegion(.extrude)`，之后顶面圆再次 `exitSketch → 贯区域 → beginRegion(.through)`。
 - 截图：`build/m45-finished-sketch-world.png`（3D 网格上保留填充矩形）、`build/m45-selected-region-world.png`（选中橙色 + 拉伸/成型）。
 

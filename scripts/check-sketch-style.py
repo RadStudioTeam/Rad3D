@@ -68,6 +68,9 @@ errors = []
 
 def scan(source, begin=None, end=None, base=None):
     path = (base or root) / source
+    if not path.is_file():
+        errors.append(f"{source}: missing required file")
+        return
     code = path.read_text()
     start = 0
     stop = len(code)
@@ -93,25 +96,32 @@ def scan(source, begin=None, end=None, base=None):
             errors.append(f"{source}:{line_no}: use SketchStyle.canvasSuffix for measurements")
 
 
-for source in sorted(root.glob("Sketch*.swift")):
-    if source.name != "SketchStyle.swift":
-        scan(source.name)
-for source in sorted((root / "Sketch").glob("*.swift")):
-    scan(f"Sketch/{source.name}")
+sketch_root = root / "Editor/Tools/Sketch"
+if not sketch_root.is_dir():
+    errors.append("Editor/Tools/Sketch: missing required directory")
+else:
+    sketch_sources = sorted(sketch_root.rglob("*.swift"))
+    if not sketch_sources:
+        errors.append("Editor/Tools/Sketch: no Swift sources found")
+    for source in sketch_sources:
+        relative = source.relative_to(root).as_posix()
+        if relative == "Editor/Tools/Sketch/ContentView+Sketch.swift":
+            continue
+        scan(relative)
 scan("Verification/SketchSurface+Verification.swift")
-scan("WorkspaceControls.swift", "struct SketchInspector:", "struct DimensionPad:")
-scan("WorkspaceControls.swift", "struct SketchOverlay:", "// MARK: - Plane-turn sketch entry")
+scan("Editor/WorkspaceControls.swift", "struct SketchInspector:", "struct DimensionPad:")
+scan("Editor/WorkspaceControls.swift", "struct SketchOverlay:", "// MARK: - Plane-turn sketch entry")
 # Left rail chrome between RailLabel and ViewCube keeps neutral chrome backgrounds
 # outside canvas tokens; tool controls inside it use SketchStyle.Chrome tokens.
-scan("WorkspaceControls.swift", "struct DimensionPad:", "// MARK: - Compact workspace chrome")
-scan("WorkspaceControls.swift", "// MARK: - Plane-turn sketch entry", "struct ExtrusionDimension:")
-scan("WorkspaceControls.swift", "struct ExtrusionDimension:", "private enum RailHeightKey:")
-scan("WorkspaceControls.swift", "struct ToolRailItem:", "struct ShapeInspector:")
-scan("WorkspaceControls.swift", "struct ShapeInspector:")
-scan("Views/ContentView+Sketch.swift", "func measureOverlay(", "func removeConstraint(")
-scan("Views/ContentView+Controls.swift", "func shapePad(", "DimensionPad(title:")
-scan("Views/ContentView+Modeling.swift", "func pairIcon(", "var inlineDistance: Bool")
-scan("Views/ContentView+Controls.swift", "// MARK: - Canvas floating model and tool controls", "var statusText: String? {")
+scan("Editor/WorkspaceControls.swift", "struct DimensionPad:", "// MARK: - Compact workspace chrome")
+scan("Editor/WorkspaceControls.swift", "// MARK: - Plane-turn sketch entry", "struct ExtrusionDimension:")
+scan("Editor/WorkspaceControls.swift", "struct ExtrusionDimension:", "private enum RailHeightKey:")
+scan("Editor/WorkspaceControls.swift", "struct ToolRailItem:", "struct ShapeInspector:")
+scan("Editor/WorkspaceControls.swift", "struct ShapeInspector:")
+scan("Editor/Tools/Sketch/ContentView+Sketch.swift", "func measureOverlay(", "func removeConstraint(")
+scan("Editor/ContentView+Controls.swift", "func shapePad(", "DimensionPad(title:")
+scan("Editor/Tools/Modeling/ContentView+Modeling.swift", "func pairIcon(", "var inlineDistance: Bool")
+scan("Editor/ContentView+Controls.swift", "// MARK: - Canvas floating model and tool controls", "var statusText: String? {")
 # UIKit face-pull preview guide/badge shares FloatingBadge and Geometry tokens.
 scan("Viewport/Viewport.swift", "private func showGuide(", "@objc private func interruptPull()", base=root.parent)
 scan("Viewport/Viewport.swift", "guide.fillColor =", "// Finger navigation:", base=root.parent)

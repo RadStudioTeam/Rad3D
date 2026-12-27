@@ -39,7 +39,7 @@ Android M2 verification passed. Reports are in build/android
 
 ## 实现
 
-- [rad3d_jni.cpp](../../apps/android/native/rad3d_jni.cpp)：
+- [rad3d_jni.cpp](../../apps/android/app/src/main/cpp/rad3d_jni.cpp)：
   - `Engine` 增加 `sketchName`/`sketchVisible`/`readOnly`/`readOnlyReason`；`reloadSketch` 不再按固定名称查找，而是优先选择第一个**可见、未被 feature 引用、无约束、全部为普通直线段**的草图；保留它的 id、名称、平面、可见性；若没有可编辑草图，则把第一个**可见、被引用或受约束的普通直线草图**作为只读快照显示（`readOnly=true`，`beginDrag`/`undo` 被拒绝），隐藏的 helper 草图跳过；圆弧/圆轮廓仍拒绝；
   - 选中的草图如果受约束/含弧或 through/restart/非普通直线，或被 feature 引用，会被明确拒绝并给出错误，而不是悄悄改写或丢失；
   - `buildReshapeJson` 写出选中草图的真实名称与可见性，并新增 JSON 字符串转义（支持中文/引号/控制字符）；

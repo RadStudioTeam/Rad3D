@@ -17,8 +17,8 @@ PASS soak seconds=303.7 edits=148 volume=98322.384 residentBaselineMB=113.8 resi
 
 ## 实现
 
-- [c_api.h](../../core/include/rad3d/c_api.h) / [c_api.cpp](../../core/api/c_api.cpp)：`rad3d_history_stats(session, int* steps, uint64_t* bytes)`，暴露 `Document::historySteps()/historyBytes()`；只读，失败返回错误。
-- [Rad3DCoreBridge.h](../../apps/ipad/Bridge/Rad3DCoreBridge.h) / [Rad3DCoreBridge.mm](../../apps/ipad/Bridge/Rad3DCoreBridge.mm)：`historySteps`/`historyBytes` 属性；[Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) `PlateSession.historyStats()`。
+- [c_api.h](../../core/include/rad3d/c_api.h) / [c_api.cpp](../../core/src/api/c_api.cpp)：`rad3d_history_stats(session, int* steps, uint64_t* bytes)`，暴露 `Document::historySteps()/historyBytes()`；只读，失败返回错误。
+- [Rad3DCoreBridge.h](../../apps/ipad/Bridge/Rad3DCoreBridge.h) / [Rad3DCoreBridge.mm](../../apps/ipad/Bridge/Rad3DCoreBridge.mm)：`historySteps`/`historyBytes` 属性；[Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) `PlateSession.historyStats()`。
 - `soakSelfCheck`：新增 `memoryFootprintMB()`（`task_vm_info` 的 `phys_footprint`）；进度与最终报告增加 `physFootprint*`、`historyBaselineSteps`、`historyEndSteps`、`historyEndBytes`。
 - 主机 macOS CTest 仍 **35/35**；新增 C ABI 不改变既有写入/撤销语义。
 

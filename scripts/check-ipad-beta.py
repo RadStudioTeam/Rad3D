@@ -173,7 +173,7 @@ def check_documents(app, info, check):
               f"missing copy-only handler for {identifier}")
 
     resources = Path(__file__).resolve().parents[1] / "apps/ipad/Resources"
-    for table in ("Files", "InfoPlist"):
+    for table in ("Files", "InfoPlist", "UI"):
         catalog = json.loads((resources / f"{table}.xcstrings").read_text())["strings"]
         for language in ("en", "zh-Hans"):
             path = app / f"{language}.lproj" / f"{table}.strings"

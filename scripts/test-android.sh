@@ -120,7 +120,7 @@ fi
 for expected in \
     'PASS m2 load=1' 'PASS m3 selection=1 measure=1' \
     'PASS m3 motion=1 edit=1 recognition=1 slot=1' 'PASS m4 solid3d=1' \
-    'PASS m2 core=1' 'PASS m2 readScope=1' 'PASS m2 preview=1' 'PASS m2 commit=1' \
+    'PASS m2 core=1' 'PASS m2 dependencyGraph=1' 'PASS m2 affectedFeatures=1' 'PASS m2 readScope=1' 'PASS m2 preview=1' 'PASS m2 commit=1' \
     'PASS m2 reopen=1' 'PASS m2 undo=1' 'PASS m2 cancel=1' 'PASS m2 stale=abort'; do
     if ! grep -Fq "$expected" "$report_path"; then
         echo "Missing report assertion: $expected" >&2
@@ -149,4 +149,19 @@ if [[ ! -s "$out/m2-ui.png" ]]; then
     exit 1
 fi
 file "$out/m2-ui.png"
+"$adb" -s "$serial" shell run-as "$package" rm -f files/ui-cycle-report.txt >/dev/null 2>&1 || true
+"$adb" -s "$serial" shell am force-stop "$package"
+"$adb" -s "$serial" shell am start -W -n "$activity" --es mode ui-cycle > "$out/ui-cycle-start.log" 2>&1
+cycle_report=""
+for ((attempt = 0; attempt < 120; ++attempt)); do
+    cycle_report="$("$adb" -s "$serial" shell run-as "$package" cat files/ui-cycle-report.txt 2>/dev/null | tr -d '\r' || true)"
+    if [[ "$cycle_report" == PASS* || "$cycle_report" == FAIL* ]]; then break; fi
+    sleep 0.5
+done
+printf '%s\n' "$cycle_report" > "$out/ui-cycle-report.txt"
+cat "$out/ui-cycle-report.txt"
+if [[ "$cycle_report" != 'PASS ui-sketch-cycle '* ]]; then
+    "$adb" -s "$serial" logcat -d -s AndroidRuntime:E Rad3D:E | tail -120 >&2 || true
+    exit 1
+fi
 echo "Android M2 verification passed. Reports are in $out"

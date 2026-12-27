@@ -39,6 +39,9 @@ typedef struct {
 - (nullable NSData *)meshWithError:(NSError **)error;
 - (nullable NSDictionary<NSString *, NSData *> *)sceneWithError:(NSError **)error;
 - (nullable NSString *)sketchesJSONWithError:(NSError **)error;
+- (nullable NSString *)dependenciesJSONWithError:(NSError **)error;
+- (nullable NSString *)affectedFeaturesJSONForKind:(NSInteger)kind id:(NSInteger)id
+                                              error:(NSError **)error;
 - (nullable Rad3DCoreBridge *)sketchCommand:(NSString *)json revision:(uint64_t)revision
                                         error:(NSError **)error;
 - (nullable Rad3DCoreBridge *)formSketch:(NSInteger)sketch contour:(NSInteger)contour operation:(NSInteger)operation

@@ -20,7 +20,7 @@ M0 与 M1 的首轮实现已经落地。当前默认把「单个已选直线、�
 | 平台 | iPad `SharedDrag.swift` 适配器；默认使用共享路径，`--legacy-sketch-drag` 强制旧路径 | Android 适配器与回放 |
 | 验证 | 主机 `rad3d_replay`、模拟器/真机内 Swift 对照、C ABI 提交/撤销/重开 | 真实 `UITouch` 注入、真实 Apple Pencil、压力/倾角、掌触、悬停和延迟 |
 
-主要文件：[interaction.h](../../core/include/rad3d/interaction.h)、[drag.cpp](../../core/interaction/drag.cpp)、[interaction_replay.cpp](../../tests/interaction_replay.cpp)、[SharedDrag.swift](../../apps/ipad/Rad3D/SharedDrag.swift)、[DragReplay.swift](../../apps/ipad/Rad3D/DragReplay.swift)、[sketch-drag-v1.json](../examples/sketch-drag-v1.json)。iPad 入口在 [SketchModel.swift](../../apps/ipad/Rad3D/SketchModel.swift) 的 `dragTarget` / `moveGeometry` 接入，并复用 [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) 的 `applySketch`、版本检查和一次撤销。
+主要文件：[interaction.h](../../core/include/rad3d/interaction.h)、[drag.cpp](../../core/src/interaction/drag.cpp)、[interaction_replay.cpp](../../tests/interaction/interaction_replay.cpp)、[SharedDrag.swift](../../apps/ipad/Rad3D/Adapters/Interaction/SharedDrag.swift)、[DragReplay.swift](../../apps/ipad/Rad3D/Verification/DragReplay.swift)、[sketch-drag-v1.json](../examples/sketch-drag-v1.json)。iPad 入口在 [SketchModel.swift](../../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchModel.swift) 的 `dragTarget` / `moveGeometry` 接入，并复用 [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) 的 `applySketch`、版本检查和一次撤销。
 
 ## 工作单（规则第 7 节）
 

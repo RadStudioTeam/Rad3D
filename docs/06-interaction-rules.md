@@ -1,6 +1,6 @@
 # Rad3D 平板输入、图元与约束开发规则
 
-适用于开发者、评审者和 Agent。规则最初以 `f125c0d` 为基线。**M0/M1 的首轮实现与验收见 [交互回放与共享拖动](reports/m0-m1-interaction.md)；M2 的 Android 模拟器最小验证见 [Android M2 报告](reports/m2-android.md)，但 Android 实体触笔设备尚未验证；M3 共享交互迁移已完成，见 [M3 完成报告](reports/m3-shared-interaction.md)（含第一阶段 [共享命中/选择/锚点](https://github.com/RadStudioTeam/Rad3D/blob/19f3eafd7a1445d7b79fe63677cf67551197cbfd/docs/reports/m3-shared-hit-selection.md)）；M4 共享三维选择/面推拉与双端 C ABI 互读收尾见 [M4 报告](reports/m4-shared-picking-interop.md)，iPad Air 11-inch (M4) / iPadOS 27.2.1 真机自动验收见 [真机报告](reports/ipad-m4-device-acceptance.md)，但产品级移动验收（人工触笔、性能、Android 全工具 UI）未完成。** 当前共享交互覆盖选择/多选、直线/弧/圆/腰形槽的命中与测量、端点传播与成组拖动、弧变径、吸附、数值 intent、笔迹识别/实时弧跟踪、腰形槽轮廓生成，以及三维选择 tap/最近 ID 与面推拉投影取整；iPad 默认使用共享实现，Android 以原生 C ABI 探针复用同一组几何/命令。**Android 交互画布仍是 M2 最小直线演示，未接多选/弧/笔迹/数值/三维编辑 UI；Android 实体触笔、人工 Apple Pencil 触控、真机性能分位数和完整产品互读仍未验收。** 本文中的完整状态机、跨平台桥接与回放格式用于约定目标；当前 ABI 包括 [interaction.h](../core/include/rad3d/interaction.h) 的 `rad_drag_*_v1`、[selection.h](../core/include/rad3d/selection.h) 的 `rad_pick_v1`/`rad_selection_toggle_v1`/`rad_measure_*_v1`、[motion.h](../core/include/rad3d/motion.h) 的 `rad_motion_update_v1`、[sketch_edit.h](../core/include/rad3d/sketch_edit.h) 的 `rad_measure_edit_v1`、[recognition.h](../core/include/rad3d/recognition.h) 的识别/tracker、[slot.h](../core/include/rad3d/slot.h) 的腰形槽轮廓互操作，以及 [solid_interaction.h](../core/include/rad3d/solid_interaction.h) 的三维选择/面推拉 intent；回放/对拍样例由 [rad3d_replay](../tests/interaction_replay.cpp)、[interaction_selection.cpp](../tests/interaction_selection.cpp) 及 CTest 其余 `interaction.*` 用例和 iPad/Android 自检读取，跨端文件往返由 [test-interop.sh](../scripts/test-interop.sh) 执行。
+适用于开发者、评审者和 Agent。规则最初以 `f125c0d` 为基线。**M0/M1 的首轮实现与验收见 [交互回放与共享拖动](reports/m0-m1-interaction.md)；M2 的 Android 模拟器最小验证见 [Android M2 报告](reports/m2-android.md)，但 Android 实体触笔设备尚未验证；M3 共享交互迁移已完成，见 [M3 完成报告](reports/m3-shared-interaction.md)（含第一阶段 [共享命中/选择/锚点](https://github.com/RadStudioTeam/Rad3D/blob/19f3eafd7a1445d7b79fe63677cf67551197cbfd/docs/reports/m3-shared-hit-selection.md)）；M4 共享三维选择/面推拉与双端 C ABI 互读收尾见 [M4 报告](reports/m4-shared-picking-interop.md)，iPad Air 11-inch (M4) / iPadOS 27.2.1 真机自动验收见 [真机报告](reports/ipad-m4-device-acceptance.md)，但产品级移动验收（人工触笔、性能、Android 全工具 UI）未完成。** 当前共享交互覆盖选择/多选、直线/弧/圆/腰形槽的命中与测量、端点传播与成组拖动、弧变径、吸附、数值 intent、笔迹识别/实时弧跟踪、腰形槽轮廓生成，以及三维选择 tap/最近 ID 与面推拉投影取整；iPad 默认使用共享实现，Android 以原生 C ABI 探针复用同一组几何/命令。**Android 交互画布仍是 M2 最小直线演示，未接多选/弧/笔迹/数值/三维编辑 UI；Android 实体触笔、人工 Apple Pencil 触控、真机性能分位数和完整产品互读仍未验收。** 本文中的完整状态机、跨平台桥接与回放格式用于约定目标；当前 ABI 包括 [interaction.h](../core/include/rad3d/interaction.h) 的 `rad_drag_*_v1`、[selection.h](../core/include/rad3d/selection.h) 的 `rad_pick_v1`/`rad_selection_toggle_v1`/`rad_measure_*_v1`、[motion.h](../core/include/rad3d/motion.h) 的 `rad_motion_update_v1`、[sketch_edit.h](../core/include/rad3d/sketch_edit.h) 的 `rad_measure_edit_v1`、[recognition.h](../core/include/rad3d/recognition.h) 的识别/tracker、[slot.h](../core/include/rad3d/slot.h) 的腰形槽轮廓互操作，以及 [solid_interaction.h](../core/include/rad3d/solid_interaction.h) 的三维选择/面推拉 intent；回放/对拍样例由 [rad3d_replay](../tests/interaction/interaction_replay.cpp)、[interaction_selection.cpp](../tests/interaction/interaction_selection.cpp) 及 CTest 其余 `interaction.*` 用例和 iPad/Android 自检读取，跨端文件往返由 [test-interop.sh](../scripts/test-interop.sh) 执行。
 
 ## 基础手势与非模态编辑
 
@@ -19,7 +19,7 @@
 
 ## 草图样式 token
 
-草图画布的元素样式只维护一份：实现 token 在 [`SketchStyle.swift`](../apps/ipad/Rad3D/SketchStyle.swift)，逐值说明与对标依据在 [`sketch-style-tokens.md`](sketch-style-tokens.md)。绘制代码不得在调用点另写颜色、线宽、虚线节距或点半径；新元素先归入已有角色，确实需要新角色时先补 token 和说明，再写绘制。
+草图画布的元素样式只维护一份：实现 token 在 [`SketchStyle.swift`](../apps/ipad/Rad3D/DesignSystem/SketchStyle.swift)，逐值说明与对标依据在 [`sketch-style-tokens.md`](sketch-style-tokens.md)。绘制代码不得在调用点另写颜色、线宽、虚线节距或点半径；新元素先归入已有角色，确实需要新角色时先补 token 和说明，再写绘制。
 
 - **颜色只表达定义状态**：欠定义蓝 `#57C2FF`、完全定义绿 `#40D685`、选中橙 `systemOrange`、错误红 `systemRed`。优先级为选中 > 错误 > 完全定义 > 欠定义。绿色不得再借给“落在坐标轴上”或吸附；轴上提示由 H/V 约束徽标表达。辅助手柄用辅助紫，吸附用独立青色。
 - **定义状态来自核心求解器**：`constraints::analyze()` 的 `remainingDof` / `overConstrained` 作为只读派生字段随草图快照给画布，不持久化。当前所有约束平移不变，非空草图至少保留 2 个整体平移自由度，所以“完全定义”暂按 `remainingDof == 2` 判定；新增固定原点、锁定或锚定约束后必须收紧到 `remainingDof == 0`。禁止平台端自行数自由度或改口径。
@@ -40,11 +40,11 @@
 
 | 当前证据 | 已有能力与风险 | 后续归属 |
 |---|---|---|
-| [Modeling.swift](../apps/ipad/Rad3D/Modeling.swift) | M3 后只做 `CGPoint` → `rad_uv` 与 C 结果 → `PencilStroke` 的包装；识别与连续 tracker 已在 [recognition.cpp](../core/interaction/recognition.cpp)，旧 Swift 算法已删除 | 采样留在原生端；识别、拟合与抗抖只维护共享一份 |
-| [SketchModel.swift](../apps/ipad/Rad3D/SketchModel.swift) | SketchSurface 仍处理 UIKit、手势与绘制；M3 已把命中/选择、拖动的所有图元数学、弧变径、数值 intent 指向共享层。旧 `SketchMotion` 与 `EdgeMeasurements.legacyCommand` 仅作回退保留 | 继续分离事件归一与状态展示；旧回退在真机与文件样例验收后清理 |
-| [WorkspaceControls.swift](../apps/ipad/Rad3D/WorkspaceControls.swift) 与 [Viewport.swift](../apps/ipad/Viewport/Viewport.swift) | 标注投影、UIKit 命中和三维操作各有坐标逻辑 | 共享变换与命中结果，平台负责文字布局、键盘、渲染及系统手势 |
-| [Rad3DApp.swift](../apps/ipad/Rad3D/Rad3DApp.swift) | PlateSession、UI 状态及自检集中。当前有自动化几何样例；M0 回放由 [DragReplay.swift](../apps/ipad/Rad3D/DragReplay.swift) 与 [interaction_replay.cpp](../tests/interaction_replay.cpp) 读取同一合成样例。Android 已有 JNI/模拟器自检；尚未接共享 JSON 回放文件 | 留下会话调度和界面组合。可独立运行的几何断言迁到核心测试，保留桥接冒烟测试 |
-| [C API 实现](../core/api/c_api.cpp)、[求解器](../core/include/rad3d/constraints.hpp) | 已有命令、约束检查、求解、候选会话和重建。Swift 的 reshape 路径检查候选，未自动求解任意拖动 | 复用现有实现，先验证能力缺口，再扩展批量编辑 |
+| [Modeling.swift](../apps/ipad/Rad3D/Editor/Modeling.swift) | M3 后只做 `CGPoint` → `rad_uv` 与 C 结果 → `PencilStroke` 的包装；识别与连续 tracker 已在 [recognition.cpp](../core/src/interaction/recognition.cpp)，旧 Swift 算法已删除 | 采样留在原生端；识别、拟合与抗抖只维护共享一份 |
+| [SketchModel.swift](../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchModel.swift) | SketchSurface 仍处理 UIKit、手势与绘制；M3 已把命中/选择、拖动的所有图元数学、弧变径、数值 intent 指向共享层。旧 `SketchMotion` 与 `EdgeMeasurements.legacyCommand` 仅作回退保留 | 继续分离事件归一与状态展示；旧回退在真机与文件样例验收后清理 |
+| [WorkspaceControls.swift](../apps/ipad/Rad3D/Editor/WorkspaceControls.swift) 与 [Viewport.swift](../apps/ipad/Viewport/Viewport.swift) | 标注投影、UIKit 命中和三维操作各有坐标逻辑 | 共享变换与命中结果，平台负责文字布局、键盘、渲染及系统手势 |
+| [Rad3DApp.swift](../apps/ipad/Rad3D/App/Rad3DApp.swift) | PlateSession、UI 状态及自检集中。当前有自动化几何样例；M0 回放由 [DragReplay.swift](../apps/ipad/Rad3D/Verification/DragReplay.swift) 与 [interaction_replay.cpp](../tests/interaction/interaction_replay.cpp) 读取同一合成样例。Android 已有 JNI/模拟器自检；尚未接共享 JSON 回放文件 | 留下会话调度和界面组合。可独立运行的几何断言迁到核心测试，保留桥接冒烟测试 |
+| [C API 实现](../core/src/api/c_api.cpp)、[求解器](../core/include/rad3d/constraints.hpp) | 已有命令、约束检查、求解、候选会话和重建。Swift 的 reshape 路径检查候选，未自动求解任意拖动 | 复用现有实现，先验证能力缺口，再扩展批量编辑 |
 
 ## 2. 依赖边界与一次操作的数据流
 
@@ -136,7 +136,7 @@ iPad 以视口 point 为初始逻辑单位，Android 适配器将原生坐标按
 
 ## 6. 预览、提交和错误边界
 
-现有 [rad3d_sketch_next](../core/include/rad3d/c_api.h) 接收源会话、基准版本和 JSON 命令，返回独立候选。实际动作见 [c_api.cpp](../core/api/c_api.cpp)。move 调用 editPoint，dimension 处理驱动尺寸，constraint 添加约束，reshape 接收整体草图并检查约束、重建关联实体。reshape 已在实现中使用，头文件动作列表仍待补齐。
+现有 [rad3d_sketch_next](../core/include/rad3d/c_api.h) 接收源会话、基准版本和 JSON 命令，返回独立候选。实际动作见 [c_api.cpp](../core/src/api/c_api.cpp)。move 调用 editPoint，dimension 处理驱动尺寸，constraint 添加约束，reshape 接收整体草图并检查约束、重建关联实体。reshape 已在实现中使用，头文件动作列表仍待补齐。
 
 - 按下记录基准版本、快照、选择集和变换。移动只算受影响的图元。精确求解可异步合并，旧结果不能覆盖新预览。数值输入、手势提交都走版本检查。
 - 确认时校验目标、范围、拓扑、约束、引用和关联实体重建。成功才交换候选、记录一次历史并触发保存。无变化、取消、冲突或版本不符均不得改变正式文档、撤销栈或保存状态。保留当前工具与视角。
@@ -167,7 +167,7 @@ iPad 以视口 point 为初始逻辑单位，Android 适配器将原生坐标按
 
 ## 8. 回放与验证
 
-[合成输入样例](examples/sketch-drag-v1.json) 是首批回放规格；无 UI 的 C++ 程序 [rad3d_replay](../tests/interaction_replay.cpp) 与 iPad 自检 [DragReplay.swift](../apps/ipad/Rad3D/DragReplay.swift) 都直接读取它。当前包含三个原始样例和六个回归样例（吸附滞回、释放、移动起点、低于阈值、回到原位、吸附成零长边时回退自由移动）。每个 case 从同一初始快照开始。profiles 是折线顶点列表，索引从 0 开始。初始选中第一条边。事件按 columns 顺序排列。previewSnapUV 指最后一个 move 的吸附点。当前程序核对提交后的几何（1e-6 mm）、吸附点、提交与撤销次数，以及 C++ 的端点/整体平移意图；Swift 对照还比较两路径的预览序列、吸附点、命令剖面和选择集。该容差仅用于这组合成数据。
+[合成输入样例](examples/sketch-drag-v1.json) 是首批回放规格；无 UI 的 C++ 程序 [rad3d_replay](../tests/interaction/interaction_replay.cpp) 与 iPad 自检 [DragReplay.swift](../apps/ipad/Rad3D/Verification/DragReplay.swift) 都直接读取它。当前包含三个原始样例和六个回归样例（吸附滞回、释放、移动起点、低于阈值、回到原位、吸附成零长边时回退自由移动）。每个 case 从同一初始快照开始。profiles 是折线顶点列表，索引从 0 开始。初始选中第一条边。事件按 columns 顺序排列。previewSnapUV 指最后一个 move 的吸附点。当前程序核对提交后的几何（1e-6 mm）、吸附点、提交与撤销次数，以及 C++ 的端点/整体平移意图；Swift 对照还比较两路径的预览序列、吸附点、命令剖面和选择集。该容差仅用于这组合成数据。
 
 JSON 样例只覆盖直线拖动的首批操作。M1 还在 iPad 自检中构造了顶点重合、水平/竖直约束、点击选择、旋转并缩放视图以及不支持图元回退的合成用例，见 [报告](reports/m0-m1-interaction.md)。真实笔迹、系统取消和性能仍按第 8 节的分层验证记录。
 

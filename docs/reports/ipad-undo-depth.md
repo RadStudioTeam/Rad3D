@@ -22,7 +22,7 @@ PASS undoDepth edits=30 undo=30 redo=30 volume=144000 editSeconds=1.27 undoRedoS
 
 ## 实现
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：`undoDepthSelfCheck` 与 `writeUndoDepthReport`；`--verify-undo-depth` 启动分支；`.tests/<run>` 隔离目录条件。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift)：`undoDepthSelfCheck` 与 `writeUndoDepthReport`；`--verify-undo-depth` 启动分支；`.tests/<run>` 隔离目录条件。
 - 复用通用 `makeDraft(plane:0)` → `persistStroke` → `begin(.extrude)`/`runModel` → 顶面 `ModelEdit(op:.pushPull)` → `ModelEdit(op:.undo/.redo)`，不调用安装板向导/板件命令。
 - [test-ipad.sh](../../scripts/test-ipad.sh)：在 crashResume 之后启动并等待 `undo-depth` 报告，检查 `PASS undoDepth ` 前缀（最多等 90 秒）。
 - [test-ipad-device.sh](../../scripts/test-ipad-device.sh)：`launch_test undo-depth` + `read_report undo-depth 'PASS undoDepth '`。

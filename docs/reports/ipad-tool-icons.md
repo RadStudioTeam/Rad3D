@@ -6,7 +6,7 @@
 
 ## 本轮落地（P0）
 
-新增 [ToolIcons.swift](../../apps/ipad/Rad3D/ToolIcons.swift)：`ToolIcon` 枚举 + `ToolIconView`（SwiftUI `Canvas`，`foregroundStyle` 着色）。`ToolRailItem`、`RailLabel` 和 `railLabel` 都识别 `ToolIcon.rawValue`；已替换原 `sketch.fillet` 特判路径。P0 共 12 个：
+新增 [ToolIcons.swift](../../apps/ipad/Rad3D/DesignSystem/ToolIcons.swift)：`ToolIcon` 枚举 + `ToolIconView`（SwiftUI `Canvas`，`foregroundStyle` 着色）。`ToolRailItem`、`RailLabel` 和 `railLabel` 都识别 `ToolIcon.rawValue`；已替换原 `sketch.fillet` 特判路径。P0 共 12 个：
 
 | 语义 | Token | 使用位置 |
 | --- | --- | --- |

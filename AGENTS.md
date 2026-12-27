@@ -27,7 +27,7 @@
 
 ## 长期交互基线
 
-- 新增或修改草图功能时，先读 [草图样式规范](docs/sketch-style-tokens.md)，所有画布图元、预览、手柄、吸附和浮动标注统一复用 `SketchStyle.swift`。新增视觉角色须同步补充规范和样式定义。提交前执行 `python3 scripts/check-sketch-style.py` 做样式 token 静态检查，并运行 iPad 自检（`scripts/test-ipad.sh` 中的样式规则、自由测量显隐与旋转文字断言）及模拟器截图核验实际显示。
+- 新增或修改草图功能时，先读 [草图样式规范](docs/sketch-style-tokens.md)，所有画布图元、预览、手柄、吸附和浮动标注统一复用 `apps/ipad/Rad3D/DesignSystem/SketchStyle.swift`。新增视觉角色须同步补充规范和样式定义。提交前执行 `python3 scripts/check-sketch-style.py` 做样式 token 静态检查，并运行 iPad 自检（`scripts/test-ipad.sh` 中的样式规则、自由测量显隐与旋转文字断言）及模拟器截图核验实际显示。
 
 - 草图编辑的确认、取消、模式切换和辅助操作必须用独立小图标贴在手柄或当前操作点旁，随缩放、旋转和拖动定位。禁止在屏幕角落、侧栏、底栏或独立面板设置确认框。左侧一级工具使用一个图标和最多两个字，有二级选项时在图标右下角显示三角，点按展开。
 
@@ -38,7 +38,7 @@
 
 涉及手写笔、触控、拾取、草图图元、标注、吸附、约束或 Android 平板接入时，先读 [跨平台交互与草图开发规则](docs/06-interaction-rules.md)。该文档区分了现有实现与待建模块。不要假设规划中的目录、ABI 或测试已存在。
 
-M0/M1 的首轮实现范围、回放入口与未验证项见 [M0/M1 报告](docs/reports/m0-m1-interaction.md)。M1 的共享拖动只接管单个选中直线；M3 共享交互迁移已完成，见 [M3 完成报告](docs/reports/m3-shared-interaction.md)：选择/多选、端点传播、弧变径、笔迹识别、数值意图、标注锚点与腰形槽生成已在 `core/interaction`，iPad 默认使用，旧 Swift `SketchMotion`/`EdgeMeasurements.legacyCommand` 仅作兜底。M4 共享收尾见 [M4 报告](docs/reports/m4-shared-picking-interop.md)：三维选择 tap/最近 ID/面推拉投影已共享，iPad/Android 通过同一 C ABI 完成 `.rad3d` 新建、板件编辑、回存与互读；iPad Air 11-inch (M4) / iPadOS 27.2.1 真机自动验收见 [真机报告](docs/reports/ipad-m4-device-acceptance.md)（kernel/pick/reopen/ui-flow 与真机互读通过，含合成推拉预览截图）。**Android 交互画布仍是 M2 最小直线草图，未接多选/弧/笔迹/数值/三维编辑 UI；没有人工 Apple Pencil 触控/手感、Android 实体触笔或真机性能；M4 产品级移动验收未完成。**
+M0/M1 的首轮实现范围、回放入口与未验证项见 [M0/M1 报告](docs/reports/m0-m1-interaction.md)。M1 的共享拖动只接管单个选中直线；M3 共享交互迁移已完成，见 [M3 完成报告](docs/reports/m3-shared-interaction.md)：选择/多选、端点传播、弧变径、笔迹识别、数值意图、标注锚点与腰形槽生成已在 `core/src/interaction`，iPad 默认使用，旧 Swift `SketchMotion`/`EdgeMeasurements.legacyCommand` 仅作兜底。M4 共享收尾见 [M4 报告](docs/reports/m4-shared-picking-interop.md)：三维选择 tap/最近 ID/面推拉投影已共享，iPad/Android 通过同一 C ABI 完成 `.rad3d` 新建、板件编辑、回存与互读；iPad Air 11-inch (M4) / iPadOS 27.2.1 真机自动验收见 [真机报告](docs/reports/ipad-m4-device-acceptance.md)（kernel/pick/reopen/ui-flow 与真机互读通过，含合成推拉预览截图）。**Android 交互画布仍是 M2 最小直线草图，未接多选/弧/笔迹/数值/三维编辑 UI；没有人工 Apple Pencil 触控/手感、Android 实体触笔或真机性能；M4 产品级移动验收未完成。**
 
 Android M2 的构建/自检入口和模拟器证据见 [Android README](apps/android/README.md) 与 [M2 报告](docs/reports/m2-android.md)；Android 实体触笔设备、掌触/压力/倾角/悬停及产品 UI 跨端互读仍未验证；C ABI 文件级互读与 iPad 真机自动验收见 [M4 报告](docs/reports/m4-shared-picking-interop.md) 和 [真机报告](docs/reports/ipad-m4-device-acceptance.md)。不要把合成 MotionEvent、真机合成数据或模拟器结果当成人工触笔验收。
 

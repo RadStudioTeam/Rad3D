@@ -75,6 +75,13 @@ public final class NativeEngine implements AutoCloseable {
     public int selectedEdge() { return nativeSelectedEdge(requireHandle()); }
     public String lastError() { return nativeLastError(requireHandle()); }
     public String sketchJson() { return nativeSketchJson(requireHandle()); }
+    /** Read-only dependency graph snapshot in the shared C ABI JSON format. */
+    public String dependencyJson() { return nativeDependencyJson(requireHandle()); }
+    public String affectedFeaturesJson(int kind, int id) {
+        return nativeAffectedFeaturesJson(requireHandle(), kind, id);
+    }
+    /** Numeric id of the sketch currently shown (0 when none). */
+    public int sketchId() { return nativeSketchId(requireHandle()); }
 
     /** True when the active sketch is a read-only snapshot (referenced/constrained). */
     public boolean isReadOnly() { return nativeReadOnly(requireHandle()); }
@@ -122,6 +129,9 @@ public final class NativeEngine implements AutoCloseable {
     private static native int nativeSelectedEdge(long handle);
     private static native String nativeLastError(long handle);
     private static native String nativeSketchJson(long handle);
+    private static native String nativeDependencyJson(long handle);
+    private static native String nativeAffectedFeaturesJson(long handle, int kind, int id);
+    private static native int nativeSketchId(long handle);
     private static native boolean nativeBeginDrag(long handle, double x, double y, long timeUs,
                                                   long pointerId, double originX, double originY,
                                                   double scale, double rotation);

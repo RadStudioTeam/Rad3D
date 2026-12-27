@@ -14,6 +14,7 @@ struct Viewport: UIViewRepresentable {
     var onShortcut: ((Bool) -> Void)?
     var allowPull = false
     var onPull: ((ModelEdit?,Bool) -> Void)?
+    var faceCommand: ((ModelEdit) -> ModelEdit)?
     var pullPreview: SceneMesh?
     var pullPreviewID: UUID?
     let onFailure: (String) -> Void
@@ -49,7 +50,7 @@ struct Viewport: UIViewRepresentable {
     func makeUIView(context: Context) -> PlateView {
         let view = PlateView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         do { try view.prepare(mesh, identity: identity) }
-        catch { DispatchQueue.main.async { onFailure(error.localizedDescription) } }
+        catch { DispatchQueue.main.async { onFailure(CoreIssue.describe(error).message) } }
         return view
     }
 
@@ -63,8 +64,9 @@ struct Viewport: UIViewRepresentable {
         view.hiddenEdges = hiddenEdges
         view.allowPull = allowPull
         view.onPull = onPull
-        view.onInvalidEdgeBody = { onFailure("圆角和倒角只能选择同一实体的边") }
-        view.onInvalidFace = { onFailure("推拉只支持平面，请避开圆柱面或圆角") }
+        view.faceCommand = faceCommand
+        view.onInvalidEdgeBody = { onFailure(AppText.text("Fillets and chamfers can select edges from only one body")) }
+        view.onInvalidFace = { onFailure(AppText.text("Push/pull supports planar faces only. Avoid cylindrical faces and fillets.")) }
         view.setPreview(pullPreview,id:pullPreviewID)
         view.onShortcut = onShortcut
         view.sketchRegions = sketchRegions
@@ -156,7 +158,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     }
     var onSelectionNotice: ((String?) -> Void)?
     var onSelectionChange: ((Selection) -> Void)?
-    static let crossBodyMessage = "圆角和倒角只能选择同一实体的边"
+    static let crossBodyMessage = AppText.text("Fillets and chamfers can select edges from only one body")
     var crossBodyNoticeActive = false
     weak var facePan: UIPanGestureRecognizer?
     weak var blankPen: UIPanGestureRecognizer?
@@ -194,6 +196,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var dragging: FaceDrag?
     var metrics: [Rad3DMetric] = []
     var onPull: ((ModelEdit?,Bool) -> Void)?
+    var faceCommand: ((ModelEdit) -> ModelEdit)?
     var allowPull = false
     var previewBuffers: (UUID,MTLBuffer,MTLBuffer,MTLBuffer)?
     let guide = CAShapeLayer()
@@ -341,9 +344,9 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         pencilTouchMoved = false
     }
 
-    private func showGuide(_ d: FaceDrag, _ amount: Double) {
+    private func showGuide(_ d: FaceDrag, _ amount: Double, value: Double) {
         let badge = SketchStyle.FloatingBadge.self
-        let color: UIColor = amount < 0 ? badge.cutBorder : badge.stretchBorder
+        let color: UIColor = value < 0 ? badge.cutBorder : badge.stretchBorder
         let borderColor: UIColor = abs(amount) < 1e-9 ? badge.idleBorder : color
         let tip = CGPoint(x:d.origin.x + d.axis.x*amount*d.pointsPerMM,
                           y:d.origin.y + d.axis.y*amount*d.pointsPerMM)
@@ -366,10 +369,10 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         guide.isHidden = false
         CATransaction.commit()
         dimension.attributedText = badge.attributedDimension(
-            title: amount < 0 ? "切除" : "拉伸",
-            value: amount,
+            title: value < 0 ? AppText.text("Cut") : AppText.text("Extrude"),
+            value: value,
             unit: "mm",
-            signed: abs(amount) >= 1e-9
+            signed: value == amount && abs(amount) >= 1e-9
         )
         dimension.layer.backgroundColor = badge.labelBackground.cgColor
         dimension.layer.borderColor = borderColor.cgColor
@@ -411,14 +414,15 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         }
         guard let d = dragging else { return }
         let amount = d.gridDistance(to: g.location(in: self))
+        let raw = ModelEdit(op:.pushPull,body:Int32(d.id.x),face:Int32(d.id.y),amount:amount)
+        let cmd = faceCommand?(raw) ?? raw
         let finished = g.state != .began && g.state != .changed
         if finished {
             dragging = nil
             guide.isHidden = true
             dimension.isHidden = true
-        } else { showGuide(d,amount) }
+        } else { showGuide(d,amount,value:cmd.amount) }
         let valid = amount != 0 && (!finished || g.state == .ended)
-        let cmd = ModelEdit(op:.pushPull,body:Int32(d.id.x),face:Int32(d.id.y),amount:amount)
         onPull?(valid ? cmd : nil,finished)
         setNeedsDisplay()
     }
@@ -458,15 +462,15 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     func prepare(_ scene: SceneMesh, identity: UUID) throws {
         if !prepared {
             let failure = NSError(domain: "Rad3D", code: 1,
-                                  userInfo: [NSLocalizedDescriptionKey: "无法创建 Metal 视口或加载网格"])
+                                  userInfo: [NSLocalizedDescriptionKey: AppText.text("Could not create the Metal viewport or load the mesh")])
             guard let device, let queue = device.makeCommandQueue() else { throw failure }
             self.queue = queue
             isPaused = true
             enableSetNeedsDisplay = true
             isMultipleTouchEnabled = true
             isAccessibilityElement = true
-            accessibilityLabel = "三维建模视口"
-            accessibilityHint = "单指旋转，双指平移缩放；用笔点选面、边或顶点，双击选择整个实体，手指或笔点空白取消；选草图平面时手指或笔都可点按；Apple Pencil 按住平面拖动推拉；从草图菜单可在所选面上绘制。"
+            accessibilityLabel = AppText.text("3D modeling viewport")
+            accessibilityHint = AppText.text("One finger rotates; two fingers pan and zoom. Use Pencil to pick faces, edges, or vertices; double-tap to select a whole body; tap empty space to clear selection. Use either a finger or Pencil to pick a sketch plane; press and drag a face with Apple Pencil to push/pull; draw on the selected face from the sketch menu.")
             accessibilityTraits = .allowsDirectInteraction
             depthStencilPixelFormat = .depth32Float
             sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
@@ -627,7 +631,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         if lastAccessibilityKey?.0 != identity || lastAccessibilityKey?.1 != selection {
             lastAccessibilityKey = (identity, selection)
             let selected = mesh.measurement(selection, digits: 1)
-            accessibilityValue = selected.isEmpty ? "未选择" : selected
+            accessibilityValue = selected.isEmpty ? AppText.text("Nothing selected") : selected
         }
         applyViewportAppearance()
         let signature = RenderSignature(
@@ -669,7 +673,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
            let vertices = scene.buffers["vertices"], !vertices.isEmpty { testScene = scene }
 #endif
         let failure = NSError(domain: "Rad3D", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "无法创建 Metal 视口或加载网格"])
+                              userInfo: [NSLocalizedDescriptionKey: AppText.text("Could not create the Metal viewport or load the mesh")])
         currentScene = scene
         guard let device else { throw failure }
         let mesh = scene.buffers["vertices"] ?? Data()

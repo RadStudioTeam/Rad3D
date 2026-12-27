@@ -4,6 +4,7 @@
 # Env: EXPECT_VOLUMES, EXPECT_VOLUME, EXPECT_BBOX (xmin,ymin,zmin,xmax,ymax,zmax),
 #      EXPECT_BBOX_TOL (per-component mm, default 0.01; IPAD-001 size error <= 0.01 mm),
 #      EXPECT_VOLUME_REL_TOL (relative volume error, default 0.001 = 0.1%; IPAD-001 <= 0.1%),
+#      EXPECT_Z_HOLE=x,y,diameter (single straight through bore on a flat plate, mm),
 #      GMSH_PYTHONPATH (default build/pydeps; needs gmsh + libgmsh dylib),
 #      REQUIRE_GMSH=1 or RAD3D_REQUIRE_GMSH=1 (fail with exit 1 instead of SKIP exit 2).
 set -euo pipefail
@@ -96,6 +97,30 @@ try:
     gmsh.model.occ.synchronize()
     volumes = gmsh.model.getEntities(3)
     bbox = list(gmsh.model.getBoundingBox(-1, -1)) if volumes else []
+    rims = []
+    if "EXPECT_Z_HOLE" in os.environ:
+        spec = [finite_float(v, "EXPECT_Z_HOLE") for v in os.environ["EXPECT_Z_HOLE"].split(",")]
+        if len(spec) != 3 or spec[2] <= 0:
+            fail("EXPECT_Z_HOLE needs x,y,positive diameter")
+        walls = [tag for _, tag in gmsh.model.getEntities(2)
+                 if gmsh.model.getType(2, tag) == "Cylinder"]
+        if len(walls) != 1:
+            fail(f"expected one cylindrical wall, found {len(walls)}")
+        for _, edge in gmsh.model.getBoundary([(2, walls[0])], oriented=False):
+            if gmsh.model.getType(1, edge) == "Circle":
+                x, y, z = gmsh.model.occ.getCenterOfMass(1, edge)
+                diameter = gmsh.model.occ.getMass(1, edge) / math.pi
+                rims.append([x, y, diameter, z])
+        if len(rims) != 2:
+            fail(f"expected two circular rims, found {len(rims)}")
+        for rim, z in zip(sorted(rims, key=lambda r: r[3]), (want_bbox[2], want_bbox[5])):
+            expected = spec + [z]
+            if any(not math.isfinite(v) or abs(v-w) > 0.01 for v, w in zip(rim, expected)):
+                fail(f"hole rim x,y,diameter,z={rim} expected {expected} tol=0.01mm")
+        for fraction in (0.1, 0.5, 0.9):
+            z = want_bbox[2] + fraction * (want_bbox[5] - want_bbox[2])
+            if any(gmsh.model.isInside(3, tag, [spec[0], spec[1], z]) for _, tag in volumes):
+                fail(f"hole axis obstructed at z={z}")
     volume = sum(gmsh.model.occ.getMass(3, tag) for _, tag in volumes)
 except Exception as exc:
     fail(f"gmsh import/readback raised {type(exc).__name__}: {exc}")
@@ -129,6 +154,8 @@ result = {
     "volumeRelTol": volume_rel_tol,
     "volumeRelErr": volume_rel_err,
 }
+if rims:
+    result["holeRimsMM"] = rims
 with open(out, "w", encoding="utf-8") as handle:
     json.dump(result, handle, indent=2)
 print(json.dumps(result))

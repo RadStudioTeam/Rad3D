@@ -55,6 +55,14 @@ final class SelfTest {
                     "initial edge topology");
             report.append("PASS m2 core=1 body=1 points=").append(engine.points().length / 2)
                     .append('\n');
+            String dependency = engine.dependencyJson();
+            check(dependency != null && dependency.contains("\"hasFeatureHistory\"") &&
+                    dependency.contains("\"nodes\"") && dependency.contains("\"edges\""),
+                    "dependency graph snapshot missing");
+            report.append("PASS m2 dependencyGraph=1\n");
+            check("[1]".equals(engine.affectedFeaturesJson(2, 1)),
+                    "affected-feature query mismatch for feature #1");
+            report.append("PASS m2 affectedFeatures=1\n");
 
             long revision = engine.revision();
             check(engine.beginDrag(200, 300, 1000, 1, 100, 300, 5, 0),

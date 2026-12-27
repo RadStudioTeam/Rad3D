@@ -7,7 +7,7 @@
 本轮把 M4 共享层、自动互读与性能基线收口；随后在 iPad Air 11-inch (M4) 真机完成自动验收（见 [真机验收报告](ipad-m4-device-acceptance.md)）：
 
 1. **共享三维选择与面推拉意图**：`rad_selection3d_tap_v1`、`rad_pick3d_nearest_v1`、`rad_face_drag_init_v1`/`rad_face_drag_distance_v1` 进入 `core/interaction`；iPad 的 `Selection.tap`、`Viewport.pick` 的最近 ID 选择、`FaceDrag` 的法线投影/屏幕缩放/取整/正视回退都改用共享实现。GPU ID/depth 读回、手势和渲染仍留在平台。
-2. **双端 `.rad3d` 互读、编辑、回存**：新增 iPad `--verify-interop`（[InteropCheck.swift](../../apps/ipad/Rad3D/InteropCheck.swift)）和 Android `mode=interop`（[rad3d_jni.cpp](../../apps/android/native/rad3d_jni.cpp)、[MainActivity.java](../../apps/android/app/src/main/java/org/rad3d/android/MainActivity.java)）；[test-interop.sh](../../scripts/test-interop.sh) 自动完成 iPad 创建 → Android 切孔 → iPad 圆角 → Android 重存 → iPad 重开，以及 Android 创建 → iPad 重开和自由建模文件 Android 读取/回存。
+2. **双端 `.rad3d` 互读、编辑、回存**：新增 iPad `--verify-interop`（[InteropCheck.swift](../../apps/ipad/Rad3D/Verification/InteropCheck.swift)）和 Android `mode=interop`（[rad3d_jni.cpp](../../apps/android/app/src/main/cpp/rad3d_jni.cpp)、[MainActivity.java](../../apps/android/app/src/main/java/org/rad3d/android/MainActivity.java)）；[test-interop.sh](../../scripts/test-interop.sh) 自动完成 iPad 创建 → Android 切孔 → iPad 圆角 → Android 重存 → iPad 重开，以及 Android 创建 → iPad 重开和自由建模文件 Android 读取/回存。
 3. **回归与回退**：主机 interaction CTest **7/7**、macOS CTest **34/34**、iPad 模拟器全套、Android 模拟器全部探针、iPhoneOS Release 编译和自动互读脚本通过。旧 Swift `SketchMotion`/`EdgeMeasurements.legacyCommand` 仅作显式回退保留。
 
 **没有完成产品级 M4 移动验收。** 本轮是共享层与自动互读的工程收尾，并在 iPad Air 11-inch (M4) 上通过自动真机套件与真机互读；仍没有 Android 实体触笔、人工 Apple Pencil 实测或真机性能数据，没有 Q01–Q06、60 FPS、P95 输入/预览延迟、30 分钟长稳或 100k 三角形数据。Android 交互 UI 仍是 M2 最小直线草图——互读测试里的 Android 编辑通过 C ABI 的板件步骤完成，自由建模文件仅由 Android 打开、核验、回存，未经 Android UI 编辑。
@@ -16,13 +16,13 @@
 
 | 文件/能力 | 内容 |
 |---|---|
-| [solid_interaction.h](../../core/include/rad3d/solid_interaction.h) / [solid_interaction.cpp](../../core/interaction/solid_interaction.cpp) | 3D 参照选择 tap/单多选语义、ID 裁剪最近点选择、FaceDrag 法线投影与 0.1 mm 取整；无 GPU/OCCT 依赖 |
+| [solid_interaction.h](../../core/include/rad3d/solid_interaction.h) / [solid_interaction.cpp](../../core/src/interaction/solid_interaction.cpp) | 3D 参照选择 tap/单多选语义、ID 裁剪最近点选择、FaceDrag 法线投影与 0.1 mm 取整；无 GPU/OCCT 依赖 |
 | [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) | `Selection.tap`、`Viewport.pick` 最近点和 `FaceDrag` 全部改走共享 C ABI；Metal ID buffer/绘制/手势保持原生 |
-| [InteropCheck.swift](../../apps/ipad/Rad3D/InteropCheck.swift) | iPad `--verify-interop`：通过 [Rad3DCoreBridge](../../apps/ipad/Bridge/Rad3DCoreBridge.h) 调用 C ABI 创建板坯、按 stage 生成下一板件步骤、验证或回存 `.rad3d` |
-| [MainActivity.java](../../apps/android/app/src/main/java/org/rad3d/android/MainActivity.java) / [NativeEngine.java](../../apps/android/app/src/main/java/org/rad3d/android/NativeEngine.java) / [rad3d_jni.cpp](../../apps/android/native/rad3d_jni.cpp) | Android `mode=interop`：`nativeInterop(action,input,output)` 用同一 C API 打开/创建/编辑/回存工程；不依赖 Android 画布 |
+| [InteropCheck.swift](../../apps/ipad/Rad3D/Verification/InteropCheck.swift) | iPad `--verify-interop`：通过 [Rad3DCoreBridge](../../apps/ipad/Bridge/Rad3DCoreBridge.h) 调用 C ABI 创建板坯、按 stage 生成下一板件步骤、验证或回存 `.rad3d` |
+| [MainActivity.java](../../apps/android/app/src/main/java/org/rad3d/android/MainActivity.java) / [NativeEngine.java](../../apps/android/app/src/main/java/org/rad3d/android/NativeEngine.java) / [rad3d_jni.cpp](../../apps/android/app/src/main/cpp/rad3d_jni.cpp) | Android `mode=interop`：`nativeInterop(action,input,output)` 用同一 C API 打开/创建/编辑/回存工程；不依赖 Android 画布 |
 | [test-interop.sh](../../scripts/test-interop.sh) | 自动在已启动 iPad 模拟器与 Android 设备/AVD 间传输 `.rad3d`，记录每步 PASS 报告和 A–G 文件 |
-| [interaction_solid.cpp](../../tests/interaction_solid.cpp) | 主机测试：3D 多选 tap、裁剪最近 ID/平局、FaceDrag 投影、正视回退、0.1 mm 取整、边界输入 |
-| [interaction_bench.cpp](../../tests/interaction_bench.cpp) | 主机共享数学微基准：FaceDrag 距离、side=21 最近 ID、selection tap；只作量级基线，不是 UI/硬件性能验收 |
+| [interaction_solid.cpp](../../tests/interaction/interaction_solid.cpp) | 主机测试：3D 多选 tap、裁剪最近 ID/平局、FaceDrag 投影、正视回退、0.1 mm 取整、边界输入 |
+| [interaction_bench.cpp](../../tests/interaction/interaction_bench.cpp) | 主机共享数学微基准：FaceDrag 距离、side=21 最近 ID、selection tap；只作量级基线，不是 UI/硬件性能验收 |
 
 ## 三维选择与面推拉
 

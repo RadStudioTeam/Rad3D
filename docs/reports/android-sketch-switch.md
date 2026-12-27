@@ -6,7 +6,7 @@
 
 - [MainActivity.java](../../apps/android/app/src/main/java/org/rad3d/android/MainActivity.java) 增加「切换草图」按钮。点击时用 `NativeEngine.sketchJson()` 列出可见草图，从当前 id 循环到下一个，调用现有 `NativeEngine.selectSketch(id)`，刷新同一 `SketchView` 并在状态栏显示「可编辑草图」或「只读草图 · 原因」。
 - [NativeEngine.java](../../apps/android/app/src/main/java/org/rad3d/android/NativeEngine.java) 增加 `sketchId()` 读取当前草图 id；只读选择继续由共享 C ABI 的引用/约束/阵列检查决定，不进入写入。
-- [rad3d_jni.cpp](../../apps/android/native/rad3d_jni.cpp) 的 `createEngine` 将默认样件中由 R3_NEW 生成的矩形草图设为可见：因此默认引擎含可编辑两线草图（#1）和受特征引用的只读矩形（#2），供切换 UI 演示；`reloadSketch` 仍优先选可编辑草图。
+- [rad3d_jni.cpp](../../apps/android/app/src/main/cpp/rad3d_jni.cpp) 的 `createEngine` 将默认样件中由 R3_NEW 生成的矩形草图设为可见：因此默认引擎含可编辑两线草图（#1）和受特征引用的只读矩形（#2），供切换 UI 演示；`reloadSketch` 仍优先选可编辑草图。
 - [test-android.sh](../../scripts/test-android.sh) 新增 `mode ui-cycle` 探针：连续调用与按钮相同的 `selectNextSketch()`，断言 `start=1 → mid=2（只读且 reason 非空）→ back=1（可编辑）`，并要求 `PASS ui-sketch-cycle`。
 
 ## 实际验证

@@ -31,7 +31,7 @@ PASS memoryProbe bodies=12 volume=98322.38399999996 residentBaselineMB=280.2 res
 
 ## 实现
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：`memoryProbeSelfCheck`、`residentMemoryMB()`、`writeMemoryProbeReport`；`--verify-memory` 启动分支；每步 copy 后检查 `bodies` 数和总体积；复用 `frameRateAnimation`/`ViewportFrameProbe`。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift)：`memoryProbeSelfCheck`、`residentMemoryMB()`、`writeMemoryProbeReport`；`--verify-memory` 启动分支；每步 copy 后检查 `bodies` 数和总体积；复用 `frameRateAnimation`/`ViewportFrameProbe`。
 - [test-ipad.sh](../../scripts/test-ipad.sh) 在 startupProbe 之后运行 `--verify-memory`；[test-ipad-device.sh](../../scripts/test-ipad-device.sh) 用 `launch_test memory` + `read_report memory-probe 'PASS memoryProbe '`。
 - `residentMemoryMB()` 在 iOS 上调用 `task_info(mach_task_self_, MACH_TASK_BASIC_INFO, …)`；如果返回失败会抛错，不能静默通过。
 

@@ -44,6 +44,7 @@ PY
 report="$container/tmp/kernel-$run_id.txt"
 pick="$container/tmp/pick-$run_id.txt"
 delivery="$container/tmp/file-delivery-$run_id.txt"
+pending_rebuild="$container/tmp/pending-rebuild-$run_id.txt"
 general_modeling="$container/tmp/general-modeling-$run_id.txt"
 crash_resume="$container/tmp/crash-resume-$run_id.txt"
 undo_depth="$container/tmp/undo-depth-$run_id.txt"
@@ -82,6 +83,19 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 deliveryResult=$(<"$delivery")
                 echo "$deliveryResult"
                 [[ "$deliveryResult" == "PASS fileDelivery "* ]] || exit 1
+                SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
+                    "$device" "$bundle" --verify-pending-rebuild
+                for ((pendingtry=0; pendingtry<120; ++pendingtry)); do
+                    if [[ -f "$pending_rebuild" ]]; then break; fi
+                    sleep 0.5
+                done
+                if [[ ! -f "$pending_rebuild" ]]; then
+                    echo "Missing pending-rebuild report after 60 seconds" >&2
+                    exit 1
+                fi
+                pendingResult=$(<"$pending_rebuild")
+                echo "$pendingResult"
+                [[ "$pendingResult" == "PASS pendingRebuild "* ]] || exit 1
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-general-modeling
                 for ((generaltry=0; generaltry<240; ++generaltry)); do

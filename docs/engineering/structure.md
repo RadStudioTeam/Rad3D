@@ -8,23 +8,62 @@
 
 | 目录 | 负责 | 对应检查 |
 |---|---|---|
-| [core/include/rad3d](../../core/include/rad3d)、[core/api](../../core/api) | 公开 .h 为 C ABI，.hpp 为 C++ 接口。会话、错误与输入转换 | C11 头自包含、beta_c_api、两端桥接 |
-| [core/interaction](../../core/interaction) | 共享命中、选择、运动、识别、数值和三维意图。可脱离 OCCT | interaction.* 和两端探针 |
-| [core/sketch](../../core/sketch)、[core/geometry](../../core/geometry) | 草图关系与约束、几何构造、区域和实体运算 | constraints、regions、geometry、失败样件 |
-| [core/document](../../core/document)、[core/execution](../../core/execution) | 对象、特征、历史和预览任务。共享事务仍在规划 | features、preview、undo、失败不变 |
-| [core/storage](../../core/storage)、[core/exchange](../../core/exchange) | 工程归档、恢复与交换。STEP 实现还涉及 geometry/solid.cpp 与 api/c_api.cpp | files、recovery、features_io、STEP/STL 回读 |
-| [core/i18n](../../core/i18n)、[core/plugins](../../core/plugins) | 内核文案与受限开发插件。原生插件不作为 Agent 执行沙箱 | i18n、plugins、许可 |
-| [apps/ipad](../../apps/ipad) | Bridge 转换，Rad3D/Session 串行协调，Views 编排，Sketch 画布，Viewport 渲染，Verification 自检，Resources 资源 | [iPad 构建清单](../../apps/ipad/CMakeLists.txt)、模拟器、真机 |
-| [apps/android](../../apps/android) | 原生输入、UI、JNI 与有限编辑 | Gradle、AVD、互读、实体触笔 |
-| [tests](../../tests)、[scripts](../../scripts)、[CI](../../.github/workflows/ci.yml) | 可复现夹具、构建与自检。构建产物留在 build/ | 根 CMake 注册、脚本入口与实际日志 |
+| [core/include/rad3d](../../core/include/rad3d) | 公开 .h 为 C ABI，.hpp 为 C++ 接口；ARCH-E2 保持 23 个公开头原位且内容不变 | C11 头自包含、beta_c_api、两端桥接 |
+| [core/src/api](../../core/src/api)、[core/src/document](../../core/src/document)、[core/src/execution](../../core/src/execution) | API 转换、对象/特征/历史与依赖查询、异步预览任务；`preview_job.cpp` 仍仅非 Android 编译 | features、preview、undo、失败不变 |
+| [core/src/interaction](../../core/src/interaction) | 共享命中、选择、运动、识别、数值、三维意图及私有几何 helper；不依赖 OCCT 或客户端 | interaction.* 和两端探针 |
+| [core/src/sketch](../../core/src/sketch)、[core/src/geometry](../../core/src/geometry) | 草图关系与约束、编辑工具、几何构造、区域和实体运算及私有头 | constraints、regions、geometry、失败样件 |
+| [core/src/storage](../../core/src/storage)、[core/src/exchange](../../core/src/exchange) | 工程归档、恢复与交换；STEP 实现还涉及 `geometry/solid.cpp` 与 `api/c_api.cpp` | files、recovery、features_io、STEP/STL 回读 |
+| [core/src/i18n](../../core/src/i18n)、[core/src/plugins](../../core/src/plugins) | 内核文案与受限开发插件（`plugins.cpp` 仍仅 WIN32 编译）；原生插件不作为 Agent 执行沙箱 | i18n、plugins、许可 |
+| [apps/ipad](../../apps/ipad) | App 入口，Home 首页，Editor 会话/建模/草图画布与工具，Projects 文件/存储，Adapters/Interaction 共享适配，DesignSystem 样式/图标，Localization 双语，Licenses 许可，Verification 自检，Bridge 转换，Viewport 渲染，Resources 资源 | [iPad 构建清单](../../apps/ipad/CMakeLists.txt)、模拟器、真机 |
+| [apps/android](../../apps/android) | 原生输入、UI、JNI（`apps/android/app/src/main/cpp/rad3d_jni.cpp`）与有限编辑 | Gradle、AVD、互读、实体触笔 |
+| [CMakeLists.txt](../../CMakeLists.txt)、[cmake/](../../cmake) | 根入口保留 project、选项、顺序控制与仅交互/iOS 预览提前返回；[Dependencies.cmake](../../cmake/Dependencies.cmake) 管依赖，[Core.cmake](../../cmake/Core.cmake) 管交互与内核目标，[Platforms.cmake](../../cmake/Platforms.cmake) 管平台分支/插件/Windows 历史目标，[Tests.cmake](../../cmake/Tests.cmake) 管测试注册；`enable_language(RC)` 在根作用域 `WIN32 AND NOT CMAKE_CROSSCOMPILING` 条件内 | 交互 7 项、主机 42 项、配置与目标/编译参数对比 |
+| [tests](../../tests)、[scripts](../../scripts)、[CI](../../.github/workflows/ci.yml) | `tests/core` 主机核心/几何/存储/API 测试，`tests/interaction` 共享交互测试，`tests/release` 发布脚本回归；`tests/fixtures` 夹具原位只读保留；构建产物留在 build/ | 根 CMake 注册、脚本入口与实际日志 |
 | [website](../../website)、[licenses](../../licenses)、[plugins](../../plugins)、[apps/windows](../../apps/windows) | 对外内容、第三方声明、样例和历史工程 | 发布口径与许可。桌面历史不扩展移动承诺 |
+
+ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁移验收通过；ARCH-E3 iPad 迁移验收通过（模拟器、M4 自动回归与独立回读通过；未人工持笔）；ARCH-E4 Android 迁移验收通过（三次构建、26 个 JNI 导出匹配、AVD 只读与草图切换及跨端互读含 sweep 重建通过），详见 [E4 交接记录](plan.md#arch-e4-交接记录)；ARCH-E5 测试迁移已实现待签收（非正式签收），详见 [E5 交接记录](plan.md#arch-e5-交接记录)；E6 未开始。
+
+### ARCH-E3 打开/预览/确认/取消调用链与写入点
+
+会话实现未修改；以下为迁移后代码路径与写入边界，供验收核对。
+
+- 打开：`ContentView.receiveDocument(_:picker:)`（[ContentView+Files.swift](../../apps/ipad/Rad3D/Projects/ContentView+Files.swift)）经 `StagedDocument.read`（[FileIntake.swift](../../apps/ipad/Rad3D/Projects/FileIntake.swift)）生成私有临时副本；普通工程由新 `PlateSession.load(url)`（[PlateSession.swift](../../apps/ipad/Rad3D/Editor/Session/PlateSession.swift)）打开候选并生成 `PreparedOpen`。有未保存修改时只保留 `incoming` 与放弃确认；`cancelIncoming()` 清理临时副本、清空 `incoming/openingSource`，不调用 `publishProject`、不改 `session`。确认经 `installDocument(_:)` 调 `PlateSession.publishProject` → `ProjectStorage.publishProject`（[ProjectStorage.swift](../../apps/ipad/Rad3D/Projects/Storage/ProjectStorage.swift)）将副本移入 Projects，再 `session = prepared.session` 与 `adoptProject(...)` 发布正式状态；`loadProject(_:enterWorkspace:)` / 空工程也经 `adoptProject`。
+- 预览：`ContentView.updateModelPreview(_:)`（[ContentView+Modeling.swift](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift)）保持单个 `previewTask`/`previewGeneration`，调用 `PlateSession.apply(..., preview: true)`；`updatePairPreview()` 同样走 `apply(preview: true)`；`ContentView.profilePanel`（[ContentView+Controls.swift](../../apps/ipad/Rad3D/Editor/ContentView+Controls.swift)）与 `previewMeasure()`（[ContentView+Sketch.swift](../../apps/ipad/Rad3D/Editor/Tools/Sketch/ContentView+Sketch.swift)）调用 `PlateSession.applySketch(..., previewOnly: true, baseRevision:)`。`PlateSession.apply` 预览时只生成/复用 `candidate` 并返回快照，`applySketch` 预览时直接返回，均不写正式 `core`；UI 以 generation、revision、`previewedEdit == command` / `validatedEdit == input` / `dimensionPreviewedKey` 校验后才允许确认。
+- 确认：`runModel(_:)` 在 `edit == command && modelConfirmEnabled(command)` 通过后取消 `previewTask`，调用 `PlateSession.apply(command, revision:)`（默认 `preview: false`）；`commitProfilePair()` 同样以非预览方式提交。草图 `commitStroke`、`commitSplineProposal`、`editActiveSketch`、`applyDimension` 调用非预览 `applySketch`。正式 `core` 写入集中在 `PlateSession.apply` / `applySketch` / `run` 的非预览分支（置 `core`、清 `pending/candidate`）与 `PlateSession.load`；UI 在提交成功后写 `committed` 并经 `checkpoint(force: true)` 持久化，磁盘写入集中在 `ProjectStorage.publishProject` 与 `PlateSession.save`/`checkpoint`。
+- 取消：模型 `cancelEditCommand()` 取消 `previewTask` 并 `resetModelPreviewState`，`stopProfilePair()` 清除配对预览；草图 `closeDimension()`、`closeProfileEdit()` 清除临时预览/校验状态；`PreparedOpen` 取消只清理临时副本。以上取消路径不调用非预览 `apply`/`applySketch`/`run` 或 `publishProject`，不写正式 `core`、`committed` 或项目文件。
+
+### ARCH-E5 测试布局与夹具隔离
+
+`tests/core` 承载 31 个主机核心/几何/存储/API 测试，`tests/interaction` 承载 8 个共享交互测试，`tests/release/ipad_release_checks.py` 以 `ROOT` 指向仓库根；`tests/fixtures` 与 `docs/examples` 原位保留且字节不变。测试通过编译定义只读打开夹具；写盘与加锁测试使用临时目录、副本或构建目录，`docs/examples` 回放/STEP 输入不在源树写入。既有 `tests/fixtures/arch-p1.1-broken.rad3d.lock` 原位保留，`.gitignore` 忽略 `*.rad3d.lock`。
+
+### ARCH-E2 跨域私有依赖
+
+下表记录 E2 保留的跨域私有头依赖；公开头与 C ABI 为外部入口，`core/src` 不加入公开 include。
+
+| 调用者 | 提供者 | 用途 | 公开替代 | 复核阶段 |
+|---|---|---|---|---|
+| `core/src/api/c_api.cpp` | `core/src/geometry/occt_display.hpp` | `OcctDisplay::shape/facePlane`：导出与拓扑展示的 B-rep 转换 | 无公开 C++ 替代；对外仅 C ABI | E2 保留，P2/P3 评估 |
+| `core/src/api/c_api.cpp` | `core/src/geometry/spline_curve.hpp` | `spline::definition/samples`：样条轮廓读取与采样 | 无公开 C++ 替代 | E2 保留，P3/P4 评估 |
+| `core/src/api/c_api.cpp` | `core/src/sketch/edit_tools.hpp` | 草图编辑命令、阵列同步、extendLine/unlink | 外部经 C ABI；内部无公开替代 | E2 保留，P3/P4 评估 |
+| `core/src/api/c_api.cpp` | `core/src/sketch/pattern_json.hpp` | 阵列记录 JSON 读写 | 无公开替代 | E2 保留，P2 评估 |
+| `core/src/document/document.cpp` | `core/src/sketch/edit_tools.hpp` | `sameProfileGeometry`：特征构建比较轮廓几何 | 无公开替代 | E2 保留，P2/P4 评估 |
+| `core/src/storage/files.cpp` | `core/src/sketch/pattern_json.hpp` | 工程载入/保存阵列记录 JSON | 无公开替代 | E2 保留，P2 评估 |
+| `core/src/storage/files.cpp` | `core/src/sketch/edit_tools.hpp` | 载入后 `syncPatterns` 同步阵列来源 | 无公开替代 | E2 保留，P2 评估 |
+| `core/src/sketch/edit_tools.cpp` | `core/src/geometry/occt_display.hpp` | `OcctDisplay::outline`：偏移边/轮廓构造 | 无公开替代 | E2 保留，P3 评估 |
+| `core/src/sketch/constraints.cpp` | `core/src/interaction/sketch_geometry.hpp` | 弧/轮廓几何与数值换算 helper（`mapArcThrough`、`arcGeometryFromPoints`、`arcNumericTarget`） | 无公开 C++ 替代；C ABI 仅外部编辑 | E2 保留，P3/P4 评估 |
+| `tests/core/verify.cpp`、`tests/core/appearance_io.cpp`、`tests/core/constraints_io.cpp`、`tests/core/features_io.cpp`、`tests/core/files.cpp`、`tests/core/projects.cpp`、`tests/core/s4.cpp`、`tests/core/sketch_objects.cpp`、`tests/core/sketch_style.cpp`（`rad3d_verify`） | `core/src/storage/archive.hpp` | `archive::pack/unpack` 构造/校对归档夹具 | 无公开替代（测试白盒断言） | E2 PRIVATE include；E5 隔离夹具复核 |
+| `tests/core/verify.cpp`、`tests/core/features_io.cpp`（`rad3d_verify`） | `core/src/sketch/edit_tools.hpp` | 直接验证草图几何与工具编辑 | 外部经 C ABI；内部无公开替代 | E2 PRIVATE include；E5 复核 |
+| `tests/core/beta_storage.cpp`（`rad3d_beta_storage_test`）、`tests/core/beta_sketch.cpp`（`rad3d_beta_sketch_test`） | `core/src/storage/archive.hpp` | 构造/校对归档与 schema 夹具 | 无公开替代 | E2 PRIVATE include；E5 复核 |
+| `tests/core/beta_sketch.cpp`（`rad3d_beta_sketch_test`） | `core/src/sketch/edit_tools.hpp` | 草图形变/阵列/修剪/延伸工具回归 | 外部经 C ABI；内部无公开替代 | E2 PRIVATE include；E5 复核 |
+| `tests/core/topology_readback.cpp`（`rad3d_topology_readback_test`） | `core/src/storage/archive.hpp` | 构造旧版本/未来版本归档夹具 | 无公开替代 | E2 PRIVATE include；E5 复核 |
+| `tests/interaction/interaction_motion.cpp`（`rad3d_motion_test`）、`tests/interaction/interaction_slot.cpp`（`rad3d_slot_test`） | `core/src/interaction/sketch_geometry.hpp` | 直接测试共享弧几何/数值辅助 | 无公开替代；C ABI 覆盖产品路径 | E2 PRIVATE include；E5 复核 |
+| `apps/windows/viewport.cpp`（`rad3d_viewer`） | `core/src/geometry/occt_display.hpp` | 历史 Windows 查看器形状/网格/轮廓显示 | 无公开替代；仅历史目标私有 include | E2 保留，E6 边界复核 |
 
 ## 从行为定位实现
 
-- 草图拖动从 [SketchSurface+Touches](../../apps/ipad/Rad3D/Sketch/SketchSurface+Touches.swift) 与 [SketchModel](../../apps/ipad/Rad3D/SketchModel.swift) 追踪到 SharedDrag、SharedMotion 和共享 motion.cpp，再看草稿与确认。不要在 Kotlin 和 Swift 同步复制修复。
-- 实体编辑从 [ContentView+Modeling](../../apps/ipad/Rad3D/Views/ContentView+Modeling.swift) 到 [PlateSession](../../apps/ipad/Rad3D/Session/PlateSession.swift)、[Bridge](../../apps/ipad/Bridge/Rad3DCoreBridge.mm)、C ABI、Document 和 Solid。先找正式采纳位置，再查预览缓存。
-- 文件从 [ContentView+Files](../../apps/ipad/Rad3D/Views/ContentView+Files.swift) 到 FileIntake、PreparedOpen、ProjectStorage 与 core/storage。区分当前会话 revision、磁盘版本和恢复副本。
-- Android 先核对 [JNI](../../apps/android/native/rad3d_jni.cpp) 与[读写范围](../reports/android-read-scope.md)。允许查询并不自动授予编辑能力。
+- 草图拖动从 [SketchSurface+Touches](../../apps/ipad/Rad3D/Editor/Tools/Sketch/Canvas/SketchSurface+Touches.swift) 与 [SketchModel](../../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchModel.swift) 追踪到 SharedDrag、SharedMotion 和共享 motion.cpp，再看草稿与确认。不要在 Kotlin 和 Swift 同步复制修复。
+- 实体编辑从 [ContentView+Modeling](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift) 到 [PlateSession](../../apps/ipad/Rad3D/Editor/Session/PlateSession.swift)、[Bridge](../../apps/ipad/Bridge/Rad3DCoreBridge.mm)、C ABI、Document 和 Solid。先找正式采纳位置，再查预览缓存。
+- 文件从 [ContentView+Files](../../apps/ipad/Rad3D/Projects/ContentView+Files.swift) 到 FileIntake、PreparedOpen、ProjectStorage 与 `core/src/storage`。区分当前会话 revision、磁盘版本和恢复副本。
+- Android 先核对 [JNI](../../apps/android/app/src/main/cpp/rad3d_jni.cpp) 与[读写范围](../reports/android-read-scope.md)。允许查询并不自动授予编辑能力。
 
 ## 文档归属与边界
 

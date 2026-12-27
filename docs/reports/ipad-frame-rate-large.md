@@ -27,8 +27,8 @@ PASS frameRateLarge triangles=99750 generated=100000 frames=3465 fps=57.8 p50ms=
 
 ## 实现
 
-- [c_api.h](../../core/include/rad3d/c_api.h) / [c_api.cpp](../../core/api/c_api.cpp)：新增 `rad3d_import_stl(source, revision, path)`；只接受 `.stl`，在会话副本上导入，源会话不变；与 `rad3d_import_step` 一样校验 revision 与扩展名。
-- [Rad3DCoreBridge.h](../../apps/ipad/Bridge/Rad3DCoreBridge.h) / [Rad3DCoreBridge.mm](../../apps/ipad/Bridge/Rad3DCoreBridge.mm)：`importSTL:revision:error:`；[Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) `PlateSession.importSTL(from:)`。
+- [c_api.h](../../core/include/rad3d/c_api.h) / [c_api.cpp](../../core/src/api/c_api.cpp)：新增 `rad3d_import_stl(source, revision, path)`；只接受 `.stl`，在会话副本上导入，源会话不变；与 `rad3d_import_step` 一样校验 revision 与扩展名。
+- [Rad3DCoreBridge.h](../../apps/ipad/Bridge/Rad3DCoreBridge.h) / [Rad3DCoreBridge.mm](../../apps/ipad/Bridge/Rad3DCoreBridge.mm)：`importSTL:revision:error:`；[Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) `PlateSession.importSTL(from:)`。
 - Mesh 实体没有 B-rep 精确属性，`Solid::metrics()` 会拒绝；因此 `importSTL` 不走通用 `snapshot`（它调用精确体积），而是用同一 `scene()`/`items()`/sketches 构造 `PlateState`，体积用网格有符号体积计算。**该路径仅用于 Q01 探针，产品 UI 的导入菜单仍只接 STEP**；不要把 STL 导入当作已开放的产品功能。
 - `--verify-frame-rate-large`：`makeHighPolySphereSTL` 生成二进制 STL；`RAD3D_FRAME_SECONDS` 控制时长（默认 60，5–120）；`frameRateAnimation(duration:)` 复用真实 draw 时间戳；报告 `frame-rate-<run>.txt`。
 - [test-ipad-frame-large.sh](../../scripts/test-ipad-frame-large.sh)：重建/安装、传 `RAD3D_FRAME_SECONDS`、拉取报告；**不**接入日常快速套件。

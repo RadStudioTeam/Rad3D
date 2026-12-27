@@ -24,7 +24,7 @@ PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=80x50x6 slic
 
 ## 实现
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) `generalModelingSelfCheck`：A 的 STEP/STL 导出后，复制到应用临时目录的稳定名 `general-modeling-A.stl` / `.step`，供宿主机拉取。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) `generalModelingSelfCheck`：A 的 STEP/STL 导出后，复制到应用临时目录的稳定名 `general-modeling-A.stl` / `.step`，供宿主机拉取。
 - [scripts/test-independent-readback.sh](../../scripts/test-independent-readback.sh)：
   - 调用 Bambu Studio CLI `--info`，解析 `size_*`、`volume`、`number_of_facets`、`number_of_parts`、`manifold`；
   - 断言尺寸、零件数、流形和体积容差；

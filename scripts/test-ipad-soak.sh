@@ -52,7 +52,7 @@ process_state() {
     # 0 = running, 1 = confirmed absent (query succeeded), 2 = query failed.
     local listing
     if listing=$(xcrun devicectl device info processes --device "$device" 2>/dev/null); then
-        if printf '%s\n' "$listing" | grep -Eq '(^|[[:space:]])Rad3D([[:space:]]|$)|org\.rad3d\.ipad'; then
+        if grep -Eq '(^|[[:space:]]|/Rad3D\.app/)Rad3D([[:space:]]|$)|(^|[[:space:]])org\.rad3d\.ipad([[:space:]]|$)' <<<"$listing"; then
             return 0
         fi
         return 1

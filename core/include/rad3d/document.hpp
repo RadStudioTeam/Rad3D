@@ -1,5 +1,6 @@
 #pragma once
 #include <rad3d/features.hpp>
+#include <rad3d/dependencies.hpp>
 #include <rad3d/sketch.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -77,7 +78,13 @@ public:
     void redo();
     // ---- Parametric feature history (R18) ----
     const FeatureHistory& featureHistory() const { return features; }
+    // Throws before publishing a stale shape. Internal diagnostic archives
+    // remain writable through files::save for recovery and repair.
+    void requireDeliverableHistory() const;
     bool hasFeatureHistory() const { return !features.list.empty(); }
+    // Read-only snapshot of feature inputs/outputs and diagnostics. Duplicate
+    // sketch uses within one feature produce one edge.
+    DependencyGraph dependencyGraph() const;
     const Feature& feature(int id) const;
     // Capture geometric edge fingerprints for one-based topology indices.
     std::vector<EdgeReference> captureEdgeReferences(int bodyId,const std::vector<int>& elements) const;

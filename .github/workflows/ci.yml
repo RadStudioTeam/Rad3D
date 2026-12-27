@@ -16,6 +16,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check repository structure boundaries
+        shell: bash
+        run: python3 -B scripts/check-structure.py
+
       - name: Install build dependencies
         shell: bash
         run: |
@@ -38,11 +42,19 @@ jobs:
         run: ctest --test-dir build/interaction-ci --output-on-failure
 
       - name: Test iPad release checks
-        run: python3 -B tests/ipad_release_checks.py
+        run: python3 -B tests/release/ipad_release_checks.py
 
       - name: Check sketch style tokens
         shell: bash
         run: python3 scripts/check-sketch-style.py
+
+      - name: Check iPad i18n catalogs and call sites
+        shell: bash
+        run: python3 scripts/check-ipad-i18n.py
+
+      - name: Check Windows i18n keys
+        shell: bash
+        run: python3 scripts/check-i18n-keys.py
 
       - name: Check public C headers are self-contained C11
         shell: bash
@@ -68,7 +80,7 @@ jobs:
               print("AST ok:", path)
           PY
           for script in scripts/build-ipad.sh scripts/audit-ipad-q05.sh \
-              scripts/test-independent-step.sh scripts/test-ipad-frame-large.sh \
+              scripts/test-independent-step.sh scripts/test-step-hole.sh scripts/test-ipad-frame-large.sh \
               scripts/test-ipad-soak.sh scripts/test-ipad-simulator-soak.sh \
               scripts/test-ipad.sh scripts/test-ipad-routing.sh scripts/test-ipad-device.sh; do
             bash -n "$script"
@@ -79,22 +91,39 @@ jobs:
         run: ./scripts/audit-ipad-q05.sh
 
   ipad-core:
-    # Standard macos-15 runners are arm64 Apple Silicon.
-    runs-on: macos-15
-    timeout-minutes: 60
+    # Standard macos-26 runners are arm64 Apple Silicon.
+    runs-on: macos-26
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install RapidJSON and OpenCASCADE
+      - name: Check repository structure boundaries
         shell: bash
-        run: brew install rapidjson opencascade
+        run: python3 -B scripts/check-structure.py
+
+      - name: Install RapidJSON
+        shell: bash
+        run: brew install rapidjson
+
+      - name: Cache pinned macOS OCCT build
+        uses: actions/cache@v4
+        with:
+          path: |
+            .deps/occt-*.tar.gz
+            .deps/OCCT-*
+            .deps/macos
+            build/occt-macos
+          key: macos-26-${{ runner.arch }}-host-occt-${{ hashFiles('scripts/build-ipad.sh') }}
+
+      - name: Build the same verified OCCT revision as iPad
+        run: ./scripts/build-ipad.sh macos-kernel
 
       - name: Verify find_package(OpenCASCADE 8.0.2 EXACT) and run full host tests
         shell: bash
         run: |
           set -euo pipefail
           test "$(uname -m)" = "arm64"
-          occt_dir="$(brew --prefix opencascade)/lib/cmake/opencascade"
+          occt_dir="$PWD/build/occt-macos"
           rapid_dir="$(brew --prefix rapidjson)/include"
           test -f "$occt_dir/OpenCASCADEConfig.cmake"
           tmp="$(mktemp -d)"
@@ -114,7 +143,13 @@ jobs:
             -DOpenCASCADE_DIR="$occt_dir" \
             -DRAPIDJSON_INCLUDE_DIR="$rapid_dir"
           cmake --build build/mac --parallel 4
-          ctest --test-dir build/mac --output-on-failure
+          ctest --test-dir build/mac --output-on-failure --no-tests=error
+
+      - name: Verify STEP hole position including mirrored counterexample
+        shell: bash
+        run: |
+          python3 -m pip install --no-cache-dir --target build/pydeps "gmsh==4.15.2"
+          bash scripts/test-step-hole.sh build/mac
 
       - name: Run static iPad Q05 offline/privacy audit
         shell: bash
@@ -145,10 +180,14 @@ jobs:
           PY
 
   ipad-release:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check repository structure boundaries
+        shell: bash
+        run: python3 -B scripts/check-structure.py
 
       - name: Install RapidJSON
         shell: bash
@@ -170,9 +209,7 @@ jobs:
             .deps/OCCT-*
             .deps/iphoneos
             build/occt-iphoneos
-          key: ${{ runner.os }}-${{ runner.arch }}-occt-iphoneos-${{ steps.occt.outputs.revision }}-${{ hashFiles('scripts/build-ipad.sh') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-occt-iphoneos-
+          key: macos-26-${{ runner.arch }}-occt-iphoneos-${{ steps.occt.outputs.revision }}-${{ hashFiles('scripts/build-ipad.sh') }}
 
       - name: Build unsigned iPad Release using pinned OCCT
         shell: bash
@@ -190,10 +227,14 @@ jobs:
         run: ./scripts/audit-ipad-q05.sh
 
   ipad-simulator:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check repository structure boundaries
+        shell: bash
+        run: python3 -B scripts/check-structure.py
 
       - name: Install RapidJSON
         shell: bash
@@ -219,9 +260,7 @@ jobs:
             .deps/OCCT-*
             .deps/iphonesimulator
             build/occt-iphonesimulator
-          key: ${{ runner.os }}-${{ runner.arch }}-occt-iphonesimulator-${{ steps.occt.outputs.revision }}-${{ hashFiles('scripts/build-ipad.sh') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-occt-iphonesimulator-
+          key: macos-26-${{ runner.arch }}-occt-iphonesimulator-${{ steps.occt.outputs.revision }}-${{ hashFiles('scripts/build-ipad.sh') }}
 
       - name: Build iPad simulator app using pinned OCCT
         shell: bash
@@ -327,3 +366,39 @@ jobs:
           python3 -B scripts/check-stl-mesh.py "$stl_a" \
             --expect-size 80,50,6 --expect-volume 23482.407105 \
             --size-tol 0.01 --volume-rel-tol 0.001
+
+
+  android-structure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Android structural boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B scripts/check-structure.py
+          for script in scripts/build-android.sh scripts/test-android.sh scripts/test-interop.sh; do
+            bash -n "$script"
+          done
+
+  website-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Build website from lockfile in isolation
+        working-directory: website
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          test -s assets/js/site.js
+          git diff --exit-code -- assets/js/site.js

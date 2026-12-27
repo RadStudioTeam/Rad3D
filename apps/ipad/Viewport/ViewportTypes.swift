@@ -42,7 +42,17 @@ enum ViewportFrameProbe {
 #endif
 
 enum Direction: String, CaseIterable {
-    case top = "顶视", bottom = "底视", front = "前视", back = "后视", left = "左视", right = "右视"
+    case top, bottom, front, back, left, right
+    var title: String {
+        switch self {
+        case .top: return AppText.text("Top view")
+        case .bottom: return AppText.text("Bottom view")
+        case .front: return AppText.text("Front view")
+        case .back: return AppText.text("Back view")
+        case .left: return AppText.text("Left view")
+        case .right: return AppText.text("Right view")
+        }
+    }
     var camera: Camera {
         switch self {
         case .top: return Camera(yaw: 0, tilt: 0)
@@ -60,10 +70,10 @@ enum PickKind: Int32, CaseIterable {
     case face, edge, vertex, body
     var label: String {
         switch self {
-        case .face: return "面"
-        case .edge: return "边"
-        case .vertex: return "点"
-        case .body: return "实体"
+        case .face: return AppText.text("Face")
+        case .edge: return AppText.text("Edge")
+        case .vertex: return AppText.text("Point")
+        case .body: return AppText.text("Body")
         }
     }
 }
@@ -333,7 +343,7 @@ struct Camera: Equatable {
         let shortSide = min(viewport.width, viewport.height)
         guard shortSide > 1, mesh.radius > 1e-6 else { return cam }
         let targetScale = draft.scale * CGFloat(mesh.radius) / (120 * 0.415)
-        cam.scale = min(40, max(0.1, targetScale))
+        cam.scale = min(100, max(0.1, targetScale))
         let worldCenter = draft.plane.world(SketchUV(u: Double(draft.center.x), v: Double(draft.center.y)))
         let projected = cam.project(worldCenter, mesh: mesh, viewport: viewport)
         if projected.x.isFinite && projected.y.isFinite {
@@ -376,7 +386,7 @@ struct Camera: Equatable {
     }
 
     mutating func zoom(_ factor: CGFloat, around anchor: CGSize = .zero) {
-        let next = min(40, max(0.1, scale * factor))
+        let next = min(100, max(0.1, scale * factor))
         offset.width = anchor.width + (offset.width - anchor.width) * next / scale
         offset.height = anchor.height + (offset.height - anchor.height) * next / scale
         scale = next
@@ -395,7 +405,7 @@ struct Camera: Equatable {
     }
 
     static func gridInterval(pointsPerMM: Double) -> Double {
-        let minimum = 14.0 / max(0.001, pointsPerMM)
+        let minimum = 8.0 / max(0.001, pointsPerMM)
         let decade = pow(10.0, floor(log10(minimum)))
         return [1.0, 2.0, 5.0, 10.0].map { $0 * decade }.first { $0 >= minimum } ?? decade * 10.0
     }
@@ -429,7 +439,7 @@ struct AxisIndicator: View {
                          with: .color(color))
                 ctx.draw(Text(label).font(.caption.bold()).foregroundColor(.white), at: end)
             }
-        }.frame(width: 116,height: 116).accessibilityLabel("三维坐标轴，红 X，绿 Y，蓝 Z")
+        }.frame(width: 116,height: 116).accessibilityLabel(AppText.text("3D axes: red X, green Y, blue Z"))
     }
 }
 
@@ -606,7 +616,8 @@ struct SceneMesh {
             }
             guard found else { return "" }
             let size = high - low
-            return "尺寸 \(number(size.x)) × \(number(size.y)) × \(number(size.z)) mm · 体积 \(number(abs(volume))) mm³"
+            return AppText.format("Size %@ × %@ × %@ mm · Volume %@ mm³",
+                                  number(size.x), number(size.y), number(size.z), number(abs(volume)))
         }
         let items = metrics.filter { $0.kind == selection.kind.rawValue && ids.contains(PickID($0.body,$0.element)) }
         guard let a = items.first else { return "" }
@@ -615,19 +626,21 @@ struct SceneMesh {
         let total = number(items.reduce(0) { $0 + $1.size })
         switch selection.kind {
         case .edge:
-            if items.count == 1 && a.diameter > 0 { return "直径 Ø\(number(a.diameter)) mm · 周长 \(total) mm" }
-            return (items.count > 1 ? "总长 " : "边长 ") + total + " mm"
+            if items.count == 1 && a.diameter > 0 {
+                return AppText.format("Diameter Ø%@ mm · Circumference %@ mm", number(a.diameter), total)
+            }
+            return AppText.format(items.count > 1 ? "Total length %@ mm" : "Edge length %@ mm", total)
         case .face:
-            let area = "面积 \(total) mm²"
+            let area = AppText.format("Area %@ mm²", total)
             guard items.count == 2 else { return area }
             let b = items[1]
-            guard abs(dot(normal(a), normal(b))) > 1 - 1e-10 else { return area + " · 请选择两个平行平面测距" }
+            guard abs(dot(normal(a), normal(b))) > 1 - 1e-10 else { return area + AppText.text(" · Select two parallel faces to measure") }
             let gap = abs(dot(position(b)-position(a),normal(a)))
-            return "间距 \(number(gap)) mm · " + area
+            return AppText.format("Gap %@ mm · %@", number(gap), area)
         case .vertex:
-            if items.count == 1 { return "XYZ (\(number(a.x)), \(number(a.y)), \(number(a.z))) mm" }
-            guard items.count == 2 else { return "请选择两个顶点测距" }
-            return "距离 \(number(distance(position(a),position(items[1])))) mm"
+            if items.count == 1 { return AppText.format("XYZ (%@, %@, %@) mm", number(a.x), number(a.y), number(a.z)) }
+            guard items.count == 2 else { return AppText.text("Select two vertices to measure") }
+            return AppText.format("Distance %@ mm", number(distance(position(a),position(items[1]))))
         case .body:
             return ""
         }
@@ -838,5 +851,5 @@ struct MoveHandles {
 
 enum SurfaceStyle: Int, CaseIterable {
     case shaded, matte, normals
-    var name: String { ["着色", "哑光", "法线"][rawValue] }
+    var name: String { [AppText.text("Shaded"), AppText.text("Matte"), AppText.text("Normals")][rawValue] }
 }

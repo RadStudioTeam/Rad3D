@@ -1,5 +1,5 @@
 set(ipad_version "0.0.1")
-add_executable(Rad3D MACOSX_BUNDLE Rad3D/Rad3DApp.swift)
+add_executable(Rad3D MACOSX_BUNDLE Rad3D/App/Rad3DApp.swift)
 set(assets "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Assets.xcassets")
 set(privacy "${CMAKE_CURRENT_SOURCE_DIR}/Resources/PrivacyInfo.xcprivacy")
 set(project_license "${PROJECT_SOURCE_DIR}/LICENSE")
@@ -25,39 +25,42 @@ if(RAD3D_UI_PREVIEW)
   set_target_properties(Rad3D PROPERTIES
     XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "org.rad3d.ipad.preview"
     XCODE_ATTRIBUTE_SWIFT_ACTIVE_COMPILATION_CONDITIONS "UI_PREVIEW")
+  target_sources(Rad3D PRIVATE Rad3D/DesignSystem/SketchStyle.swift)
 else()
   set_target_properties(Rad3D PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Info.plist.in")
-  set(catalogs Resources/Files.xcstrings Resources/InfoPlist.xcstrings)
+  set(catalogs Resources/Files.xcstrings Resources/InfoPlist.xcstrings Resources/UI.xcstrings)
   set_source_files_properties(${catalogs} PROPERTIES MACOSX_PACKAGE_LOCATION Resources
     XCODE_EXPLICIT_FILE_TYPE text.json.xcstrings)
-  target_sources(Rad3D PRIVATE ${catalogs} Rad3D/FileText.swift Rad3D/FileIntake.swift)
+  target_sources(Rad3D PRIVATE ${catalogs} Rad3D/Projects/FileText.swift Rad3D/Localization/AppText.swift
+    Rad3D/Localization/CoreIssue.swift Rad3D/Projects/FileIntake.swift)
   target_sources(Rad3D PRIVATE Bridge/Rad3DCoreBridge.mm
     Viewport/ViewportTypes.swift
     Viewport/Viewport.swift
     Viewport/PlateView+Selection.swift
     Viewport/PlateView+Verification.swift
-    Rad3D/Session/ProjectStorage.swift
-    Rad3D/Session/PlateSession.swift
-    Rad3D/Views/ContentView+Files.swift
-    Rad3D/Views/ContentView+Sketch.swift
-    Rad3D/Views/ContentView+Modeling.swift
-    Rad3D/Views/ContentView+Controls.swift
-    Rad3D/HomeView.swift
-    Rad3D/Sketch/SketchTypes.swift
-    Rad3D/Sketch/SketchDraft.swift
-    Rad3D/Sketch/SketchMotionAndMeasure.swift
-    Rad3D/Sketch/ProfileEdit.swift
-    Rad3D/Sketch/SketchSurface+Touches.swift
-    Rad3D/Sketch/SketchSurface+Drawing.swift
+    Rad3D/Projects/Storage/ProjectStorage.swift
+    Rad3D/Editor/Session/PlateSession.swift
+    Rad3D/Projects/ContentView+Files.swift
+    Rad3D/Editor/Tools/Sketch/ContentView+Sketch.swift
+    Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift
+    Rad3D/Editor/ContentView+Controls.swift
+    Rad3D/Home/HomeView.swift
+    Rad3D/Editor/Tools/Sketch/SketchTypes.swift
+    Rad3D/Editor/Tools/Sketch/SketchDraft.swift
+    Rad3D/Editor/Tools/Sketch/SketchMotionAndMeasure.swift
+    Rad3D/Editor/Tools/Sketch/ProfileEdit.swift
+    Rad3D/Editor/Tools/Sketch/Canvas/SketchSurface+Touches.swift
+    Rad3D/Editor/Tools/Sketch/Canvas/SketchSurface+Drawing.swift
     Rad3D/Verification/PlateSession+Verification.swift
     Rad3D/Verification/ContentView+VerifyFlow.swift
     Rad3D/Verification/ContentView+VerifyPerformance.swift
     Rad3D/Verification/ContentView+VerifyBootstrap.swift
     Rad3D/Verification/SketchSurface+Verification.swift
-    Rad3D/Modeling.swift Rad3D/SketchPrimitives.swift Rad3D/SketchModel.swift
-    Rad3D/SketchStyle.swift Rad3D/ToolIcons.swift Rad3D/WorkspaceControls.swift
-    Rad3D/SketchFloatingLayout.swift Rad3D/OpenSourceLicenses.swift)
+    Rad3D/Editor/Modeling.swift Rad3D/Editor/Tools/Sketch/SketchPrimitives.swift Rad3D/Editor/Tools/Sketch/SketchModel.swift
+    Rad3D/DesignSystem/SketchStyle.swift Rad3D/DesignSystem/ToolIcons.swift Rad3D/Editor/WorkspaceControls.swift
+    Rad3D/Editor/Tools/Sketch/Canvas/SketchFloatingLayout.swift Rad3D/Licenses/OpenSourceLicenses.swift
+    Rad3D/Licenses/OpenSourceLicensesView.swift)
   set(_fixture_default OFF)
   if(CMAKE_OSX_SYSROOT STREQUAL "iphonesimulator" OR CMAKE_OSX_SYSROOT MATCHES "Simulator")
     set(_fixture_default ON)
@@ -70,12 +73,14 @@ else()
     set_source_files_properties("${stepFixture}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set(stepPairFixture "${PROJECT_SOURCE_DIR}/docs/examples/inch-pair.step")
     set_source_files_properties("${stepPairFixture}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-    target_sources(Rad3D PRIVATE "${replay}" "${stepFixture}" "${stepPairFixture}")
+    set(brokenFixture "${PROJECT_SOURCE_DIR}/tests/fixtures/arch-p1.1-broken.rad3d")
+    set_source_files_properties("${brokenFixture}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    target_sources(Rad3D PRIVATE "${replay}" "${stepFixture}" "${stepPairFixture}" "${brokenFixture}")
   endif()
-  target_sources(Rad3D PRIVATE Rad3D/SharedDrag.swift Rad3D/SharedSelection.swift
-    Rad3D/SharedMeasure.swift Rad3D/SharedMotion.swift Rad3D/SharedSlot.swift
-    Rad3D/InteropCheck.swift
-    Rad3D/DragReplay.swift)
+  target_sources(Rad3D PRIVATE Rad3D/Adapters/Interaction/SharedDrag.swift Rad3D/Adapters/Interaction/SharedSelection.swift
+    Rad3D/Adapters/Interaction/SharedMeasure.swift Rad3D/Adapters/Interaction/SharedMotion.swift Rad3D/Adapters/Interaction/SharedSlot.swift
+    Rad3D/Verification/InteropCheck.swift
+    Rad3D/Verification/DragReplay.swift)
   target_link_libraries(Rad3D PRIVATE Rad3D::Core rad3d_interaction)
   set_target_properties(Rad3D PROPERTIES
     XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES

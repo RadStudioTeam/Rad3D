@@ -28,11 +28,11 @@
 
 只新增导出声明与实现；原有 C ABI 符号、参数和返回约定不变。`c_api.h` 经 C11 `-std=c11 -Wall -Wextra -fsyntax-only` 自包含检查。JSON 字段只增不改需要新的 ADR；本次没有新增持久字段或版本号。
 
-回退可移除两个 C ABI 声明/实现、iPad/Android 桥接和 iPad 摘要面板，连同 `tests/dependencies.cpp` 的 C ABI 断言回退；不涉及文件迁移，已有 `.rad3d` 文件不变。删除对象面板摘要不会恢复任何旧行为。
+回退可移除两个 C ABI 声明/实现、iPad/Android 桥接和 iPad 摘要面板，连同 `tests/core/dependencies.cpp` 的 C ABI 断言回退；不涉及文件迁移，已有 `.rad3d` 文件不变。删除对象面板摘要不会恢复任何旧行为。
 
 ## 验收与复审
 
-- [dependencies.cpp](../../tests/dependencies.cpp) `geometry.dependencies` 25 个断言；主机 42/42、交互 7/7；C11 头通过。
+- [dependencies.cpp](../../tests/core/dependencies.cpp) `geometry.dependencies` 25 个断言；主机 42/42、交互 7/7；C11 头通过。
 - iPad `--verify-pending-rebuild` 断言 3 节点/2 边、受影响特征 `[1]`；Android `PASS m2 dependencyGraph=1`、`PASS m2 affectedFeatures=1`；iPad 对象面板截图显示摘要。
 - 触发复审：新增写入型依赖接口、持久化依赖图/版本化引用、修改 JSON 字段含义、把结果交给 Agent 或网络发送、出现大图性能问题或 public ABI 审核要求。
 - 相关证据：[ARCH-P2.1 报告](../reports/arch-p2.1-dependency-graph.md)、[ARCH-P0.3 补充报告](../reports/arch-p0.3-topology-readback.md)。

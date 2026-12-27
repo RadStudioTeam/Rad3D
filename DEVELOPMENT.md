@@ -14,16 +14,17 @@ cmake --build build/docs-quickstart --parallel 4
 ctest --test-dir build/docs-quickstart --output-on-failure --no-tests=error
 ```
 
-基线为 7 个 interaction 测试。想跟踪一次真实改动，可从[选择测试](tests/interaction_selection.cpp)到[公开接口](core/include/rad3d/selection.h)和[实现](core/interaction/selection.cpp)，再到 [Swift 适配](apps/ipad/Rad3D/SharedSelection.swift)。先增加一个能复现问题的断言，再改共享规则，重新构建并用 `ctest --test-dir build/docs-quickstart -R '^interaction[.]selection$' --output-on-failure --no-tests=error` 缩小反馈范围。提交前按[验收矩阵](docs/engineering/review.md)补全相关平台测试。
+基线为 7 个 interaction 测试。想跟踪一次真实改动，可从[选择测试](tests/interaction/interaction_selection.cpp)到[公开接口](core/include/rad3d/selection.h)和[实现](core/src/interaction/selection.cpp)，再到 [Swift 适配](apps/ipad/Rad3D/Adapters/Interaction/SharedSelection.swift)。先增加一个能复现问题的断言，再改共享规则，重新构建并用 `ctest --test-dir build/docs-quickstart -R '^interaction[.]selection$' --output-on-failure --no-tests=error` 缩小反馈范围。提交前按[验收矩阵](docs/engineering/review.md)补全相关平台测试。
 
 ## 2. 完整主机内核
 
-修改文档、几何、文件或导出时，在 Apple Silicon Mac 上准备 OCCT **8.0.2**、RapidJSON 和 zlib。先核对本机 OCCT 版本，其他版本请单独准备匹配的配置目录。以下与 [CI](.github/workflows/ci.yml) 的 Homebrew 路径一致，使用隔离构建目录。
+修改文档、几何、文件或导出时，在 Apple Silicon Mac 上准备 OCCT **8.0.2**、RapidJSON 和 zlib。以下命令与 [CI](.github/workflows/ci.yml) 一致，从 iPad 使用的同一份源码校验并编译主机内核。首次运行需要下载依赖。若已有匹配版本，可跳过第一步并替换 OpenCASCADE_DIR。
 
 ```sh
+./scripts/build-ipad.sh macos-kernel
 cmake -S . -B build/docs-host -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
-  -DOpenCASCADE_DIR="$(brew --prefix opencascade)/lib/cmake/opencascade" \
+  -DOpenCASCADE_DIR="$PWD/build/occt-macos" \
   -DRAPIDJSON_INCLUDE_DIR="$(brew --prefix rapidjson)/include"
 cmake --build build/docs-host --parallel 4
 ctest --test-dir build/docs-host --output-on-failure --no-tests=error

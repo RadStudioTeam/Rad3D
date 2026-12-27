@@ -16,13 +16,13 @@
 
 | 位置 | 行为 |
 |---|---|
-| [Rad3DApp.swift:230](../../apps/ipad/Rad3D/Rad3DApp.swift#L230) `exportProjectCopy(named:)` | 在独立临时目录写 `.rad3d`；失败清理目录；返回 URL 供 `ExportPicker` 导出 |
-| [Rad3DApp.swift:247](../../apps/ipad/Rad3D/Rad3DApp.swift#L247) `importProject(from:)` | 取得 security-scoped 访问；只接受 `.rad3d`；先用新 bridge 打开校验；复制到 `Projects`；文件名冲突用 `-导入N`；不改源文件 |
-| [Rad3DApp.swift:1203](../../apps/ipad/Rad3D/Rad3DApp.swift#L1203) `ContentView.importProject(_:)` | 导入期间显示进度；有未保存修改时进入既有放弃确认；无修改则直接加载 |
-| [Rad3DApp.swift:1324](../../apps/ipad/Rad3D/Rad3DApp.swift#L1324) / [:1331](../../apps/ipad/Rad3D/Rad3DApp.swift#L1331) | 文件菜单新增「另存到「文件」…」和「从「文件」导入工程…」 |
-| [Rad3DApp.swift:1366](../../apps/ipad/Rad3D/Rad3DApp.swift#L1366) | `fileImporter` 使用 `.item` 便于选 `.rad3d`；返回后做扩展名与核心校验 |
-| [Rad3DApp.swift:884](../../apps/ipad/Rad3D/Rad3DApp.swift#L884) `verifyFileDelivery()` | 自动夹具；不打开系统 picker |
-| [Rad3DApp.swift:2805](../../apps/ipad/Rad3D/Rad3DApp.swift#L2805) | `--verify-file-delivery` 启动验证入口，写 `tmp/file-delivery-<run>.txt` |
+| [Rad3DApp.swift:230](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L230) `exportProjectCopy(named:)` | 在独立临时目录写 `.rad3d`；失败清理目录；返回 URL 供 `ExportPicker` 导出 |
+| [Rad3DApp.swift:247](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L247) `importProject(from:)` | 取得 security-scoped 访问；只接受 `.rad3d`；先用新 bridge 打开校验；复制到 `Projects`；文件名冲突用 `-导入N`；不改源文件 |
+| [Rad3DApp.swift:1203](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L1203) `ContentView.importProject(_:)` | 导入期间显示进度；有未保存修改时进入既有放弃确认；无修改则直接加载 |
+| [Rad3DApp.swift:1324](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L1324) / [:1331](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L1331) | 文件菜单新增「另存到「文件」…」和「从「文件」导入工程…」 |
+| [Rad3DApp.swift:1366](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L1366) | `fileImporter` 使用 `.item` 便于选 `.rad3d`；返回后做扩展名与核心校验 |
+| [Rad3DApp.swift:884](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L884) `verifyFileDelivery()` | 自动夹具；不打开系统 picker |
+| [Rad3DApp.swift:2805](../../apps/ipad/Rad3D/App/Rad3DApp.swift#L2805) | `--verify-file-delivery` 启动验证入口，写 `tmp/file-delivery-<run>.txt` |
 | [test-ipad.sh](../../scripts/test-ipad.sh) / [test-ipad-device.sh](../../scripts/test-ipad-device.sh) | 在原有 kernel/pick/reopen/ui-flow 之间增量运行文件交付夹具 |
 
 原有「保存 / 另存为…」仍写入应用内 `Projects`，打开本地工程/恢复副本不受影响。另存到「文件」是**副本导出**，不会把当前编辑切换到外部副本；从「文件」导入是**复制进应用库**，后续编辑不直接写外部原件。这样保持既有「应用可写目录内编辑、导出临时文件并校验后再交给系统选择器」的规则。

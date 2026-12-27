@@ -45,7 +45,7 @@ PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measu
 
 ## 代码位置
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) `generalModelingSelfCheck`（位于 simulator/device 自检块）与 `writeGeneralModelingReport`。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) `generalModelingSelfCheck`（位于 simulator/device 自检块）与 `writeGeneralModelingReport`。
 - `ContentView.startupTasks` 新增 `--verify-general-modeling` 入口，写 `tmp/general-modeling-<run>.txt`。
 - [test-ipad.sh](../../scripts/test-ipad.sh) 与 [test-ipad-device.sh](../../scripts/test-ipad-device.sh) 在 kernel/pick/reopen/fileDelivery 之后、ui-flow 之前运行并检查 `PASS generalModeling ` 前缀。
 - 产品 UI 的安装板向导入口/板坯参数面板已在本轮之前移除，见 [方向纠正报告](https://github.com/RadStudioTeam/Rad3D/blob/19f3eafd7a1445d7b79fe63677cf67551197cbfd/docs/reports/ipad-general-modeling-direction.md) 和提交 `59f195f`；旧板件命令只出现在 `--verify-kernel`/`--verify-reopen`/旧文件交付夹具中，不在通用 A 路径中调用。

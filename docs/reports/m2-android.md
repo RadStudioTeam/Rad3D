@@ -15,7 +15,7 @@ M2 的模拟器验证已完成：Android NDK arm64 使用同一顶层 CMake 目�
 | 文件/目标 | 作用 |
 |---|---|
 | [apps/android](../../apps/android) | 最小 Java Activity、自绘画布、JNI facade、Gradle 8.9 工程；无 AndroidX 依赖 |
-| [rad3d_jni.cpp](../../apps/android/native/rad3d_jni.cpp) | 每个引擎持有一个 C API 文档和一个活动 `rad_drag` 句柄；输入批次、候选提交、保存/打开/撤销都在原生侧 |
+| [rad3d_jni.cpp](../../apps/android/app/src/main/cpp/rad3d_jni.cpp) | 每个引擎持有一个 C API 文档和一个活动 `rad_drag` 句柄；输入批次、候选提交、保存/打开/撤销都在原生侧 |
 | [build-android.sh](../../scripts/build-android.sh) | `interaction`：独立 NDK 交互库；`occt`：固定源构建 Android OCCT；`app`：Gradle APK |
 | [test-android.sh](../../scripts/test-android.sh) | 校验 APK 中的 `.so`，在已连接设备或冷启动的 `rad3d-m2-api35` 模拟器上跑 JNI/文档/UI 探针 |
 | [android-m2-emulator.png](../references/android-m2-emulator.png) | 本次模拟器截图：拖后几何与吸附目标、提交状态 |

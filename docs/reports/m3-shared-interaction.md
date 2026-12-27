@@ -16,16 +16,16 @@ M3 的共享交互迁移已完成：选择与多选、端点传播与成组拖�
 
 | 共享模块 | 内容 |
 |---|---|
-| [motion.h](../../core/include/rad3d/motion.h) / [motion.cpp](../../core/interaction/motion.cpp) | `SketchMotion` 的 C++ 端口：移动集合与拓扑连接、H/V/coincident 传播、端点传播、多选同一位移、弧通过点随弦旋转/缩放、圆平移、吸附滞回、零长边回退；`rad_motion_update_v1` 每次从不可变源几何算出同形状候选 |
-| [sketch_edit.h](../../core/include/rad3d/sketch_edit.h) / [sketch_edit.cpp](../../core/interaction/sketch_edit.cpp) | `EdgeMeasurements.command` 的共享数值意图：坐标/方向/半径/扫角/弧长 reshape，以及长度/圆半径的 dimension 结果；校验值域与几何允许字段；`rad_measure_edit_v1` |
-| [recognition.h](../../core/include/rad3d/recognition.h) / [recognition.cpp](../../core/interaction/recognition.cpp) | `PencilStroke.recognize` 与 `PencilArcTracker` 的完整 C++ 端口：49 点等距重采样、两次 [1,2,1]/4 平滑、直线/圆/弧判定、最小二乘圆、连续跟踪、半径回拖/反向拖动/闭合圆状态；C ABI `rad_recognize_stroke_v1`、`rad_arc_tracker_*_v1` |
-| [slot.h](../../core/include/rad3d/slot.h) / [slot.cpp](../../core/interaction/slot.cpp) | 由中心线两点和宽度生成两条直线 + 两段半圆的闭合轮廓（4 段）；`rad_slot_profile_v1` |
-| [sketch_geometry.hpp](../../core/interaction/sketch_geometry.hpp) | 共享内部几何助手（闭合/顶点/弧心、`from|to`、nice rounding/tie）供 selection、motion、edit 共用；不是公开 ABI |
-| [SharedMotion.swift](../../apps/ipad/Rad3D/SharedMotion.swift) | `SharedSketchMotion`：Swift `Draft` ↔ 同形状视图；`SketchMotionDriver` 在共享/旧 Swift 间切换；`dragTarget`/`moveGeometry` 默认走共享 motion |
-| [Modeling.swift](../../apps/ipad/Rad3D/Modeling.swift) | `PencilStroke.recognize` 和 `PencilArcTracker` 改为调用共享 C ABI；旧 Swift 重采样/拟合/跟踪实现已删除，`SketchSurface` 的墨迹识别和实时弧线使用同一 C++ |
-| [SketchModel.swift](../../apps/ipad/Rad3D/SketchModel.swift) | `EdgeMeasurements.command` 改为共享 `rad_measure_edit_v1`（旧 Swift 实现仅作无法测量时兜底）；`dragged` 的非变径路径调用 `SharedSketchMotion`；新增 `verifySharedSlot` |
-| [SharedSlot.swift](../../apps/ipad/Rad3D/SharedSlot.swift) | 共享腰形槽轮廓 → `Draft`；`--show-slot` 用普通草图状态显示，后续选择/拖动/标注走既有路径 |
-| [rad3d_jni.cpp](../../apps/android/native/rad3d_jni.cpp) | Android 原生 M3 探针：`motionProbe`（端点传播、H/V/coincident、成组、吸附、弧扫角保持）、`editProbe`、`recognitionProbe`、`slotProbe`；`PASS m3 motion=1 edit=1 recognition=1 slot=1` |
+| [motion.h](../../core/include/rad3d/motion.h) / [motion.cpp](../../core/src/interaction/motion.cpp) | `SketchMotion` 的 C++ 端口：移动集合与拓扑连接、H/V/coincident 传播、端点传播、多选同一位移、弧通过点随弦旋转/缩放、圆平移、吸附滞回、零长边回退；`rad_motion_update_v1` 每次从不可变源几何算出同形状候选 |
+| [sketch_edit.h](../../core/include/rad3d/sketch_edit.h) / [sketch_edit.cpp](../../core/src/interaction/sketch_edit.cpp) | `EdgeMeasurements.command` 的共享数值意图：坐标/方向/半径/扫角/弧长 reshape，以及长度/圆半径的 dimension 结果；校验值域与几何允许字段；`rad_measure_edit_v1` |
+| [recognition.h](../../core/include/rad3d/recognition.h) / [recognition.cpp](../../core/src/interaction/recognition.cpp) | `PencilStroke.recognize` 与 `PencilArcTracker` 的完整 C++ 端口：49 点等距重采样、两次 [1,2,1]/4 平滑、直线/圆/弧判定、最小二乘圆、连续跟踪、半径回拖/反向拖动/闭合圆状态；C ABI `rad_recognize_stroke_v1`、`rad_arc_tracker_*_v1` |
+| [slot.h](../../core/include/rad3d/slot.h) / [slot.cpp](../../core/src/interaction/slot.cpp) | 由中心线两点和宽度生成两条直线 + 两段半圆的闭合轮廓（4 段）；`rad_slot_profile_v1` |
+| [sketch_geometry.hpp](../../core/src/interaction/sketch_geometry.hpp) | 共享内部几何助手（闭合/顶点/弧心、`from|to`、nice rounding/tie）供 selection、motion、edit 共用；不是公开 ABI |
+| [SharedMotion.swift](../../apps/ipad/Rad3D/Adapters/Interaction/SharedMotion.swift) | `SharedSketchMotion`：Swift `Draft` ↔ 同形状视图；`SketchMotionDriver` 在共享/旧 Swift 间切换；`dragTarget`/`moveGeometry` 默认走共享 motion |
+| [Modeling.swift](../../apps/ipad/Rad3D/Editor/Modeling.swift) | `PencilStroke.recognize` 和 `PencilArcTracker` 改为调用共享 C ABI；旧 Swift 重采样/拟合/跟踪实现已删除，`SketchSurface` 的墨迹识别和实时弧线使用同一 C++ |
+| [SketchModel.swift](../../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchModel.swift) | `EdgeMeasurements.command` 改为共享 `rad_measure_edit_v1`（旧 Swift 实现仅作无法测量时兜底）；`dragged` 的非变径路径调用 `SharedSketchMotion`；新增 `verifySharedSlot` |
+| [SharedSlot.swift](../../apps/ipad/Rad3D/Adapters/Interaction/SharedSlot.swift) | 共享腰形槽轮廓 → `Draft`；`--show-slot` 用普通草图状态显示，后续选择/拖动/标注走既有路径 |
+| [rad3d_jni.cpp](../../apps/android/app/src/main/cpp/rad3d_jni.cpp) | Android 原生 M3 探针：`motionProbe`（端点传播、H/V/coincident、成组、吸附、弧扫角保持）、`editProbe`、`recognitionProbe`、`slotProbe`；`PASS m3 motion=1 edit=1 recognition=1 slot=1` |
 
 ## 行为与不变量
 
@@ -57,10 +57,10 @@ M3 的共享交互迁移已完成：选择与多选、端点传播与成组拖�
 ### 主机 / macOS / iPad
 
 - `ctest --test-dir build/interaction --output-on-failure`：**6/6 通过**（`interaction.replay`、`selection`、`motion`、`edit`、`recognition`、`slot`；约 2 s 全量）。新增 C++ 测试文件：
-  - [interaction_motion.cpp](../../tests/interaction_motion.cpp)：端点 snapping/hysteresis、H/V/coincident、成组平移与圆、闭合接缝、disabled snap、非法 ABI。
-  - [interaction_edit.cpp](../../tests/interaction_edit.cpp)：弧半径/扫角/弧长/中心/中点/起终点、直线方向/中点、长度/圆半径 dimension、值域/字段边界。
-  - [interaction_recognition.cpp](../../tests/interaction_recognition.cpp)：识别与 tracker 的线/弧/圆、噪声、回拖、闭圆和 API 契约。
-  - [interaction_slot.cpp](../../tests/interaction_slot.cpp)：腰形槽生成、命中、测量、整槽成组移动、退化输入。
+  - [interaction_motion.cpp](../../tests/interaction/interaction_motion.cpp)：端点 snapping/hysteresis、H/V/coincident、成组平移与圆、闭合接缝、disabled snap、非法 ABI。
+  - [interaction_edit.cpp](../../tests/interaction/interaction_edit.cpp)：弧半径/扫角/弧长/中心/中点/起终点、直线方向/中点、长度/圆半径 dimension、值域/字段边界。
+  - [interaction_recognition.cpp](../../tests/interaction/interaction_recognition.cpp)：识别与 tracker 的线/弧/圆、噪声、回拖、闭圆和 API 契约。
+  - [interaction_slot.cpp](../../tests/interaction/interaction_slot.cpp)：腰形槽生成、命中、测量、整槽成组移动、退化输入。
 - `ctest --test-dir build/mac --output-on-failure`：**33/33 通过**（约 6.55 s）。
 - `./scripts/test-ipad.sh`：iPad 模拟器完整套件通过（`PASS faces=...`、kernel 含 `replay=ok`、`reopen STEP STL`、`ui-flow ... dimension=100->120 rebuild=ok ...`）。
   - 现有 `verifyLinePlacement`、`verifySketchDrags`（弧平移/半径拖动、多选组）、`verifyEndpointDrags`、数值 inspector、弧 ingress/storage、`verifySharedSelection`、`verifySharedMeasure`、`verifySharedSlot` 都在共享路径开启时通过。

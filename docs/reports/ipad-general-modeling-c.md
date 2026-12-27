@@ -20,7 +20,7 @@ PASS generalModeling freeBlank=1 extrude=1 faceSketch=1 through=1 fillet=1 measu
 
 ## 实现
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) `generalModelingSelfCheck`：在 A 的保存/重开/导出后：
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) `generalModelingSelfCheck`：在 A 的保存/重开/导出后：
   - 用 `ModelEdit(op: .fillet, body: body, amount: 100, data: edgeIDs)` 走 `runModel`，断言 `failure != nil` 且 `committed.revision`、`committed.items.count`、`committed.volume` 与操作前一致；
   - 用 `ModelEdit(op: .pushPull, ... amount: 1)` 做有效修改；`runModel` 成功后其内部 `await checkpoint()` 写 `.recovery`，计时包含该路径；
   - `session.snapshots().first` → 新 `PlateSession().load` → 体积检查 → 导出恢复 STEP。

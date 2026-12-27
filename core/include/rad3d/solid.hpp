@@ -80,6 +80,8 @@ public:
     Metrics metrics() const;
     // Returns fingerprints for every planar face in one-based topology order.
     std::vector<FaceFingerprint> planarFaceFingerprints() const;
+    // Return the unique matching curved face in this solid, or zero on loss/ambiguity.
+    int matchCurvedFace(const Solid& previous,int previousIndex) const;
     // Stable-reference helpers for feature history. Edge indices use the same
     // one-based TopExp map order as ToolParams::elements.
     int edgeCount() const;

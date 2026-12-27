@@ -47,13 +47,13 @@ for pbx in build/iphoneos/Rad3D.xcodeproj/project.pbxproj build/iphonesimulator/
     if [[ -f "$pbx" ]]; then grep_paths+=("$pbx"); fi
 done
 framework=$( (grep -RInIE 'Network\.framework|CFNetwork|NSAppTransportSecurity|NSLocalNetworkUsageDescription|NSBonjourServices|NSAllowsArbitraryLoads|NSAllowsLocalNetworking|com\.apple\.developer\.networking|com\.apple\.developer\.associated-domains|com\.apple\.developer\.networkextension|com\.apple\.developer\.multicast' "${grep_paths[@]}" 2>/dev/null || true) | wc -l | tr -d ' ')
-forced_dark=$( (grep -RIn 'preferredColorScheme(.dark)' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
-dark_scheme=$( (grep -RIn 'preferredColorScheme(' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
-light_toggle=$( (grep -RIn '跟随系统' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
-theme_pref=$( (grep -RIn 'appTheme' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
+forced_dark=$( (grep -RIn 'preferredColorScheme(.dark)' apps/ipad/Rad3D/App/Rad3DApp.swift || true) | wc -l | tr -d ' ')
+dark_scheme=$( (grep -RIn 'preferredColorScheme(' apps/ipad/Rad3D/App/Rad3DApp.swift || true) | wc -l | tr -d ' ')
+light_toggle=$( (grep -Fn '.tag(AppThemePreference.light.rawValue)' apps/ipad/Rad3D/App/Rad3DApp.swift || true) | wc -l | tr -d ' ')
+theme_pref=$( (grep -RIn 'appTheme' apps/ipad/Rad3D/App/Rad3DApp.swift || true) | wc -l | tr -d ' ')
 labels=$( (grep -RIn 'accessibilityLabel' apps/ipad/Rad3D apps/ipad/Viewport || true) | wc -l | tr -d ' ')
-left=$( (grep -RIn 'leftHand' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
-pencil_only=$( (grep -RIn 'pencilOnly' apps/ipad/Rad3D/Rad3DApp.swift || true) | wc -l | tr -d ' ')
+left=$( (grep -RIn 'leftHand' apps/ipad/Rad3D/App/Rad3DApp.swift || true) | wc -l | tr -d ' ')
+pencil_only=$( (grep -RIn 'pencilOnly' apps/ipad/Rad3D/App/Rad3DApp.swift || true) | wc -l | tr -d ' ')
 echo "AUDIT q05 staticOnly=1 networkAPIs=$network networkFrameworkRefs=$framework"
 echo "AUDIT q05 themeSchemeDeclarations=$dark_scheme forcedDark=$forced_dark lightThemeToggle=$light_toggle appThemeRefs=$theme_pref"
 echo "AUDIT q05 leftHandRefs=$left pencilOnlyRefs=$pencil_only accessibilityLabelRefs=$labels"
@@ -67,7 +67,9 @@ if [[ "$forced_dark" != 0 ]]; then
     echo "FAIL q05 forced dark theme prevents light appearance" >&2
     exit 1
 fi
-if [[ "$light_toggle" == 0 ]]; then
+if [[ "$light_toggle" == 0 ]] ||
+   ! grep -Fq '.tag(AppThemePreference.system.rawValue)' apps/ipad/Rad3D/App/Rad3DApp.swift ||
+   ! grep -Fq '.tag(AppThemePreference.dark.rawValue)' apps/ipad/Rad3D/App/Rad3DApp.swift; then
     echo "FAIL q05 missing appearance options" >&2
     exit 1
 fi

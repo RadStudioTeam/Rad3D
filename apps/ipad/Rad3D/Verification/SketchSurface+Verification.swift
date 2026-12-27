@@ -483,10 +483,14 @@ extension SketchSurface {
                       let check = changed.polygonGuide, check.inner == inner,
                       check.center.distance(to:rim) < 1e-8, abs(check.radius-15) < 1e-8,
                       abs(check.degrees+45) < 1e-8 else { return false }
+                let bySide = guide.adjusting(poly, sideLength: 20)
+                guard let bySide, let sideGuide = bySide.polygonGuide,
+                      abs(sideGuide.sideLength - 20) < 1e-7 else { return false }
                 sample.profiles = [poly]
                 sample.rotation = 0.42
                 sample.picks = [SketchPick(kind:.edge,contour:0,index:0)]
-                guard sample.dimensionTarget == nil, view.lengthDimensionGeometry(poly,edge:0) == nil else { return false }
+                guard let dimTarget = sample.dimensionTarget, abs(dimTarget.value - 2*guide.radius) < 1e-8,
+                      view.lengthDimensionGeometry(poly,edge:0) == nil else { return false }
                 for handle in PolygonGuide.Handle.allCases {
                     var writes = [SketchCommand]()
                     view.onMove = { writes.append($0) }
@@ -549,11 +553,11 @@ extension SketchSurface {
         var result: ProfileEdit?
         onHandle = { result = $0 }
         toolInput = ProfileEdit(.translate)
-        // With grid snap on (gridStep == 5 at default 720pt canvas), handle drags
+        // With grid snap on (gridStep == 2 at default 720pt canvas), handle drags
         // quantize to the active grid unit.
         startHandle(rotated(37.5+64/scale,0))
         moveHandle(rotated(40.5+64/scale,4))
-        guard result?.u == "5.0", result?.v == "0" else { return false }
+        guard result?.u == "4.0", result?.v == "0" else { return false }
         cancel()
         sample.snap = false
         startHandle(rotated(37.5+64/scale,0))
@@ -624,15 +628,30 @@ extension SketchSurface {
         let (start,end,kind) = lineGeometry(screen(a),screen(b))
         let (_,sloped,_) = lineGeometry(screen(a),screen(CGPoint(x:90.3,y:17.72)))
         let (_,origin,_) = lineGeometry(screen(a),screen(CGPoint(x:0.1,y:0.1)))
-        guard gridStep == 5, start == CGPoint(x:5,y:15), end == CGPoint(x:50,y:20),
-              kind == nil, sloped.y == 20, origin == .zero else { return false }
+        guard gridStep == 2, start == CGPoint(x:8,y:14), end == CGPoint(x:48,y:22),
+              kind == nil, sloped.y == 18, origin == .zero else { return false }
         sample = Draft()
         sample.scale = 10
         sample.snap = false
         model = Binding(get:{ sample },set:{ sample = $0 })
         defer { model = nil }
-        guard gridStep == 0.5, SketchUV(world(screen(a))).distance(to: SketchUV(a)) < 1e-7 else { return false }
+        guard gridStep == 0.2, SketchUV(world(screen(a))).distance(to: SketchUV(a)) < 1e-7 else { return false }
         sample.snap = true
+        // Verify granular snap options: grid, sketch guide lines, sketch guide points, 3D guide points, distant edges.
+        sample.snapOptions = SketchSnapOptions(grid: false, sketchGuideLines: false, sketchGuidePoints: false, guidePoints3D: false, distantEdges: false)
+        guard SketchUV(world(screen(a))).distance(to: SketchUV(a)) < 1e-7 else { return false }
+        sample.snapOptions.sketchGuideLines = true
+        let axisAligned = world(screen(CGPoint(x: 15.3, y: 0.05)))
+        guard abs(axisAligned.y) < 1e-6, liveSnapGuide != nil else { return false }
+        sample.snapOptions.sketchGuideLines = false
+        sample.distantOutline = [CGPoint(x: 30, y: 10), CGPoint(x: 30, y: 20)]
+        let withoutDistant = world(screen(CGPoint(x: 30.05, y: 15.2)))
+        guard abs(withoutDistant.x - 30.05) < 1e-6 else { return false }
+        sample.snapOptions.distantEdges = true
+        let withDistant = world(screen(CGPoint(x: 30.05, y: 15.2)))
+        guard abs(withDistant.x - 30) < 1e-6, abs(withDistant.y - 15.2) < 1e-6 else { return false }
+        sample.snapOptions = SketchSnapOptions()
+        sample.distantOutline = []
         let aligned = screen(CGPoint(x: 18.1, y: 13.72))
         let constrained = lineGeometry(screen(a), aligned)
         sample.automaticRelations = false
@@ -644,10 +663,10 @@ extension SketchSurface {
         sample.addCircle(center: SketchUV(u: 10, v: 10), radius: 3)
         sample.picks = [SketchPick(kind: .circle, contour: 0, index: 0)]
         guard let move = dragTarget(screen(CGPoint(x:10,y:10)))?.motion,
-              let result = move.update(from: SketchUV(u:10,v:10), to: SketchUV(u:12.04,v:11.5),
+              let result = move.update(from: SketchUV(u:10,v:10), to: SketchUV(u:12.04,v:11.6),
                                        tolerance: Double(11/scale), previous:nil, gridStep:Double(gridStep))
         else { return false }
-        return result.snap?.target == SketchUV(u:12,v:11.5) &&
+        return (result.snap?.target.distance(to: SketchUV(u:12,v:11.6)) ?? 1) < 1e-9 &&
             result.command.profiles?.first?.radius == 3
     }
 
@@ -1284,10 +1303,12 @@ extension SketchSurface {
                                                                SketchUV(u:88, v:42), SketchUV(u:100, v:56)]) != nil else { return false }
         d.profiles.append(control.profiles[0])
 
+        let ellipseWord = AppText.text("Ellipse").lowercased()
+        let splineWord = AppText.text("Spline").lowercased()
         guard d.trimLimitation(contour:0) == nil,
-              let ellipseReason = d.trimLimitation(contour:1), ellipseReason.contains("椭圆"),
-              let fitReason = d.trimLimitation(contour:2), fitReason.contains("样条"),
-              let controlReason = d.trimLimitation(contour:3), controlReason.contains("样条"),
+              let ellipseReason = d.trimLimitation(contour:1), ellipseReason.lowercased().contains(ellipseWord),
+              let fitReason = d.trimLimitation(contour:2), fitReason.lowercased().contains(splineWord),
+              let controlReason = d.trimLimitation(contour:3), controlReason.lowercased().contains(splineWord),
               d.trimLimitation(contour:nil) == nil else { return false }
 
         var sample = d
@@ -1497,7 +1518,7 @@ extension SketchSurface {
             view.splineEditTarget(at: view.screenPointForVertex(point.point), includeHidden: true)
         }
         for i in points.indices {
-            let label = (i == 0 || i == 3) ? "端点" : (profile.usesSplineHandles(0) ? "拟合点" : "控制点")
+            let label = (i == 0 || i == 3) ? AppText.text("Endpoint") : (profile.usesSplineHandles(0) ? AppText.text("Fit point") : AppText.text("Control point"))
             guard let target = hover(points[i]), view.splineLabel(target) == label else { return false }
         }
         if let handles = profile.chain[0].splineHandles, profile.usesSplineHandles(0) {
@@ -1506,7 +1527,7 @@ extension SketchSurface {
                 let knot = points[i]
                 let arm = handles[slot]
                 let r = knot.distance(to: arm)
-                guard let handle = hover(arm), view.splineLabel(handle) == "切线手柄",
+                guard let handle = hover(arm), view.splineLabel(handle) == AppText.text("Tangent handle"),
                       let aligned = alignedArm(at: knot, opposite: handles[slot-1], length: r),
                       arm.distance(to: aligned) < 1e-7, view.alignedFit(handle) == nil else { return false }
                 for active in [slot-1, slot] {

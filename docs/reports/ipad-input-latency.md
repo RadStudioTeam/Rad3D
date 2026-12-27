@@ -18,7 +18,7 @@ PASS inputLatency strokes=100 previewSamples=6000 updateP50ms=0.01 updateP95ms=0
 
 ## 实现
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：`--verify-input-latency` → `inputLatencySelfCheck(run)`；使用 `PencilArcTracker`、`PencilStroke.recognize`、`Draft.addSegment` 与 `PlateSession.applySketch(.put(...))`；不修改正式工程（`.tests` 隔离）；报告 `input-latency-<run>.txt`。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift)：`--verify-input-latency` → `inputLatencySelfCheck(run)`；使用 `PencilArcTracker`、`PencilStroke.recognize`、`Draft.addSegment` 与 `PlateSession.applySketch(.put(...))`；不修改正式工程（`.tests` 隔离）；报告 `input-latency-<run>.txt`。
 - 报告明确输出 `cutMeasured=0 syntheticOnly=1`，不把内部数字当成输入到屏幕的延迟。
 - 尚未做成脚本/日常套件入口；本轮用已安装的 Debug 设备构建手动启动。
 

@@ -1,6 +1,6 @@
 # 草图样式 token
 
-本文说明 iPad 草图画布的设计 token、状态色规则和数据级构造线。**唯一实现来源是 [`apps/ipad/Rad3D/SketchStyle.swift`](../apps/ipad/Rad3D/SketchStyle.swift)**；绘制代码不得在调用点另写颜色、线宽、虚线节距或点半径。开发规则见 [`06-interaction-rules.md`](06-interaction-rules.md#草图样式-token)。
+本文说明 iPad 草图画布的设计 token、状态色规则和数据级构造线。**唯一实现来源是 [`apps/ipad/Rad3D/DesignSystem/SketchStyle.swift`](../apps/ipad/Rad3D/DesignSystem/SketchStyle.swift)**；绘制代码不得在调用点另写颜色、线宽、虚线节距或点半径。开发规则见 [`06-interaction-rules.md`](06-interaction-rules.md#草图样式-token)。
 
 本轮约束**草图画布**（包括退出草图后投影在三维视图里的草图轮廓、三维世界里的平面/轴线/拾取序号叠加层）以及**贴在手柄、选边或选中样条旁的画布浮动小图标与数值徽标**（`Overlay3D`、`PickBadge`、`FloatingBadge`、`SplitPreview`）。左侧工具栏底色、菜单面板背景等界面 chrome 不在这个 token 文件里，但其按钮尺寸/状态规则遵循 [基础手势与非模态编辑](06-interaction-rules.md#基础手势与非模态编辑)。根视图解析实际外观后写入 `SketchStyle.appearance`；下列颜色均提供暗色与亮色值。线宽、命中半径和定义状态含义不随外观改变。普通文字对比度目标 4.5:1，关键图形对画布 3:1。
 
@@ -13,11 +13,11 @@
 | 粗细 | 图层级：普通几何 2.0pt，预览/辅助/标注 1.0–1.5pt，网格 0.6pt |
 | 点 | 可操作的顶点/圆心/节点；辅助手柄与吸附反馈不得使用定义状态色 |
 
-同一个含义全画布只用同一 token。反例：上一版用绿色表示“落在坐标轴上”，与完全定义的绿冲突；用紫色同时表示构造预览、多边形辅助圆、样条手柄、控制多边形和边中点。这些都已在 [SketchStyle.swift](../apps/ipad/Rad3D/SketchStyle.swift) 收口。
+同一个含义全画布只用同一 token。反例：上一版用绿色表示“落在坐标轴上”，与完全定义的绿冲突；用紫色同时表示构造预览、多边形辅助圆、样条手柄、控制多边形和边中点。这些都已在 [SketchStyle.swift](../apps/ipad/Rad3D/DesignSystem/SketchStyle.swift) 收口。
 
 ## 2. 定义状态色
 
-[`Draft.definitionState`](../apps/ipad/Rad3D/SketchModel.swift) 和 [`SketchSnapshot.definitionState`](../apps/ipad/Rad3D/SketchModel.swift) 使用核心 `constraints::analyze()` 的读数。`rad3d_sketches_json` 在每份草图快照中附带派生的只读字段 `remainingDof`、`overConstrained` 和 `analysisFailed`；它们**不写进 `.rad3d`**，核心每次重新计算。`analysisFailed == true` 表示约束分析未能给出有效秩/残差结论，必须显式报错，不得退化成欠定义蓝。
+[`Draft.definitionState`](../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchModel.swift) 和 [`SketchSnapshot.definitionState`](../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchModel.swift) 使用核心 `constraints::analyze()` 的读数。`rad3d_sketches_json` 在每份草图快照中附带派生的只读字段 `remainingDof`、`overConstrained` 和 `analysisFailed`；它们**不写进 `.rad3d`**，核心每次重新计算。`analysisFailed == true` 表示约束分析未能给出有效秩/残差结论，必须显式报错，不得退化成欠定义蓝。
 
 | 状态 | 判定（自上而下） | 暗色 | 亮色 |
 | --- | --- | --- | --- |
@@ -43,7 +43,7 @@
 | `Surface.reference` | `white 78%`，alpha 0.30 | `black 18%`，alpha 0.38 | 实体投影参考轮廓 |
 | `Surface.referenceWidth` | `0.8pt` | `0.8pt` | 实体参考轮廓 |
 
-网格间距仍按既有 `Draft.gridInterval` 的 1-2-5 序列与 14pt 最小值计算，不在 token 文件里重复。
+网格间距仍按既有 `Draft.gridInterval` 的 1-2-5 序列与 8pt 最小值计算，不在 token 文件里重复。
 
 ### 3.2 几何与填充
 

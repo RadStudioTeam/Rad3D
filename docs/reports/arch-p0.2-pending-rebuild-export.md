@@ -35,10 +35,10 @@ FAIL betaCApi assertions=1202 failures=11 cases=32
 
 ## 改动范围
 
-- [c_api.cpp](../../core/api/c_api.cpp)：`rad3d_export` 在任何目标检查、临时文件分配或写出之前拒绝 `featureHistory().needsRebuild`；错误为“工程存在待重建的特征历史（被引用草图已修改，实体尚未更新），请先重建特征后再导出”。
+- [c_api.cpp](../../core/src/api/c_api.cpp)：`rad3d_export` 在任何目标检查、临时文件分配或写出之前拒绝 `featureHistory().needsRebuild`；错误为“工程存在待重建的特征历史（被引用草图已修改，实体尚未更新），请先重建特征后再导出”。
 - [c_api.h](../../core/include/rad3d/c_api.h)：记录导出在待重建时拒绝且不触碰目标字节。
-- [beta_c_api.cpp](../../tests/beta_c_api.cpp)：新增 `pending_rebuild_blocks_exports_until_rebuilt`，覆盖 STEP/STL、已有/新目标、失败后状态不变、无临时文件、成功重建后覆盖与回读对照组。
-- [CoreIssue.swift](../../apps/ipad/Rad3D/CoreIssue.swift)、[ContentView+Files.swift](../../apps/ipad/Rad3D/Views/ContentView+Files.swift)、[UI.xcstrings](../../apps/ipad/Resources/UI.xcstrings)：内核导出错误在“草图无效”分类之前识别为待重建，界面显示双语说明并保留诊断；`prepareFileExport` 对内核错误走统一的本地化映射。
+- [beta_c_api.cpp](../../tests/core/beta_c_api.cpp)：新增 `pending_rebuild_blocks_exports_until_rebuilt`，覆盖 STEP/STL、已有/新目标、失败后状态不变、无临时文件、成功重建后覆盖与回读对照组。
+- [CoreIssue.swift](../../apps/ipad/Rad3D/Localization/CoreIssue.swift)、[ContentView+Files.swift](../../apps/ipad/Rad3D/Projects/ContentView+Files.swift)、[UI.xcstrings](../../apps/ipad/Resources/UI.xcstrings)：内核导出错误在“草图无效”分类之前识别为待重建，界面显示双语说明并保留诊断；`prepareFileExport` 对内核错误走统一的本地化映射。
 - [ContentView+VerifyFlow.swift](../../apps/ipad/Rad3D/Verification/ContentView+VerifyFlow.swift)、[ContentView+VerifyBootstrap.swift](../../apps/ipad/Rad3D/Verification/ContentView+VerifyBootstrap.swift)、[test-ipad.sh](../../scripts/test-ipad.sh)：新增 `--verify-pending-rebuild`，在 iOS 桥接和 UI 状态路径上验证 T4，并纳入完整 iPad 模拟器套件。
 
 ## 实际验证

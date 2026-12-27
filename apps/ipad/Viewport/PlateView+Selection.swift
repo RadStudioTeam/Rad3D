@@ -184,7 +184,7 @@ extension PlateView {
         guard UIAccessibility.isVoiceOverRunning else { return }
         let sel = selection?.wrappedValue ?? Selection()
         let text = currentScene?.measurement(sel, digits: 1) ?? ""
-        UIAccessibility.post(notification: .announcement, argument: text.isEmpty ? "已清除选择" : text)
+        UIAccessibility.post(notification: .announcement, argument: text.isEmpty ? AppText.text("Selection cleared") : text)
     }
 
     /// Automatic local picking: a tap near a vertex picks the vertex, otherwise
@@ -367,7 +367,7 @@ extension PlateView {
                 showPlaneHover(nil)
                 if hit.nonPlanarFace {
                     planeNoticeActive = true
-                    onSelectionNotice?("请选择实体平面或基准面，无法在曲面上创建草图")
+                    onSelectionNotice?(AppText.text("Select a planar body face or base plane; sketches cannot be created on curved surfaces"))
                 } else if planeNoticeActive {
                     planeNoticeActive = false
                     onSelectionNotice?(nil)

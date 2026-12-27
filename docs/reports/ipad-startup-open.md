@@ -31,7 +31,7 @@ PASS startupProbe appInitSeconds=0.71 openSeconds=0.103 volume=23482.407105 proj
 
 ## 实现
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：测试构建内 `rad3dProcessStamp`（`App.init` 强制初始化），`startupProbeSelfCheck` 从 `.tests/<run>` 找到 `通用建模A-*.rad3d`，用新 `PlateSession.load` 打开并验证 1 实体/体积；报告 `startup-probe-<run>.txt`。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift)：测试构建内 `rad3dProcessStamp`（`App.init` 强制初始化），`startupProbeSelfCheck` 从 `.tests/<run>` 找到 `通用建模A-*.rad3d`，用新 `PlateSession.load` 打开并验证 1 实体/体积；报告 `startup-probe-<run>.txt`。
 - [test-ipad.sh](../../scripts/test-ipad.sh) 在 frameRate 之后以新进程运行 `--verify-startup-probe`；[test-ipad-device.sh](../../scripts/test-ipad-device.sh) 用 `launch_test startup-probe` / `read_report startup-probe`。
 - 同一套件仍运行 generalModeling、crashResume、undoDepth、frameRate、stepImport、ui-flow、STL/STEP 独立回读。
 

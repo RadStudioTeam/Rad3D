@@ -32,3 +32,6 @@ radstudio.app.pem
 radstudio.app.key
 *.pem
 *.key
+
+# Local test fixture locks are transient and never committed
+*.rad3d.lock

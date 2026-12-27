@@ -105,7 +105,7 @@
 
 **推荐解决方案**
 
-统一三维选择状态，明确专用工具、普通选择、双击实体和空白取消的优先级。重点检查 [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift)、[Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift) 和 [SharedSelection.swift](../../apps/ipad/Rad3D/SharedSelection.swift)。
+统一三维选择状态，明确专用工具、普通选择、双击实体和空白取消的优先级。重点检查 [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift)、[Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift) 和 [SharedSelection.swift](../../apps/ipad/Rad3D/Adapters/Interaction/SharedSelection.swift)。
 
 **验收标准**
 
@@ -159,7 +159,7 @@
 
 **推荐解决方案**
 
-统一控件定位策略，复用 [DimensionPad](../../apps/ipad/Rad3D/WorkspaceControls.swift)，集中管理当前编辑目标及临时输入。
+统一控件定位策略，复用 [DimensionPad](../../apps/ipad/Rad3D/Editor/WorkspaceControls.swift)，集中管理当前编辑目标及临时输入。
 
 **验收标准**
 
@@ -386,7 +386,7 @@
 
 **推荐解决方案**
 
-遵循[草图样式规范](../sketch-style-tokens.md)，复用 [SketchStyle.swift](../../apps/ipad/Rad3D/SketchStyle.swift)，统一工具图标、禁用状态、选中状态和操作提示。
+遵循[草图样式规范](../sketch-style-tokens.md)，复用 [SketchStyle.swift](../../apps/ipad/Rad3D/DesignSystem/SketchStyle.swift)，统一工具图标、禁用状态、选中状态和操作提示。
 
 **验收标准**
 

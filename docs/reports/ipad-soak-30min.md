@@ -19,7 +19,7 @@ PASS soak seconds=1804.2 edits=881 volume=99612.704 residentBaselineMB=113.7 res
 
 ## 实现
 
-- [Rad3DApp.swift](../../apps/ipad/Rad3D/Rad3DApp.swift)：`soakSelfCheck(run)`；读 `RAD3D_SOAK_SECONDS`（默认 1800，本次脚本传 1800）；导入英寸板 + 11 次真实 copy 建 12 实体；每约 2 秒在 body 1 顶面推拉 ±1，断言开/关时总体积分别为 `98322.384` 或 `99612.704`；每 30 秒写 `soak-progress-<run>.txt`；结束时做 30 Undo + 30 Redo；报告 `soak-<run>.txt`。长稳期间 `UIApplication.shared.isIdleTimerDisabled = true`，结束/失败恢复原值。
+- [Rad3DApp.swift](../../apps/ipad/Rad3D/App/Rad3DApp.swift)：`soakSelfCheck(run)`；读 `RAD3D_SOAK_SECONDS`（默认 1800，本次脚本传 1800）；导入英寸板 + 11 次真实 copy 建 12 实体；每约 2 秒在 body 1 顶面推拉 ±1，断言开/关时总体积分别为 `98322.384` 或 `99612.704`；每 30 秒写 `soak-progress-<run>.txt`；结束时做 30 Undo + 30 Redo；报告 `soak-<run>.txt`。长稳期间 `UIApplication.shared.isIdleTimerDisabled = true`，结束/失败恢复原值。
 - [test-ipad-soak.sh](../../scripts/test-ipad-soak.sh)：接受 `DEVICE_UDID TEAM [SECONDS]`，重建/安装 Debug 应用、传 `RAD3D_SOAK_SECONDS` 启动、每 30 秒通过 `devicectl copy from` 拉取进度，直到拿到最终报告；输出报告路径。
 - 该脚本**不**接入日常 `test-ipad-device.sh`（日常套件保持快速）；Q04 单独运行并保留日志/进度/报告。
 

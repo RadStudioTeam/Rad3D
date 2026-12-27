@@ -34,7 +34,7 @@ iPad 根视图读取系统 ColorScheme。跟随系统时不设置 preferredColor
 
 ## 实现
 
-- [SketchStyle.swift](../../apps/ipad/Rad3D/SketchStyle.swift) 增加 `AppThemePreference` 与明暗 token。根视图把解析后的外观写入 `SketchStyle.appearance`，并发出统一刷新通知。
+- [SketchStyle.swift](../../apps/ipad/Rad3D/DesignSystem/SketchStyle.swift) 增加 `AppThemePreference` 与明暗 token。根视图把解析后的外观写入 `SketchStyle.appearance`，并发出统一刷新通知。
 - 设置菜单改为跟随系统、亮色、暗色。`@AppStorage("appTheme")` 默认 `system`。
 - 草图画布取消强制深色。计算器取消局部 `.dark`。工具栏底色改走 `Chrome.railBackground`，前景改走 `Chrome.railIdleForeground`。
 - [Viewport.swift](../../apps/ipad/Viewport/Viewport.swift) 按外观更新清屏色、网格、轴线和闲置边线；实体着色与用户材质保持原路径。外观变化只重绘，不重建网格或相机。

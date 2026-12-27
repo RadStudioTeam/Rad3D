@@ -33,7 +33,7 @@
 
 ## 3. 受限插件 API 原型（R21，开发环境）
 
-- 交付：[plugins.hpp](../../core/include/rad3d/plugins.hpp)、[plugins.cpp](../../core/plugins/plugins.cpp)、[示例 DLL](../../plugins/example/example_plugin.cpp)、[插件 README](../../plugins/example/README.md)、[plugins 测试](../../tests/plugins.cpp)；CMake 示例 target 随 ALL 构建，输出 `build/windows-x64/Release/rad3d_example_plugin.dll`。
+- 交付：[plugins.hpp](../../core/include/rad3d/plugins.hpp)、[plugins.cpp](../../core/src/plugins/plugins.cpp)、[示例 DLL](../../plugins/example/example_plugin.cpp)、[插件 README](../../plugins/example/README.md)、[plugins 测试](../../tests/core/plugins.cpp)；CMake 示例 target 随 ALL 构建，输出 `build/windows-x64/Release/rad3d_example_plugin.dll`。
 - C ABI v1：`rad3d_plugin_abi_version` / `rad3d_plugin_info` / `rad3d_plugin_run`；`Rad3DPluginHost` 仅暴露 `log`、`bodyCount`、暂存 `addBox/addCylinder/addSphere`（UTF-8 名称、`#RRGGBB`、UTF-8 材质）、`lastError`；不暴露 Document/OCCT/文件；单次最多 16 基元、日志上限/截断标记。
 - 加载与校验：`LoadLibraryExW` + RAII 卸载；符号/ABI/structSize/元数据/能力/最低宿主版本（数值比较）注入校验；无效 DLL/缺失导出/旧宿主/异常查询均明确失败。`kHostVersion="1.0.0"`（与工程版本同步）；示例 `minHostVersion="0.0.9"`（API 引入基线）。
 - 事务：在 `Document staged=document` 上运行；失败/异常/宿主错误/超配额/一致性检查失败不提交，真实文档字节级不变；成功 move 提交并保留原历史。**非单步原子 undo**：每基元 add+外观各一步（示例 3 件 6 步）；活动特征历史成功运行后 detached，全部撤销后恢复 attached/可重建。
@@ -45,7 +45,7 @@
 
 ### 4.1 核心与文案目录
 
-- [i18n.hpp](../../core/include/rad3d/i18n.hpp) / [i18n.cpp](../../core/i18n/i18n.cpp)：`Language {Chinese, English}`、`parseLanguage`/`languageTag`/`languageName`、`Entry` 注册表（跨 TU 静态注册、重复 last-wins、旧指针稳定、整批校验）、`T()/tr()`（中文原样返回、英文查表、缺失回退+记录）、`missingKeysForTest()/clearMissingForTest()`、启动解析 `RAD3D_LANG` > 设置文件（`RAD3D_LANGUAGE_FILE` 或 `%LOCALAPPDATA%\Rad3D\ui-language.txt`）> 中文、warning 中英、`saveLanguage` 原子写（唯一临时文件 + Flush + `MoveFileExW`）；`initialize()` 解析/应用并强制注册 UI 目录。
+- [i18n.hpp](../../core/include/rad3d/i18n.hpp) / [i18n.cpp](../../core/src/i18n/i18n.cpp)：`Language {Chinese, English}`、`parseLanguage`/`languageTag`/`languageName`、`Entry` 注册表（跨 TU 静态注册、重复 last-wins、旧指针稳定、整批校验）、`T()/tr()`（中文原样返回、英文查表、缺失回退+记录）、`missingKeysForTest()/clearMissingForTest()`、启动解析 `RAD3D_LANG` > 设置文件（`RAD3D_LANGUAGE_FILE` 或 `%LOCALAPPDATA%\Rad3D\ui-language.txt`）> 中文、warning 中英、`saveLanguage` 原子写（唯一临时文件 + Flush + `MoveFileExW`）；`initialize()` 解析/应用并强制注册 UI 目录。
 - **静态库链接修复**：各 `strings_*.cpp` 除静态注册器外导出 `register*Catalog()`，`i18n::initialize()` 显式引用，防止仅含静态初始化的目标文件被链接器丢弃（初次英文窗口测试全中文即此原因，修复后通过）。
 - 分组目录（文件级注册，源键=中文 UI 原文；共 **600 条 Entry / 588 个唯一键**，跨组 12 个重复键英文完全一致）：
 

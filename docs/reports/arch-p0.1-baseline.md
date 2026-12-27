@@ -32,7 +32,7 @@ python3 scripts/workspace-fingerprint.py --json
 |---|---|---|---|
 | 通用 A/B/C、撤销深度、恢复、路由 | `test-ipad.sh` | [iPad T4/P2](ipad-t4-p2.md)、本轮完整 iPad 模拟器回归退出 0（25 PASS 阶段） | 真机、人工 Pencil、系统文件提供者人工操作 |
 | 旧格式 v1–v6（精确体/网格/纯草图/约束） | `features_io`、`constraints_io`、`sketch_objects`、`topology_readback` | [ARCH-P0.3 补充报告](arch-p0.3-topology-readback.md) `legacyFixtures=12 futureRejected=1`；主机 42/42 | 每种新 schema 组合、真实写盘中断 |
-| T2 单孔与镜像错孔位 | `scripts/test-step-hole.sh`、`step_import` | [T2 首轮记录](arch-p0.3-hole.md)，Gmsh 4.15.2 回读通过；主机夹具 [topology_readback](../../tests/topology_readback.cpp) | 多孔、非圆孔、复杂曲面；制造公差 |
+| T2 单孔与镜像错孔位 | `scripts/test-step-hole.sh`、`step_import` | [T2 首轮记录](arch-p0.3-hole.md)，Gmsh 4.15.2 回读通过；主机夹具 [topology_readback](../../tests/core/topology_readback.cpp) | 多孔、非圆孔、复杂曲面；制造公差 |
 | T3 放样/扫掠/草图选区重排、拆边、相似面/支撑面 | `features_io`、`features`、`topology_readback` | [ARCH-P0.3 补充报告](arch-p0.3-topology-readback.md)，主机 42/42 | 移动界面手工重排/拆边 |
 | T4 待重建保存与 STEP/STL 导出、失败修复 | `beta_c_api`、iPad `--verify-pending-rebuild` | [ARCH-P0.2 报告](arch-p0.2-pending-rebuild-export.md)；iPad `pendingRebuild` | 真机界面；Android 完整编辑 UI |
 | 旧工程/未知版本/磁盘故障与恢复 | `features_io`、`beta_storage`、`beta_c_api`、`recovery` | 主机 42/42；[T7 记录](arch-p0.3-hole.md) | 真实设备写盘中断、离线完整 UI |

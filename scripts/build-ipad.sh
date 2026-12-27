@@ -10,8 +10,9 @@ cd "$(dirname "$0")/.."
 root="$PWD"
 case "${1:-all}" in
     all) platforms=(iphonesimulator iphoneos) ;;
+    macos-kernel) platforms=(macos) ;;
     iphoneos|iphonesimulator) platforms=("$1") ;;
-    *) echo 'Usage: build-ipad.sh [iphonesimulator|iphoneos|all]' >&2; exit 2 ;;
+    *) echo 'Usage: build-ipad.sh [iphonesimulator|iphoneos|all|macos-kernel]' >&2; exit 2 ;;
 esac
 
 if [[ -n "${RAPIDJSON_INCLUDE_DIR:-}" ]]; then
@@ -59,6 +60,9 @@ fi
 for sdk in "${platforms[@]}"; do
     platform=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sdk"
               -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0)
+    if [[ "$sdk" == macos ]]; then
+        platform=(-DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_ARCHITECTURES=arm64)
+    fi
     kernel="$build_root/occt-$sdk"
     prefix="$root/.deps/$sdk"
     # Cached OCCT build trees are only reusable when their recorded source path matches.
@@ -78,6 +82,7 @@ for sdk in "${platforms[@]}"; do
         -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG"
     cmake --build "$kernel" --parallel "${RAD3D_JOBS:-4}" --target install
 
+    if [[ "$sdk" == macos ]]; then continue; fi
     app_build="$build_root/$sdk"
     if [[ -f "$app_build/CMakeCache.txt" ]] && ! grep -Fqx "CMAKE_HOME_DIRECTORY:INTERNAL=$root" "$app_build/CMakeCache.txt"; then
         echo "Discarding stale app CMake cache in $app_build" >&2
@@ -87,6 +92,17 @@ for sdk in "${platforms[@]}"; do
         -DBUILD_TESTING=OFF -DRAD3D_UI_PREVIEW=OFF \
         -DOpenCASCADE_DIR="$kernel" -DRAPIDJSON_INCLUDE_DIR="$rapid"
     flags=(-quiet)
-    if [[ "$sdk" == iphoneos ]]; then flags+=(CODE_SIGNING_ALLOWED=NO); fi
+    if [[ "$sdk" == iphoneos ]]; then
+        flags+=(CODE_SIGNING_ALLOWED=NO)
+        # Xcode incremental builds leave old provisioning and signature files
+        # inside the bundle when switching from signed to unsigned builds.
+        # Preserve the complete prior product, never strip the resulting app.
+        bundle="$app_build/apps/ipad/Release-iphoneos/Rad3D.app"
+        if [[ "$config" == Release && ( -e "$bundle/embedded.mobileprovision" || -d "$bundle/_CodeSignature" ) ]]; then
+            previous=$(mktemp -d "$build_root/previous-iphoneos.XXXXXXXX")
+            mv "$bundle" "$previous/Rad3D.app"
+            echo "Preserved previous signed product in $previous" >&2
+        fi
+    fi
     cmake --build "$app_build" --config "$config" --target Rad3D -- "${flags[@]}"
 done
