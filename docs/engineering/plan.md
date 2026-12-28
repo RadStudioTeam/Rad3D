@@ -45,7 +45,7 @@ E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0�
 
 ## 既有工作与后续队列
 
-**当前主线** · 已从 `6150029` 重建 [P0 基线](../reports/arch-p0.1-baseline.md)。P2.1–P2.8 已列入正式计划。[ADR 0003](../decisions/0003-persistent-references.md) 已获项目负责人批准。在 develop 依次实施 P2.1 → P2.2 → P2.3 → P2.4 → P2.5 → P2.6 → P2.7 → P2.8。P1.1 和 P1.2 已完成工程范围独立复核。P2.5 先用内存候选验证，P2.6 再补持久化，P2.7 统一重放并复跑先前用例。各项以表中链接的验收用例、对应证据与独立复核为退出条件。
+**当前主线** · 已从 `6150029` 重建 [P0 基线](../reports/arch-p0.1-baseline.md)。P1.1、P1.2 和 [ADR 0003](../decisions/0003-persistent-references.md) 的 P2.1–P2.8 已在 develop 完成工程验收，见[同候选证据和风险](../reports/arch-p2-references.md)。下一阶段为 P3 事务，尚未实施。后续性能复测需保留长历史编辑组耗时和吞吐量对照。
 
 **编号对照** · 原 P2.1 [只读图](../reports/arch-p2.1-dependency-graph.md)归入新 P2.1。原 P2.2 矩形端面修复归入 P2.4 和 P2.7 的对照样件。原 P2.3 版本化引用拆入 P2.2 和 P2.6。历史报告沿用当时编号，不据此签收新范围。破坏性更新按[格式决策](../decisions/0001-modeling.md)无需兼容旧文件。
 
@@ -65,7 +65,7 @@ E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0�
 | [ARCH-P2.5 失效诊断与重新绑定](../decisions/0003-persistent-references.md#p2-5) | [已验收](../reports/arch-p2-references.md)，含三项公开接口及两端回归 | 内核提供诊断和修复候选，iPad 接入，Android 保护未支持操作 | 失败不写，成功只产生一次撤销。过期重选、取消、重复确认均有回归 |
 | [ARCH-P2.6 当前版工程格式](../decisions/0003-persistent-references.md#p2-6) | [已验收](../reports/arch-p2-references.md)，schema 23、引用版本 1 | 存储和双端切换当前格式及样件，不建设旧格式迁移器 | 同版互读、可编辑重开、恢复及故障注入通过。拒绝不支持版本且原件不变 |
 | [ARCH-P2.7 特征重建与传播](../decisions/0003-persistent-references.md#p2-7) | [已验收](../reports/arch-p2-references.md) | 内核统一全量重放、影响集合、候选提交与失败恢复 | 独立从头构造对照通过，受影响分支准确，禁止部分提交。局部重放仅实验 |
-| [ARCH-P2.8 集成验收](../decisions/0003-persistent-references.md#p2-8) | 集成验收中，依赖 P2.1–P2.7 与 P1 | QA 与各模块维护者复验复杂件、互读、交付、长稳及性能 | 同一候选通过 A–D、CI 与独立复核，提交回退演练和风险清单后再进入 P3 |
+| [ARCH-P2.8 集成验收](../decisions/0003-persistent-references.md#p2-8) | [已验收](../reports/arch-p2-references.md)，候选 `ee0db96` | QA 与各模块维护者复验复杂件、互读、交付、长稳及性能 | 同一候选通过 A–D、CI 与独立复核，提交回退演练和风险清单后再进入 P3 |
 | BETA-1 锁定候选 | 预检中，无签名设备包通过，工程收口已完成，仍需产品阻塞项复验 | 维护者核对工作区变更、版本、依赖、CI 运行链接、签名构建来源 | 每份结果绑定相同候选，差异明确复测，无私密材料入库 |
 | BETA-2 人机与交付 | 待签收，正式签收依赖 BETA-1 | iPad 与 QA 按[人工清单](../guides/ipad-manual-acceptance.md)完成 A/B/C、文件、离线、读屏、长稳及独立用户测试 | [发布条件](review.md)逐项有证据。失败回到缺陷与新候选 |
 | AND-1 Android 安全增量 | 进行中，[多草图切换](../reports/android-sketch-switch.md) | Android 从混合工程选择、只读原因和保留数据开始，扩大编辑前补往返测试；新增「切换草图」按钮、只读状态与 `ui-cycle` 探针 | 默认样件可编辑→只读→可编辑切换通过；不支持对象无损，完整 UI、真机与实体触笔待验 |

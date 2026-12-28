@@ -196,3 +196,9 @@ A、B、C 沿用 ADR 0003 所列尺寸和操作。C 采用 X 向对齐，参照�
 M4 最长编辑组从 P0.1 的 8.209 秒升至 15.272 秒，同一时长的编辑数从 3809 降至 1637。模拟器也出现吞吐下降。混合编辑组可能包含多步操作和写盘，三轮合成输入 P95 只衡量对应样本。使用者反馈目前实际手感良好，不能代替长历史场景测量。保留性能风险，后续在固定历史长度下分别测量单次编辑、完整重放和恢复开销，继续使用原门槛。
 
 本地 A–D、三轮移动性能与双端长稳通过。远端 CI 与最终独立复核须指向同一候选。未授权发布，未变更 main。Windows 构建、Android 实体设备、人工 Pencil、真实系统中断和发布许可头检查仍需另验。
+
+### P2.8 最终工程签收
+
+2026-12-28，`develop` 候选 [ee0db96](https://github.com/RadStudioTeam/Rad3D/commit/ee0db964ecebc5c3bec4805935e27ccb3fa58963) 与本地输入指纹一致。[第一次 CI](https://github.com/RadStudioTeam/Rad3D/actions/runs/52271359522/attempts/1) 有两个 macOS ARM64 任务未获得托管执行器，按失败记录。[同提交第二次 CI](https://github.com/RadStudioTeam/Rad3D/actions/runs/52271359522/attempts/2) 六项全部通过，覆盖共享交互与守卫、iPad 内核、无签名 Release、模拟器及 STEP/STL 独立检查、Android 工程结构和网站构建。工作流与阈值未调整。
+
+独立复核核对了同一候选的主机反例、双端互读、三轮性能、两份长稳日志和 CI 结果。P2.8 达到工程退出条件。后续交接以[执行计划](../engineering/plan.md)为准，继续跟踪长历史吞吐，未进入 P3 或 Beta 发布签收。
