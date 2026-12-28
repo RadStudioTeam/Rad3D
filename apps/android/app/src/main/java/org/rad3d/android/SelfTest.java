@@ -46,6 +46,26 @@ final class SelfTest {
             report.append("PASS m4 solid3d=1\n");
             check(NativeEngine.readScopeProbe(dir.getAbsolutePath()), "M2 read-scope probe failed");
             report.append("PASS m2 readScope=1 arbitraryName=1 otherSketch=1 selectById=1 arcReadOnly=1 preserveMixed=1 readOnlyRef=1 readOnlyConstrained=1\n");
+            File broken = new File(dir, "p25-guard.rad3d");
+            if (broken.isFile()) {
+                byte[] before = java.nio.file.Files.readAllBytes(broken.toPath());
+                File denied = new File(dir, "p25-denied-" + System.nanoTime() + ".rad3d");
+                try (NativeEngine diagnostic = NativeEngine.open(broken.getAbsolutePath())) {
+                    long initial = diagnostic.revision();
+                    check(diagnostic.isReadOnly() && diagnostic.readOnlyReason().contains("重新选择特征 #2"),
+                            "missing broken feature diagnostic");
+                    check(diagnostic.sketchId() == 2 && diagnostic.selectSketch(3) &&
+                            diagnostic.sketchId() == 3 && diagnostic.readOnlyReason().contains("重新选择特征 #2"),
+                            "lost diagnostic protection on independent sketch switch");
+                    check(diagnostic.isReadOnly() && !diagnostic.undo() &&
+                            !diagnostic.beginDrag(200, 300, 1000, 1, 100, 300, 5, 0) &&
+                            !diagnostic.save(denied.getAbsolutePath()) && !denied.exists() &&
+                            diagnostic.revision() == initial, "diagnostic edit was not blocked");
+                }
+                check(java.util.Arrays.equals(before, java.nio.file.Files.readAllBytes(broken.toPath())),
+                        "broken source was modified");
+                report.append("PASS p25 readOnly=1 broken=2 editBlocked=1 saveBlocked=1 sourceUnchanged=1 switch=1\n");
+            }
             check(engine.bodyCount() == 1, "expected one independent body");
             check(engine.revision() > 0, "new document has no revision");
             checkPoints(engine.points(), INITIAL, "initial sketch");

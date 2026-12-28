@@ -71,11 +71,11 @@ void verifyS4() {
     check(receipt.revision==1 && receipt.documentId==d.documentId() && !receipt.backupWritten &&
           !std::filesystem::exists(backup(path)),"S4 first save has no backup");
     auto info=files::inspect(path);
-    check(info.exists && info.valid && info.schemaVersion==7 && info.documentId==d.documentId() &&
-          info.revision==1 && info.bytes==bytes(path).size(),"S4 inspect reads v7 manifest");
+    check(info.exists && info.valid && info.schemaVersion==23 && info.documentId==d.documentId() &&
+          info.revision==1 && info.bytes==bytes(path).size(),"S4 inspect reads v23 manifest");
     auto reopened=files::open(path);
     check(reopened.documentId()==d.documentId() && reopened.revision()==1 &&
-          reopened.bodies().size()==1,"S4 saved v7 identity and revision reopen");
+          reopened.bodies().size()==1,"S4 saved v23 identity and revision reopen");
 
     d.add(L"凸台",Solid::box(5,5,5,{10,0,5}));
     SaveOptions guarded;

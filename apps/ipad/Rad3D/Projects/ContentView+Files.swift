@@ -54,24 +54,37 @@ extension ContentView {
         Task { @MainActor in await checkpoint(force: true) }
     }
 
-    func save(_ filename: String, updating: Bool) {
+    func save(_ filename: String, updating: Bool, independent: Bool = false) {
         performFile(allowPreview: true, savingOperation: true) {
-            try await saveCurrent(filename, updating: updating)
+            try await saveCurrent(filename, updating: updating, independent: independent)
         }
     }
 
-    func saveCurrent(_ filename: String, updating: Bool) async throws {
+    func saveCurrent(_ filename: String, updating: Bool, independent: Bool = false) async throws {
         do {
             let startState = committed
-            let startRevision = await session.currentRevision()
+            let source = session
+            let sourceID = await source.documentID()
+            let startRevision = await source.currentRevision()
+            guard source === session, startState.id == committed.id else { throw CancellationError() }
             message = FileText.saving.text
             let url: URL
-            if updating, let file, let diskRevision {
+            let fork = independent || recoveringProject
+            if fork {
+                guard !strokeDrainerRunning, pendingStroke == nil else { throw CancellationError() }
+                url = try await source.saveAs(filename, sourceID: sourceID, revision: startState.revision)
+            } else if updating, let file, let diskRevision {
                 url = try await session.save(to: file, diskRevision: diskRevision)
             } else {
                 url = try await session.save(filename, diskRevision: nil)
             }
-            let latestRevision = await session.currentRevision()
+            let latestRevision = await source.currentRevision()
+            guard source === session, startState.id == committed.id else { throw CancellationError() }
+            if fork {
+                recoveringProject = false
+                recoveryRevision = nil
+                resetTransientEditingState()
+            }
             // Update disk association only after the atomic write succeeded.
             // `savedBaseline` records exactly what was written so later commits
             // (if any happened concurrently) still show as unsaved.
@@ -111,6 +124,7 @@ extension ContentView {
     }
 
     func adoptProject(_ state: PlateState, values: [[String]], url: URL?, enterWorkspace: Bool = true) {
+        lastSystemProject = nil
         committed = state
         resetTransientEditingState()
         draft = nil
@@ -119,7 +133,8 @@ extension ContentView {
         free = true
         // New projects open in the blank 3D world (grid/axes), not in an
         // implicit XY sketch. Start a sketch from the left Sketch menu.
-        let recovering = url?.deletingLastPathComponent().lastPathComponent == ".recovery"
+        let recovering = url.map(ProjectStorage.isCheckpoint) ?? false
+        recoveringProject = recovering
         file = recovering ? nil : url
         diskRevision = file == nil ? nil : state.revision
         savedBaseline = file == nil ? nil : state
@@ -202,6 +217,24 @@ extension ContentView {
             }
             defer { if incoming == nil { staged.removeCopy() } }
             guard !hasActiveFileEdit else { throw FileIssue.message(.finishEdit) }
+            // A second system delivery can arrive after the first import
+            // completed. Compare the two private files, never a provider URL.
+            if picker == nil, staged.mode == .project, hasEnteredWorkspace, !dirty,
+               let last = lastSystemProject, last.state == committed.id,
+               last.url.standardizedFileURL == source.standardizedFileURL, let local = file {
+                let incomingCopy = staged.url
+                let identical = await Task.detached(priority: .userInitiated) {
+                    FileManager.default.contentsEqual(atPath: local.path, andPath: incomingCopy.path)
+                }.value
+                guard committed.id == last.state, file == local, !hasActiveFileEdit else {
+                    throw CancellationError()
+                }
+                if identical && !dirty {
+                    resumeWorkspaceFromHome()
+                    message = FileText.opened.format(local.lastPathComponent)
+                    return
+                }
+            }
             if picker == .step {
                 try await appendStep(staged.url)
                 return
@@ -219,7 +252,8 @@ extension ContentView {
                 }
             } catch { throw FileIssue.diagnostic(.invalidData, error) }
             guard !hasActiveFileEdit else { throw FileIssue.message(.finishEdit) }
-            let prepared = PreparedOpen(document: staged, session: candidate, state: state, values: values)
+            let prepared = PreparedOpen(systemSource: picker == nil ? source : nil,
+                                        document: staged, session: candidate, state: state, values: values)
             if dirty {
                 incoming = prepared
                 name = title
@@ -272,6 +306,7 @@ extension ContentView {
         session = prepared.session
         adoptProject(prepared.state, values: prepared.values, url: local)
         if let local {
+            if let source = prepared.systemSource { lastSystemProject = (source, committed.id) }
             projects.insert(local, at: 0)
             message = FileText.opened.format(local.lastPathComponent)
         } else {
@@ -286,6 +321,7 @@ extension ContentView {
         let state: PlateState
         do { state = try await session.importStep(from: url) }
         catch { throw FileIssue.diagnostic(.invalidData, error) }
+        lastSystemProject = nil
         committed = state
         resetTransientEditingState()
         draft = nil
@@ -797,10 +833,10 @@ extension ContentView {
             }
             Divider()
             Button(FileText.save.text) {
-                if file == nil { name = title; naming = true }
+                if file == nil { savingIndependentCopy = false; name = title; naming = true }
                 else { save(title, updating: true) }
             }.disabled(busy || saving || empty || (file != nil && !dirty))
-            Button(FileText.saveAs.text) { name = FileText.copyName.format(title); naming = true }.disabled(busy || saving || empty)
+            Button(FileText.saveAs.text) { savingIndependentCopy = true; name = FileText.copyName.format(title); naming = true }.disabled(busy || saving || empty)
             if recoveryFailed {
                 Button(FileText.retry.text) { retryCheckpoint() }.disabled(saving)
             }
@@ -861,6 +897,7 @@ extension ContentView {
     /// unanchored align cannot preview; a zero inline distance is also invalid.
     func previewable(_ command: ModelEdit?) -> ModelEdit? {
         guard let command, !busy, !saving,
+              command.repairInput == nil || command.repairChoice != nil,
               !(command.op == .align && command.data.isEmpty),
               !(command.op == .move && command.vector == .zero) else { return nil }
         if isInlineDistanceOp(command.op), command.op != .through, command.amount == 0 { return nil }
@@ -875,7 +912,7 @@ extension ContentView {
     func samePreviewTarget(_ a: ModelEdit, _ b: ModelEdit) -> Bool {
         let sameOp = a.op == b.op ||
             ((a.op == .fillet || a.op == .chamfer) && (b.op == .fillet || b.op == .chamfer))
-        return sameOp && a.body == b.body && a.face == b.face && a.plane == b.plane &&
+        return sameOp && a.repairChoice == b.repairChoice && a.body == b.body && a.face == b.face && a.plane == b.plane &&
             a.profile == b.profile && a.axis == b.axis && a.copies == b.copies &&
             a.sketchId == b.sketchId && a.contour == b.contour &&
             a.sketchIdB == b.sketchIdB && a.profileA == b.profileA && a.profileB == b.profileB &&

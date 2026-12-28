@@ -335,7 +335,48 @@ void applySketchView(Engine& e, SketchView&& view) noexcept {
 }
 
 void reloadSketch(Engine& e, int wantedId = 0) {
-    applySketchView(e, computeSketchView(e.doc, wantedId));
+    auto view=computeSketchView(e.doc, wantedId);
+    // A diagnostic project is read-only as a whole, even after switching to
+    // an unrelated editable sketch. The kernel remains the save authority.
+    const char* json=rad3d_dependencies_json(e.doc);
+    if (!json) throw std::runtime_error(rad3d_last_error());
+    rapidjson::Document graph;
+    graph.Parse(json);
+    if (!graph.IsObject() || !graph.HasMember("needsRebuild") || !graph["needsRebuild"].IsBool() ||
+        !graph.HasMember("nodes") || !graph["nodes"].IsArray())
+        throw std::runtime_error("Invalid dependency snapshot");
+    if (graph["needsRebuild"].GetBool()) {
+        view.readOnly=true;
+        view.readOnlyReason="只读工程：请先在支持重建的客户端重建特征";
+    }
+    for (const auto& node:graph["nodes"].GetArray()) {
+        if (!node.IsObject() || !node.HasMember("broken") || !node["broken"].IsBool() ||
+            !node.HasMember("id") || !node["id"].IsInt())
+            throw std::runtime_error("Invalid dependency node");
+        if (!node["broken"].GetBool()) continue;
+        view.readOnly=true;
+        // Optional detail must never unlock a project when diagnosis is unavailable.
+        bool canReselect=false;
+        if (const char* text=rad3d_reference_diagnosis_json(e.doc)) {
+            rapidjson::Document report;
+            report.Parse(text);
+            if (report.IsObject() && report.HasMember("version") && report["version"]==1 &&
+                report.HasMember("inputs") && report["inputs"].IsArray()) {
+                for (const auto& input:report["inputs"].GetArray()) {
+                    if (!input.IsObject() || !input.HasMember("feature") || input["feature"]!=node["id"] ||
+                        !input.HasMember("options") || !input["options"].IsArray()) continue;
+                    for (const auto& option:input["options"].GetArray())
+                        if (option.IsObject() && option.HasMember("exclusion") && option["exclusion"]=="")
+                            canReselect=true;
+                }
+            }
+        }
+        view.readOnlyReason=canReselect ? "只读工程：请在支持修复的客户端重新选择特征 #"+
+                            std::to_string(node["id"].GetInt())+" 的输入或调整参数" :
+                            "只读工程：请先修复特征 #"+std::to_string(node["id"].GetInt())+" 的上游输入";
+        break;
+    }
+    applySketchView(e,std::move(view));
 }
 
 // Emits only moved vertices of the displayed sketch as one movePoints command.

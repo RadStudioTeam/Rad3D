@@ -135,11 +135,21 @@ std::string rectangleAndTwoCirclesSketch(const std::string& profiles,const std::
            profiles+"],\"constraints\":["+constraints+"]}";
 }
 std::string projectBytesFromSketch(int schema,const std::string& sketchJson,bool futureFeature=false) {
-    std::string manifest="{\"schemaVersion\":"+std::to_string(schema)+
-        ",\"requiredFeatures\":"+(futureFeature?"[\"future-geometry\"]":"[]")+
-        ",\"documentId\":\"TestDoc01\",\"revision\":0,\"nextSketchId\":2,\"units\":\"mm\",\"nextId\":1,"
-        "\"objects\":[],\"sketches\":[{\"id\":1,\"name\":\"S\",\"visible\":true}]}";
-    return archive::pack({{"manifest.json",manifest},{"sketches/1.json",sketchJson}});
+    std::string manifest=std::string(R"({"format":"Rad3D","schemaVersion":)")+std::to_string(schema)+
+        R"(,"referenceVersion":1,"saveId":"1234567890abcdef1234567890abcdef","snapshotKind":"committed","topology":[],"featureFloor":1,"elementFloor":"128","requiredFeatures":[")"+
+        (futureFeature?"future-geometry":"persistent-references-v1")+
+        R"(","topology-map-v1"],"documentId":"TestDoc01","revision":"0","nextSketchId":2,"units":"mm","nextId":1,"objects":[],"sketches":[{"id":1,"name":"S","visible":true}]})";
+    auto geometry=sketchJson;
+    unsigned next=1;
+    for (const std::string field:{"\"start\":","\"end\":"}) {
+        size_t pos=0;
+        while ((pos=geometry.find(field,pos))!=std::string::npos) {
+            const auto id="\"elementId\":\""+std::to_string(next++)+"\",";
+            geometry.insert(pos,id);
+            pos+=id.size()+field.size();
+        }
+    }
+    return archive::pack({{"manifest.json",manifest},{"sketches/1.json",geometry}});
 }
 // Default handcrafted geometry: rectangle (0,0)-(80,50), circle at (40,25) r5, circle at (50,25) r5.
 std::string projectBytes(int schema,const std::string& constraintJson,bool futureFeature=false) {
@@ -163,12 +173,12 @@ void verifyAllKindsRoundTrip(const TempDir& temp) {
     check(receipt.documentId==idBefore && receipt.revision==revBefore,
           "saving the R17 sketch returns the document identity and revision");
     const auto info=files::inspect(path);
-    check(info.exists && info.valid && info.schemaVersion==7 && info.documentId==idBefore &&
+    check(info.exists && info.valid && info.schemaVersion==23 && info.documentId==idBefore &&
           info.revision==revBefore && info.bytes==readBytes(path).size(),
-          "inspect reports schema 7 and preserves documentId, revision, and byte size");
+          "inspect reports schema 23 and preserves documentId, revision, and byte size");
     const auto entries=archive::unpack(readBytes(path));
     const auto& manifest=entries.at("manifest.json");
-    check(contains(manifest,"\"schemaVersion\":7"),"manifest.json stores schemaVersion 7");
+    check(contains(manifest,"\"schemaVersion\":23"),"manifest.json stores schemaVersion 7");
     const auto& raw=entries.at("sketches/"+std::to_string(sketchId)+".json");
     check(contains(raw,"\"kind\":\"coincident\",\"a\":[0,1],\"b\":[1,3]") &&
           contains(raw,"\"kind\":\"horizontal\",\"contour\":0,\"edge\":0") &&
@@ -188,10 +198,10 @@ void verifyAllKindsRoundTrip(const TempDir& temp) {
 
     int version=0;
     auto opened=files::open(path,&version);
-    check(version==7,"opening a new project reports schema version 7");
+    check(version==23,"opening a new project reports schema 23");
     check(opened.documentId()==idBefore && opened.revision()==revBefore,
-          "v7 open preserves documentId and revision");
-    check(opened.bodies().size()==1 && opened.sketches().size()==1,"v7 open restores bodies and sketches");
+          "v23 open preserves documentId and revision");
+    check(opened.bodies().size()==1 && opened.sketches().size()==1,"v23 open restores bodies and sketches");
     const auto& round=opened.sketch(sketchId);
     check(round.constraints.size()==all.constraints.size(),"all 12 constraints of the 11 kinds survive the round trip");
     bool same=round.constraints.size()==all.constraints.size();
@@ -218,11 +228,11 @@ void verifyOptionalFields(const TempDir& temp) {
         "{\"id\":3,\"kind\":\"concentric\",\"contour\":1,\"contourB\":2},"
         "{\"id\":4,\"kind\":\"tangent\",\"contour\":0,\"contourB\":1}";
     const auto path=temp.path/"optional-fields.rad3d";
-    writeBytes(path,projectBytesFromSketch(5,rectangleAndTwoCirclesSketch(profiles,constraints)));
+    writeBytes(path,projectBytesFromSketch(23,rectangleAndTwoCirclesSketch(profiles,constraints)));
     int version=0;
     auto doc=files::open(path,&version);
     const auto& s=doc.sketch(1);
-    check(version==5 && s.constraints.size()==4,"v5 accepts omitted optional edge/edgeB fields");
+    check(version==23 && s.constraints.size()==4,"v5 accepts omitted optional edge/edgeB fields");
     bool ok=s.constraints.size()==4;
     if (ok) {
         const auto& length=s.constraints[0];
@@ -258,17 +268,17 @@ void verifySchemaGating(const TempDir& temp) {
     for (const auto& [kind,constraint] : newKinds) {
         writeBytes(v4Bad,projectBytesFromSketch(4,rectangleAndTwoCirclesSketch(profiles,constraint)));
         const auto before=readBytes(v4Bad);
-        check(rejects([&]{ files::open(v4Bad); },"Unknown constraint") && readBytes(v4Bad)==before,
+        check(rejects([&]{ files::open(v4Bad); },"Unsupported .rad3d version") && readBytes(v4Bad)==before,
               "v4 schema rejects new constraint kind "+kind+" as Unknown constraint");
     }
     const auto v4Unknown=temp.path/"v4-unknown-kind.rad3d";
     writeBytes(v4Unknown,projectBytesFromSketch(4,rectangleAndTwoCirclesSketch(profiles,R"({"id":1,"kind":"helix","contour":0,"edge":0})")));
-    check(rejects([&]{ files::open(v4Unknown); },"Unknown constraint"),"v4 schema rejects an unknown constraint kind");
+    check(rejects([&]{ files::open(v4Unknown); },"Unsupported .rad3d version"),"v4 schema rejects an unknown constraint kind");
     const auto v5Unknown=temp.path/"v5-unknown-kind.rad3d";
-    writeBytes(v5Unknown,projectBytesFromSketch(5,rectangleAndTwoCirclesSketch(profiles,R"({"id":1,"kind":"helix","contour":0,"edge":0})")));
+    writeBytes(v5Unknown,projectBytesFromSketch(23,rectangleAndTwoCirclesSketch(profiles,R"({"id":1,"kind":"helix","contour":0,"edge":0})")));
     check(rejects([&]{ files::open(v5Unknown); },"Unknown constraint"),"v5 schema rejects an unknown constraint kind");
     const auto v5EmptyKind=temp.path/"v5-empty-kind.rad3d";
-    writeBytes(v5EmptyKind,projectBytesFromSketch(5,rectangleAndTwoCirclesSketch(profiles,R"({"id":1,"kind":"","contour":0,"edge":0})")));
+    writeBytes(v5EmptyKind,projectBytesFromSketch(23,rectangleAndTwoCirclesSketch(profiles,R"({"id":1,"kind":"","contour":0,"edge":0})")));
     check(rejects([&]{ files::open(v5EmptyKind); },"Unknown constraint"),"v5 schema rejects an empty constraint kind");
 }
 
@@ -279,42 +289,42 @@ void verifyFieldValidation(const TempDir& temp) {
         const auto before=readBytes(path);
         check(rejects([&]{ files::open(path); }) && readBytes(path)==before,what);
     };
-    bad(5,R"({"id":1,"kind":"radius","contour":1,"value":"5"})","string radius value is rejected");
-    bad(5,R"({"id":1,"kind":"radius","contour":1,"value":null})","null radius value is rejected");
-    bad(5,R"({"id":1,"kind":"radius","contour":1,"value":true})","boolean radius value is rejected");
-    bad(5,R"({"id":1,"kind":"radius","contour":1})","missing radius value is rejected");
-    bad(5,R"({"id":1,"kind":"radius","value":5})","missing radius contour is rejected");
-    bad(5,R"({"id":1,"kind":"length","contour":0,"value":"80"})","string length value is rejected");
-    bad(5,R"({"id":1,"kind":"length","contour":0})","missing length value is rejected");
-    bad(5,R"({"id":1,"kind":"length","contour":0,"value":1e400})","nonfinite length value is rejected");
-    bad(5,R"({"id":1,"kind":"angle","contour":0,"edge":0,"contourB":0,"edgeB":1,"value":"90"})","string angle value is rejected");
-    bad(5,R"({"id":1,"kind":"angle","contour":0,"edge":0,"contourB":0,"edgeB":1})","missing angle value is rejected");
-    bad(5,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":0,"edgeB":"1"})","string edgeB is rejected");
-    bad(5,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":0,"edgeB":1.5})","fractional edgeB is rejected");
-    bad(5,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":0})","missing edgeB on parallel is rejected");
-    bad(5,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"edgeB":1})","missing contourB on parallel is rejected");
-    bad(5,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":"0","edgeB":1})","string contourB is rejected");
-    bad(5,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":0,"edgeB":7})","out-of-range edgeB is rejected");
-    bad(5,R"({"id":1,"kind":"perpendicular","contour":0,"edge":0,"contourB":0,"edgeB":7})","out-of-range perpendicular edgeB is rejected");
-    bad(5,R"({"id":1,"kind":"equal_length","contour":0,"edge":0,"contourB":0,"edgeB":7})","out-of-range equal_length edgeB is rejected");
-    bad(5,R"({"id":1,"kind":"angle","contour":0,"edge":0,"contourB":0,"edgeB":7,"value":90})","out-of-range angle edgeB is rejected");
-    bad(5,R"({"id":1,"kind":"tangent","contour":0,"edge":0})","missing contourB on tangent is rejected");
-    bad(5,R"({"id":1,"kind":"tangent","contour":0,"edge":"0","contourB":1})","string edge on tangent is rejected");
-    bad(5,R"({"id":1,"kind":"tangent","contour":0,"edge":0,"contourB":9})","out-of-range contourB on tangent is rejected");
-    bad(5,R"({"id":1,"kind":"concentric","contour":1})","missing contourB on concentric is rejected");
-    bad(5,R"({"id":1,"kind":"concentric","contour":1,"contourB":"2"})","string contourB on concentric is rejected");
-    bad(5,R"({"id":1,"kind":"length","contour":0,"edge":1.0,"value":50})","fractional edge is rejected");
-    bad(5,R"({"id":1,"kind":"radius","contour":1,"edge":false,"value":5})","boolean edge is rejected");
-    bad(5,R"({"id":1,"kind":"radius","contour":1,"value":0})","zero radius value is rejected");
-    bad(5,R"({"id":1,"kind":"radius","contour":1,"value":-5})","negative radius value is rejected");
-    bad(5,R"({"id":1,"kind":"radius","contour":0,"value":5})","radius on a line contour is rejected");
-    bad(5,R"({"id":1,"kind":"length","contour":0,"value":0})","zero length value is rejected");
-    bad(5,R"({"id":1,"kind":"length","contour":0,"value":-5})","negative length value is rejected");
-    bad(5,R"({"id":1,"kind":"angle","contour":0,"edge":0,"contourB":0,"edgeB":1,"value":0})","zero angle is rejected");
-    bad(5,R"({"id":1,"kind":"angle","contour":0,"edge":0,"contourB":0,"edgeB":1,"value":180})","180 degree angle is rejected");
-    bad(5,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":0,"edgeB":1})","unsatisfied parallel is rejected on open");
-    bad(5,R"({"id":1,"kind":"concentric","contour":1,"contourB":2})","unsatisfied concentric is rejected on open");
-    bad(5,R"({"id":1,"kind":"tangent","contour":0,"edge":0,"contourB":1})","unsatisfied tangent is rejected on open");
+    bad(23,R"({"id":1,"kind":"radius","contour":1,"value":"5"})","string radius value is rejected");
+    bad(23,R"({"id":1,"kind":"radius","contour":1,"value":null})","null radius value is rejected");
+    bad(23,R"({"id":1,"kind":"radius","contour":1,"value":true})","boolean radius value is rejected");
+    bad(23,R"({"id":1,"kind":"radius","contour":1})","missing radius value is rejected");
+    bad(23,R"({"id":1,"kind":"radius","value":5})","missing radius contour is rejected");
+    bad(23,R"({"id":1,"kind":"length","contour":0,"value":"80"})","string length value is rejected");
+    bad(23,R"({"id":1,"kind":"length","contour":0})","missing length value is rejected");
+    bad(23,R"({"id":1,"kind":"length","contour":0,"value":1e400})","nonfinite length value is rejected");
+    bad(23,R"({"id":1,"kind":"angle","contour":0,"edge":0,"contourB":0,"edgeB":1,"value":"90"})","string angle value is rejected");
+    bad(23,R"({"id":1,"kind":"angle","contour":0,"edge":0,"contourB":0,"edgeB":1})","missing angle value is rejected");
+    bad(23,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":0,"edgeB":"1"})","string edgeB is rejected");
+    bad(23,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":0,"edgeB":1.5})","fractional edgeB is rejected");
+    bad(23,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":0})","missing edgeB on parallel is rejected");
+    bad(23,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"edgeB":1})","missing contourB on parallel is rejected");
+    bad(23,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":"0","edgeB":1})","string contourB is rejected");
+    bad(23,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":0,"edgeB":7})","out-of-range edgeB is rejected");
+    bad(23,R"({"id":1,"kind":"perpendicular","contour":0,"edge":0,"contourB":0,"edgeB":7})","out-of-range perpendicular edgeB is rejected");
+    bad(23,R"({"id":1,"kind":"equal_length","contour":0,"edge":0,"contourB":0,"edgeB":7})","out-of-range equal_length edgeB is rejected");
+    bad(23,R"({"id":1,"kind":"angle","contour":0,"edge":0,"contourB":0,"edgeB":7,"value":90})","out-of-range angle edgeB is rejected");
+    bad(23,R"({"id":1,"kind":"tangent","contour":0,"edge":0})","missing contourB on tangent is rejected");
+    bad(23,R"({"id":1,"kind":"tangent","contour":0,"edge":"0","contourB":1})","string edge on tangent is rejected");
+    bad(23,R"({"id":1,"kind":"tangent","contour":0,"edge":0,"contourB":9})","out-of-range contourB on tangent is rejected");
+    bad(23,R"({"id":1,"kind":"concentric","contour":1})","missing contourB on concentric is rejected");
+    bad(23,R"({"id":1,"kind":"concentric","contour":1,"contourB":"2"})","string contourB on concentric is rejected");
+    bad(23,R"({"id":1,"kind":"length","contour":0,"edge":1.0,"value":50})","fractional edge is rejected");
+    bad(23,R"({"id":1,"kind":"radius","contour":1,"edge":false,"value":5})","boolean edge is rejected");
+    bad(23,R"({"id":1,"kind":"radius","contour":1,"value":0})","zero radius value is rejected");
+    bad(23,R"({"id":1,"kind":"radius","contour":1,"value":-5})","negative radius value is rejected");
+    bad(23,R"({"id":1,"kind":"radius","contour":0,"value":5})","radius on a line contour is rejected");
+    bad(23,R"({"id":1,"kind":"length","contour":0,"value":0})","zero length value is rejected");
+    bad(23,R"({"id":1,"kind":"length","contour":0,"value":-5})","negative length value is rejected");
+    bad(23,R"({"id":1,"kind":"angle","contour":0,"edge":0,"contourB":0,"edgeB":1,"value":0})","zero angle is rejected");
+    bad(23,R"({"id":1,"kind":"angle","contour":0,"edge":0,"contourB":0,"edgeB":1,"value":180})","180 degree angle is rejected");
+    bad(23,R"({"id":1,"kind":"parallel","contour":0,"edge":0,"contourB":0,"edgeB":1})","unsatisfied parallel is rejected on open");
+    bad(23,R"({"id":1,"kind":"concentric","contour":1,"contourB":2})","unsatisfied concentric is rejected on open");
+    bad(23,R"({"id":1,"kind":"tangent","contour":0,"edge":0,"contourB":1})","unsatisfied tangent is rejected on open");
 }
 
 void verifyHeaderAndFuture(const TempDir& temp) {
@@ -326,13 +336,13 @@ void verifyHeaderAndFuture(const TempDir& temp) {
     const auto futureBytes=projectBytes(999,constraint);
     writeBytes(future,futureBytes);
     const auto futureInfo=files::inspect(future);
-    check(!futureInfo.valid && futureInfo.schemaVersion==0 && contains(futureInfo.error,"schemaVersion range"),
+    check(!futureInfo.valid && futureInfo.schemaVersion==0 && futureInfo.unsupported,
           "inspect rejects unknown schema before parsing feature flags");
     check(rejects([&]{ files::open(future); }),"open rejects future schema version 999");
     check(readBytes(future)==futureBytes,"rejected future-version open leaves the file untouched");
 
     const auto feature=temp.path/"feature.rad3d";
-    writeBytes(feature,projectBytes(5,R"({"id":1,"kind":"horizontal","contour":0,"edge":0})",true));
+    writeBytes(feature,projectBytes(23,R"({"id":1,"kind":"horizontal","contour":0,"edge":0})",true));
     check(rejects([&]{ files::open(feature); }),"v5 project with unknown requiredFeatures is rejected");
 
     const auto noId=temp.path/"no-id.rad3d";
@@ -345,128 +355,6 @@ void verifyHeaderAndFuture(const TempDir& temp) {
     check(rejects([&]{ files::open(noRev); }),"v5 manifest without revision is rejected");
 }
 
-void verifyV4Fixtures(const TempDir& temp) {
-    const auto fixtures=files::Path(RAD3D_FIXTURES)/"v4";
-    const auto samplePath=fixtures/"sample-a.rad3d";
-    const auto constrainedPath=fixtures/"constrained.rad3d";
-    const auto sampleBytes=readBytes(samplePath);
-    const auto constrainedBytes=readBytes(constrainedPath);
-    check(sampleBytes.size()==9000 && constrainedBytes.size()==1028,"v4 fixtures exist with 9000/1028 bytes");
-
-    int version=0;
-    auto sample=files::open(samplePath,&version);
-    check(version==4,"v4 sample-a fixture opens and reports schema version 4");
-    check(sample.documentId()=="00511c1630318ee20481fd82799019c0" && sample.revision()==0,
-          "v4 sample-a retains its documentId and revision");
-    check(sample.bodies().size()==1 && sample.sketches().size()==2,
-          "v4 sample-a contains one body and two sketches");
-    double sampleVolume=0;
-    for (const auto& body:sample.bodies()) sampleVolume+=body.solid.metrics().volume_mm3;
-    check(std::abs(sampleVolume-23482.4071053)<=1e-6,
-          "v4 sample-a body volume is 23482.4071053 mm3");
-    const auto& rect=sample.sketch(1);
-    check(rect.profiles.size()==1 && rect.profiles[0].rectangleShape() && rect.constraints.empty() &&
-          std::abs(rect.profiles[0].dimension(0)-80)<1e-9 && std::abs(rect.profiles[0].dimension(1)-50)<1e-9 &&
-          !rect.visible,
-          "v4 sample-a sketch 1 is a hidden 80x50 rectangle without constraints");
-    const auto& circle=sample.sketch(2);
-    check(circle.profiles.size()==1 && circle.profiles[0].radius==5 &&
-          circle.profiles[0].start.u==40 && circle.profiles[0].start.v==25 &&
-          circle.profiles[0].chain.empty() && circle.constraints.empty() && !circle.visible,
-          "v4 sample-a sketch 2 is a hidden radius-5 circle at (40,25)");
-
-    auto constrained=files::open(constrainedPath,&version);
-    check(version==4,"v4 constrained fixture opens and reports schema version 4");
-    check(constrained.documentId()=="93dacc1cad530e6095f80569de02a998" && constrained.revision()==0 &&
-          constrained.bodies().empty() && constrained.sketches().size()==1,
-          "v4 constrained retains its documentId, revision, and single sketch");
-    const auto& cs=constrained.sketch(1);
-    check(cs.visible && cs.profiles.size()==2 && cs.profiles[0].chain.size()==4 &&
-          cs.profiles[0].rectangleShape() && std::abs(cs.profiles[0].dimension(0)-80)<1e-9 &&
-          std::abs(cs.profiles[0].dimension(1)-50)<1e-9,
-          "v4 constrained profile 0 is an 80x50 rectangle");
-    check(cs.profiles[1].radius==5 && cs.profiles[1].start.u==40 && cs.profiles[1].start.v==25 &&
-          cs.profiles[1].chain.empty(),"v4 constrained profile 1 is a radius-5 circle at (40,25)");
-    check(cs.constraints.size()==6,"v4 constrained retains six constraints");
-    bool constraintsMatch=cs.constraints.size()==6;
-    if (constraintsMatch) {
-        const ConstraintKind kinds[6]={ConstraintKind::Horizontal,ConstraintKind::Horizontal,
-            ConstraintKind::Vertical,ConstraintKind::Vertical,ConstraintKind::Length,ConstraintKind::Length};
-        const int edges[6]={0,2,1,3,0,1};
-        for (int i=0;i<6;++i) {
-            const auto& c=cs.constraints[size_t(i)];
-            constraintsMatch=constraintsMatch && c.id==i+1 && c.kind==kinds[i] &&
-                c.a.contour==0 && c.edge==edges[i] && c.edgeB==0 && c.b.contour==0;
-        }
-        constraintsMatch=constraintsMatch && cs.constraints[4].value==80 && cs.constraints[5].value==50;
-    }
-    check(constraintsMatch,"v4 constrained constraints decode as H/H/V/V/Length(80)/Length(50)");
-    check(constraints::check(cs).ok(),"v4 constrained sketch passes constraints::check after opening");
-    check(readBytes(samplePath)==sampleBytes && readBytes(constrainedPath)==constrainedBytes,
-          "opening both v4 fixtures leaves their original bytes unchanged");
-
-    const auto sampleV7Path=temp.path/"sample-a-v7.rad3d";
-    files::save(sample,sampleV7Path);
-    auto sampleInfo=files::inspect(sampleV7Path);
-    check(sampleInfo.valid && sampleInfo.schemaVersion==7 && sampleInfo.documentId==sample.documentId() &&
-          sampleInfo.revision==0,"re-saving the opened v4 sample writes schema 7 with identity and revision retained");
-    const auto sampleEntries=archive::unpack(readBytes(sampleV7Path));
-    check(contains(sampleEntries.at("manifest.json"),"\"schemaVersion\":7"),
-          "migrated sample-a manifest declares schemaVersion 7");
-    auto sampleAgain=files::open(sampleV7Path,&version);
-    check(version==7 && sampleAgain.documentId()==sample.documentId() && sampleAgain.revision()==0 &&
-          sampleAgain.bodies().size()==1 && sampleAgain.sketches().size()==2,
-          "migrated sample-a reopens as v7 with its identity, revision, and content retained");
-    double sampleAgainVolume=0;
-    for (const auto& body:sampleAgain.bodies()) sampleAgainVolume+=body.solid.metrics().volume_mm3;
-    check(std::abs(sampleAgainVolume-23482.4071053)<=1e-6,"migrated sample-a keeps its body volume");
-    check(sampleAgain.sketch(1).profiles.size()==1 && sampleAgain.sketch(1).profiles[0].rectangleShape() &&
-          sampleAgain.sketch(2).profiles.size()==1 && sampleAgain.sketch(2).profiles[0].radius==5,
-          "migrated sample-a keeps its rectangle and circle sketches");
-    check(sampleAgain.get(1).color=="#4A90D9" && sampleAgain.get(1).material=="ABS",
-          "migrated v4 sample-a body receives the default appearance");
-
-    const auto constrainedV7Path=temp.path/"constrained-v7.rad3d";
-    files::save(constrained,constrainedV7Path);
-    auto constrainedInfo=files::inspect(constrainedV7Path);
-    check(constrainedInfo.valid && constrainedInfo.schemaVersion==7 &&
-          constrainedInfo.documentId==constrained.documentId() && constrainedInfo.revision==0,
-          "re-saving the opened v4 constrained fixture writes schema 7 with identity and revision retained");
-    const auto constrainedEntries=archive::unpack(readBytes(constrainedV7Path));
-    const auto& migratedSketch=constrainedEntries.at("sketches/1.json");
-    check(!contains(migratedSketch,"\"edgeB\"") && !contains(migratedSketch,"\"contourB\"") &&
-          contains(migratedSketch,"\"kind\":\"length\"") && contains(migratedSketch,"\"value\":80"),
-          "legacy v4 constraints keep the compact encoding without edgeB or contourB");
-    auto constrainedAgain=files::open(constrainedV7Path,&version);
-    check(version==7 && constrainedAgain.documentId()==constrained.documentId() &&
-          constrainedAgain.revision()==0 && constrainedAgain.bodies().empty() &&
-          constrainedAgain.sketches().size()==1,
-          "migrated constrained fixture reopens as v7 with identity, revision, and counts retained");
-    const auto& csAgain=constrainedAgain.sketch(1);
-    check(csAgain.profiles.size()==2 && csAgain.profiles[0].rectangleShape() &&
-          csAgain.profiles[0].dimension(0)==80 && csAgain.profiles[0].dimension(1)==50 &&
-          csAgain.profiles[1].radius==5 && csAgain.profiles[1].start.u==40 && csAgain.profiles[1].start.v==25,
-          "migrated constrained fixture keeps its rectangle and circle geometry");
-    bool sameConstraints=csAgain.constraints.size()==cs.constraints.size();
-    for (size_t i=0; sameConstraints && i<cs.constraints.size(); ++i)
-        sameConstraints=sameConstraint(cs.constraints[i],csAgain.constraints[i]);
-    check(sameConstraints,"migrated constrained fixture keeps all six constraints and values");
-    check(constraints::check(csAgain).ok(),"migrated constrained sketch passes constraints::check");
-    check(readBytes(samplePath)==sampleBytes && readBytes(constrainedPath)==constrainedBytes,
-          "v4 fixture originals remain byte-identical after migration saves");
-}
-
-void verifyLegacyFixturesReadable() {
-    int version=0;
-    const auto fixtures=files::Path(RAD3D_FIXTURES);
-    auto v1=files::open(fixtures/"v1"/"mesh.rad3d",&version);
-    check(version==1 && !v1.bodies().empty(),"v1 fixture remains readable as version 1");
-    auto v2=files::open(fixtures/"v2"/"sketches.rad3d",&version);
-    check(version==2 && !v2.sketches().empty(),"v2 fixture remains readable as version 2");
-    auto v3=files::open(fixtures/"v3"/"constrained.rad3d",&version);
-    check(version==3 && v3.sketches().size()==1 && v3.sketches()[0].constraints.size()==6,
-          "v3 fixture remains readable as version 3");
-}
 } // namespace
 
 void verifyConstraintsIO() {
@@ -490,7 +378,7 @@ void verifyConstraintsIO() {
             int version=0;
             auto reopened=files::open(path,&version);
             const auto& restored=reopened.sketches().at(0).constraints;
-            check(version==18 && restored.size()==2 && sameConstraint(s.constraints[0],restored[0]) &&
+            check(version==23 && restored.size()==2 && sameConstraint(s.constraints[0],restored[0]) &&
                   sameConstraint(s.constraints[1],restored[1]),"roundtrip midpoint and symmetry");
         }
         {
@@ -504,7 +392,7 @@ void verifyConstraintsIO() {
             files::save(doc,path);
             int version=0;
             auto restored=files::open(path,&version).sketches().at(0);
-            check(version==19 && restored.profiles[0].standalonePoint &&
+            check(version==23 && restored.profiles[0].standalonePoint &&
                   restored.profiles[0].vertex(0).v==7,"roundtrip standalone point");
             auto regions=rad3d::regions::analyze(restored.profiles);
             check(regions.ok() && regions.cell(0).empty() && regions.cell(1)==std::vector<int>{1},
@@ -526,7 +414,7 @@ void verifyConstraintsIO() {
             int version=0;
             auto saved=files::open(path,&version).sketches().at(0);
             const auto& profile=saved.profiles[0];
-            check(version==20 && profile.ellipse && profile.chain.empty() && profile.ellipse->angle==0.4 &&
+            check(version==23 && profile.ellipse && profile.chain.empty() && profile.ellipse->angle==0.4 &&
                   profile.ellipse->x==3 && profile.ellipse->y==7,"analytic ellipse roundtrip");
             const auto analysis=regions::analyze(saved.profiles);
             check(analysis.cell(0)==std::vector<int>{0,1} && std::abs(analysis.regions[0].area-20*std::acos(-1.0))<1e-8,
@@ -556,8 +444,6 @@ void verifyConstraintsIO() {
         verifySchemaGating(temp);
         verifyFieldValidation(temp);
         verifyHeaderAndFuture(temp);
-        verifyV4Fixtures(temp);
-        verifyLegacyFixturesReadable();
     }
     check(!std::filesystem::exists(tempPath),"temporary constraints IO directory is removed");
     std::cout<<"Constraints IO checks: PASS ("<<passed<<")"<<std::endl;

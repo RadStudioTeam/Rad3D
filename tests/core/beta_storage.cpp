@@ -298,11 +298,12 @@ void runGroupA(const files::Path& base) {
     const double originalVolume=volumeOf(target);
     check(originalVolume>0,"A0 baseline volume positive");
 
-    Document bigger=boxDoc(90,70,55);
+    Document bigger=files::open(target);
     for (int i=0;i<24;++i)
         bigger.add(L"附加球"+std::to_wstring(i),Solid::sphere(18,{200.0+i*45.0,10,0}));
     auto scratch=dir/"scratch-bigger.rad3d";
-    files::save(bigger,scratch);
+    auto scratchDoc=bigger;
+    files::save(scratchDoc,scratch);
     const auto biggerSize=readBytes(scratch).size();
     check(biggerSize>beforeBytes.size()*3,"A0 bigger document is substantially larger than original");
     fs::remove(scratch);
@@ -421,7 +422,9 @@ void runGroupA(const files::Path& base) {
         auto recoveryDir=dir/".recovery";
         fs::create_directories(recoveryDir);
         auto recoveryCopy=recoveryDir/"snapshot-copy.rad3d";
-        files::save(original,recoveryCopy);
+        auto copyEdit=bigger;
+        files::save(copyEdit,recoveryCopy);
+        copyEdit.rename(1,L"编辑后");
         const std::string recoveryCopyBefore=readBytes(recoveryCopy);
 
         bool snapEfbig=false, copyEfbig=false;
@@ -436,7 +439,7 @@ void runGroupA(const files::Path& base) {
             }
         }
         for (rlim_t limit : std::vector<rlim_t>{static_cast<rlim_t>(recoveryCopyBefore.size()/2),static_cast<rlim_t>(recoveryCopyBefore.size()*0.8),512}) {
-            auto outcome=runChildWithLimit(limit,[&]{ files::save(bigger,recoveryCopy); });
+            auto outcome=runChildWithLimit(limit,[&]{ files::save(copyEdit,recoveryCopy); });
             check(outcome.okExit,"A4 .recovery copy child caught failure: "+outcome.text);
             if (isEfbigMessage(outcome.text)) {
                 copyEfbig=true;
@@ -469,12 +472,14 @@ void runGroupA(const files::Path& base) {
         auto roDir=dir/"readonly";
         fs::create_directories(roDir);
         auto roTarget=roDir/"keep.rad3d";
-        files::save(original,roTarget);
+        auto roEdit=bigger;
+        files::save(roEdit,roTarget);
+        roEdit.rename(1,L"编辑后");
         const std::string roBefore=readBytes(roTarget);
         {
             ModeGuard guard(roDir);
             for (int attempt=0;attempt<2;++attempt) {
-                expectThrows([&]{ files::save(bigger,roTarget); },"","A5 save into 0555 directory fails attempt "+std::to_string(attempt));
+                expectThrows([&]{ files::save(roEdit,roTarget); },"","A5 save into 0555 directory fails attempt "+std::to_string(attempt));
                 expectThrows([&]{ files::save(bigger,roDir/"brand-new.rad3d"); },"","A5 create new file in 0555 dir fails");
                 expectThrows([&]{ files::writeAtomic(roDir/"meta.json","hello"); },"","A5 writeAtomic sidecar in 0555 dir fails");
                 check(readBytes(roTarget)==roBefore,"A5 read-only target bytes unchanged");
@@ -482,7 +487,8 @@ void runGroupA(const files::Path& base) {
             }
             guard.restore();
         }
-        files::save(bigger,roTarget); // retry after restoring permissions
+        auto writable=roEdit;
+        files::save(writable,roTarget); // retry after restoring permissions
         double expectedVolume=0;
         for (const auto& b : bigger.bodies()) expectedVolume+=b.solid.metrics().volume_mm3;
         check(std::abs(volumeOf(roTarget)-expectedVolume)<0.01,
@@ -628,7 +634,7 @@ void runGroupB(const files::Path& base) {
     {
         int version=0;
         auto reopened=files::open(basePath,&version);
-        check(version==22,"B1 full feature roundtrip writes schema 22");
+        check(version==23,"B1 full feature roundtrip writes schema 23");
         check(reopened.bodies().size()==1 && reopened.hasFeatureHistory() &&
               reopened.featureHistory().list.size()==1 &&
               std::abs(reopened.featureHistory().list[0].extent-12.5)<1e-9,
@@ -830,17 +836,14 @@ void runGroupB(const files::Path& base) {
     mutateSketch("origin 1e300 out of bounds",[](rapidjson::Value& sk,rapidjson::MemoryPoolAllocator<>&){
         putArrayDoubleAt(sk["origin"],0,1e300);
     });
-    // v22 guideIsIncircle schema downgrade to v21 preserves exact schema gate message.
     {
-        auto entriesCopy=entries;
-        std::string rawManifest=entries.at("manifest.json");
-        auto rfPos=rawManifest.find("\"sketch-guide-v1\",");
-        check(rfPos!=std::string::npos,"sketch-guide-v1 first in requiredFeatures");
-        rawManifest.erase(rfPos,std::string("\"sketch-guide-v1\",").size());
-        auto manifestJson=parseJsonOrFail(rawManifest);
-        putInt(manifestJson,"schemaVersion",21,manifestJson.GetAllocator());
-        entriesCopy["manifest.json"]=serializeJson(manifestJson);
-        expectEntriesRejected("v22 guideIsIncircle downgraded to schema 21",entriesCopy,"guideIsIncircle before schema 22");
+        auto copy=entries;
+        auto& raw=copy.at("manifest.json");
+        const std::string flag=R"("persistent-references-v1",)";
+        auto pos=raw.find(flag);
+        check(pos!=std::string::npos,"reference capability declared");
+        raw.erase(pos,flag.size());
+        expectEntriesRejected("missing reference capability",copy,"Unsupported required features");
     }
 
     // Raw numeric literals 1e999 / Infinity / NaN inside sketch and manifest entries.

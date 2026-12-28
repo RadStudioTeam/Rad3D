@@ -165,6 +165,8 @@ bool trim(Sketch& sketch,const Sketch& source,int ci,const Hits& hits,bool strok
     }
     sketch.constraints=std::move(kept);
     if (runs.empty()) return false;
+    if (runs.size()==1) runs.front().elementId=p.elementId;
+    else for (auto& run:runs) for (auto& edge:run.chain) edge.elementId=0;
     sketch.profiles[ci]=std::move(runs.front());
     for (size_t i=1;i<runs.size();++i) sketch.profiles.push_back(std::move(runs[i]));
     return true;
@@ -298,6 +300,13 @@ template<class Transform> Profile transformed(Profile copy,Transform transform) 
 
 bool sameProfile(const Profile& a,const Profile& b);
 
+void assignCopyIds(Profile& copy,const Profile* previous=nullptr) {
+    copy.elementId=previous ? previous->elementId : 0;
+    for (size_t i=0;i<copy.chain.size();++i)
+        copy.chain[i].elementId=previous && previous->chain.size()==copy.chain.size()
+            ? previous->chain[i].elementId : 0;
+}
+
 std::vector<Profile> instances(const Sketch& sketch,const SketchPattern& p,int replacingCount=-1) {
     const int size=instanceSize(p);
     const int replacing=replacingCount<0?size:replacingCount;
@@ -345,6 +354,8 @@ std::vector<Profile> instances(const Sketch& sketch,const SketchPattern& p,int r
                 if (sameProfile(copy,prior)) overlap=true;
             }
             require(!overlap,"阵列副本与已有轮廓重合");
+            const int slot=int(result.size());
+            assignCopyIds(copy,slot<replacing ? &sketch.profiles.at(p.first+slot) : nullptr);
             result.push_back(std::move(copy));
         }
     }
@@ -495,6 +506,7 @@ void applyImpl(Sketch& sketch,const Request& req) {
             }
             if (single || req.action=="offset") {
                 copy=offset(copy,req.value);
+                assignCopyIds(copy);
                 sketch.profiles.push_back(std::move(copy));
             } else if (rotate) {
                 auto transformedCopy=transformed(std::move(copy),transform);
@@ -517,6 +529,7 @@ void applyImpl(Sketch& sketch,const Request& req) {
                     require(!coincides(mirrored,added),"镜像副本相互重合");
                 for (const auto& issue:regions::analyze({mirrored}).issues)
                     require(issue.kind!=regions::IssueKind::SelfIntersection,"镜像结果自相交，已取消镜像");
+                assignCopyIds(mirrored);
                 mirroredCopies.push_back(std::move(mirrored));
             }
         }

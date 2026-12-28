@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -9,6 +10,7 @@
 class TopoDS_Shape;
 
 namespace rad3d {
+namespace refs { class Snapshot; }
 struct Plane;
 struct Profile;
 enum class Form;
@@ -95,8 +97,14 @@ public:
     bool isMesh() const;
     int triangles() const;
     static Solid readMesh(std::istream&, double scale=1);
-    static Solid readBrep(std::istream&);
-    void writeBrep(std::ostream&) const;
+    // Local indices are scoped to this exact serialization, never to later edits.
+    struct ArchiveShape {
+        int kind,local,shape,orientation,geometryType;
+        std::vector<double> geometry;
+        std::vector<std::array<int,2>> children;
+    };
+    static Solid readBrep(std::istream&,std::vector<ArchiveShape>* mapping=nullptr);
+    void writeBrep(std::ostream&,std::vector<ArchiveShape>* mapping=nullptr) const;
     static std::vector<Solid> importStep(std::istream&);
     static void exportStep(std::ostream&,const std::vector<Solid>&);
     static void exportStl(std::ostream&,const std::vector<Solid>&,bool fine);
@@ -108,6 +116,36 @@ public:
 private:
     static Solid checked(const TopoDS_Shape&);
     friend struct OcctDisplay;
+    friend struct Evolution;
+    friend class Document;
+    friend class refs::Snapshot;
+    static int winding(const Profile&);
+    struct FaceImage {
+        int source, slot, output;
+        enum class Type { Continuation, Start, End, Wall, Removed, Unknown } type;
+        std::uint64_t element, segment;
+    };
+    static std::vector<FaceImage> faceImages(const struct Evolution&);
+    static const std::vector<std::vector<int>>& splitCorners(const Evolution&);
+    struct Link {
+        bool vertex;
+        std::vector<int> faces;
+        enum class State { Unknown, Deleted, Unique, Multiple } state;
+    };
+    static std::vector<Link> topologyLinks(const Evolution&);
+    struct Topology {
+        enum class Type { Plane, Cylinder, Line, Circle, Vertex, Unsupported };
+        Type type;
+        int index;
+        Point center, direction;
+        double measure, span;
+        int orientation;
+        std::vector<int> faces;
+        std::vector<int> boundaries;
+    };
+    std::vector<Topology> topology() const;
+    static std::size_t traceBytes(const std::shared_ptr<const struct Evolution>&);
+    std::shared_ptr<const struct Evolution> evolution_;
     struct Impl;
     explicit Solid(std::shared_ptr<const Impl> data);
     std::shared_ptr<const Impl> data_;

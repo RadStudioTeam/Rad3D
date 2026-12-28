@@ -5,9 +5,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <memory>
+#include <optional>
 #include <vector>
 
 namespace rad3d {
+namespace refs { class Repair; struct Replay; }
+namespace files { struct Persistence; }
 struct Body {
     int id;
     std::wstring name;
@@ -33,6 +37,11 @@ struct FeatureHistory {
 class Document {
 public:
     Document();
+    // Fork committed state and undo history, keeping all local IDs.
+    Document independentCopy() const;
+    ModelScope scope() const { return {identity,session.value,rev}; }
+    int featureFloor() const { return featureWatermark; }
+    std::uint64_t elementFloor() const { return elementWatermark; }
     using Bodies = std::vector<Body>;
     using Sketches = std::vector<Sketch>;
     const std::string& documentId() const { return identity; }
@@ -52,7 +61,8 @@ public:
     int add(std::wstring name, Solid solid);
     int append(std::wstring name, std::vector<Solid> shapes);
     static Document restore(Bodies bodies,int nextId,Sketches sketches={},int nextSketch=1,
-                            std::string documentId={},std::uint64_t revision=0);
+                            std::string documentId={},std::uint64_t revision=0,
+                            int featureFloor=1,std::uint64_t elementFloor=1);
     int nextBodyId() const { return nextId; }
     void rename(int id, std::wstring name);
     void setAppearance(int id,std::string color,std::string material);
@@ -81,6 +91,27 @@ public:
     // Throws before publishing a stale shape. Internal diagnostic archives
     // remain writable through files::save for recovery and repair.
     void requireDeliverableHistory() const;
+    // Value-only boundary for clients. Topology and session tokens stay in refs.
+    struct RepairOption {
+        int index, producer, output;
+        std::uint64_t element;
+        std::string exclusion;
+        Point anchor;
+    };
+    struct RepairInput {
+        int feature,body;
+        size_t slot;
+        std::string target,reason,recovery,detail;
+        std::vector<int> blocked;
+        std::vector<RepairOption> options;
+        std::shared_ptr<const refs::Repair> snapshot;
+    };
+    std::uint64_t diagnosisGeneration() const { return diagnosticGeneration; }
+    std::vector<RepairInput> repairInputs() const;
+    std::shared_ptr<refs::Repair> previewRepair(const RepairInput&,int feature,int body,size_t slot,int index,
+        std::optional<double> value,bool rebind,Document& display) const;
+    bool adoptRepair(refs::Repair&);
+    bool isRepairPreview() const { return previewOnly; }
     bool hasFeatureHistory() const { return !features.list.empty(); }
     // Read-only snapshot of feature inputs/outputs and diagnostics. Duplicate
     // sketch uses within one feature produce one edge.
@@ -128,12 +159,35 @@ public:
     // history. Does not change revision or create an undo step.
     void setFeatureHistory(FeatureHistory history);
 private:
+    friend class refs::Repair;
+    friend struct refs::Replay;
+    bool updateRecipe(int,const Feature&,std::string&,refs::Replay*);
+    std::vector<std::vector<int>> matchingEdgeSlots(int,const std::vector<EdgeReference>&) const;
+    std::vector<int> matchingEdges(int body,const EdgeReference&) const;
+    // Failed recipes can replace diagnostics without a committed edit.
+    std::uint64_t diagnosticGeneration=0;
+    bool previewOnly=false;
     int applyProfilePair(FeatureKind kind,int sketchA,int profileA,int sketchB,int profileB);
     struct Snapshot { Bodies bodies; Sketches sketches; FeatureHistory features; std::size_t bytes=0; };
     void commit(Bodies next);
     void commit(Bodies next,Sketches sketches);
     void trimHistory();
-    static std::size_t estimate(const Bodies&,const Sketches&);
+    std::size_t estimate(const Bodies&,const Sketches&) const;
+    struct Session {
+        Session();
+        Session(const Session&) : Session() {}
+        Session& operator=(const Session&) { return *this=Session{}; }
+        Session(Session&&) noexcept = default;
+        Session& operator=(Session&&) noexcept = default;
+        std::uint64_t value;
+    } session;
+    // These counters deliberately live outside undo snapshots.
+    int featureWatermark=1;
+    std::uint64_t elementWatermark=1;
+    friend struct files::Persistence;
+    mutable std::string savedId;
+    mutable std::uint64_t savedRevision=0;
+    bool opaqueExtensions=false;
     std::string identity;
     std::uint64_t rev=0;
     std::size_t historyMaxSteps=50;
@@ -146,8 +200,8 @@ private:
     std::vector<Snapshot> past, future;
     FeatureHistory features;
     void markDetachedIfActive(const char* reason);
-    bool rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error,const Sketch* replacement=nullptr);
+    bool rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error,const Sketch* replacement=nullptr,bool strictInputs=false,refs::Replay* control=nullptr,int editedId=0);
     bool resolveSketchSupport(const Bodies& bodies,Sketch& sketch,std::string& error) const;
-    bool refreshSketchSupports(const Bodies& bodies,Sketches& sketches,bool allowMissing,std::string& error) const;
+    bool refreshSketchSupports(const Bodies& bodies,Sketches& sketches,const std::vector<Feature>& history,std::string& error,int pendingSplit=0) const;
 };
 }

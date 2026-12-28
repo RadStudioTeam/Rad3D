@@ -13,10 +13,13 @@ set(RAD3D_API_SOURCES
   core/src/api/c_api.cpp)
 set(RAD3D_DOCUMENT_SOURCES
   core/src/document/document.cpp
-  core/src/document/dependencies.cpp)
+  core/src/document/dependencies.cpp
+  core/src/document/references.cpp
+  core/src/document/repair.cpp)
 set(RAD3D_EXECUTION_SOURCES
   core/src/execution/preview_job.cpp)
 set(RAD3D_GEOMETRY_SOURCES
+  core/src/geometry/topology.cpp
   core/src/geometry/solid.cpp
   core/src/geometry/sketch.cpp
   core/src/geometry/regions.cpp

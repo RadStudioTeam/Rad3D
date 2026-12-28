@@ -170,6 +170,8 @@ struct ContentView: View {
     @State var projectEmptyTrashPrompt = false
     @State var name = ""
     @State var naming = false
+    @State var savingIndependentCopy = false
+    @State var recoveringProject = false
     @State var discardWarning = false
     @State var destination: URL?
     @State var pendingTransition: PendingProjectTransition?
@@ -178,6 +180,7 @@ struct ContentView: View {
     @State var startupReady = false
     @State var queuedDocument: URL?
     @State var openingSource: URL?
+    @State var lastSystemProject: (url: URL, state: UUID)?
     @State var incoming: PreparedOpen?
     @State var fileDiagnostic: String?
     @State var showingFileDiagnostic = false
@@ -258,6 +261,7 @@ struct ContentView: View {
     @State var target: Int32 = 0
     @State var palette = false
     @State var showLibrary = false
+    @State var repairInputs: [ReferenceDiagnosis.Input] = []
     @State var dependencyJSON: String?
     @State var affectedFeaturesText: String?
     @State var objectTooltipContentHeight: CGFloat = 0
@@ -533,6 +537,7 @@ struct ContentView: View {
                          },
                          moveHandles: handles, onMoveAxis: moveAxis,
                          onMateFace: edit?.op == .align && edit?.data.isEmpty == true ? pickMateFace : nil,
+                         onRepairTap: edit?.repairInput == nil ? nil : pickRepairOption,
                          onMovePoint: pointMove && edit?.op == .move ? pickMovePoint : nil,
                          extrudeDragEnabled: free && !busy && (showExtrudeArrow || showEdgeArrow || showPushPullEditArrow),
                          extrudeNormal: showExtrudeArrow ? regionSketch?.plane.normalSIMD : (showEdgeArrow ? activeEdgeHandle?.outward : (showPushPullEditArrow ? activePushPullHandle?.normal : nil)),
@@ -675,7 +680,10 @@ struct ContentView: View {
             .padding(.bottom, edit == nil ? 12 : 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             if let cmd = edit, !inlineDistance {
-                if let modelNumber {
+                if let input = cmd.repairInput { repairMarkers(input, selected: cmd.repairChoice) }
+                if cmd.repairInput != nil && cmd.repairChoice == nil {
+                    EmptyView()
+                } else if let modelNumber {
                     modelCalculator(modelNumber, cmd)
                 } else {
                     modelFloatingControls(cmd)
@@ -788,7 +796,7 @@ struct ContentView: View {
         .alert(FileText.saveLocal.text, isPresented: $naming) {
             TextField(FileText.name.text, text: $name)
             Button(FileText.cancel.text, role: .cancel) {}
-            Button(FileText.save.text) { save(name, updating: false) }
+            Button(FileText.save.text) { save(name, updating: false, independent: savingIndependentCopy) }
         }
         .alert(FileText.discardTitle.text, isPresented: $discardWarning) {
             if incoming != nil {

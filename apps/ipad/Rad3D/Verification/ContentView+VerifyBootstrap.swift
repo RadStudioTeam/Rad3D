@@ -5,6 +5,57 @@ import UIKit
 #if !UI_PREVIEW
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
 extension ContentView {
+    func verifyRebindFlow(_ input: ReferenceDiagnosis.Input, stopAtPreview: Bool) async throws {
+        func fail(_ step: String) -> Error {
+            NSError(domain: "Rebind", code: 1, userInfo: [NSLocalizedDescriptionKey: step + " " + (failure ?? "")])
+        }
+        guard let mesh = committed.mesh, input.feature == 2, input.eligible.count == 12 else {
+            throw fail("diagnosis")
+        }
+        let base = committed
+        camera = Camera()
+        beginRepair(input)
+        guard edit?.repairInput == input, preview == nil else { throw fail("enter") }
+        let chosen = input.eligible[5]
+        func screen() -> CGPoint { camera.project(chosen.point, mesh: mesh, viewport: canvasSize) }
+        camera.scale = 0.01
+        pickRepairOption(screen())
+        guard edit?.repairChoice == nil, preview == nil else { throw fail("ambiguous") }
+        camera.scale = 1
+        pickRepairOption(screen())
+        guard edit?.repairChoice == chosen else { throw fail("choice") }
+        edit?.amount = 0.5
+        guard let first = edit else { throw fail("prepare") }
+        updateModelPreview(first)
+        guard await waitForModelPreview(first), modelConfirmEnabled(first), committed.id == base.id else {
+            throw fail("preview")
+        }
+        if stopAtPreview { return }
+        cancelEditCommand()
+        guard edit == nil, preview == nil, committed.id == base.id else { throw fail("cancel") }
+        await session.discard()
+        beginRepair(input)
+        pickRepairOption(screen())
+        edit?.amount = 0.5
+        guard let command = edit, command.repairChoice == chosen else { throw fail("retry") }
+        updateModelPreview(command)
+        guard await waitForModelPreview(command), modelConfirmEnabled(command) else { throw fail("retry preview") }
+        let expected = preview?.volume
+        runModel(command)
+        guard await waitForIdle(), edit == nil, failure == nil, committed.revision == base.revision + 1,
+              committed.volume == expected, abs(committed.volume - base.volume) > 0.1 else { throw fail("confirm") }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".rad3d")
+        defer { try? FileManager.default.removeItem(at: file) }
+        _ = try await session.save(to: file, diskRevision: nil)
+        let (opened, _) = try await PlateSession().load(file)
+        guard abs(opened.volume - committed.volume) < 0.001 else { throw fail("reopen") }
+        runModel(ModelEdit(op: .undo))
+        guard await waitForIdle(), abs(committed.volume - base.volume) < 0.001,
+              try await session.repairInputs().first?.feature == 2 else { throw fail("undo") }
+        runModel(ModelEdit(op: .redo))
+        guard await waitForIdle(), committed.volume == expected else { throw fail("redo") }
+    }
+
     func runVerificationStartupTasks() async {
             let process = ProcessInfo.processInfo
             if process.arguments.contains("--theme-light") {
@@ -549,6 +600,39 @@ extension ContentView {
                     .appendingPathComponent("file-delivery-\(run.uuidString).txt")
                 do { try await session.verifyFileDelivery().write(to: result, atomically: true, encoding: .utf8) }
                 catch { try? "FAIL fileDelivery \(error.localizedDescription)".write(to: result, atomically: true, encoding: .utf8) }
+                return
+            }
+            if process.arguments.contains("--verify-reference-diagnostic") {
+                let report = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("reference-diagnostic-\(run.uuidString).txt")
+                do {
+                    guard let url = SelfTestFixture.url(named: "arch-p1.1-broken", ext: "rad3d") else {
+                        throw CocoaError(.fileNoSuchFile)
+                    }
+                    let source = PlateSession()
+                    let (state, values) = try await source.load(url)
+                    session = source
+                    adoptProject(state, values: values, url: nil)
+                    showLibrary = true
+                    for _ in 0..<100 {
+                        if dependencySummary?.failedID == 2 && !repairInputs.isEmpty { break }
+                        try await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                    guard showLibrary, dependencySummary?.failedID == 2, let input = repairInputs.first else {
+                        throw CocoaError(.coderInvalidValue)
+                    }
+                    if process.arguments.contains("--verify-rebind") {
+                        let previewOnly = process.arguments.contains("--show-rebind-preview")
+                        try await verifyRebindFlow(input, stopAtPreview: previewOnly)
+                        let text = previewOnly ? "PASS preview" : "PASS rebind cancel=1 ambiguous=1 confirm=1 reopen=1 undo=1 redo=1"
+                        try text.write(to: report, atomically: true, encoding: .utf8)
+                        return
+                    }
+                    try "PASS referenceDiagnostic feature=2".write(to: report, atomically: true, encoding: .utf8)
+                } catch {
+                    try? "FAIL referenceDiagnostic \(error.localizedDescription)"
+                        .write(to: report, atomically: true, encoding: .utf8)
+                }
                 return
             }
             if process.arguments.contains("--verify-pending-rebuild") {

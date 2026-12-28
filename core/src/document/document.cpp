@@ -1,4 +1,5 @@
 #include <rad3d/document.hpp>
+#include "references.hpp"
 #include "../sketch/edit_tools.hpp"
 #include <rad3d/advanced.hpp>
 #include <rad3d/regions.hpp>
@@ -12,8 +13,10 @@
 #include <iomanip>
 #include <limits>
 #include <map>
+#include <optional>
 #include <random>
 #include <sstream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -171,6 +174,36 @@ bool matchFaceFingerprint(const FaceFingerprint& refFace,
 Point crossProduct(Point a,Point b) {
     return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};
 }
+
+// A dimension edit moves a rectangular extrusion's cap centre by half the
+// corner displacement. Derive the correspondence from the two sketches, not
+// from the closest face or a persistent interpretation of the old face index.
+struct RectangularCapResize {
+    Point normal;
+    Point shift;
+};
+
+std::optional<RectangularCapResize> rectangularCapResize(const Sketch& before,const Sketch& after) {
+    const auto& plane=before.plane;
+    if (before.id!=after.id || before.support.faceBound() || after.support.faceBound() ||
+        before.support.datum!=after.support.datum || before.profiles.size()!=1 || after.profiles.size()!=1 ||
+        distanceBetween(plane.origin,after.plane.origin)>1e-9 ||
+        distanceBetween(plane.right,after.plane.right)>1e-9 ||
+        distanceBetween(plane.normal,after.plane.normal)>1e-9 ||
+        std::abs(lengthOf(plane.normal)-1)>1e-9 || std::abs(lengthOf(plane.right)-1)>1e-9 ||
+        std::abs(dot(plane.normal,plane.right))>1e-9) return {};
+    const auto& a=before.profiles.front();
+    const auto& b=after.profiles.front();
+    if (!a.rectangleShape() || !b.rectangleShape() || a.construction || b.construction ||
+        a.start.u!=b.start.u || a.start.v!=b.start.v) return {};
+    const UV old=a.chain[1].end, next=b.chain[1].end;
+    if ((old.u-a.start.u)*(next.u-b.start.u)<=0 ||
+        (old.v-a.start.v)*(next.v-b.start.v)<=0) return {};
+    const double du=(next.u-old.u)/2, dv=(next.v-old.v)/2;
+    const Point u=plane.right,v=crossProduct(plane.normal,u);
+    return RectangularCapResize{plane.normal,{du*u.x+dv*v.x,du*u.y+dv*v.y,du*u.z+dv*v.z}};
+}
+
 Point rotateAround(Point p,Point center,Point axis,double angle) {
     const Point rel=subtract(p,center);
     const Point turned=crossProduct(axis,rel);
@@ -472,7 +505,7 @@ bool matchEdgeReference(const EdgeReference& ref,const EdgeFingerprint& cand,dou
 }
 
 // Maps stored edge references to current one-based edge indices on `solid`.
-// Ties are broken deterministically toward the lower edge index.
+// Multiple geometric matches require explicit selection.
 std::vector<int> mapEdgeReferences(const Solid& solid,const std::vector<EdgeReference>& refs) {
     const int count=solid.edgeCount();
     std::vector<int> mapped;
@@ -480,15 +513,13 @@ std::vector<int> mapEdgeReferences(const Solid& solid,const std::vector<EdgeRefe
     for (std::size_t index=0;index<refs.size();++index) {
         const EdgeReference& ref=refs[index];
         int best=0;
-        double bestScore=0;
+
         for (int edge=1;edge<=count;++edge) {
             const EdgeFingerprint candidate=solid.edgeFingerprint(edge);
             double score=0;
             if (!matchEdgeReference(ref,candidate,score)) continue;
-            if (best==0 || score<bestScore-1e-12) {
-                best=edge;
-                bestScore=score;
-            }
+            if (best) throw std::runtime_error("Edge reference ambiguous: edgeRef["+std::to_string(index)+"]");
+            best=edge;
         }
         if (best==0) {
             std::ostringstream message;
@@ -497,6 +528,7 @@ std::vector<int> mapEdgeReferences(const Solid& solid,const std::vector<EdgeRefe
                    <<"；边引用已失效，请重新指定";
             throw std::runtime_error(message.str());
         }
+        if (std::ranges::find(mapped,best)!=mapped.end()) throw std::runtime_error("Repeated edge input");
         mapped.push_back(best);
     }
     return mapped;
@@ -524,12 +556,104 @@ std::string makeIdentity() {
 }
 }
 
+std::vector<std::vector<int>> Document::matchingEdgeSlots(int body,const std::vector<EdgeReference>& refs) const {
+    const auto& solid=get(body).solid;
+    const int count=solid.edgeCount();
+    std::vector<std::vector<int>> result(refs.size());
+    for (int edge=1;edge<=count;++edge) {
+        const auto fingerprint=solid.edgeFingerprint(edge);
+        for (size_t i=0;i<refs.size();++i) {
+            double score=0;
+            if (matchEdgeReference(refs[i],fingerprint,score)) result[i].push_back(edge);
+        }
+    }
+    return result;
+}
+
+std::vector<int> Document::matchingEdges(int body,const EdgeReference& ref) const {
+    const auto& solid=get(body).solid;
+    const int count=solid.edgeCount();
+    std::vector<int> matches;
+    for (int edge=1;edge<=count;++edge) {
+        double score=0;
+        if (matchEdgeReference(ref,solid.edgeFingerprint(edge),score)) matches.push_back(edge);
+    }
+    return matches;
+}
+
+Document::Session::Session() {
+    static std::atomic<std::uint64_t> next{0};
+    value=++next;
+}
+
 Document::Document() : identity(makeIdentity()) {}
+
+Document Document::independentCopy() const {
+    requireDeliverableHistory();
+    Document fork=*this;
+    fork.identity=makeIdentity();
+    fork.savedId.clear();
+    fork.savedRevision=0;
+    if (fork.identity==identity) throw std::runtime_error("Cannot allocate independent document ID");
+    return fork;
+}
+
+namespace {
+template<class Fn>
+void visitElements(auto& sketch,Fn fn) {
+    for (auto& profile:sketch.profiles) {
+        fn(profile.elementId);
+        for (auto& edge:profile.chain) fn(edge.elementId);
+    }
+}
+
+// Preserve identities only within the same sketch. A newly inserted copy
+// must not inherit its source's identity, even across an undo branch.
+std::uint64_t assignElements(Document::Sketches& incoming,const Document::Sketches& previous,
+                             std::uint64_t next,bool restoring) {
+    std::set<std::uint64_t> seen;
+    if (restoring) {
+        for (const auto& sketch:incoming) visitElements(sketch,[&](auto id) {
+            if (id==UINT64_MAX || (id && !seen.insert(id).second))
+                throw std::invalid_argument("Invalid or duplicate sketch element identity");
+            next=std::max(next,id+1);
+        });
+    }
+    for (auto& sketch:incoming) {
+        auto old=std::ranges::find(previous,sketch.id,&Sketch::id);
+        std::map<std::uint64_t,std::uint64_t> owners;
+        if (old!=previous.end()) for (const auto& p:old->profiles) {
+            owners.emplace(p.elementId,0);
+            for (const auto& edge:p.chain) owners.emplace(edge.elementId,p.elementId);
+        }
+        auto bind=[&](std::uint64_t& id,std::uint64_t owner) {
+            if (id && restoring) return;
+            if (id && old!=previous.end()) {
+                auto found=owners.find(id);
+                if (found!=owners.end() && found->second!=owner)
+                    throw std::invalid_argument("Sketch element identity changed owner");
+                if (!seen.insert(id).second)
+                    throw std::invalid_argument("Duplicate sketch element identity");
+                if (found!=owners.end()) return;
+            }
+            if (next==UINT64_MAX) throw std::overflow_error("Sketch element IDs exhausted");
+            id=next++;
+        };
+        for (auto& profile:sketch.profiles) {
+            bind(profile.elementId,0);
+            for (auto& edge:profile.chain) bind(edge.elementId,profile.elementId);
+        }
+    }
+    return next;
+}
+}
 
 const Body& Document::get(int id) const { return *findBody(current,id); }
 
-std::size_t Document::estimate(const Bodies& bodies,const Sketches& sketches) {
+std::size_t Document::estimate(const Bodies& bodies,const Sketches& sketches) const {
     std::size_t total=64;
+    for (const auto& feature:features.list)
+        total+=Solid::traceBytes(feature.evolution);
     for (const auto& body:bodies)
         total+=96+body.name.size()*2+body.solid.estimatedBytes();
     for (const auto& sketch:sketches) {
@@ -548,14 +672,22 @@ void Document::commit(Bodies next) {
 }
 
 void Document::commit(Bodies next,Sketches sketches) {
+    const auto allocated=assignElements(sketches,drawings,elementWatermark,false);
+    if (rev==UINT64_MAX) throw std::overflow_error("Document revisions exhausted");
     auto bytes=estimate(current,drawings);
+    // Finish potentially throwing allocations before invalidating redo or moving live data.
+    Snapshot prior{{},{},features,bytes};
+    past.reserve(past.size()+1);
     for (const auto& snapshot:future) historyMemory-=snapshot.bytes;
     future.clear();
-    past.push_back({std::move(current),std::move(drawings),features,bytes});
+    prior.bodies=std::move(current);
+    prior.sketches=std::move(drawings);
+    past.push_back(std::move(prior));
     historyMemory+=bytes;
     trimHistory();
     current = std::move(next);
     drawings=std::move(sketches);
+    elementWatermark=allocated;
     ++rev;
 }
 
@@ -584,7 +716,7 @@ int Document::add(std::wstring name, Solid solid) {
 }
 
 Document Document::restore(Bodies bodies,int next,Sketches sketches,int nextSketch,
-                           std::string documentId,std::uint64_t revision) {
+                           std::string documentId,std::uint64_t revision,int featureFloor,std::uint64_t elementFloor) {
     int last=0;
     for (const auto& b : bodies) {
         if (b.id<=last || b.name.empty()) throw std::invalid_argument("Invalid body");
@@ -600,6 +732,9 @@ Document Document::restore(Bodies bodies,int next,Sketches sketches,int nextSket
             throw std::invalid_argument("Invalid document id");
         doc.identity=std::move(documentId);
     }
+    if (featureFloor<1 || !elementFloor) throw std::invalid_argument("Invalid identity counters");
+    doc.featureWatermark=featureFloor;
+    doc.elementWatermark=assignElements(sketches,{},elementFloor,true);
     doc.rev=revision;
     doc.current=std::move(bodies);
     doc.nextId=next;
@@ -776,9 +911,7 @@ const Sketch& Document::sketch(int id) const {
     return *it;
 }
 
-// Recipes store contour indices. Until profiles have persistent identities,
-// never follow a displaced section/region or silently select its former
-// neighbour.
+// Positional region and path slots must still name the original elements.
 static std::string sketchReferenceError(const FeatureHistory& history,const Sketch& before,
                                         const Sketch& after) {
     if (history.detached) return {};
@@ -787,6 +920,21 @@ static std::string sketchReferenceError(const FeatureHistory& history,const Sket
     auto ambiguous=[&](int index) {
         if (index<0 || size_t(index)>=old.size() || size_t(index)>=now.size()) return true;
         const size_t selected=size_t(index);
+        const auto& source=old[selected];
+        const auto& target=now[selected];
+        if (target.elementId) {
+            if (target.elementId!=source.elementId || source.chain.size()!=target.chain.size() ||
+                !refs::Snapshot::sameDirection(source,target)) return true;
+            if (!target.chain.empty()) {
+                auto first=std::ranges::find(source.chain,target.chain.front().elementId,&Segment::elementId);
+                if (first==source.chain.end()) return true;
+                const auto offset=size_t(first-source.chain.begin());
+                if (offset && (!source.closed() || !target.closed())) return true;
+                for (size_t i=0;i<target.chain.size();++i)
+                    if (target.chain[i].elementId!=source.chain[(offset+i)%source.chain.size()].elementId)
+                        return true;
+            }
+        } else if (std::ranges::count(now,0,&Profile::elementId)>1) return true;
         using sketch_tools::sameProfileGeometry;
         if (sameProfileGeometry(old[selected],now[selected])) return false;
         if (old.size()!=now.size()) return true;
@@ -796,6 +944,10 @@ static std::string sketchReferenceError(const FeatureHistory& history,const Sket
         }
         return false;
     };
+    // Legacy regions are positions among filled cells, not contour IDs.
+    // A construction toggle or nesting edit can reassign a valid position
+    // even when the contours themselves have not been reordered.
+    std::optional<regions::Result> oldRegions, newRegions;
     for (const auto& f:history.list) {
         if (f.kind==FeatureKind::Loft || f.kind==FeatureKind::Sweep) {
             if ((f.sketchId==before.id && ambiguous(f.profileA)) ||
@@ -811,14 +963,20 @@ static std::string sketchReferenceError(const FeatureHistory& history,const Sket
                     return "Feature #"+std::to_string(f.id)+
                         ": sketch region reference is ambiguous; reselect the region";
             if (!f.regions.empty()) {
-                const auto oldRegions=regions::analyze(before.profiles);
+                if (!oldRegions) {
+                    oldRegions=regions::analyze(before.profiles);
+                    newRegions=regions::analyze(after.profiles);
+                }
                 for (int regionId:f.regions) {
-                    if (regionId<0 || regionId>=int(oldRegions.regions.size()))
+                    if (regionId<0 || regionId>=int(oldRegions->regions.size()) ||
+                        regionId>=int(newRegions->regions.size()))
                         return "Feature #"+std::to_string(f.id)+
                             ": sketch region reference is ambiguous; reselect the region";
-                    const auto& region=oldRegions.regions[size_t(regionId)];
-                    if (ambiguous(region.outer)) return "Feature #"+std::to_string(f.id)+
-                        ": sketch region reference is ambiguous; reselect the region";
+                    const auto& region=oldRegions->regions[size_t(regionId)];
+                    const auto& next=newRegions->regions[size_t(regionId)];
+                    if (region.outer!=next.outer || region.holes!=next.holes || ambiguous(region.outer))
+                        return "Feature #"+std::to_string(f.id)+
+                            ": sketch region reference is ambiguous; reselect the region";
                     for (int hole:region.holes)
                         if (ambiguous(hole)) return "Feature #"+std::to_string(f.id)+
                             ": sketch region reference is ambiguous; reselect the region";
@@ -881,7 +1039,7 @@ void Document::removeSketch(int id,bool independent) {
 
 int Document::formSketch(Sketch s,Solid solid,std::wstring name,int target) {
     // Stage both edits without publishing a temporary cutter or an extra undo step.
-    auto staged=restore(current,nextId,drawings,serial,identity,rev);
+    auto staged=restore(current,nextId,drawings,serial,identity,rev,featureWatermark,elementWatermark);
     s.visible=false;
     staged.putSketch(std::move(s));
     if (target) staged.cutProfile(target,solid);
@@ -894,7 +1052,7 @@ int Document::formSketch(Sketch s,Solid solid,std::wstring name,int target) {
 }
 
 int Document::mergeSketch(Sketch s,Solid tool,int target) {
-    auto staged=restore(current,nextId,drawings,serial,identity,rev);
+    auto staged=restore(current,nextId,drawings,serial,identity,rev,featureWatermark,elementWatermark);
     s.visible=false;
     staged.putSketch(std::move(s));
     auto& body=*findBody(staged.current,target);
@@ -914,6 +1072,7 @@ int Document::mergeSketch(Sketch s,Solid tool,int target) {
 
 void Document::undo() {
     if (!canUndo()) return;
+    if (rev==UINT64_MAX) throw std::overflow_error("Document revisions exhausted");
     auto bytes=estimate(current,drawings);
     historyMemory+=bytes;
     future.push_back({std::move(current),std::move(drawings),features,bytes});
@@ -927,6 +1086,7 @@ void Document::undo() {
 }
 void Document::redo() {
     if (!canRedo()) return;
+    if (rev==UINT64_MAX) throw std::overflow_error("Document revisions exhausted");
     auto bytes=estimate(current,drawings);
     historyMemory+=bytes;
     past.push_back({std::move(current),std::move(drawings),features,bytes});
@@ -945,10 +1105,6 @@ void Document::markDetachedIfActive(const char* reason) {
     if (features.list.empty() || features.detached) return;
     features.detached=true;
     features.detachReason=reason?reason:"Direct edit";
-}
-
-void Document::setFeatureHistory(FeatureHistory history) {
-    features=std::move(history);
 }
 
 const Feature& Document::feature(int id) const {
@@ -989,13 +1145,13 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
     const int target=newBody?0:request.targetBodyId;
     if (!newBody && target<=0)
         throw std::invalid_argument("Missing target body");
-    Document staged=restore(current,nextId,drawings,serial,identity,rev);
+    Document staged=restore(current,nextId,drawings,serial,identity,rev,featureWatermark,elementWatermark);
     Sketch s=request.sketch;
     std::string supportError;
     if (s.support.bound() && !staged.bindSketchSupport(s,supportError))
         throw std::invalid_argument(supportError);
     const int sketchId=staged.putSketch(s);
-    s.id=sketchId;
+    s=staged.sketch(sketchId); // use assigned element identities when constructing topology
     Solid tool=buildSketchTool(staged,s,request.operation,request.form,request.extent,request.reverse,request.regions,target,request.cell);
     int result=0;
     switch (request.operation) {
@@ -1014,7 +1170,7 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
     }
     for (auto& sketch:staged.drawings)
         if (sketch.id==sketchId) sketch.visible=request.keepSketchVisible;
-    if (!staged.refreshSketchSupports(staged.current,staged.drawings,false,supportError))
+    if (!staged.refreshSketchSupports(staged.current,staged.drawings,features.list,supportError))
         throw std::invalid_argument(supportError);
     FeatureHistory next=features;
     if (next.list.empty()) {
@@ -1024,12 +1180,14 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
         next.baseNextSketchId=serial;
         if (next.nextFeatureId<1) next.nextFeatureId=1;
     }
-    const int featureId=next.nextFeatureId;
+    const int featureId=std::max(next.nextFeatureId,featureWatermark);
+    if (featureId==INT_MAX) throw std::overflow_error("Feature IDs exhausted");
     Feature recorded;
     recorded.id=featureId;
     recorded.kind=FeatureKind::SketchForm;
     recorded.name=request.name;
     recorded.sketchId=sketchId;
+    recorded.createdSketch=request.sketch.id==0;
     recorded.form=request.form;
     recorded.operation=request.operation;
     recorded.extent=request.extent;
@@ -1038,6 +1196,8 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
     recorded.cell=request.cell;
     recorded.targetBodyId=target;
     recorded.resultBodyId=result;
+    recorded.outputBodies={result};
+    recorded.evolution=staged.get(result).solid.evolution_;
     next.list.push_back(std::move(recorded));
     next.nextFeatureId=featureId+1;
     next.detached=false;
@@ -1050,6 +1210,7 @@ int Document::applySketchFeature(const SketchFeatureRequest& request) {
     commit(std::move(nextBodies),std::move(nextSketches));
     nextId=newNextId;
     serial=newSerial;
+    featureWatermark=next.nextFeatureId;
     features=std::move(next);
     return result;
 }
@@ -1066,7 +1227,7 @@ int Document::applyProfilePair(FeatureKind kind,int sketchA,int profileA,int ske
     if (features.detached)
         throw std::runtime_error("Feature history is detached: direct edits prevent parametric rebuild");
     Solid solid=buildProfilePair(kind,sketch(sketchA),profileA,sketch(sketchB),profileB);
-    Document staged=restore(current,nextId,drawings,serial,identity,rev);
+    Document staged=restore(current,nextId,drawings,serial,identity,rev,featureWatermark,elementWatermark);
     const std::wstring name=(kind==FeatureKind::Sweep ? L"扫掠 " : L"放样 ")+std::to_wstring(staged.nextBodyId());
     const int result=staged.add(name,std::move(solid));
     FeatureHistory next=features;
@@ -1077,7 +1238,8 @@ int Document::applyProfilePair(FeatureKind kind,int sketchA,int profileA,int ske
         next.baseNextSketchId=serial;
         if (next.nextFeatureId<1) next.nextFeatureId=1;
     }
-    const int featureId=next.nextFeatureId;
+    const int featureId=std::max(next.nextFeatureId,featureWatermark);
+    if (featureId==INT_MAX) throw std::overflow_error("Feature IDs exhausted");
     Feature recorded;
     recorded.id=featureId;
     recorded.kind=kind;
@@ -1087,6 +1249,8 @@ int Document::applyProfilePair(FeatureKind kind,int sketchA,int profileA,int ske
     recorded.profileA=profileA;
     recorded.profileB=profileB;
     recorded.resultBodyId=result;
+    recorded.outputBodies={result};
+    recorded.evolution=staged.get(result).solid.evolution_;
     next.list.push_back(std::move(recorded));
     next.nextFeatureId=featureId+1;
     next.detached=false;
@@ -1099,6 +1263,7 @@ int Document::applyProfilePair(FeatureKind kind,int sketchA,int profileA,int ske
     commit(std::move(nextBodies),std::move(nextSketches));
     nextId=newNextId;
     serial=newSerial;
+    featureWatermark=next.nextFeatureId;
     features=std::move(next);
     return result;
 }
@@ -1111,7 +1276,7 @@ int Document::applyToolFeature(int target,const ToolParams& tool) {
     std::vector<EdgeReference> edgeRefs;
     if (tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer || tool.kind==ToolKind::RotateEdge)
         edgeRefs=captureEdgeReferences(target,tool.elements);
-    Document staged=restore(current,nextId,drawings,serial,identity,rev);
+    Document staged=restore(current,nextId,drawings,serial,identity,rev,featureWatermark,elementWatermark);
     const Solid beforeSolid=get(target).solid;
     const int result=staged.apply(target,tool);
     // Idempotent tools (e.g. axis-aligned Align) deliberately return without
@@ -1121,7 +1286,8 @@ int Document::applyToolFeature(int target,const ToolParams& tool) {
         return result;
     transformBoundSupports(staged.current,staged.drawings,target,tool,beforeSolid);
     std::string supportError;
-    if (!staged.refreshSketchSupports(staged.current,staged.drawings,false,supportError))
+    if (!staged.refreshSketchSupports(staged.current,staged.drawings,features.list,supportError,
+                                      tool.kind==ToolKind::Split?target:0))
         throw std::invalid_argument(supportError);
     FeatureHistory next=features;
     if (next.list.empty()) {
@@ -1131,7 +1297,8 @@ int Document::applyToolFeature(int target,const ToolParams& tool) {
         next.baseNextSketchId=serial;
         if (next.nextFeatureId<1) next.nextFeatureId=1;
     }
-    const int featureId=next.nextFeatureId;
+    const int featureId=std::max(next.nextFeatureId,featureWatermark);
+    if (featureId==INT_MAX) throw std::overflow_error("Feature IDs exhausted");
     Feature recorded;
     recorded.id=featureId;
     recorded.kind=FeatureKind::ToolApply;
@@ -1143,9 +1310,24 @@ int Document::applyToolFeature(int target,const ToolParams& tool) {
             return std::ranges::find(planes,id,&FaceFingerprint::index)==planes.end();
         });
     }
+    if ((!edgeRefs.empty() || isFaceIndexTool(tool.kind)) && !tool.elements.empty() &&
+        !features.list.empty() && tool.elements.size()<=1024) {
+        try {
+            recorded.selection=refs::Snapshot(*this).bindSelections(*this,
+                edgeRefs.empty()?refs::Target::Plane:refs::Target::Edge,target,tool.elements);
+        } catch (const std::invalid_argument&) {
+            // An exact operation remains storable even across an evidence gap.
+            recorded.selection.clear();
+        }
+    }
     recorded.edgeRefs=std::move(edgeRefs);
     recorded.targetBodyId=target;
     recorded.resultBodyId=result;
+    if (result==target || tool.kind==ToolKind::Split)
+        recorded.outputBodies.push_back(target);
+    for (auto i=current.size();i<staged.current.size();++i)
+        recorded.outputBodies.push_back(staged.current[i].id);
+    recorded.evolution=staged.get(result).solid.evolution_;
     next.list.push_back(std::move(recorded));
     next.nextFeatureId=featureId+1;
     next.detached=false;
@@ -1158,12 +1340,14 @@ int Document::applyToolFeature(int target,const ToolParams& tool) {
     commit(std::move(nextBodies),std::move(nextSketches));
     nextId=newNextId;
     serial=newSerial;
+    featureWatermark=next.nextFeatureId;
     features=std::move(next);
     return result;
 }
 
 DependencyGraph Document::dependencyGraph() const {
     DependencyGraph graph;
+    graph.scope=scope();
     graph.revision=rev;
     graph.hasFeatureHistory=!features.list.empty();
     graph.detached=features.detached;
@@ -1172,17 +1356,11 @@ DependencyGraph Document::dependencyGraph() const {
 
     std::vector<int> baseSketchIds;
     for (const auto& sketch:features.baseSketches) baseSketchIds.push_back(sketch.id);
-    auto producedBody=[&](int bodyId) {
-        for (const auto& f:features.list)
-            if (f.resultBodyId==bodyId) return f.id;
-        return 0;
-    };
-
     for (const auto& sketch:drawings) {
         int producer=0;
         if (std::find(baseSketchIds.begin(),baseSketchIds.end(),sketch.id)==baseSketchIds.end()) {
             for (const auto& f:features.list) {
-                if (f.kind==FeatureKind::SketchForm && f.sketchId==sketch.id) {
+                if (f.kind==FeatureKind::SketchForm && f.createdSketch && f.sketchId==sketch.id) {
                     producer=f.id;
                     break;
                 }
@@ -1190,24 +1368,54 @@ DependencyGraph Document::dependencyGraph() const {
         }
         graph.nodes.push_back({DependencyKind::Sketch,sketch.id,-1,producer,false,{}});
     }
-    for (const auto& body:current)
-        graph.nodes.push_back({DependencyKind::Body,body.id,-1,producedBody(body.id),false,{}});
+    std::map<int,std::size_t> bodyNodes;
+    for (const auto& body:current) {
+        bodyNodes.emplace(body.id,graph.nodes.size());
+        graph.nodes.push_back({DependencyKind::Body,body.id,-1,0,false,{}});
+    }
 
     std::vector<DependencyEdge> edges;
     auto addEdge=[&](const Feature& f,DependencyKind to,int id,DependencyRelation relation) {
         if (id<=0) return;
-        for (const auto& edge:edges) {
-            if (edge.fromId==f.id && edge.to==to && edge.toId==id && edge.relation==relation) return;
+        // All edges for the current feature are contiguous.
+        for (auto edge=edges.rbegin();edge!=edges.rend() && edge->fromId==f.id;++edge) {
+            if (edge->to==to && edge->toId==id && edge->relation==relation) return;
         }
         edges.push_back({DependencyKind::Feature,f.id,to,id,relation});
     };
     for (std::size_t i=0;i<features.list.size();++i) {
         const Feature& f=features.list[i];
         graph.nodes.push_back({DependencyKind::Feature,f.id,int(i),0,f.broken,f.error});
-        addEdge(f,DependencyKind::Sketch,f.sketchId,DependencyRelation::UsesSketch);
-        if (f.sketchIdB>0) addEdge(f,DependencyKind::Sketch,f.sketchIdB,DependencyRelation::UsesSketch);
+        // A target is an input, including a read-only supporting body or
+        // alignment reference. Only ProducesBody propagates a changed result.
+        const bool pair=f.kind==FeatureKind::Loft || f.kind==FeatureKind::Sweep;
+        for (int id : {f.kind==FeatureKind::ToolApply ? 0 : f.sketchId,pair ? f.sketchIdB : 0}) {
+            if (id<=0) continue;
+            addEdge(f,DependencyKind::Sketch,id,DependencyRelation::UsesSketch);
+            const auto input=std::ranges::find(drawings,id,&Sketch::id);
+            if (input!=drawings.end() && input->support.faceBound())
+                addEdge(f,DependencyKind::Body,input->support.body,DependencyRelation::TargetsBody);
+        }
+        if (f.kind==FeatureKind::ToolApply && f.tool.kind==ToolKind::Align && !f.tool.elements.empty())
+            addEdge(f,DependencyKind::Body,f.tool.elements.front(),DependencyRelation::TargetsBody);
         addEdge(f,DependencyKind::Body,f.targetBodyId,DependencyRelation::TargetsBody);
-        addEdge(f,DependencyKind::Body,f.resultBodyId,DependencyRelation::ProducesBody);
+        auto output=[&](int body) {
+            if (body!=f.targetBodyId && body>=features.baseNextId) {
+                if (auto node=bodyNodes.find(body);node!=bodyNodes.end()) {
+                    auto& producer=graph.nodes[node->second].producedByFeature;
+                    if (!producer) producer=f.id;
+                }
+            }
+            addEdge(f,DependencyKind::Body,body,DependencyRelation::ProducesBody);
+        };
+        if (f.outputBodies.empty()) output(f.resultBodyId);
+        else for (int id:f.outputBodies) output(id);
+    }
+    std::map<int,int> writers;
+    for (const auto& edge:edges) {
+        if (edge.relation==DependencyRelation::TargetsBody)
+            graph.inputs.push_back({edge.toId,writers[edge.toId],edge.fromId});
+        if (edge.relation==DependencyRelation::ProducesBody) writers[edge.toId]=edge.fromId;
     }
     graph.edges=std::move(edges);
     return graph;
@@ -1324,17 +1532,31 @@ bool Document::resolveSketchSupport(Sketch& sketch,std::string& error) const {
     return resolveSketchSupport(current,sketch,error);
 }
 
-bool Document::refreshSketchSupports(const Bodies& bodies,Sketches& sketches,bool allowMissing,
-                                     std::string& error) const {
+bool Document::refreshSketchSupports(const Bodies& bodies,Sketches& sketches,const std::vector<Feature>& history,
+                                     std::string& error,int pendingSplit) const {
     error.clear();
     for (auto& sketch:sketches) {
         if (!sketch.support.bound()) continue;
         if (!sketch.support.datumBound() &&
             std::ranges::none_of(bodies,[&](const Body& b){ return b.id==sketch.support.body; })) {
-            if (allowMissing) continue;
             error="sketch #"+std::to_string(sketch.id)+": support body #"+
                   std::to_string(sketch.support.body)+" is missing";
             return false;
+        }
+        // A consumed sketch belongs to the input of its feature. After a
+        // split neither half alone represents that original supporting face.
+        // Replay resolves it against the prefix, never against a chosen half.
+        if (sketch.support.faceBound()) {
+            bool consumed=false, historical=false;
+            for (const auto& step:history) {
+                if (featureUsesSketch(step,sketch.id)) {
+                    consumed=true;
+                    historical=false;
+                }
+                if (consumed && step.kind==FeatureKind::ToolApply && step.tool.kind==ToolKind::Split &&
+                    step.targetBodyId==sketch.support.body) historical=true;
+            }
+            if (historical || (consumed && pendingSplit==sketch.support.body)) continue;
         }
         std::string detail;
         if (!resolveSketchSupport(bodies,sketch,detail)) {
@@ -1346,6 +1568,10 @@ bool Document::refreshSketchSupports(const Bodies& bodies,Sketches& sketches,boo
 }
 
 bool Document::updateFeature(int id,const Feature& updated,std::string& error) {
+    return updateRecipe(id,updated,error,nullptr);
+}
+
+bool Document::updateRecipe(int id,const Feature& updated,std::string& error,refs::Replay* control) {
     error.clear();
     auto it=std::ranges::find(features.list,id,&Feature::id);
     if (it==features.list.end()) {
@@ -1361,14 +1587,68 @@ bool Document::updateFeature(int id,const Feature& updated,std::string& error) {
               "（特征 ID 不匹配）";
         return false;
     }
-    if (updated.kind!=it->kind) {
+    if (updated.resultBodyId!=it->resultBodyId) {
+        error="Result body id mismatch";
+        return false;
+    }
+    if (updated.kind!=it->kind || (it->kind==FeatureKind::ToolApply && updated.tool.kind!=it->tool.kind)) {
         error="Feature kind cannot change for feature #"+std::to_string(id)+"（特征类型不能修改）";
+        return false;
+    }
+    if (updated.sketchId!=it->sketchId || updated.sketchIdB!=it->sketchIdB ||
+        updated.targetBodyId!=it->targetBodyId || updated.outputBodies!=it->outputBodies ||
+        updated.createdSketch!=it->createdSketch) {
+        error="Feature identity cannot be changed by a parameter edit";
+        return false;
+    }
+    if (updated.kind==FeatureKind::ToolApply &&
+        (updated.tool.kind==ToolKind::Fillet || updated.tool.kind==ToolKind::Chamfer ||
+         updated.tool.kind==ToolKind::RotateEdge) &&
+        (updated.edgeRefs.empty() || updated.edgeRefs.size()!=updated.tool.elements.size())) {
+        error="Missing edge input evidence";
         return false;
     }
     std::vector<Feature> recipe=features.list;
     for (auto& f:recipe) {
         if (f.id==id) {
             f=updated;
+            f.selection=it->selection;
+            if (f.kind==FeatureKind::ToolApply && (f.tool.kind==ToolKind::Linear ||
+                f.tool.kind==ToolKind::Circular) && f.tool.count!=it->tool.count &&
+                f.tool.count>=2 && f.tool.count<=100) {
+                int allocate=nextId;
+                auto slots=size_t(f.tool.count-1);
+                while (f.outputBodies.size()<slots) {
+                    if (allocate==INT_MAX) { error="Body identity exhausted"; return false; }
+                    f.outputBodies.push_back(allocate++);
+                }
+                f.outputBodies.resize(slots);
+                f.resultBodyId=f.outputBodies.back();
+            }
+            if ((f.tool.elements!=it->tool.elements || (it->broken && !f.edgeRefs.empty())) && f.kind==FeatureKind::ToolApply) {
+                f.selection.clear();
+                if ((!f.edgeRefs.empty() || isFaceIndexTool(f.tool.kind)) && !f.tool.elements.empty()) {
+                    auto prefix=*this;
+                    std::vector<Feature> before(features.list.begin(),it);
+                    if (!prefix.rebuildFeatureRecipe(std::move(before),false,error)) return false;
+                    if (!f.edgeRefs.empty()) {
+                        // An explicit pick on the final body has a different
+                        // local index from the corresponding prefix edge.
+                        f.tool.elements.clear();
+                        for (const auto& ref:f.edgeRefs) {
+                            auto matches=prefix.matchingEdges(f.targetBodyId,ref);
+                            if (matches.size()!=1) {
+                                error="Edge reference lost: missing or ambiguous input";
+                                return false;
+                            }
+                            f.tool.elements.push_back(matches.front());
+                        }
+                    }
+                    f.selection=refs::Snapshot(prefix).bindSelections(prefix,
+                        f.edgeRefs.empty()?refs::Target::Plane:refs::Target::Edge,f.targetBodyId,f.tool.elements);
+                }
+            }
+            f.createdSketch=it->createdSketch;
             f.broken=false;
             f.error.clear();
             // The cap moves with the signed extent. Keep its finishing edges
@@ -1399,12 +1679,18 @@ bool Document::updateFeature(int id,const Feature& updated,std::string& error) {
             break;
         }
     }
-    return rebuildFeatureRecipe(std::move(recipe),true,error);
+    if (control) {
+        auto start=std::chrono::steady_clock::now();
+        control->affected=dependencyGraph().affectedFeatures(DependencyKind::Feature,id);
+        control->graphMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    }
+    return rebuildFeatureRecipe(std::move(recipe),!control,error,nullptr,false,control,id);
 }
 
 // Diagnostic archives may intentionally carry a failed recipe alongside
 // the last valid solid. Do not publish that solid as the current design.
 void Document::requireDeliverableHistory() const {
+    if (previewOnly) throw std::runtime_error("Unconfirmed repair preview");
     const auto& history=featureHistory();
     if (history.needsRebuild)
         throw std::runtime_error("工程存在待重建的特征历史，请先重建特征后再保存或导出");
@@ -1432,7 +1718,11 @@ bool Document::updateFeatureSketch(const Sketch& replacement,std::string& error)
     })) throw std::invalid_argument("Sketch has no feature");
     error=sketchReferenceError(features,sketch(replacement.id),replacement);
     if (!error.empty()) return false;
-    return rebuildFeatureRecipe(features.list,false,error,&replacement);
+    // Allocate in a private candidate before OCCT sees the profile. Commit
+    // repeats this deterministic allocation from the unchanged high water mark.
+    Sketches candidate{replacement};
+    assignElements(candidate,drawings,elementWatermark,false);
+    return rebuildFeatureRecipe(features.list,false,error,&candidate.front());
 }
 
 bool Document::replaceSketch(const Sketch& replacement,bool rebuildIfReferenced,std::string& error) {
@@ -1517,7 +1807,32 @@ bool Document::replaceSketch(const Sketch& replacement,bool rebuildIfReferenced,
 }
 
 bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken,std::string& error,
-                                    const Sketch* replacement) {
+                                    const Sketch* replacement,bool strictInputs,refs::Replay* control,int editedId) {
+    const auto baseline=scope();
+    const auto generation=diagnosticGeneration;
+    const auto saved=savedId;
+    size_t retained=0;
+    if (control) for (const auto& step:recipe)
+        retained+=sizeof(Feature)+step.selection.size()*sizeof(refs::Binding)+
+            step.edgeRefs.size()*sizeof(EdgeReference)+Solid::traceBytes(step.evolution);
+    auto permitted=[&](const Document& candidate) {
+        if (control) {
+            if (control->cancelled && control->cancelled()) { error="Replay cancelled"; return false; }
+            auto bytes=retained+candidate.historyBytes()+2*candidate.estimate(candidate.current,candidate.drawings);
+            control->peakBytes=std::max(bytes,control->peakBytes);
+            if (bytes>control->byteLimit) { error="Replay memory budget exhausted"; return false; }
+        }
+        if (scope()!=baseline || generation!=diagnosticGeneration || saved!=savedId) {
+            error="Stale replay baseline";
+            return false;
+        }
+        return true;
+    };
+    if (!permitted(*this)) return false;
+    // Normal parameter edits and explicit rebuilds must not bypass the
+    // downstream evidence checks when recovering a diagnostic archive.
+    const bool recovering=std::ranges::any_of(features.list,&Feature::broken);
+    strictInputs = strictInputs || recovering;
     error.clear();
     if (features.detached) {
         error="Feature history is detached: direct edits prevent parametric rebuild（特征历史已分离）";
@@ -1528,13 +1843,35 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
         f.error.clear();
     }
     auto fail=[&](std::size_t index,const std::string& detail) {
+        if (scope()!=baseline || generation!=diagnosticGeneration || saved!=savedId) {
+            error="Stale replay baseline";
+            return false;
+        }
+        if (control) control->failed=recipe[index].id;
         Feature& failed=recipe[index];
         failed.broken=true;
         std::ostringstream message;
         message<<"Feature #"<<failed.id<<" '"<<toUtf8(failed.name)<<"': "<<detail;
         failed.error=message.str();
         error=failed.error;
-        if (storeBroken) features.list=std::move(recipe);
+        if (storeBroken) {
+            if (diagnosticGeneration==UINT64_MAX) throw std::overflow_error("Diagnostic generation exhausted");
+            ++diagnosticGeneration;
+            // Failed retries report their own error but cannot turn a trial
+            // prefix into evidence for the next attempt.
+            if (!recovering) {
+                // Publish only the failing diagnostic. Never install speculative
+                // array identities or evolution from successful prefix steps.
+                if (failed.id==editedId && features.list[index].outputBodies==failed.outputBodies &&
+                    features.list[index].tool.elements==failed.tool.elements) {
+                    failed.evolution=features.list[index].evolution;
+                    features.list[index]=std::move(failed);
+                } else {
+                    features.list[index].broken=true;
+                    features.list[index].error=error;
+                }
+            }
+        }
         return false;
     };
     // Executes one recorded feature on an isolated scratch/replay document.
@@ -1544,9 +1881,18 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
         Solid source;
         std::vector<int> elements;
         std::vector<FaceFingerprint> planar;
+        std::optional<RectangularCapResize> capResize;
     };
     auto runFeature=[&](Document& targetDoc,Feature& f,const Sketch* repl,
-                        const FaceReferenceSnapshot* faceRef) {
+                        const FaceReferenceSnapshot* faceRef,bool semantic=false) {
+        // An abandoned branch can leave gaps between allocated outputs.
+        for (int id:f.outputBodies) {
+            if (id==f.targetBodyId) continue;
+            if (std::ranges::find(targetDoc.current,id,&Body::id)!=targetDoc.current.end())
+                throw std::runtime_error("Reused body identity");
+            targetDoc.nextId=id;
+            break;
+        }
         if (f.kind==FeatureKind::SketchForm) {
             if (!validSketchOperation(f.operation))
                 throw std::invalid_argument("未知成型特征操作 (Unknown feature operation)");
@@ -1636,14 +1982,47 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
             if (targetBody.solid.isMesh())
                 throw std::runtime_error("目标实体为网格 Target body #"+std::to_string(target)+" is a mesh");
             ToolParams tool=f.tool;
-            const bool remap=(tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer || tool.kind==ToolKind::RotateEdge) && !f.edgeRefs.empty();
-            if (remap) tool.elements=mapEdgeReferences(targetBody.solid,f.edgeRefs);
+            const bool remap=tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer || tool.kind==ToolKind::RotateEdge;
+            if (remap && (f.edgeRefs.empty() || f.edgeRefs.size()!=tool.elements.size()))
+                throw std::runtime_error("Missing edge input evidence");
+            if (semantic) {
+                if (remap) {
+                    if (f.edgeRefs.size()!=tool.elements.size()) throw std::runtime_error("Edge input count mismatch");
+                    for (size_t i=0;i<tool.elements.size();++i) {
+                        double score=0;
+                        if (matchEdgeReference(f.edgeRefs[i],targetBody.solid.edgeFingerprint(tool.elements[i]),score))
+                            continue;
+                        // A verified dimensional edit can change a rim radius
+                        // or move a wall. Only refresh the metric witness when
+                        // that actual source participates in this replacement.
+                        const auto& incident=f.selection.at(i).origin.incident;
+                        if (!repl || !std::ranges::any_of(incident,[&](const auto& source){
+                                return source.sketch==repl->id;
+                            }))
+                            throw std::runtime_error("Edge reference lost: edgeRef["+std::to_string(i)+"] evidence mismatch");
+                        f.edgeRefs[i]=targetDoc.captureEdgeReferences(target,{tool.elements[i]}).front();
+                    }
+                }
+                if (tool.kind==ToolKind::PushPull)
+                    tool.vector=targetBody.solid.facePlane(tool.elements.at(0)).normal;
+            } else if (strictInputs && (tool.kind==ToolKind::Fillet || tool.kind==ToolKind::Chamfer ||
+                                 tool.kind==ToolKind::RotateEdge)) {
+                if (f.edgeRefs.empty() || f.edgeRefs.size()!=tool.elements.size())
+                    throw std::runtime_error("Edge provenance unavailable");
+                tool.elements.clear();
+                for (const auto& ref:f.edgeRefs) {
+                    auto matches=targetDoc.matchingEdges(target,ref);
+                    if (matches.size()!=1 || std::ranges::find(tool.elements,matches.front())!=tool.elements.end())
+                        throw std::runtime_error("Edge reference: missing, ambiguous or repeated edge input");
+                    tool.elements.push_back(matches.front());
+                }
+            } else if (remap) tool.elements=mapEdgeReferences(targetBody.solid,f.edgeRefs);
             // Face-index tools (Shell/PushPull/OffsetFaces) carry no persisted face fingerprint
             // field. When this feature's element selection was not explicitly edited by the
             // caller, remap planar references from the reference pre-feature body using
             // planarFaceFingerprints and fail explicitly when no unique match exists.
             const bool faceTool=isFaceIndexTool(tool.kind);
-            if (faceTool && faceRef && tool.elements==faceRef->elements && !tool.elements.empty()) {
+            if (!semantic && faceTool && faceRef && tool.elements==faceRef->elements && !tool.elements.empty()) {
                 const auto curPlanar=targetBody.solid.planarFaceFingerprints();
                 for (std::size_t pos=0;pos<tool.elements.size();++pos) {
                     const int originalId=tool.elements[pos];
@@ -1657,15 +2036,34 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                         tool.elements[pos]=resolved;
                         continue;
                     }
-                    FaceFingerprint resolved{};
-                    if (!matchFaceFingerprint(*expected,curPlanar,resolved))
+                    FaceFingerprint reference=*expected, resolved{};
+                    if (faceRef->capResize) {
+                        const auto& resize=*faceRef->capResize;
+                        if (curPlanar.size()!=6 || std::ranges::count_if(curPlanar,[&](const auto& face){
+                                return dot(face.normal,reference.normal)>1.0-1e-5;
+                            })!=1)
+                            throw std::runtime_error("Face reference ambiguous after extrusion resize");
+                        reference.anchor.x+=resize.shift.x;
+                        reference.anchor.y+=resize.shift.y;
+                        reference.anchor.z+=resize.shift.z;
+                    }
+                    if (!matchFaceFingerprint(reference,curPlanar,resolved) ||
+                        (faceRef->capResize && distanceBetween(reference.planeOrigin,resolved.planeOrigin)>kSupportPlaneTolerance))
                         throw std::runtime_error("面引用已失效或存在歧义，请重新指定 (Face reference ambiguous or lost after upstream topology change)");
                     tool.elements[pos]=resolved.index;
                     if (tool.kind==ToolKind::PushPull) tool.vector=resolved.normal;
                 }
             }
             const Solid beforeSolid=targetBody.solid;
-            const int result=targetDoc.apply(target,tool);
+            const auto beforeCount=targetDoc.current.size();
+            int result=targetDoc.apply(target,tool);
+            if (tool.kind==ToolKind::Linear || tool.kind==ToolKind::Circular) {
+                if (f.outputBodies.size()!=targetDoc.current.size()-beforeCount)
+                    throw std::runtime_error("Array output count mismatch");
+                for (size_t i=0;i<f.outputBodies.size();++i)
+                    targetDoc.current[beforeCount+i].id=f.outputBodies[i];
+                result=f.outputBodies.back();
+            }
             transformBoundSupports(targetDoc.current,targetDoc.drawings,target,tool,beforeSolid);
             if (result!=f.resultBodyId) {
                 std::ostringstream message;
@@ -1673,10 +2071,17 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                        <<" but replay produced #"<<result<<"（结果实体编号不匹配）";
                 throw std::runtime_error(message.str());
             }
-            if (faceTool) f.tool.elements=tool.elements;
+            if (faceTool || semantic) f.tool.elements=tool.elements;
         } else {
             throw std::invalid_argument("未知特征类型 (Unknown feature kind)");
         }
+        std::ranges::sort(targetDoc.current,{},&Body::id);
+        if (!targetDoc.current.empty()) {
+            const int last=targetDoc.current.back().id;
+            if (last==INT_MAX) throw std::overflow_error("Body identity exhausted");
+            targetDoc.nextId=last+1;
+        }
+        f.evolution=targetDoc.get(f.resultBodyId).solid.evolution_;
         f.broken=false;
         f.error.clear();
     };
@@ -1684,7 +2089,7 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
     Document scratch;
     try {
         scratch=restore(features.baseBodies,features.baseNextId,features.baseSketches,
-                        features.baseNextSketchId,identity,0);
+                        features.baseNextSketchId,identity,0,featureWatermark,elementWatermark);
     } catch (const Standard_Failure& e) {
         const std::string detail=occtFailureText(e);
         error="几何内核基准快照异常 (Invalid feature base snapshot kernel error)"+(detail.empty()?std::string():": "+detail);
@@ -1696,16 +2101,15 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
         error="Invalid feature base snapshot: unknown exception（特征基准快照无效）";
         return false;
     }
-    // Independent sketches live in the same document as the feature history.
-    // A sketch created after the feature base (or an unrelated object edited
-    // while a parametric body exists) must remain available during replay.
-    // Start from the current sketch set instead of requiring every sketch to
-    // have been born from a feature in exact serial order, and keep the live
-    // sketch counter so ids are not reused after a rebuild.
-    for (const auto& live:drawings) {
-        if (!hasSketch(scratch,live.id)) scratch.drawings.push_back(live);
-    }
-    scratch.serial=std::max(scratch.serial,serial);
+    // Feature inputs are the live sketches. A base sketch may already have
+    // acquired new profiles. Seeding it from the old recipe would allocate
+    // those identities again during the second replay.
+    auto seedSketches=[&](Document& target) {
+        target.drawings=drawings;
+        target.serial=std::max(target.serial,serial);
+    };
+    seedSketches(scratch);
+    scratch.setHistoryBudget(1,1);
 
     // Reference pass over the committed recipe (features.list) to capture the
     // pre-feature shapes for unchanged face selections. A failed replay
@@ -1717,25 +2121,44 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
     if (hasFaceTool && !features.list.empty()) {
         try {
             Document ref=restore(features.baseBodies,features.baseNextId,features.baseSketches,
-                                 features.baseNextSketchId,identity,0);
-            for (const auto& live:drawings) {
-                if (!hasSketch(ref,live.id)) ref.drawings.push_back(live);
-            }
-            ref.serial=std::max(ref.serial,serial);
+                                 features.baseNextSketchId,identity,0,featureWatermark,elementWatermark);
+            seedSketches(ref);
+            ref.setHistoryBudget(1,1);
+            // Only propagate through uninterrupted cap pushes on the same
+            // extrusion. Operations on other bodies do not break this chain.
+            std::map<int,RectangularCapResize> resizedBodies;
             const std::size_t limit=std::min(recipe.size(),features.list.size());
             for (std::size_t i=0;i<limit;++i) {
+                if (!permitted(ref)) return false;
                 Feature rf=features.list[i];
                 if (rf.id!=recipe[i].id) break;
+                if (replacement && !features.needsRebuild && rf.kind==FeatureKind::SketchForm &&
+                    rf.operation==FeatureOp::NewBody && rf.form==0 && rf.sketchId==replacement->id) {
+                    if (auto resize=rectangularCapResize(sketch(rf.sketchId),*replacement))
+                        resizedBodies.emplace(rf.resultBodyId,*resize);
+                }
+                auto resized=resizedBodies.find(rf.targetBodyId);
+                bool continuesCap=false;
                 if (recipe[i].kind==FeatureKind::ToolApply && isFaceIndexTool(recipe[i].tool.kind) &&
                     rf.kind==FeatureKind::ToolApply && rf.targetBodyId==recipe[i].targetBodyId) {
                     const auto it=std::ranges::find(ref.bodies(),rf.targetBodyId,&Body::id);
                     if (it!=ref.bodies().end() && !it->solid.isMesh()) {
-                        FaceReferenceSnapshot snap{it->solid,{}, {}};
+                        FaceReferenceSnapshot snap{it->solid,{}, {},{}};
                         snap.elements=rf.tool.elements;
                         snap.planar=it->solid.planarFaceFingerprints();
+                        if (resized!=resizedBodies.end() && rf.tool.kind==ToolKind::PushPull &&
+                            snap.elements.size()==1 && snap.planar.size()==6) {
+                            const auto cap=std::ranges::find(snap.planar,snap.elements.front(),&FaceFingerprint::index);
+                            if (cap!=snap.planar.end() && std::abs(dot(cap->normal,resized->second.normal))>1.0-1e-5) {
+                                snap.capResize=resized->second;
+                                continuesCap=true;
+                            }
+                        }
+                        if (control) retained+=snap.source.estimatedBytes()+snap.planar.size()*sizeof(FaceFingerprint);
                         faceRefByStep.emplace(i,std::move(snap));
                     }
                 }
+                if (!continuesCap && resized!=resizedBodies.end()) resizedBodies.erase(resized);
                 if (rf.broken) break;
                 runFeature(ref,rf,nullptr,nullptr);
             }
@@ -1747,12 +2170,63 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
     for (std::size_t index=0;index<recipe.size();++index) {
         Feature& f=recipe[index];
         try {
+            if (!permitted(scratch)) return false;
+            auto started=std::chrono::steady_clock::now();
+            const bool semantic=!f.selection.empty();
+            if (semantic && f.selection.size()!=f.tool.elements.size())
+                return fail(index,"Missing or repeated edge input / face input");
+            if (strictInputs && f.kind==FeatureKind::ToolApply && isFaceIndexTool(f.tool.kind) &&
+                !f.tool.elements.empty() && !faceRefByStep.contains(index))
+                return fail(index,"Face evidence unavailable after failed feature");
+            if (semantic) {
+                Document prefix=restore(scratch.current,scratch.nextId,scratch.drawings,scratch.serial,
+                                        identity,0,featureWatermark,scratch.elementWatermark);
+                prefix.features.list.assign(recipe.begin(),recipe.begin()+index);
+                refs::Snapshot lookup(prefix);
+                const bool face=isFaceIndexTool(f.tool.kind);
+                const auto target=face?refs::Target::Plane:refs::Target::Edge;
+                std::vector<int> elements;
+                for (const auto& member:f.selection) {
+                    auto resolved=lookup.resolve(prefix,{1,identity,{},target,member.origin.role,
+                                                        refs::Quantity::Single,1,{member}});
+                    if (resolved.verdict!=refs::Verdict::Unique || resolved.owners.front()!=f.targetBodyId ||
+                        std::ranges::find(elements,resolved.indices.front())!=elements.end())
+                        return fail(index,(face?std::string("Face reference ambiguous or lost: "):
+                                "Edge reference lost: edgeRef["+std::to_string(elements.size())+"] ")+resolved.reason);
+                    elements.push_back(resolved.indices.front());
+                }
+                f.tool.elements=std::move(elements);
+            }
             auto it=faceRefByStep.find(index);
             const FaceReferenceSnapshot* snap=it==faceRefByStep.end()?nullptr:&it->second;
-            if (!snap && f.kind==FeatureKind::ToolApply && f.tool.kind==ToolKind::OffsetFaces &&
+            if (!semantic && !snap && f.kind==FeatureKind::ToolApply &&
+                isFaceIndexTool(f.tool.kind) && !f.tool.elements.empty())
+                return fail(index,"Face evidence unavailable after failed feature");
+            if (!semantic && !snap && f.kind==FeatureKind::ToolApply && f.tool.kind==ToolKind::OffsetFaces &&
                 index<features.list.size() && f.tool.elements==features.list[index].tool.elements)
                 return fail(index,"Offset face reference unavailable; reselect the faces");
-            runFeature(scratch,f,replacement,snap);
+            if (!semantic && f.kind==FeatureKind::ToolApply && isFaceIndexTool(f.tool.kind) &&
+                !f.tool.elements.empty() && std::any_of(recipe.begin(),recipe.begin()+index,[&](const auto& prev) {
+                    if (prev.kind!=FeatureKind::ToolApply || prev.tool.kind!=ToolKind::Split) return false;
+                    const auto& old=feature(prev.id).tool;
+                    return (prev.tool.value!=old.value || prev.tool.axis!=old.axis ||
+                        prev.tool.vector.x!=old.vector.x || prev.tool.vector.y!=old.vector.y ||
+                        prev.tool.vector.z!=old.vector.z) &&
+                        std::ranges::find(prev.outputBodies,f.targetBodyId)!=prev.outputBodies.end();
+                })) return fail(index,"Face reference ambiguous after split; specify an output side");
+            auto resolved=std::chrono::steady_clock::now();
+            runFeature(scratch,f,replacement,snap,semantic);
+            for (int id:f.outputBodies) {
+                const auto metrics=scratch.get(id).solid.metrics();
+                if (metrics.solid_count<1 || !std::isfinite(metrics.volume_mm3) || metrics.volume_mm3<=0 ||
+                    !std::ranges::all_of(metrics.size_mm,[](double mm){return std::isfinite(mm) && mm>0;}))
+                    return fail(index,"Invalid exact output");
+            }
+            if (control) {
+                control->resolveMs+=std::chrono::duration<double,std::milli>(resolved-started).count();
+                control->geometryMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-resolved).count();
+            }
+            if (!permitted(scratch)) return false;
         } catch (const Standard_Failure& e) {
             const std::string detail=occtFailureText(e);
             return fail(index,"几何内核运算失败 (Kernel failure)"+(detail.empty()?std::string():": "+detail));
@@ -1793,7 +2267,7 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
     }
     if (!recipe.empty()) {
         std::string supportError;
-        if (!scratch.refreshSketchSupports(scratch.current,scratch.drawings,false,supportError))
+        if (!scratch.refreshSketchSupports(scratch.current,scratch.drawings,recipe,supportError))
             return fail(recipe.size()-1,supportError);
     }
     FeatureHistory next=features;
@@ -1801,9 +2275,27 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
     next.detached=false;
     next.detachReason.clear();
     next.needsRebuild=false;
+    if (!next.list.empty() && next.list.size()==features.list.size()) {
+        try {
+            auto start=std::chrono::steady_clock::now();
+            scratch.setFeatureHistory(next);
+            const auto graph=scratch.dependencyGraph();
+            if (control) {
+                if (!control->affected.empty()) {
+                    auto also=graph.affectedFeatures(DependencyKind::Feature,control->affected.front());
+                    for (int id:also)
+                        if (std::ranges::find(control->affected,id)==control->affected.end())
+                            control->affected.push_back(id);
+                    std::ranges::sort(control->affected);
+                }
+                control->graphMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+            }
+        } catch (const std::exception& problem) { error=problem.what(); return false; }
+    }
+    if (!permitted(scratch)) return false;
     auto nextBodies=std::move(scratch.current);
     auto nextSketches=std::move(scratch.drawings);
-    const int newNextId=scratch.nextId;
+    const int newNextId=std::max(nextId,scratch.nextId);
     const int newSerial=scratch.serial;
     commit(std::move(nextBodies),std::move(nextSketches));
     nextId=newNextId;

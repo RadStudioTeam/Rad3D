@@ -9,9 +9,9 @@
 | 目录 | 负责 | 对应检查 |
 |---|---|---|
 | [core/include/rad3d](../../core/include/rad3d) | 公开 .h 为 C ABI，.hpp 为 C++ 接口；ARCH-E2 保持 23 个公开头原位且内容不变 | C11 头自包含、beta_c_api、两端桥接 |
-| [core/src/api](../../core/src/api)、[core/src/document](../../core/src/document)、[core/src/execution](../../core/src/execution) | API 转换、对象/特征/历史与依赖查询、异步预览任务；`preview_job.cpp` 仍仅非 Android 编译 | features、preview、undo、失败不变 |
+| [core/src/api](../../core/src/api)、[core/src/document](../../core/src/document)、[core/src/execution](../../core/src/execution) | API 转换、对象/特征/历史、依赖查询、私有引用快照及修复预演、异步预览任务；`preview_job.cpp` 仍仅非 Android 编译 | features、preview、undo、失败不变 |
 | [core/src/interaction](../../core/src/interaction) | 共享命中、选择、运动、识别、数值、三维意图及私有几何 helper；不依赖 OCCT 或客户端 | interaction.* 和两端探针 |
-| [core/src/sketch](../../core/src/sketch)、[core/src/geometry](../../core/src/geometry) | 草图关系与约束、编辑工具、几何构造、区域和实体运算及私有头 | constraints、regions、geometry、失败样件 |
+| [core/src/sketch](../../core/src/sketch)、[core/src/geometry](../../core/src/geometry) | 草图关系与约束、编辑工具、几何构造、区域和实体运算、拓扑来源与演化证据 | constraints、regions、geometry、失败样件 |
 | [core/src/storage](../../core/src/storage)、[core/src/exchange](../../core/src/exchange) | 工程归档、恢复与交换；STEP 实现还涉及 `geometry/solid.cpp` 与 `api/c_api.cpp` | files、recovery、features_io、STEP/STL 回读 |
 | [core/src/i18n](../../core/src/i18n)、[core/src/plugins](../../core/src/plugins) | 内核文案与受限开发插件（`plugins.cpp` 仍仅 WIN32 编译）；原生插件不作为 Agent 执行沙箱 | i18n、plugins、许可 |
 | [apps/ipad](../../apps/ipad) | App 入口，Home 首页，Editor 会话/建模/草图画布与工具，Projects 文件/存储，Adapters/Interaction 共享适配，DesignSystem 样式/图标，Localization 双语，Licenses 许可，Verification 自检，Bridge 转换，Viewport 渲染，Resources 资源 | [iPad 构建清单](../../apps/ipad/CMakeLists.txt)、模拟器、真机 |
@@ -47,7 +47,7 @@ ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁�
 
 ### ARCH-E7 收口与责任边界
 
-[ARCH-E7 收口交接报告](../reports/arch-e7-closeout.md) 汇总目标树、契约兼容表、迁移差异、未解除依赖例外、平台日志、责任人与逐批回退。E7 仅做文档、索引、状态与活动链接收口，已交验待维护者签收；E0 目标树与冻结清单的历史记录保留，Beta 候选未锁定、未发布，mixedSoak、MPL 逐文件声明、签名与人工验收等阻塞保留。
+[ARCH-E7 收口交接报告](../reports/arch-e7-closeout.md) 汇总目标树、契约兼容表、迁移差异、未解除依赖例外、平台日志、责任人与逐批回退。E7 仅做文档、索引、状态与活动链接收口，项目负责人已接受工程交付；E0 目标树与冻结清单的历史记录保留，Beta 候选未锁定、未发布，发布候选长稳、MPL 逐文件声明、签名与人工验收等阻塞保留。
 
 ### ARCH-E2 跨域私有依赖
 

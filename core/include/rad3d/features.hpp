@@ -4,8 +4,42 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <tuple>
 
 namespace rad3d {
+
+namespace refs {
+enum class Target { Region, Vertex, Edge, Plane, Surface };
+enum class Role { Profile, Start, End, Wall, Boundary, Intersection };
+enum class Geometry { Polygon, Circle, Ellipse, Curve, Planar, Cylindrical, Corner, Line };
+enum class Quantity { Single, OrderedSet };
+enum class Verdict { Unique, Invalid, Stale, Unsupported, Missing, Ambiguous };
+
+struct Origin {
+    int producer=0, slot=0, body=0, sketch=0;
+    std::uint64_t element=0, branch=0;
+    Role role=Role::Profile;
+    std::vector<Origin> incident;
+    bool operator<(const Origin& rhs) const {
+        return std::tie(producer,slot,body,sketch,element,branch,role) <
+               std::tie(rhs.producer,rhs.slot,rhs.body,rhs.sketch,rhs.element,rhs.branch,rhs.role);
+    }
+    bool operator==(const Origin&) const = default;
+};
+struct Witness {
+    Geometry geometry{};
+    Plane frame{};
+    int direction=1, winding=1;
+    std::vector<std::uint64_t> adjacent;
+    double first=0, last=1;
+    int toleranceVersion=1;
+    size_t boundaries=0;
+    std::vector<std::uint64_t> holes;
+    std::vector<Origin> border;
+    Point axis{};
+};
+struct Binding { Origin origin; Witness evidence; };
+}
 
 enum class FeatureKind : unsigned char { SketchForm=0, ToolApply=1, Loft=2, Sweep=3 };
 enum class FeatureOp : unsigned char { NewBody=0, Merge=1, CutDepth=2, ThroughCut=3 };
@@ -54,6 +88,14 @@ struct Feature {
     int sketchIdB=0;
     int profileA=0;
     int profileB=0;
+    // In operation order, including the retained half of a split.
+    std::vector<int> outputBodies;
+    bool createdSketch=false;
+    // Runtime only. Local indices refer to this operation and its output slots.
+    std::shared_ptr<const struct Evolution> evolution;
+    // Ordered semantic inputs. Empty means that the original operation could
+    // not prove lineage. Numeric tool indices alone do not authorize replay.
+    std::vector<refs::Binding> selection;
 };
 
 struct SketchFeatureRequest {

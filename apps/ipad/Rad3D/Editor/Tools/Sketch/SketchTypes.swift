@@ -33,6 +33,7 @@ struct SketchUV: Codable, Hashable {
 }
 
 struct SketchSegment: Codable, Equatable {
+    var elementId: String?
     var end: SketchUV
     var through: SketchUV?
     var restart: SketchUV?
@@ -213,6 +214,7 @@ func splineCurveSamples(_ points: [SketchUV], handles: [SketchUV] = [],
 }
 
 struct SketchProfile: Codable, Equatable {
+    var elementId: String?
     var start: SketchUV
     var radius: Double = 0
     var chain: [SketchSegment] = []

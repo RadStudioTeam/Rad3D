@@ -29,6 +29,33 @@ struct ModelItem: Identifiable {
     }
 }
 
+struct ReferenceDiagnosis: Decodable {
+    struct Selection: Codable, Equatable {
+        let version, feature, body, slot, index: Int
+        let document: String
+        let session, revision, generation, option: UInt64
+        let rebind: Bool
+        var value: Double?
+    }
+    struct Option: Decodable, Equatable, Identifiable {
+        let anchor: [Double]
+        let selection: Selection
+        let exclusion: String
+        var id: UInt64 { selection.option }
+        var point: SIMD3<Double> { SIMD3(anchor[0], anchor[1], anchor[2]) }
+    }
+    struct Input: Decodable, Equatable, Identifiable {
+        let feature, slot: Int
+        let target, reason: String
+        let blocked: [Int]
+        let options: [Option]
+        var id: Int { slot }
+        var eligible: [Option] { options.filter { $0.exclusion.isEmpty && $0.anchor.count == 3 } }
+    }
+    let version: Int
+    let inputs: [Input]
+}
+
 struct ModelEdit: Equatable {
     var op: Operation
     var body: Int32 = 0
@@ -60,6 +87,8 @@ struct ModelEdit: Equatable {
         return SIMD3(cos(a)*sin(b),sin(a)*sin(b),cos(b))
     }
     // Keep the picked face for the handle. Only the kernel update uses the feature ID.
+    var repairInput: ReferenceDiagnosis.Input?
+    var repairChoice: ReferenceDiagnosis.Option?
     var capFeature: Int32 = 0
     var originalExtent = 0.0
     var faceDisplacement: Double { amount - abs(originalExtent) }

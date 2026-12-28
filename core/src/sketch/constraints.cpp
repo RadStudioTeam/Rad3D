@@ -1981,7 +1981,10 @@ Result editDimension(Sketch& sketch, int contour, int edge, double value) {
         if (target.radius <= 0.0 && axisAlignedRectangle(target)) {
             const UV corner = target.start;
             const UV opposite = target.chain[1].end;
-            target = Profile::rectangle(corner, opposite);
+            // Normalize solver noise without replacing the profile or its edges.
+            const auto normalized = Profile::rectangle(corner, opposite);
+            for (size_t i=0;i<normalized.chain.size();++i)
+                target.chain[i].end=normalized.chain[i].end;
         }
         target.resizeElement(static_cast<size_t>(edge), value);
     } catch (const std::exception& error) {
@@ -2502,6 +2505,8 @@ void eraseSelection(Sketch& sketch, const std::vector<std::pair<int, int>>& elem
             std::rotate(kept.begin(), kept.begin() + static_cast<std::ptrdiff_t>(first), kept.end());
         }
         Profile rebuilt;
+        rebuilt.elementId = profile.elementId;
+        rebuilt.construction = profile.construction;
         rebuilt.start = profile.from(static_cast<size_t>(kept[0]));
         for (size_t k = 0; k < kept.size(); ++k) {
             const size_t index = static_cast<size_t>(kept[k]);

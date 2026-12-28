@@ -78,8 +78,10 @@ const rad3d::i18n::Entry kEntries[] = {
      L"Cannot restore: {}. Change the name above and try again."},
 
     // Autosave recovery candidates.
-    {L"该恢复快照不可读，无法恢复；可放弃该候选。",
-     L"Recovery snapshot unreadable; cannot restore. You can discard it."},
+    {L"该恢复快照不可读，无法恢复。",
+     L"Cannot restore an unreadable snapshot."},
+    {L"恢复记录已变化或无法清理，请检查刷新后的列表。",
+     L"The recovery record changed or could not be removed. Check the refreshed list."},
     {L"无法恢复自动保存候选：{}。", L"Cannot restore the autosave candidate: {}."},
     {L"该恢复候选没有可用的上次手动文件路径。",
      L"This recovery candidate has no last manual file path."},

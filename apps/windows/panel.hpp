@@ -145,6 +145,7 @@ private:
     bool dirty=false;
     std::uint64_t baseRevision=0;
     std::uint64_t autoRevision=0;
+    std::string autosaveId;
     std::uint64_t autosaveDue=0;
     bool autosaveArmed=false;
     SaveState saveState=SaveState::Clean;

@@ -2,7 +2,7 @@
 
 [按任务阅读](README.md) · [证据索引](reports/README.md) · [组织与清理规则](../AGENTS.md#文档组织与清理规则)
 
-共 **90 份**。按实际存在的已跟踪和未忽略新增文件统计，包含本页、许可和网站文档。历史修订通过 Git 查阅。
+共 **92 份**。按实际存在的已跟踪和未忽略新增文件统计，包含本页、许可和网站文档。历史修订通过 Git 查阅。
 
 ## 仓库根目录（8）
 
@@ -35,10 +35,11 @@
 
 - [docs/brand/README.md](brand/README.md) · Rad3D 品牌资产
 
-## docs/decisions（2）
+## docs/decisions（3）
 
 - [docs/decisions/0001-modeling.md](decisions/0001-modeling.md) · ADR 0001 · 共享建模核心与原生客户端
 - [docs/decisions/0002-readonly-dependency-queries.md](decisions/0002-readonly-dependency-queries.md) · ADR 0002 · 只读依赖与影响范围 C ABI 查询
+- [docs/decisions/0003-persistent-references.md](decisions/0003-persistent-references.md) · ADR 0003 · P2 持久引用、拓扑演化与重建
 
 ## docs/engineering（9）
 
@@ -61,18 +62,19 @@
 
 - [docs/references/a2-144/README.md](references/a2-144/README.md) · Rad3D A2 · 144 枚按钮图标定稿
 
-## docs/reports（49）
+## docs/reports（50）
 
 - [docs/reports/README.md](reports/README.md) · 验证报告索引
 - [docs/reports/android-read-scope.md](reports/android-read-scope.md) · Android 首个编辑范围：任意名称的无约束直线草图
 - [docs/reports/android-sketch-switch.md](reports/android-sketch-switch.md) · Android 多草图切换与只读提示（AND-1 增量）
 - [docs/reports/arch-e7-closeout.md](reports/arch-e7-closeout.md) · ARCH-E7 工程收口交接报告
-- [docs/reports/arch-p0.1-baseline.md](reports/arch-p0.1-baseline.md) · ARCH-P0.1 基线入口与工作区指纹（2026-12-27 历史基线）
+- [docs/reports/arch-p0.1-baseline.md](reports/arch-p0.1-baseline.md) · ARCH-P0.1 工程收口后基线、P1/P2 复验与历史指纹
 - [docs/reports/arch-p0.2-pending-rebuild-export.md](reports/arch-p0.2-pending-rebuild-export.md) · 待重建导出
 - [docs/reports/arch-p0.3-hole.md](reports/arch-p0.3-hole.md) · STEP 孔位反例
 - [docs/reports/arch-p0.3-topology-readback.md](reports/arch-p0.3-topology-readback.md) · ARCH-P0.3 补充：拓扑与尺寸夹具复现
 - [docs/reports/arch-p1.1-broken-repair.md](reports/arch-p1.1-broken-repair.md) · ARCH-P1.1 移动端失败特征修复流程
-- [docs/reports/arch-p2.1-dependency-graph.md](reports/arch-p2.1-dependency-graph.md) · ARCH-P2.1 只读依赖图首版
+- [docs/reports/arch-p2-references.md](reports/arch-p2-references.md) · ARCH-P2 持久引用与拓扑演化验收
+- [docs/reports/arch-p2.1-dependency-graph.md](reports/arch-p2.1-dependency-graph.md) · ARCH-P2.1 模型身份与依赖图
 - [docs/reports/editing-milestones.md](reports/editing-milestones.md) · 编辑工具阶段验收记录
 - [docs/reports/engineering-baseline.md](reports/engineering-baseline.md) · 工程文档重整 · 主机基线
 - [docs/reports/ipad-beta-recheck-2026-12-25.md](reports/ipad-beta-recheck-2026-12-25.md) · iPad 独立 Beta 发布前复验记录（2026-12-25）

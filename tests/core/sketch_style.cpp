@@ -165,7 +165,7 @@ void verifySketchStyle() {
         check(bad==nullptr,"movePoints with an invalid vertex is rejected atomically");
     }
 
-    // .rad3d v21 round-trip: schema feature flag, in-memory round-trip and
+    // .rad3d v23 round-trip: schema feature flag, in-memory round-trip and
     // continued exclusion from region analysis after reopening.
     Document document;
     Sketch original;
@@ -182,13 +182,13 @@ void verifySketchStyle() {
     std::filesystem::remove(path,ignored);
     const auto receipt=files::save(document,path);
     const auto info=files::inspect(path);
-    check(receipt.revision==document.revision() && info.valid && info.schemaVersion==21,
-          "a construction sketch writes .rad3d schema v21");
+    check(receipt.revision==document.revision() && info.valid && info.schemaVersion==23,
+          "a construction sketch writes .rad3d schema 23");
     std::unique_ptr<rad3d_session,decltype(&rad3d_session_destroy)> mobile(
         rad3d_open_project(path.string().c_str()),rad3d_session_destroy);
     check(mobile && rad3d_body_count(mobile.get())==0 &&
           contains(rad3d_sketches_json(mobile.get()),"\"construction\":true"),
-          "mobile opens a v21 sketch without bodies");
+          "mobile opens a v23 sketch without bodies");
     Document reopened=files::open(path);
     check(reopened.sketches().size()==1 && reopened.sketches()[0].profiles.size()==2 &&
           reopened.sketches()[0].profiles[0].construction &&
@@ -219,20 +219,19 @@ void verifySketchStyle() {
         std::filesystem::remove(mixedPath,ignored);
         files::save(mixed,mixedPath);
         const auto mixedInfo=files::inspect(mixedPath);
-        check(mixedInfo.valid && mixedInfo.schemaVersion==21,
-              "construction plus ellipse writes schema 21 with ordered feature flags");
+        check(mixedInfo.valid && mixedInfo.schemaVersion==23,
+              "construction plus ellipse writes schema 23 with ordered feature flags");
         const Document loaded=files::open(mixedPath);
         check(loaded.sketches().size()==1 && loaded.sketches()[0].profiles.size()==3 &&
               loaded.sketches()[0].profiles[0].construction &&
               loaded.sketches()[0].profiles[1].ellipse.has_value() &&
               !loaded.sketches()[0].profiles[2].construction,
-              "schema 21 construction plus ellipse round-trips together");
+              "schema 23 construction plus ellipse round-trips together");
         std::filesystem::remove(mixedPath,ignored);
     }
 
-    // .rad3d v22: guideIsIncircle is std::optional<bool> (explicit false for a
-    // circumcircle display must also persist). Any has_value() promotes schema 22
-    // with sketch-guide-v1 first; spline-era fields are gated by schema on read.
+    // .rad3d v23: guideIsIncircle is std::optional<bool> (explicit false for a
+    // circumcircle display must also persist). All spline variants use the same capability pair.
     auto readFileBytes=[](const std::filesystem::path& p) {
         std::ifstream in(p,std::ios::binary);
         return std::string(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());
@@ -274,7 +273,7 @@ void verifySketchStyle() {
     };
 
     {
-        // guideIsIncircle=false alone must still write v22 with only sketch-guide-v1.
+        // Explicit false is distinct from a missing guide.
         Document guideDoc;
         Sketch sketch;
         sketch.name=L"外接圆参考";
@@ -290,23 +289,21 @@ void verifySketchStyle() {
         const auto info=files::inspect(path);
         const auto entries=archive::unpack(readFileBytes(path));
         const std::string& manifest=entries.at("manifest.json");
-        check(info.valid && info.schemaVersion==22 &&
-              contains(manifest,"\"requiredFeatures\":[\"sketch-guide-v1\"]"),
-              "guideIsIncircle=false alone writes schema 22 with sketch-guide-v1 first");
+        check(info.valid && info.schemaVersion==23 &&
+              contains(manifest,"\"requiredFeatures\":[\"persistent-references-v1\",\"topology-map-v1\"]"),
+              "guideIsIncircle=false alone writes schema 23 with both capabilities");
         const Document reopened=files::open(path);
         check(reopened.sketches().size()==1 &&
               reopened.sketches()[0].profiles[0].guideIsIncircle.has_value() &&
               !*reopened.sketches()[0].profiles[0].guideIsIncircle,
-              "explicit guideIsIncircle=false survives v22 round-trip");
+              "explicit guideIsIncircle=false survives v23 round-trip");
         std::filesystem::remove(path,ignored);
 
         auto forged=entries;
-        forged["manifest.json"]=replaceOnce(forged.at("manifest.json"),
-            "\"schemaVersion\":22","\"schemaVersion\":21");
         forged["manifest.json"]=replaceOnce(forged["manifest.json"],
-            "\"requiredFeatures\":[\"sketch-guide-v1\"]",
-            "\"requiredFeatures\":[\"sketch-construction-v1\"]");
-        expectSchemaGate(forged,"guideIsIncircle before schema 22");
+            "\"requiredFeatures\":[\"persistent-references-v1\",\"topology-map-v1\"]",
+            "\"requiredFeatures\":[\"unknown\"]");
+        expectSchemaGate(forged,"Unsupported required features");
     }
 
     {
@@ -339,23 +336,22 @@ void verifySketchStyle() {
         files::save(fullDoc,path);
         const auto info=files::inspect(path);
         const auto entries=archive::unpack(readFileBytes(path));
-        check(info.valid && info.schemaVersion==22 &&
+        check(info.valid && info.schemaVersion==23 &&
               contains(entries.at("manifest.json"),
-                  "\"requiredFeatures\":[\"sketch-guide-v1\",\"sketch-construction-v1\","
-                  "\"sketch-ellipse-v1\",\"sketch-spline-v1\",\"sketch-spline-modes-v1\",\"control-bspline-v1\"]"),
-              "combined features write ordered schema 22 requiredFeatures");
+                  "\"requiredFeatures\":[\"persistent-references-v1\",\"topology-map-v1\"]"),
+              "combined features write ordered schema 23 requiredFeatures");
         const Document reopened=files::open(path);
         check(reopened.sketches().size()==1 && reopened.sketches()[0].profiles.size()==3 &&
               reopened.sketches()[0].profiles[0].guideIsIncircle.value_or(false) &&
               reopened.sketches()[0].profiles[0].construction &&
               reopened.sketches()[0].profiles[1].ellipse.has_value() &&
               reopened.sketches()[0].profiles[2].chain[0].splineKind==SplineKind::ControlBSpline,
-              "combined v22 feature chain round-trips");
+              "combined v23 feature chain round-trips");
         std::filesystem::remove(path,ignored);
     }
 
     {
-        // Interpolating spline knots cannot be smuggled into a schema 14 file.
+        // Even a valid spline cannot bypass an unknown required capability.
         Document splineDoc;
         Sketch sketch;
         sketch.name=L"插值样条";
@@ -373,18 +369,16 @@ void verifySketchStyle() {
         std::filesystem::remove(path,ignored);
         files::save(splineDoc,path);
         auto entries=archive::unpack(readFileBytes(path));
-        check(files::inspect(path).schemaVersion==15,"interpolating spline still writes schema 15");
+        check(files::inspect(path).schemaVersion==23,"interpolating spline still writes schema 23");
         std::filesystem::remove(path,ignored);
-        entries["manifest.json"]=replaceOnce(entries.at("manifest.json"),
-            "\"schemaVersion\":15","\"schemaVersion\":14");
         entries["manifest.json"]=replaceOnce(entries["manifest.json"],
-            "\"requiredFeatures\":[\"sketch-spline-v1\"]",
-            "\"requiredFeatures\":[\"advanced-solid-edits-v1\"]");
-        expectSchemaGate(entries,"spline knots before schema 15");
+            "\"requiredFeatures\":[\"persistent-references-v1\",\"topology-map-v1\"]",
+            "\"requiredFeatures\":[\"unknown\"]");
+        expectSchemaGate(entries,"Unsupported required features");
     }
 
     {
-        // Fit mode and handles require schema 16, tested independently.
+        // Fit mode and handles require schema 23, tested independently.
         Document fitDoc;
         Sketch sketch;
         sketch.name=L"拟合样条";
@@ -404,23 +398,22 @@ void verifySketchStyle() {
         std::filesystem::remove(path,ignored);
         files::save(fitDoc,path);
         auto entries=archive::unpack(readFileBytes(path));
-        check(files::inspect(path).schemaVersion==16,"fit spline writes schema 16");
+        check(files::inspect(path).schemaVersion==23,"fit spline writes schema 23");
         std::filesystem::remove(path,ignored);
-        entries["manifest.json"]=replaceOnce(entries.at("manifest.json"),
-            "\"schemaVersion\":16","\"schemaVersion\":15");
         entries["manifest.json"]=replaceOnce(entries["manifest.json"],
-            "\"requiredFeatures\":[\"sketch-spline-v1\",\"sketch-spline-modes-v1\"]",
-            "\"requiredFeatures\":[\"sketch-spline-v1\"]");
-        expectSchemaGate(entries,"fit spline before schema 16");
+            "\"requiredFeatures\":[\"persistent-references-v1\",\"topology-map-v1\"]",
+            "\"requiredFeatures\":[\"unknown\"]");
+        expectSchemaGate(entries,"Unsupported required features");
 
         auto handlesOnly=entries;
+        handlesOnly["manifest.json"]=replaceOnce(handlesOnly.at("manifest.json"),"\"unknown\"","\"persistent-references-v1\",\"topology-map-v1\"");
         const std::string key=sketchEntryKey(handlesOnly);
         handlesOnly[key]=replaceOnce(handlesOnly.at(key),"\"splineKind\":\"fit\",","");
-        expectSchemaGate(handlesOnly,"spline handles before schema 16");
+        expectSchemaGate(handlesOnly,"spline handles");
     }
 
     {
-        // control4 requires schema 17.
+        // control4 requires schema 23.
         Document bDoc;
         Sketch sketch;
         sketch.name=L"控制B样条";
@@ -440,14 +433,12 @@ void verifySketchStyle() {
         std::filesystem::remove(path,ignored);
         files::save(bDoc,path);
         auto entries=archive::unpack(readFileBytes(path));
-        check(files::inspect(path).schemaVersion==17,"control B-spline writes schema 17");
+        check(files::inspect(path).schemaVersion==23,"control B-spline writes schema 23");
         std::filesystem::remove(path,ignored);
-        entries["manifest.json"]=replaceOnce(entries.at("manifest.json"),
-            "\"schemaVersion\":17","\"schemaVersion\":16");
         entries["manifest.json"]=replaceOnce(entries["manifest.json"],
-            "\"requiredFeatures\":[\"sketch-spline-v1\",\"sketch-spline-modes-v1\",\"control-bspline-v1\"]",
-            "\"requiredFeatures\":[\"sketch-spline-v1\",\"sketch-spline-modes-v1\"]");
-        expectSchemaGate(entries,"control B-spline before schema 17");
+            "\"requiredFeatures\":[\"persistent-references-v1\",\"topology-map-v1\"]",
+            "\"requiredFeatures\":[\"unknown\"]");
+        expectSchemaGate(entries,"Unsupported required features");
     }
 
     {

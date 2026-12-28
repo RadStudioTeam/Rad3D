@@ -994,9 +994,11 @@ extension ContentView {
             selection = Selection()
             draft = nil
             lastStableDraft = nil
-            let projectDir = try await workSession.projectDirectoryURL()
-            let slotURLs = (0..<4).map { projectDir.appendingPathComponent("mixed-slot-\($0).rad3d") }
-            var slotDiskRevisions: [UInt64?] = [nil, nil, nil, nil]
+            let slotRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mixed-slots-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: slotRoot, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: slotRoot) }
+            var slots = [URL?](repeating: nil, count: 4)
 
             // Fixed base topology: main plate body + one parametric sketch extrusion body.
             var committedState = try await commitEdit(workSession, ModelEdit(op: .extrude, amount: 6, data: [0, 0, 80, 50]))
@@ -1396,20 +1398,27 @@ extension ContentView {
                     lastRecoveryCheck = now
                 }
 
-                // Fixed 4-slot save with proper diskRevision + independent reopen verification.
+                // Rotate four verified snapshots. Retire a slot only after its successor reopens.
                 if now - lastSlotSave >= 4 {
                     let slotIndex = reopenCursor % 4
                     reopenCursor += 1
                     let savedVol = try await workSession.currentVolume()
                     let savedBodies = committed.bodies.count
-                    let slotURL = try await workSession.save(to: slotURLs[slotIndex], diskRevision: slotDiskRevisions[slotIndex])
-                    slotDiskRevisions[slotIndex] = await workSession.currentRevision()
+                    let folder = slotRoot.appendingPathComponent(String(reopenCursor))
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                    let slotURL = folder.appendingPathComponent("mixed-slot-\(slotIndex).rad3d")
+                    let (expectedID, expectedRevision) = try await workSession.writeSoakSlot(slotURL)
                     let rs = PlateSession()
                     let (reopened, _) = try await rs.load(slotURL)
                     let undoEmpty = await rs.canUndoNow() == false
+                    guard await rs.documentID() == expectedID, await rs.currentRevision() == expectedRevision else {
+                        throw fail("slot identity or revision changed")
+                    }
                     guard abs(reopened.volume - savedVol) < 0.05, reopened.bodies.count == savedBodies, undoEmpty else {
                         throw fail("slot \(slotIndex) reopen mismatch: vol \(reopened.volume)/\(savedVol) bodies \(reopened.bodies.count)/\(savedBodies) undoEmpty=\(undoEmpty)")
                     }
+                    if let previous = slots[slotIndex] { try FileManager.default.removeItem(at: previous) }
+                    slots[slotIndex] = folder
                     reopens += 1
                     lastSlotSave = now
                 }

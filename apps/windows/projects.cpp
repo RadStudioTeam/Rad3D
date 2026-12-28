@@ -192,7 +192,8 @@ void Panel::updateProjectButtons() {
     EnableWindow(item(RecoverySaveAs),rsel && recoveryItems[size_t(r)].valid);
     EnableWindow(item(RecoveryOpenManual),rsel && !recoveryItems[size_t(r)].originalPath.empty() &&
         std::filesystem::exists(recoveryItems[size_t(r)].originalPath));
-    EnableWindow(item(RecoveryDiscard),rsel);
+    EnableWindow(item(RecoveryDiscard),rsel && recoveryItems[size_t(r)].valid &&
+        !recoveryItems[size_t(r)].saveId.empty());
     updateProjectThumbnail();
 }
 
@@ -291,7 +292,6 @@ void Panel::refreshProjects() {
             label+=ui::tr(p.backupAvailable?L"  ·  主文件损坏（可读备份）":L"  ·  损坏");
         } else {
             label+=ui::fmt(L"  ·  r{}",p.revision);
-            if (p.schemaVersion<7) label+=ui::fmt(L"  ·  旧版 v{}",p.schemaVersion);
             if (p.backupAvailable) label+=ui::tr(L"  ·  有备份");
         }
         SendMessageW(item(ProjectList),LB_ADDSTRING,0,LPARAM(label.c_str()));
@@ -327,18 +327,7 @@ void Panel::refreshProjects() {
 
 bool Panel::openProjectPath(const files::Path& source) {
     try {
-        int version=0;
-        bool usedBackup=false;
-        auto incoming=library.open(source,&version,&usedBackup);
-        if (usedBackup) {
-            adoptRecovered(std::move(incoming));
-        } else if (version<7) {
-            load(std::move(incoming),{});
-            legacy=source;
-            setNote(ui::tr(L"旧版工程已载入；保存时请另存为 v7，原文件会保留。"));
-        } else {
-            load(std::move(incoming),source);
-        }
+        load(library.open(source),source);
         endProjects();
         return true;
     } catch (const std::exception& error) {
@@ -518,10 +507,10 @@ void Panel::projectCommand(int id,int code) try {
     if (id==RecoverySaveAs) {
         auto* r=selectedRecovery();
         if (!r) return;
-        if (!r->valid) { projectMessage(ui::tr(L"该恢复快照不可读，无法恢复；可放弃该候选。")); return; }
+        if (!r->valid) { projectMessage(ui::tr(L"该恢复快照不可读，无法恢复。")); return; }
         if (dirty && !confirm()) return;
         try {
-            auto restored=recovery.load(*r);
+            auto restored=recovery.load(*r).independentCopy();
             adoptRecovered(std::move(restored));
             endProjects();
         } catch (const std::exception& error) {
@@ -544,7 +533,11 @@ void Panel::projectCommand(int id,int code) try {
     if (id==RecoveryDiscard) {
         auto* r=selectedRecovery();
         if (!r) return;
-        recovery.discard(r->documentId);
+        if (!r->valid || r->saveId.empty() || !recovery.discard(r->documentId,r->saveId)) {
+            refreshProjects();
+            projectMessage(ui::tr(L"恢复记录已变化或无法清理，请检查刷新后的列表。"));
+            return;
+        }
         refreshProjects();
         if (thumbnailFocus==2 && recoveryItems.empty()) {
             thumbnailFocus=0;
@@ -620,8 +613,8 @@ void Panel::verifyS4(HWND,std::ostream& log) {
     press(ProjectNew);
     auto projectPath=library.root()/L"样件S4.rad3d";
     check(!projectMode && !dirty && path==projectPath && files::inspect(projectPath).valid &&
-          files::inspect(projectPath).schemaVersion==7 && doc.revision()==0 &&
-          !doc.documentId().empty(),"S4 project page creates and opens a named v7 project");
+          files::inspect(projectPath).schemaVersion==23 && doc.revision()==0 &&
+          !doc.documentId().empty(),"S4 project page creates and opens a named v23 project");
     addBody(); status(true); refresh(true);
     auto due=autosaveDue>GetTickCount64()?autosaveDue-GetTickCount64():0;
     check(dirty && doc.revision()==1 && saveState==SaveState::Dirty &&
@@ -714,9 +707,7 @@ void Panel::verifyS4(HWND,std::ostream& log) {
     check(projectItems.size()==2 && feedback().find(L"无法新建")!=std::wstring::npos &&
           files::inspect(renamedPath).valid,"S4 same-name new project is rejected with feedback");
 
-    // 4. A corrupt main file falls back to its valid backup without touching
-    // either the damaged file or the backup; the recovered document is dirty
-    // and untitled so saving cannot overwrite the original.
+    // 4. Damage must not automatically load a backup.
     auto copyOriginal=files::open(copyPath);
     files::save(copyOriginal,copyPath); // creates copyPath.bak
     auto copyBackupBytes=readAll(projects::backupFor(copyPath));
@@ -729,10 +720,10 @@ void Panel::verifyS4(HWND,std::ostream& log) {
     refreshProjects();
     choose(ProjectList,findProject(L"副本"));
     press(ProjectOpen);
-    check(!projectMode && dirty && path.empty() && doc.bodies().size()==3 &&
-          std::wstring(state()).find(L"自动保存")!=std::wstring::npos &&
-          readAll(copyPath)==damagedBytes && readAll(projects::backupFor(copyPath))==copyBackupBytes,
-          "S4 corrupt project opens a backup as an untitled dirty copy and preserves the damaged original");
+    check(projectMode && readAll(copyPath)==damagedBytes &&
+          readAll(projects::backupFor(copyPath))==copyBackupBytes,
+          "S4 corrupt project preserves both files without automatic fallback");
+    endProjects();
     load(files::open(renamedPath),renamedPath);
 
     // 5. Failed manual save (blocked backup path) reports failure, leaves the
@@ -759,6 +750,7 @@ void Panel::verifyS4(HWND,std::ostream& log) {
     // 6. Auto-saved edit is recovered as a new untitled copy after restarting
     // with no in-memory document, then saved to a new project file.
     addBody(); status(true); refresh(true);
+    auto pendingId=doc.documentId();
     auto pendingRev=doc.revision();
     auto pendingBodies=doc.bodies().size();
     performAutosave();
@@ -773,10 +765,14 @@ void Panel::verifyS4(HWND,std::ostream& log) {
     check(!projectMode && path.empty() && dirty && doc.revision()==pendingRev &&
           doc.bodies().size()==pendingBodies && std::wstring(state()).find(L"自动保存")!=std::wstring::npos,
           "S4 recovery loads the candidate as an untitled dirty copy for Save As");
+    check(doc.documentId()!=pendingId,"S4 recovery allocates independent identity");
+    performAutosave();
+    check(recovery.list().size()==2,"S4 recovery autosaves without replacing original");
     auto recoveredPath=library.root()/L"恢复副本.rad3d";
     store(recoveredPath);
     check(!dirty && saveState==SaveState::Clean && files::inspect(recoveredPath).valid &&
-          files::inspect(recoveredPath).revision==pendingRev && recovery.list().empty(),
+          files::inspect(recoveredPath).revision==pendingRev && recovery.list().size()==1 &&
+          recovery.list().front().documentId==pendingId,
           "S4 recovered copy saves as a new project and clears its recovery candidate");
     {
         auto recoveredDoc=files::open(recoveredPath);
@@ -793,6 +789,7 @@ void Panel::verifyS4(HWND,std::ostream& log) {
         check(mesh.isMesh() && mesh.triangles()>0,"S4 recovered copy exports a readable STL");
     }
 
+    check(recovery.discard(pendingId),"S4 explicitly discard original");
     // 7. Project page can discard a recovery candidate.
     Document abandonedDoc;
     abandonedDoc.add(L"待放弃",Solid::box(4,4,4));

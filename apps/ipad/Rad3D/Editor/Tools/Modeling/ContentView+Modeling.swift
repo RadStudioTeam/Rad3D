@@ -127,6 +127,7 @@ extension ContentView {
         modelNumber = nil
         selection.multiple = false
         selection.ids = []
+        if edit?.repairInput != nil { message = "" }
         edit = nil
         Task { await session.discard() }
     }
@@ -152,6 +153,7 @@ extension ContentView {
     /// sketch, cancels an uncommitted model edit or writes history.
     func clearCanvasSelectionState() {
         guard !busy else { return }
+        if edit?.repairInput != nil { cancelEditCommand(); return }
         if pairMode { clearProfilePairPicks() }
         clearSelectionAndResidualModes(clearEdgeTool: false)
     }
@@ -951,6 +953,48 @@ extension ContentView {
                 }
                 previous = latest
                 try? await Task.sleep(nanoseconds: 32_000_000)
+            }
+        }
+    }
+
+    func beginRepair(_ input: ReferenceDiagnosis.Input) {
+        guard !busy, !saving, draft == nil, edit == nil, committed.mesh != nil, !input.eligible.isEmpty,
+              let item = committed.items.first(where: { $0.feature == input.feature }) else { return }
+        resetModelPreviewState()
+        clearSelectionAndResidualModes()
+        showLibrary = false
+        failure = nil
+        message = AppText.text("Tap a marked input with Pencil. Tap blank space to cancel.")
+        edit = ModelEdit(op: .update, face: item.feature, amount: item.amount, repairInput: input)
+    }
+
+    func pickRepairOption(_ point: CGPoint) {
+        guard !busy, !saving, modelNumber == nil, var command = edit,
+              let input = command.repairInput, let mesh = committed.mesh else { return }
+        let hits = input.eligible.filter { option in
+            let p = camera.project(option.point, mesh: mesh, viewport: canvasSize)
+            return hypot(point.x - p.x, point.y - p.y) <= 14
+        }
+        guard hits.count == 1, let choice = hits.first else {
+            if hits.isEmpty { cancelEditCommand() }
+            else { message = AppText.text("Rotate or zoom to separate the marked inputs.") }
+            return
+        }
+        command.repairChoice = choice
+        message = ""
+        edit = command
+    }
+
+    @ViewBuilder func repairMarkers(_ input: ReferenceDiagnosis.Input,
+                                    selected: ReferenceDiagnosis.Option?) -> some View {
+        if let mesh = committed.mesh {
+            ForEach(input.eligible) { option in
+                Circle()
+                    .fill(option.id == selected?.id ? Color.accentColor : Color(uiColor: .systemBackground))
+                    .overlay(Circle().stroke(Color.accentColor, lineWidth: 2))
+                    .frame(width: option.id == selected?.id ? 18 : 12, height: option.id == selected?.id ? 18 : 12)
+                    .position(camera.project(option.point, mesh: mesh, viewport: canvasSize))
+                    .allowsHitTesting(false)
             }
         }
     }

@@ -104,6 +104,34 @@ echo "Installed $apk"
 report_path="$out/m2-report.txt"
 "$adb" -s "$serial" shell am force-stop "$package"
 "$adb" -s "$serial" shell run-as "$package" rm -f files/m2-report.txt files/ui-report.txt >/dev/null 2>&1 || true
+# Two otherwise editable sketches verify the document guard independently
+# of the normal per-sketch read-only rule for a feature's hidden input.
+python3 -B - "$root/tests/fixtures/arch-p1.1-broken.rad3d" "$out/p25-guard.rad3d" <<'FIXTURE'
+import json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as src, zipfile.ZipFile(sys.argv[2], "w") as dst:
+    def put(name, data):
+        # Match the deterministic ZIP32 STORE header expected by archive.cpp.
+        entry = zipfile.ZipInfo(name)
+        entry.create_system = 0
+        dst.writestr(entry, data)
+        entry.external_attr = 0
+    manifest = json.loads(src.read("manifest.json"))
+    for name in src.namelist():
+        if name != "manifest.json":
+            put(name, src.read(name))
+    for index in (2, 3):
+        manifest["sketches"].append({"id": index, "name": f"Independent {index}", "visible": True})
+        sketch = json.loads(src.read("sketches/1.json"))
+        for profile in sketch["profiles"]:
+            for element in [profile, *profile["segments"]]:
+                element["elementId"] = manifest["elementFloor"]
+                manifest["elementFloor"] = str(int(manifest["elementFloor"]) + 1)
+        put(f"sketches/{index}.json", json.dumps(sketch))
+    manifest["nextSketchId"] = 4
+    put("manifest.json", json.dumps(manifest))
+FIXTURE
+"$adb" -s "$serial" shell -T "run-as $package sh -c 'mkdir -p files && cat > files/p25-guard.rad3d'" \
+    < "$out/p25-guard.rad3d"
 "$adb" -s "$serial" shell am start -W -n "$activity" --es mode verify > "$out/verify-start.log" 2>&1
 report=""
 for ((attempt = 0; attempt < 120; ++attempt)); do
@@ -118,6 +146,7 @@ if [[ -z "$report" || "$report" == FAIL* ]]; then
     exit 1
 fi
 for expected in \
+    'PASS p25 readOnly=1 broken=2 editBlocked=1 saveBlocked=1 sourceUnchanged=1 switch=1' \
     'PASS m2 load=1' 'PASS m3 selection=1 measure=1' \
     'PASS m3 motion=1 edit=1 recognition=1 slot=1' 'PASS m4 solid3d=1' \
     'PASS m2 core=1' 'PASS m2 dependencyGraph=1' 'PASS m2 affectedFeatures=1' 'PASS m2 readScope=1' 'PASS m2 preview=1' 'PASS m2 commit=1' \

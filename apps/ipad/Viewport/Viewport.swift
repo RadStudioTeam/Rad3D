@@ -34,6 +34,7 @@ struct Viewport: UIViewRepresentable {
     var moveHandles: MoveHandles?
     var onMoveAxis: ((Int, Double?) -> Void)?
     var onMateFace: ((PickID) -> Void)?
+    var onRepairTap: ((CGPoint) -> Void)?
     var onMovePoint: ((PickID) -> Void)?
     var extrudeDragEnabled = false
     var extrudeNormal: SIMD3<Double>?
@@ -85,6 +86,7 @@ struct Viewport: UIViewRepresentable {
         view.moveHandles = moveHandles
         view.onMoveAxis = onMoveAxis
         view.onMateFace = onMateFace
+        view.onRepairTap = onRepairTap
         view.onMovePoint = onMovePoint
         view.extrudeDragEnabled = extrudeDragEnabled
         view.extrudeNormal = extrudeNormal
@@ -137,6 +139,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     var moveHandles: MoveHandles?
     var onMoveAxis: ((Int, Double?) -> Void)?
     var onMateFace: ((PickID) -> Void)?
+    var onRepairTap: ((CGPoint) -> Void)?
     var onMovePoint: ((PickID) -> Void)?
     var extrudeDragEnabled = false
     var extrudeNormal: SIMD3<Double>?

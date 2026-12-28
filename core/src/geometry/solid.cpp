@@ -1,3 +1,4 @@
+#include "evolution.hpp"
 #include <rad3d/solid.hpp>
 #include "occt_display.hpp"
 
@@ -7,6 +8,7 @@
 #include <gp_GTrsf.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_ShapeSet.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -47,6 +49,7 @@
 #include <Poly_Triangulation.hxx>
 
 #include <cmath>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -150,6 +153,69 @@ Solid Solid::sphere(double radius, Point p) {
     });
 }
 
+namespace {
+using ShapeMap=NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher>;
+using Kind=Evolution::Kind;
+using Change=Evolution::Change;
+using Role=Evolution::Role;
+using Operation=Evolution::Operation;
+
+// Query after SimplifyResult: its internal history includes same-domain unification.
+// Ignore intermediate images not present in the final TopExp map.
+void collect(Evolution& record,BRepAlgoAPI_BooleanOperation& op,const TopoDS_Shape& input,
+             int operand,int slot,const Evolution* tool=nullptr,
+             const TopoDS_Shape& moved={},int pushed=0) {
+    for (auto type:{TopAbs_FACE,TopAbs_EDGE,TopAbs_VERTEX}) {
+        const Kind kind=type==TopAbs_FACE?Kind::Face:type==TopAbs_EDGE?Kind::Edge:Kind::Vertex;
+        ShapeMap in,out;
+        TopExp::MapShapes(input,type,in);
+        TopExp::MapShapes(op.Shape(),type,out);
+        if (operand==1 && slot==1 && kind!=Kind::Face) {
+            ShapeMap faces;
+            TopExp::MapShapes(input,TopAbs_FACE,faces);
+            std::vector<std::vector<int>> incident(in.Extent()+1);
+            for (int face=1;face<=faces.Extent();++face)
+                for (TopExp_Explorer child(faces(face),type);child.More();child.Next()) {
+                    auto& ids=incident[in.FindIndex(child.Current())];
+                    if (ids.empty() || ids.back()!=face) ids.push_back(face);
+                }
+            for (int i=1;i<=in.Extent();++i)
+                record.inputs.push_back({kind,i,std::move(incident[i])});
+        }
+        for (int i=1;i<=in.Extent();++i) {
+            const auto& old=in(i);
+            const bool isCap=kind==Kind::Face && i==pushed;
+            const auto& from=isCap?moved:old;
+            Role role=isCap?Role::MovedCap:Role::None;
+            std::uint64_t element=0,segment=0;
+            if (tool && kind==Kind::Face && tool->operation==Operation::Extrusion) {
+                for (const auto& birth:tool->steps) if (birth.kind==kind && birth.output==i) {
+                    role=birth.role;
+                    element=birth.element;
+                    segment=birth.segment;
+                    break;
+                }
+            }
+            const auto offset=record.steps.size();
+            auto emit=[&](const TopoDS_Shape& next,Change change) {
+                if (next.ShapeType()!=type) return;
+                const int id=out.FindIndex(next);
+                if (!id) return;
+                for (auto j=offset;j<record.steps.size();++j) if (record.steps[j].output==id) return;
+                record.steps.push_back({kind,operand,i,slot,id,isCap && change!=Change::Generated?Change::Modified:change,role,element,segment});
+            };
+            emit(from,Change::Kept);
+            for (const auto& next:op.Modified(from)) emit(next,Change::Modified);
+            if (offset==record.steps.size()) {
+                auto state=!isCap && op.IsDeleted(old)?Change::Deleted:Change::Unknown;
+                record.steps.push_back({kind,operand,i,slot,0,state});
+            }
+            for (const auto& next:op.Generated(from)) emit(next,Change::Generated);
+        }
+    }
+}
+}
+
 Solid Solid::combine(BooleanOp op, const Solid& tool) const {
     if (isMesh() || tool.isMesh()) throw std::invalid_argument("网格不能参与精确布尔运算 (Mesh is not a solid)");
     if (op!=BooleanOp::Fuse && op!=BooleanOp::Cut && op!=BooleanOp::Common)
@@ -187,6 +253,12 @@ Solid Solid::combine(BooleanOp op, const Solid& tool) const {
             throw std::runtime_error("布尔结果体积无效 (Invalid volume)");
         if (op==BooleanOp::Cut && !(volume<beforeVolume-1e-9))
             throw std::runtime_error("差集未切除任何材料：与目标无交集 (Nothing removed)");
+        if (op==BooleanOp::Cut) {
+            auto history=std::make_shared<Evolution>(Operation::Cut);
+            collect(*history,algorithm,data_->shape,1,1);
+            collect(*history,algorithm,tool.data_->shape,2,1,Evolution::of(tool));
+            Evolution::attach(result,history);
+        }
         // Multi-solid results (e.g. disjoint Fuse or a Cut splitting into pieces) stay valid.
         return result;
     });
@@ -295,6 +367,7 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                 if (std::abs(p.value)>=span/2) throw std::invalid_argument("分割平面必须穿过实体 (Split plane outside)");
                 const auto at=origin(center(),{}).Translated(gp_Vec(normal)*p.value);
                 double volume=0;
+                auto history=std::make_shared<Evolution>(Operation::Split);
                 for (bool upper:{false,true}) {
                     gp_Ax2 frame(at,upper ? normal : normal.Reversed());
                     frame.SetLocation(at.Translated((gp_Vec(frame.XDirection())+gp_Vec(frame.YDirection()))*(-span)));
@@ -311,11 +384,37 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                     if (!TopExp_Explorer(op.Shape(),TopAbs_SOLID).More())
                         throw std::runtime_error("分割平面切空实体，未分出有效部分 (Split empty half)");
                     results.push_back(checked(op.Shape()));
+                    const int slot=upper?2:1;
+                    collect(*history,op,s,1,slot);
+                    Evolution cutter{Operation::Split};
+                    collect(cutter,op,tools.First(),2,slot);
+                    for (const auto& step:cutter.steps)
+                        if (step.kind==Kind::Face && step.output)
+                            history->steps.push_back({Kind::Face,0,0,slot,step.output,
+                                                      Change::Generated,Role::SplitPlane});
                     auto m=results.back().metrics();
                     if (m.solid_count!=1 || m.volume_mm3<=1e-9)
                         throw std::runtime_error("平面必须分出两个有效实体 (Split must yield two solids)");
                     volume+=m.volume_mm3;
                 }
+                // A cut through a corner can duplicate the same original
+                // vertex even when each half has different adjacent walls.
+                ShapeMap inputFaces,inputVertices;
+                TopExp::MapShapes(s,TopAbs_FACE,inputFaces);
+                TopExp::MapShapes(s,TopAbs_VERTEX,inputVertices);
+                std::vector<std::set<int>> incident(inputVertices.Extent()+1);
+                std::vector<int> slots(inputVertices.Extent()+1);
+                for (int i=1;i<=inputFaces.Extent();++i)
+                    for (TopExp_Explorer v(inputFaces(i),TopAbs_VERTEX);v.More();v.Next())
+                        incident[inputVertices.FindIndex(v.Current())].insert(i);
+                for (const auto& step:history->steps)
+                    if (step.kind==Kind::Vertex && step.operand==1 &&
+                        (step.change==Change::Modified || step.change==Change::Kept))
+                        slots[step.source]|=step.slot;
+                for (int i=1;i<=inputVertices.Extent();++i)
+                    if (slots[i]==3 && incident[i].size()>=3)
+                        history->splitCorners.emplace_back(incident[i].begin(),incident[i].end());
+                for (auto& half:results) Evolution::attach(half,history);
                 auto before=metrics();
                 if (before.solid_count!=1 || std::abs(volume-before.volume_mm3)>volume*1e-6)
                     throw std::runtime_error("分割体积校验失败 (Split volume mismatch)");
@@ -390,6 +489,8 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                     if (push.elements.size()!=1) throw std::invalid_argument("偏移平面缺失或不唯一 (OffsetFaces ambiguous plane)");
                     work=work.evaluate(push).front();
                 }
+                // The last sub-operation cannot represent the full offset sequence.
+                work.evolution_.reset();
                 return std::vector<Solid>{work};
             }
             case ToolKind::Move: case ToolKind::Copy: case ToolKind::Linear:
@@ -458,6 +559,20 @@ std::vector<Solid> Solid::evaluate(const ToolParams& p) const {
                 if (!TopExp_Explorer(op.Shape(),TopAbs_SOLID).More())
                     throw std::runtime_error("切除将清空实体，请缩短距离 (PushPull empties solid)");
                 Solid result=checked(op.Shape());
+                auto history=std::make_shared<Evolution>(Operation::Push);
+                collect(*history,op,s,1,1,nullptr,prism.LastShape(),index);
+                Evolution swept{Operation::Push};
+                collect(swept,op,prism.Shape(),2,1);
+                ShapeMap prismFaces;
+                TopExp::MapShapes(prism.Shape(),TopAbs_FACE,prismFaces);
+                for (auto step:swept.steps) {
+                    if (step.kind!=Kind::Face || !step.output ||
+                        prismFaces(step.source).IsSame(prism.FirstShape()) ||
+                        prismFaces(step.source).IsSame(prism.LastShape())) continue;
+                    step.role=Role::Wall;
+                    history->steps.push_back(step);
+                }
+                Evolution::attach(result,history);
                 auto before=metrics(), after=result.metrics();
                 if (before.solid_count!=after.solid_count ||
                     (after.volume_mm3-before.volume_mm3)*std::copysign(1.,p.value)<=1e-9)
@@ -558,13 +673,22 @@ Metrics Solid::metrics() const {
     });
 }
 
+std::size_t Solid::traceBytes(const std::shared_ptr<const Evolution>& trace) {
+    if (!trace) return 0;
+    auto bytes=sizeof(Evolution)+sizeof(Evolution::Step)*trace->steps.capacity();
+    for (const auto& input:trace->inputs) bytes+=sizeof(input)+sizeof(int)*input.faces.capacity();
+    for (const auto& corner:trace->splitCorners) bytes+=sizeof(corner)+sizeof(int)*corner.capacity();
+    return bytes;
+}
+
 std::size_t Solid::estimatedBytes() const {
     if (isMesh()) return 256+std::size_t(triangles())*48;
     std::size_t faces=0,edges=0,vertices=0;
     for (TopExp_Explorer e(data_->shape,TopAbs_FACE);e.More();e.Next()) ++faces;
     for (TopExp_Explorer e(data_->shape,TopAbs_EDGE);e.More();e.Next()) ++edges;
     for (TopExp_Explorer e(data_->shape,TopAbs_VERTEX);e.More();e.Next()) ++vertices;
-    return 256+faces*512+edges*256+vertices*128;
+    return 256+faces*512+edges*256+vertices*128+
+        traceBytes(evolution_);
 }
 
 int Solid::edgeCount() const {
@@ -767,17 +891,77 @@ Solid Solid::readMesh(std::istream& in,double scale) {
     });
 }
 
-Solid Solid::readBrep(std::istream& in) {
+namespace {
+void recordSubshapes(const TopoDS_Shape& root,const BRepTools_ShapeSet& set,
+                     std::vector<Solid::ArchiveShape>& records) {
+    using Map=NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher>;
+    Map groups[3];
+    const TopAbs_ShapeEnum kinds[]={TopAbs_FACE,TopAbs_EDGE,TopAbs_VERTEX};
+    records.clear();
+    for (int k=0;k<3;++k) TopExp::MapShapes(root,kinds[k],groups[k]);
+    for (int k=0;k<3;++k) {
+        for (int n=1;n<=groups[k].Extent();++n) {
+            const auto& shape=groups[k](n);
+            Solid::ArchiveShape r{};
+            r.kind=k;
+            r.local=n;
+            r.shape=set.Index(shape.Located(TopLoc_Location()));
+            if (r.shape<=0 || records.size()>=200000) throw std::runtime_error("Invalid topology table");
+            r.orientation=int(shape.Orientation());
+            auto tr=shape.Location().Transformation();
+            for (int i=1;i<=3;++i) for (int j=1;j<=4;++j) r.geometry.push_back(tr.Value(i,j));
+            if (k<2) {
+                GProp_GProps props;
+                if (k==0) {
+                    auto f=TopoDS::Face(shape);
+                    r.geometryType=int(BRepAdaptor_Surface(f).GetType());
+                    BRepGProp::SurfaceProperties(f,props);
+                } else {
+                    auto e=TopoDS::Edge(shape);
+                    r.geometryType=BRep_Tool::Degenerated(e)?-1:int(BRepAdaptor_Curve(e).GetType());
+                    BRepGProp::LinearProperties(e,props);
+                }
+                const auto p=props.CentreOfMass();
+                r.geometry.insert(r.geometry.end(),{props.Mass(),p.X(),p.Y(),p.Z()});
+                for (TopExp_Explorer it(shape,kinds[k+1]);it.More();it.Next()) {
+                    const auto& child=it.Current();
+                    int id=groups[k+1].FindIndex(child);
+                    if (!id) throw std::runtime_error("Missing topology child");
+                    r.children.push_back({id,int(child.Orientation())});
+                }
+                std::sort(r.children.begin(),r.children.end());
+            } else {
+                const auto p=BRep_Tool::Pnt(TopoDS::Vertex(shape));
+                r.geometry.insert(r.geometry.end(),{p.X(),p.Y(),p.Z()});
+            }
+            records.push_back(std::move(r));
+        }
+    }
+}
+}
+
+Solid Solid::readBrep(std::istream& in,std::vector<ArchiveShape>* mapping) {
     return kernel([&] {
         TopoDS_Shape shape;
-        BRepTools::Read(shape,in,BRep_Builder{});
-        if (in.fail()) throw std::runtime_error("BREP 数据无效 (Invalid BREP)");
-        return Solid(std::make_shared<Impl>(shape));
+        BRepTools_ShapeSet set{BRep_Builder{}};
+        set.Read(in);
+        if (in.fail() || !set.NbShapes()) throw std::runtime_error("Invalid BREP");
+        set.Read(shape,in);
+        if (in.fail() || shape.IsNull()) throw std::runtime_error("BREP 数据无效 (Invalid BREP)");
+        Solid result(std::make_shared<Impl>(shape));
+        if (mapping) recordSubshapes(shape,set,*mapping);
+        return result;
     });
 }
 
-void Solid::writeBrep(std::ostream& out) const {
-    BRepTools::Write(OcctDisplay::shape(*this),out,false,false,TopTools_FormatVersion_CURRENT);
+void Solid::writeBrep(std::ostream& out,std::vector<ArchiveShape>* mapping) const {
+    const auto shape=OcctDisplay::shape(*this);
+    BRepTools_ShapeSet set(false,false);
+    set.SetFormatNb(TopTools_FormatVersion_CURRENT);
+    set.Add(shape);
+    if (mapping) recordSubshapes(shape,set,*mapping);
+    set.Write(out);
+    set.Write(shape,out);
 }
 
 std::vector<Solid> Solid::importStep(std::istream& in) {

@@ -466,11 +466,12 @@ extension PlateView {
 
     func handlePencilTap(at point: CGPoint) {
         guard dragging == nil else { return }
+        if let onRepairTap { onRepairTap(point); return }
         _ = processSelectionEvent(at: point, pointer: RAD_POINTER3D_PEN, event: RAD_EVT3D_TAP)
     }
 
     @objc func selectBodyAtDoubleTap(_ gesture: UITapGestureRecognizer) {
-        guard moveHandles == nil, dragging == nil, gesture.state == .ended else { return }
+        guard onRepairTap == nil, moveHandles == nil, dragging == nil, gesture.state == .ended else { return }
         // Always dispatch DOUBLE_TAP to policy; never degrade into a single-tap
         // toggle in edge tools, plane pick, region pick or preview modes.
         _ = processSelectionEvent(at: gesture.location(in: self),

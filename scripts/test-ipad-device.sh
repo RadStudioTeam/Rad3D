@@ -21,7 +21,8 @@ xcodebuild -project build/iphoneos/Rad3D.xcodeproj -scheme Rad3D \
     'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) RAD3D_DEVICE_TEST' -quiet build
 codesign --verify "$app"
 xcrun devicectl device install app --device "$device" "$app"
-for fixture in docs/examples/sketch-drag-v1.json docs/examples/inch-plate.step docs/examples/inch-pair.step; do
+for fixture in docs/examples/sketch-drag-v1.json docs/examples/inch-plate.step docs/examples/inch-pair.step \
+               tests/fixtures/arch-p1.1-broken.rad3d; do
     fname=$(basename "$fixture")
     if ! xcrun devicectl device copy to --device "$device" \
         --domain-type appDataContainer --domain-identifier "$bundle" \
@@ -32,8 +33,10 @@ for fixture in docs/examples/sketch-drag-v1.json docs/examples/inch-plate.step d
     fi
 done
 launch_test() {
+    local mode="$1"
+    shift
     xcrun devicectl device process launch --device "$device" --terminate-existing \
-        --environment-variables "{\"RAD3D_RUN_ID\":\"$run\"}" "$bundle" "--verify-$1"
+        --environment-variables "{\"RAD3D_RUN_ID\":\"$run\"}" "$bundle" "--verify-$mode" "$@"
 }
 read_report() {
     local name="$1" expected="$2" result
@@ -60,6 +63,10 @@ launch_test reopen
 read_report reopen 'PASS reopen STEP STL'
 launch_test file-delivery
 read_report file-delivery 'PASS fileDelivery '
+launch_test pending-rebuild
+read_report pending-rebuild 'PASS pendingRebuild '
+launch_test reference-diagnostic --verify-rebind
+read_report reference-diagnostic 'PASS rebind cancel=1 ambiguous=1 confirm=1 reopen=1 undo=1 redo=1'
 launch_test general-modeling
 read_report general-modeling 'PASS generalModeling '
 if xcrun devicectl device copy from --device "$device" \

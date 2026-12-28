@@ -1,4 +1,5 @@
 #include <rad3d/recovery.hpp>
+#include "archive.hpp"
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
@@ -6,6 +7,8 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <charconv>
+#include <set>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -34,7 +37,6 @@ constexpr std::size_t maxSidecarBytes = 1024u * 1024u;
 constexpr wchar_t fallbackTitle[] = L"恢复候选";
 constexpr wchar_t snapshotSuffix[] = L".rad3d";
 constexpr wchar_t backupSuffix[] = L".bak";
-constexpr wchar_t lockSuffix[] = L".lock";
 constexpr wchar_t sidecarSuffix[] = L".json";
 
 // Document ids are restricted to ASCII letters, digits, '-' and '_' by validId,
@@ -87,12 +89,6 @@ files::Path backupPathFor(const files::Path& snapshot) {
     return backup;
 }
 
-files::Path lockPathFor(const files::Path& snapshot) {
-    auto lock = snapshot;
-    lock += lockSuffix;
-    return lock;
-}
-
 files::Path snapshotPathFor(const files::Path& folder, const std::string& id) {
     return folder / (widenId(id) + snapshotSuffix);
 }
@@ -105,12 +101,32 @@ struct Sidecar {
     std::wstring title;
     files::Path originalPath;
     std::optional<std::int64_t> savedUnix;
+    std::optional<files::Baseline> snapshot, baseline;
 };
+
+bool exactKeys(const rapidjson::Value& obj,std::set<std::string> keys) {
+    if (!obj.IsObject()) return false;
+    for (auto& m:obj.GetObject())
+        if (!keys.erase(std::string(m.name.GetString(),m.name.GetStringLength()))) return false;
+    return keys.empty();
+}
+
+std::optional<files::Baseline> triple(const rapidjson::Value& obj) {
+    for (auto key:{"documentId","revision","saveId"})
+        if (!obj[key].IsString() || obj[key].GetStringLength()>128) return {};
+    auto value=[&](auto key){return std::string(obj[key].GetString(),obj[key].GetStringLength());};
+    files::Baseline result{value("documentId"),0,value("saveId")};
+    auto digits=value("revision");
+    auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),result.revision);
+    if (parsed.ec!=std::errc{} || std::to_string(result.revision)!=digits || !validId(result.documentId) ||
+        result.saveId.size()!=32 || result.saveId.find_first_not_of("0123456789abcdef")!=std::string::npos) return {};
+    return result;
+}
 
 Sidecar readSidecar(const files::Path& path) {
     Sidecar result;
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(path, ec) || ec) return result;
+    if (std::filesystem::is_symlink(path,ec) || !std::filesystem::is_regular_file(path, ec) || ec) return result;
     auto size = std::filesystem::file_size(path, ec);
     if (ec || size == 0 || size > maxSidecarBytes) return result;
     std::string bytes(static_cast<std::size_t>(size), '\0');
@@ -131,13 +147,28 @@ Sidecar readSidecar(const files::Path& path) {
         auto decoded = decodeUtf8(std::string_view(it->value.GetString(), it->value.GetStringLength()));
         if (decoded) result.originalPath = files::Path(*decoded);
     }
-    if (auto it = json.FindMember("savedUnix"); it != json.MemberEnd() && it->value.IsInt64()) {
-        result.savedUnix = it->value.GetInt64();
+    if (auto it = json.FindMember("savedUnix"); it != json.MemberEnd() && it->value.IsString()) {
+        std::int64_t seconds=0;
+        std::string digits(it->value.GetString(),it->value.GetStringLength());
+        auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),seconds);
+        if (parsed.ec==std::errc{} && seconds>=0 && std::to_string(seconds)==digits) result.savedUnix=seconds;
     }
+    if (!exactKeys(json,{"documentId","revision","saveId","savedBaseline","title","originalPath","savedUnix"}) ||
+        !json["title"].IsString() || !json["originalPath"].IsString() || !result.savedUnix ||
+        bytes.find(char(0))!=std::string::npos) return result;
+    auto& base=json["savedBaseline"];
+    if (!base.IsNull()) {
+        if (!exactKeys(base,{"documentId","revision","saveId"})) return result;
+        result.baseline=triple(base);
+        if (!result.baseline) return result;
+    }
+    result.snapshot=triple(json);
+    if (result.snapshot && result.baseline && result.baseline->documentId!=result.snapshot->documentId)
+        result.snapshot.reset();
     return result;
 }
 
-std::string encodeSidecar(const Document& document, const std::string& id, const files::Path& originalPath,
+std::string encodeSidecar(const Document& document, const files::SaveReceipt& receipt, const files::Path& originalPath,
                           const std::wstring& title, std::int64_t savedUnix) {
     auto titleBytes = encodeUtf8(title);
     auto pathBytes = originalPath.u8string();
@@ -145,23 +176,70 @@ std::string encodeSidecar(const Document& document, const std::string& id, const
     rapidjson::StringBuffer buffer;
     rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
     writer.StartObject();
-    writer.Key("documentId");
-    writer.String(id.data(), static_cast<rapidjson::SizeType>(id.size()));
+    auto fields=[&](const auto& value) {
+        writer.Key("documentId"); writer.String(value.documentId.c_str());
+        writer.Key("revision"); writer.String(std::to_string(value.revision).c_str());
+        writer.Key("saveId"); writer.String(value.saveId.c_str());
+    };
+    fields(receipt);
+    writer.Key("savedBaseline");
+    if (auto base=files::baseline(document)) {
+        writer.StartObject(); fields(*base); writer.EndObject();
+    } else writer.Null();
     writer.Key("title");
     writer.String(titleBytes.data(), static_cast<rapidjson::SizeType>(titleBytes.size()));
     writer.Key("originalPath");
     writer.String(pathText.data(), static_cast<rapidjson::SizeType>(pathText.size()));
-    writer.Key("revision");
-    writer.Uint64(document.revision());
     writer.Key("savedUnix");
-    writer.Int64(savedUnix);
+    writer.String(std::to_string(savedUnix).c_str());
     writer.EndObject();
     return std::string(buffer.GetString(), buffer.GetSize());
+}
+
+files::Path metadata(files::Path path) {
+    if (path.extension()!=".rad3d") throw std::invalid_argument("Invalid checkpoint extension");
+    return path.replace_extension(".json");
+}
+
+bool owned(const files::Path& path,const std::string& id) {
+    try {
+        if (std::filesystem::is_symlink(path)) return false;
+        auto doc=files::open(path);
+        doc.requireDeliverableHistory();
+        return doc.documentId()==id;
+    } catch (...) { return false; }
 }
 
 std::wstring describe(const std::string& ascii) {
     return std::wstring(ascii.begin(), ascii.end());
 }
+}
+
+void saveCheckpoint(const Document& doc,const files::Path& path,const std::vector<double>& plate) {
+    auto sidecar=metadata(path);
+    if (std::filesystem::exists(sidecar) || std::filesystem::is_symlink(sidecar))
+        throw std::runtime_error("Checkpoint metadata already exists");
+    files::SaveOptions options;
+    options.checkpoint=true;
+    options.mustNotExist=true;
+    options.plate=plate;
+    auto receipt=files::save(doc,path,options);
+    files::writeAtomic(sidecar,encodeSidecar(doc,receipt,{},{},nowUnix()));
+}
+
+Document openCheckpoint(const files::Path& path,const files::Path& original,bool independent,
+                        std::vector<double>* plate) {
+    if (std::filesystem::is_symlink(path)) throw std::runtime_error("Invalid checkpoint path");
+    auto doc=files::open(path,nullptr,plate);
+    doc.requireDeliverableHistory();
+    if (independent) return doc.independentCopy();
+    auto sidecar=readSidecar(metadata(path));
+    if (!sidecar.snapshot || sidecar.snapshot!=files::baseline(doc))
+        throw std::runtime_error("Checkpoint metadata mismatch");
+    if (!original.empty() && files::baseline(files::open(original))!=sidecar.baseline)
+        throw std::runtime_error("Checkpoint baseline mismatch");
+    files::restoreBaseline(doc,original.empty()?std::nullopt:sidecar.baseline);
+    return doc;
 }
 
 files::Path defaultRoot() {
@@ -221,19 +299,20 @@ Record Store::save(const Document& document, const files::Path& originalPath, co
             throw std::invalid_argument("Recovery snapshot must never overwrite the manual project file");
     }
 
-    // files::save copies the previous primary into <snapshot>.bak before it
-    // replaces it. When that previous primary is already unreadable, copying it
-    // would destroy the last good backup, so drop the unusable primary (and an
-    // equally unusable backup) first. files::save then sees no conflicting
-    // destination and an existing valid backup simply stays in place.
-    if (auto current = files::inspect(snapshot); current.exists && !current.valid) {
-        std::error_code ec;
-        std::filesystem::remove(snapshot, ec);
-        if (!files::inspect(backup).valid) std::filesystem::remove(backup, ec);
-    }
-
+    auto sidecar=metadata(snapshot);
     files::SaveOptions options;
-    options.backup = true;
+    options.checkpoint=true;
+    options.mustNotExist=!std::filesystem::exists(snapshot);
+    if (!options.mustNotExist) {
+        auto previous=readSidecar(sidecar);
+        if (!previous.snapshot || previous.snapshot->documentId!=id || !owned(snapshot,id) ||
+            previous.baseline!=files::baseline(document))
+            throw std::runtime_error("Unowned or stale recovery snapshot");
+        options.expectedBaseline=previous.snapshot;
+    } else if (std::filesystem::exists(sidecar) || std::filesystem::is_symlink(sidecar) ||
+               std::filesystem::exists(backup)) {
+        throw std::runtime_error("Unowned recovery metadata or backup");
+    }
     try {
         auto receipt = files::save(document, snapshot, options);
         if (receipt.documentId != id || receipt.revision != document.revision())
@@ -242,12 +321,12 @@ Record Store::save(const Document& document, const files::Path& originalPath, co
         // sidecar and in the returned record.
         const std::wstring effectiveTitle = title.empty() ? std::wstring(fallbackTitle) : title;
         auto savedUnix = nowUnix();
-        auto sidecar = sidecarPathFor(target, id);
-        auto bytes = encodeSidecar(document, id, originalPath, effectiveTitle, savedUnix);
+        auto bytes = encodeSidecar(document, receipt, originalPath, effectiveTitle, savedUnix);
         files::writeAtomic(sidecar, bytes);
 
         Record record;
         record.documentId = id;
+        record.saveId=receipt.saveId;
         record.title = effectiveTitle;
         record.originalPath = originalPath;
         record.snapshotPath = snapshot;
@@ -272,7 +351,7 @@ std::vector<Record> Store::list() const {
 
     for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code entryError;
-        if (!it->is_regular_file(entryError) || entryError) continue;
+        if (it->is_symlink(entryError) || !it->is_regular_file(entryError) || entryError) continue;
         auto path = it->path();
         auto extensionBytes = path.extension().u8string();
         std::string extension(extensionBytes.begin(), extensionBytes.end());
@@ -283,6 +362,14 @@ std::vector<Record> Store::list() const {
         auto stemBytes = path.stem().u8string();
         std::string id(stemBytes.begin(), stemBytes.end());
 
+        if (!validId(id)) {
+            Record invalid;
+            invalid.documentId=id;
+            invalid.snapshotPath=path;
+            invalid.error=L"Invalid recovery document id";
+            records.push_back(std::move(invalid));
+            continue;
+        }
         try {
             Record record;
             record.documentId = id;
@@ -293,20 +380,13 @@ std::vector<Record> Store::list() const {
             record.savedUnix = sidecar.savedUnix.value_or(fileTimeUnix(path));
 
             auto primary = files::inspect(path);
-            auto backup = files::inspect(backupPathFor(path));
-            record.backupAvailable = backup.valid;
-            if (primary.valid) {
-                record.valid = true;
-                record.revision = primary.revision;
-            } else if (backup.valid) {
-                record.valid = true;
-                record.revision = backup.revision;
-            } else {
-                record.valid = false;
-                record.revision = 0;
-                record.backupAvailable = false;
-                record.error = primary.error.empty() ? std::wstring(L"Invalid recovery snapshot") : describe(primary.error);
-            }
+            record.backupAvailable = !primary.unsupported && owned(backupPathFor(path),id);
+            record.revision=primary.revision;
+            record.saveId=primary.saveId;
+            record.valid=primary.valid && sidecar.snapshot==files::Baseline{id,primary.revision,primary.saveId}
+                         && owned(path,id);
+            if (!record.valid)
+                record.error=primary.error.empty()?L"Invalid recovery snapshot or metadata":describe(primary.error);
             records.push_back(std::move(record));
         } catch (const std::exception&) {
             // A single unreadable entry never aborts the recovery list.
@@ -335,52 +415,27 @@ Document Store::load(const Record& record) const {
         if (ec1 || ec2 || canonicalFolder != canonicalParent)
             throw std::invalid_argument("Recovery record snapshot path is outside the recovery store");
     }
-    auto backup = backupPathFor(primary);
-
-    std::string problem;
-    auto attempt = [&](const files::Path& path, Document& loaded) {
-        try {
-            Document candidate = files::open(path);
-            if (candidate.documentId() != id) {
-                if (problem.empty()) problem = "Recovery snapshot belongs to a different document";
-                return false;
-            }
-            loaded = std::move(candidate);
-            return true;
-        } catch (const std::exception& error) {
-            if (problem.empty()) problem = error.what();
-            return false;
-        } catch (...) {
-            if (problem.empty()) problem = "Unknown snapshot parse error";
-            return false;
-        }
-    };
-
-    Document loaded;
-    if (attempt(primary, loaded)) return loaded;
-    if (attempt(backup, loaded)) return loaded;
-    throw std::runtime_error("Cannot load recovery snapshot '" + id + "': " +
-                             (problem.empty() ? std::string("invalid or missing snapshot") : problem));
+    if (!record.saveId.empty() && files::inspect(primary).saveId!=record.saveId)
+        throw std::runtime_error("Stale recovery record");
+    auto loaded=openCheckpoint(primary);
+    if (loaded.documentId()!=id) throw std::runtime_error("Recovery snapshot identity mismatch");
+    return loaded;
 }
 
-bool Store::discard(const std::string& documentId) const {
+bool Store::discard(const std::string& documentId,const std::string& expectedSaveId) const {
     if (!validId(documentId)) return false;
     try {
-        auto snapshot = snapshotPathFor(folder, documentId);
-        files::Path targets[] = {
-            snapshot,
-            backupPathFor(snapshot),
-            lockPathFor(snapshot),
-            sidecarPathFor(folder, documentId),
-        };
-        bool removed = false;
-        for (const auto& target : targets) {
-            std::error_code ec;
-            if (std::filesystem::remove(target, ec) && !ec) removed = true;
-        }
-        return removed;
-    } catch (...) {
-        return false;
-    }
+        auto snapshot=snapshotPathFor(folder,documentId);
+        if (!std::filesystem::exists(snapshot)) return false;
+        return files::underSaveLock(snapshot,[&] {
+            if (openCheckpoint(snapshot).documentId()!=documentId) return false;
+            if (!expectedSaveId.empty() && files::inspect(snapshot).saveId!=expectedSaveId) return false;
+            auto backup=backupPathFor(snapshot);
+            if (std::filesystem::exists(backup) && !owned(backup,documentId)) return false;
+            std::filesystem::remove(backup);
+            std::filesystem::remove(metadata(snapshot));
+            return std::filesystem::remove(snapshot);
+        });
+    } catch (...) { return false; }
 }
 }

@@ -32,6 +32,18 @@ ctest --test-dir build/docs-host --output-on-failure --no-tests=error
 
 用 `ctest --test-dir build/docs-host -N` 查看注册项。仅编译一个目标不能证明完整套件已更新。新用例在 [cmake/Tests.cmake](cmake/Tests.cmake) 注册；根 [CMakeLists.txt](CMakeLists.txt) 只装配各模块。
 
+### 工程读写与测试样件
+
+当前内核仅接受 [schema 23 与引用版本 1](docs/decisions/0003-persistent-references.md#p2-6-format)。请先复制测试数据到独立临时目录。用 [C 接口](core/include/rad3d/c_api.h) 打开或恢复时，成功后才替换活动会话，释放旧会话。失败时检查 `rad3d_last_error()` 并保留当前编辑。普通保存、独立副本、诊断副本和检查点不能混用。恢复时仅将可信原档传给 `rad3d_open_checkpoint`，传空路径指针取得未绑定会话。授权另存独立副本才能切换身份。
+
+```sh
+fixtures=$(mktemp -d)
+build/docs-host/rad3d_dependencies_test --generate-fixtures "$fixtures"
+ctest --test-dir build/docs-host -R 'geometry\.(dependencies|topology_readback|features_io|projects|recovery|beta_storage)$' --output-on-failure --no-tests=error
+```
+
+生成器只写入指定目录，CTest 使用仓库中已核准的样件。核对体积、约束、输入来源和故障原因后再更新[当前样件](tests/fixtures/v23/)与[诊断样件](tests/fixtures/arch-p1.1-broken.rad3d)，不要复制锁和备份。旧版 v1–v6 原件只验证拒绝并保留原始字节。完整回归另跑上面的全套测试及双端互读。
+
 ## 3. 平板开发
 
 **iPad** 需要完整 Xcode、可用的 iPad 模拟器和 RapidJSON。首次构建需下载并编译依赖。先启动测试专用模拟器。构建和自检使用默认 Release 路径，避免复用含私人项目的设备。

@@ -83,6 +83,13 @@ extension ContentView {
               try await session.projects().count == count + 1 else {
             throw fail("project open " + (failure ?? "state"))
         }
+        let firstOpen = committed.id
+        showHome = true
+        receiveDocument(project)
+        guard await waitForIdle(), failure == nil, !showHome, file == local, committed.id == firstOpen,
+              try await session.projects().count == count + 1 else {
+            throw fail("late duplicate delivery")
+        }
         guard local.deletingPathExtension().lastPathComponent == "中文 Part",
               FileText.summary.format(1, 2) == (chinese ? "1 个实体 · 2 个草图" : "Bodies: 1 · Sketches: 2")
         else { throw fail("name or parameter formatting") }
@@ -149,13 +156,26 @@ extension ContentView {
               try Data(contentsOf: project) == original, try Data(contentsOf: fixture) == Data(contentsOf: step),
               await session.historyStats().steps == 0 else { throw fail("collision or source modified") }
 
+        // A provider can deliver changed bytes at the same URL. Only replace
+        // the generated routing fixture, then exercise an explicit picker copy.
+        let duplicate = file
+        try Data(contentsOf: local).write(to: project, options: .atomic)
+        receiveDocument(project)
+        guard await waitForIdle(), failure == nil, file != duplicate,
+              abs(committed.volume - box.volume) < 0.01,
+              try await session.projects().count == count + 3 else { throw fail("changed system delivery") }
+        let changed = file
+        receiveDocument(project, picker: .project)
+        guard await waitForIdle(), failure == nil, file != changed,
+              try await session.projects().count == count + 4 else { throw fail("explicit duplicate import") }
+
         await session.failNextCheckpoint()
         await checkpoint(force: true)
         guard recoveryFailed, saveStatus == FileText.autoFailed.text else { throw fail("disk failure") }
         failure = "unrelated"
         await checkpoint(force: true)
         guard !recoveryFailed, failure == "unrelated" else { throw fail("retry erased unrelated error") }
-        return "PASS documentRouting language=\(language) cold=1 dedup=1 readOnly=1 cancel=1 saveFirst=1 saveFailure=1 appendUndo=1 sourceUnchanged=1 recovery=1"
+        return "PASS documentRouting language=\(language) cold=1 dedup=1 readOnly=1 cancel=1 saveFirst=1 saveFailure=1 appendUndo=1 sourceUnchanged=1 recovery=1 lateDuplicate=1 changedSource=1 explicitCopy=1"
     }
 
     func writeUIFlowReport(_ text: String, run: UUID) {

@@ -209,7 +209,8 @@ void ensureNameAvailable(const files::Path& root,const std::wstring& name) {
 Document freshCopy(const Document& document) {
     for (int attempt=0;attempt<4;++attempt) {
         auto fresh=Document::restore(document.bodies(),document.nextBodyId(),
-                                     document.sketches(),document.nextSketchId());
+                                     document.sketches(),document.nextSketchId(),{},0,
+                                     document.featureFloor(),document.elementFloor());
         if (document.hasFeatureHistory()) fresh.setFeatureHistory(document.featureHistory());
         if (!fresh.documentId().empty() && fresh.documentId()!=document.documentId()) return fresh;
     }
@@ -425,7 +426,15 @@ std::vector<Project> Library::list() const {
             std::error_code timeError;
             auto writeTime=std::filesystem::last_write_time(path,timeError);
             item.modifiedUnix=timeError ? 0 : toUnix(writeTime);
-            item.backupAvailable=files::inspect(backupFor(path)).valid;
+            auto backup=backupFor(path);
+            if (!info.unsupported && !info.documentId.empty() && isRegular(backup) &&
+                !std::filesystem::is_symlink(backup)) {
+                try {
+                    auto candidate=files::open(backup);
+                    candidate.requireDeliverableHistory();
+                    item.backupAvailable=candidate.documentId()==info.documentId;
+                } catch (...) { item.backupAvailable=false; }
+            }
             item.hasThumbnail=hasThumbnail(path);
             items.push_back(std::move(item));
         } catch (const std::exception&) {
@@ -486,6 +495,7 @@ std::vector<TrashEntry> Library::trash() const {
 files::Path Library::create(const std::wstring& rawName,const Document& document) const {
     auto name=normalizeName(rawName);
     if (!validName(name)) throw std::invalid_argument("Invalid project name");
+    document.requireDeliverableHistory();
     ensure();
     ensureNameAvailable(folder,name);
     auto target=folder/(name+L".rad3d");
@@ -500,8 +510,11 @@ files::Path Library::create(const std::wstring& rawName,const Document& document
 files::Path Library::copy(const files::Path& source,const std::wstring& rawName) const {
     auto name=normalizeName(rawName);
     if (!validName(name)) throw std::invalid_argument("Invalid project name");
-    // Reads only: the main file is tried first, a valid backup is the fallback.
+    // Copy only the explicitly selected primary.
     auto opened=open(source);
+    // A valid diagnostic archive is not a corrupted file. Do not substitute
+    // an older backup or publish its stale geometry under a new identity.
+    opened.requireDeliverableHistory();
     std::string thumbnail;
     const bool sourceHasThumbnail=readThumbnailFile(thumbnailFor(source),thumbnail);
     ensure();
@@ -736,29 +749,7 @@ files::Path Library::restore(const files::Path& trashPath,const std::wstring& ne
 Document Library::open(const files::Path& source,int* version,bool* usedBackup) const {
     if (version) *version=0;
     if (usedBackup) *usedBackup=false;
-    std::string mainError;
-    try {
-        int detected=0;
-        auto document=files::open(source,&detected);
-        if (version) *version=detected;
-        return document;
-    } catch (const std::exception& error) {
-        mainError=error.what();
-    }
-    auto backup=backupFor(source);
-    if (isRegular(backup)) {
-        try {
-            int detected=0;
-            auto document=files::open(backup,&detected);
-            if (version) *version=detected;
-            if (usedBackup) *usedBackup=true;
-            return document;
-        } catch (const std::exception& backupError) {
-            throw std::runtime_error("Cannot open project: "+mainError+
-                                     "; backup failed: "+backupError.what());
-        }
-    }
-    throw std::runtime_error("Cannot open project: "+mainError);
+    return files::open(source,version);
 }
 
 void Library::permanentDelete(const files::Path& trashPath) const {

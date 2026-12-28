@@ -42,8 +42,7 @@ public:
     // Creates a new project with a fresh document identity; throws if the name exists.
     files::Path create(const std::wstring& name,const Document& document) const;
     // Copies geometry/sketches into a new project with an independent identity.
-    // If the source main file is corrupt, a valid backup is copied instead; the
-    // source file (and its backup) is never modified. A valid thumbnail sidecar
+    // Corrupt sources are rejected. The source file (and its backup) is never modified. A valid thumbnail sidecar
     // is copied byte-for-byte; a missing or invalid one is not inherited. If the
     // sidecar cannot be written the new project is removed and the call throws.
     files::Path copy(const files::Path& source,const std::wstring& newName) const;
@@ -56,8 +55,7 @@ public:
     // Restores to the library root. When newName is empty the recorded name is used.
     // The trashed backup and thumbnail sidecar follow the project to the target name.
     files::Path restore(const files::Path& trashPath,const std::wstring& newName={}) const;
-    // Opens a project; when the main file is unreadable a valid backup is used
-    // and usedBackup is set. Never overwrites either file.
+    // Opens only the primary. A backup must be explicitly selected as an independent copy.
     Document open(const files::Path& source,int* version=nullptr,bool* usedBackup=nullptr) const;
     // Permanently deletes one entry that must live directly inside trashDir(root)
     // (either its .rad3d payload or .json sidecar path). Removes the payload,

@@ -29,7 +29,23 @@ struct DependencyEdge {
     DependencyRelation relation=DependencyRelation::UsesSketch;
 };
 
+struct ModelScope {
+    std::string document;
+    std::uint64_t session=0;
+    std::uint64_t revision=0;
+    bool operator==(const ModelScope&) const = default;
+};
+
+struct BodyUse {
+    int body;
+    int writer; // 0 for base geometry
+    int consumer;
+    bool operator==(const BodyUse&) const = default;
+};
+
 struct DependencyGraph {
+    ModelScope scope;
+    std::vector<BodyUse> inputs;
     std::uint64_t revision=0; // document revision this snapshot was taken at
     bool hasFeatureHistory=false;
     bool detached=false;

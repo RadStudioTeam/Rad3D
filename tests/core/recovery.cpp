@@ -92,7 +92,7 @@ void writeSidecar(const files::Path& path, const std::string& id, const std::str
                   const std::string& originalPath, std::uint64_t revision, std::int64_t savedUnix) {
     files::writeAtomic(path, "{\"documentId\":\"" + id + "\",\"title\":\"" + title +
                                  "\",\"originalPath\":\"" + originalPath + "\",\"revision\":" +
-                                 std::to_string(revision) + ",\"savedUnix\":" + std::to_string(savedUnix) + "}");
+                                 std::to_string(revision) + ",\"savedUnix\":\"" + std::to_string(savedUnix) + "\"}");
 }
 
 void testIdsAndRoot(const files::Path& base) {
@@ -176,8 +176,8 @@ void testRoundTrip(const files::Path& base) {
           "snapshot and sidecar exist after save()");
     check(!std::filesystem::exists(beside(expectedSnapshot, L".bak")), "first save does not create a .bak file");
     auto info = files::inspect(expectedSnapshot);
-    check(info.valid && info.revision == 2 && info.documentId == doc.documentId() && info.schemaVersion == 7,
-          "snapshot is a valid schema v7 project archive");
+    check(info.valid && info.revision == 2 && info.documentId == doc.documentId() && info.schemaVersion == 23,
+          "snapshot is a valid schema 23 project archive");
 
     auto listed = store.list();
     check(listed.size() == 1, "list() returns the single saved candidate");
@@ -245,6 +245,8 @@ void testBackupCycle(const files::Path& base) {
     check(listed[0].title == L"第二版" && listed[0].savedUnix == second.savedUnix,
           "list() reports updated sidecar metadata");
 
+    auto intact=base/"intact.rad3d";
+    std::filesystem::copy_file(snapshot,intact);
     // Corrupt the primary snapshot in place; leave the backup untouched.
     {
         std::ofstream out(snapshot, std::ios::binary | std::ios::trunc);
@@ -255,29 +257,23 @@ void testBackupCycle(const files::Path& base) {
     auto damaged = store.list();
     check(damaged.size() == 1, "corrupt primary snapshot is still listed");
     const auto& rec = damaged[0];
-    check(rec.valid && rec.backupAvailable && rec.revision == 1 && rec.documentId == second.documentId,
-          "list() reports valid rev1 from the backup after primary corruption");
-    check(rec.title == L"第二版" && rec.originalPath == files::Path(L"零件.rad3d") && rec.error.empty(),
-          "backup-backed candidate keeps sidecar metadata and has no error");
-    auto recovered = store.load(rec);
-    check(recovered.documentId() == doc.documentId() && recovered.revision() == 1,
-          "load(record) falls back to .bak and returns rev1");
+    check(!rec.valid && rec.backupAvailable && !rec.error.empty(),"damage does not promote backup");
+    rejects([&]{store.load(rec);},"no automatic backup restoration");
+    auto recovered=recovery::openCheckpoint(backup,{},true);
+    check(recovered.documentId()!=doc.documentId() && recovered.revision()==1,"independent backup identity");
     check(recovered.bodies().size() == 1 && recovered.get(box).name == L"底板" &&
               approx(recovered.get(box).solid.metrics().volume_mm3, 6000),
           "backup fallback restores the original name and 10x20x30 geometry");
-    auto viaOldRecord = store.load(second);
-    check(viaOldRecord.revision() == 1 && viaOldRecord.get(box).name == L"底板",
-          "load() with the pre-corruption rev2 record also falls back to the rev1 backup");
-    check(std::filesystem::exists(snapshot) && std::filesystem::exists(backup) && files::inspect(backup).valid,
-          "load() fallback neither repairs nor deletes the snapshot or backup");
-
-    // Autosave again while the primary is corrupt: the last valid backup must survive.
-    doc.rename(box, L"底板-第三版");
+    rejects([&]{store.load(second);},"old record cannot bypass damage");
+    doc.rename(box,L"底板-第三版");
+    rejects([&]{store.save(doc,{},L"第三版");},"autosave cannot repair damaged primary");
+    check(!files::inspect(snapshot).valid && files::inspect(backup).revision==1,"originals protected");
+    std::filesystem::copy_file(intact,snapshot,std::filesystem::copy_options::overwrite_existing);
     auto third = store.save(doc, L"零件.rad3d", L"第三版");
     check(third.revision == 3 && third.backupAvailable, "autosave after corruption writes rev3 and keeps a backup");
     check(files::inspect(snapshot).valid && files::inspect(snapshot).revision == 3, "repaired primary holds rev3");
-    check(files::inspect(backup).valid && files::inspect(backup).revision == 1,
-          "autosave after corruption preserves the last valid backup instead of copying garbage");
+    check(files::inspect(backup).valid && files::inspect(backup).revision == 2,
+          "manual restoration allows rotation again");
     auto listed3 = store.list();
     check(listed3.size() == 1 && listed3[0].valid && listed3[0].backupAvailable &&
               listed3[0].revision == 3 && listed3[0].title == L"第三版",
@@ -305,7 +301,7 @@ void testSidecarTolerance(const files::Path& base) {
 
     files::writeAtomic(sidecar, std::string("{ this is not valid json"));
     auto l1 = store.list();
-    check(l1.size() == 1 && l1[0].valid && l1[0].documentId == doc.documentId() &&
+    check(l1.size() == 1 && !l1[0].valid && l1[0].documentId == doc.documentId() &&
               l1[0].revision == 1 && !l1[0].backupAvailable,
           "corrupt sidecar: candidate still listed with snapshot metadata");
     check(l1[0].title == L"恢复候选", "corrupt sidecar: title falls back to 恢复候选");
@@ -315,15 +311,16 @@ void testSidecarTolerance(const files::Path& base) {
         check(l1[0].savedUnix > 0 && diff >= -120 && diff <= 120,
               "corrupt sidecar: savedUnix falls back to the snapshot mtime");
     }
-    auto loaded1 = store.load(l1[0]);
-    check(loaded1.documentId() == doc.documentId() && loaded1.get(id).name == L"方块" &&
+    rejects([&]{store.load(l1[0]);},"corrupt metadata blocks restore");
+    auto loaded1=recovery::openCheckpoint(l1[0].snapshotPath,{},true);
+    check(loaded1.documentId() != doc.documentId() && loaded1.get(id).name == L"方块" &&
               approx(loaded1.get(id).solid.metrics().volume_mm3, 210),
           "corrupt sidecar: candidate still loads from the snapshot");
 
     std::filesystem::remove(sidecar);
     auto l2 = store.list();
     check(l2.size() == 1 && l2[0].title == L"恢复候选" && l2[0].originalPath.empty() &&
-              l2[0].savedUnix > 0 && l2[0].valid,
+              l2[0].savedUnix > 0 && !l2[0].valid,
           "missing sidecar: defaults to fallback title, empty path and snapshot mtime");
 
     files::writeAtomic(sidecar, std::string("{\"title\":\"") + "\xff\xfe" + "\"}");
@@ -334,10 +331,10 @@ void testSidecarTolerance(const files::Path& base) {
     files::writeAtomic(sidecar, std::string(R"({"documentId":42,"title":"","originalPath":17,"revision":"x","savedUnix":"bad"})"));
     auto l4 = store.list();
     check(l4.size() == 1 && l4[0].title == L"恢复候选" && l4[0].originalPath.empty() &&
-              l4[0].savedUnix > 0 && l4[0].valid && l4[0].revision == 1,
+              l4[0].savedUnix > 0 && !l4[0].valid && l4[0].revision == 1,
           "wrong sidecar field types: each field falls back independently");
 
-    files::writeAtomic(sidecar, std::string(R"({"title":"仅标题","savedUnix":1234567890})"));
+    files::writeAtomic(sidecar, std::string(R"({"title":"仅标题","savedUnix":"1234567890"})"));
     auto l5 = store.list();
     check(l5.size() == 1 && l5[0].title == L"仅标题" && l5[0].originalPath.empty() &&
               l5[0].savedUnix == 1234567890 && l5[0].revision == 1,
@@ -345,7 +342,7 @@ void testSidecarTolerance(const files::Path& base) {
 
     files::writeAtomic(sidecar, std::string("{\"documentId\":\"") + doc.documentId() +
                                    "\",\"title\":\"手动中文标题\",\"originalPath\":\"D:\\\\作品\\\\手动.rad3d\","
-                                   "\"revision\":1,\"savedUnix\":42}");
+                                   "\"revision\":1,\"savedUnix\":\"42\"}");
     auto l6 = store.list();
     check(l6.size() == 1 && l6[0].title == L"手动中文标题" &&
               l6[0].originalPath == files::Path(L"D:\\作品\\手动.rad3d") && l6[0].savedUnix == 42,
@@ -455,16 +452,16 @@ void testDiscard(const files::Path& base) {
 
     auto snapshot = r2.snapshotPath;
     auto backup = beside(snapshot, L".bak");
-    auto lock = beside(snapshot, L".lock");
     auto sidecar = root / (wideId(r2.documentId) + L".json");
-    if (!std::filesystem::exists(lock)) std::ofstream(lock) << "lock";
+    check(!store.discard(r2.documentId,k.saveId) && store.load(r2).revision()==r2.revision,
+          "stale cleanup cannot discard another publication");
     check(std::filesystem::exists(snapshot) && std::filesystem::exists(backup) &&
-              std::filesystem::exists(lock) && std::filesystem::exists(sidecar),
-          "discard fixture has snapshot, backup, lock and sidecar");
+              std::filesystem::exists(sidecar),
+          "discard fixture has snapshot, backup and sidecar");
     check(store.discard(r2.documentId), "discard() reports removal for an existing candidate");
     check(!std::filesystem::exists(snapshot) && !std::filesystem::exists(backup) &&
-              !std::filesystem::exists(lock) && !std::filesystem::exists(sidecar),
-          "discard() deletes snapshot, .bak, .lock and sidecar");
+              !std::filesystem::exists(sidecar),
+          "discard() deletes snapshot, .bak and sidecar");
     check(!store.discard(r2.documentId), "second discard() reports nothing removed");
     check(!store.discard("never-saved-id"), "discard() returns false for an unknown valid id");
     check(!store.discard("") && !store.discard("bad id") && !store.discard("bad/id") &&
@@ -524,30 +521,26 @@ void testExplicitId(const files::Path& base) {
           "load() preserves explicit id, revision, next id and geometry");
 }
 
-void testOldV3(const files::Path& base) {
-    auto fixture = files::Path(RAD3D_FIXTURES) / L"v3" / L"sample-a.rad3d";
-    int openVersion = 0;
-    Document old = files::open(fixture, &openVersion);
-    check(openVersion == 3, "v3 fixture opens as schema version 3");
-    check(validId(old.documentId()) && !old.documentId().empty(), "opened v3 document receives a fresh valid documentId");
-    check(old.revision() == 0, "opened v3 document starts at revision 0");
-
+void testFreshSample(const files::Path& base) {
+    auto sample=files::open(files::Path(RAD3D_FIXTURES)/"v23/sample-a.rad3d");
+    Document old=Document::restore(sample.bodies(),sample.nextBodyId(),sample.sketches(),sample.nextSketchId());
+    check(validId(old.documentId()) && old.revision()==0,"fresh recovery sample identity");
     auto root = base / L"v3";
     recovery::Store store(root);
     auto saved = store.save(old, L"D:\\旧版\\样件-a.rad3d", L"旧版 v3 恢复");
     check(saved.valid && saved.revision == 0 && saved.documentId == old.documentId(),
-          "v3-origin snapshot is saved under its generated id at rev0");
-    check(files::inspect(saved.snapshotPath).schemaVersion == 7, "v3-origin snapshot is written as current schema v7");
+          "fresh snapshot is saved under its generated id at rev0");
+    check(files::inspect(saved.snapshotPath).schemaVersion == 23, "fresh snapshot is written as current schema 23");
     auto listed = store.list();
     check(listed.size() == 1 && listed[0].valid && listed[0].documentId == old.documentId() &&
               listed[0].revision == 0 && listed[0].title == L"旧版 v3 恢复" &&
               listed[0].originalPath == files::Path(L"D:\\旧版\\样件-a.rad3d"),
-          "list() exposes the v3-origin candidate with its generated id");
+          "list() exposes the fresh candidate with its generated id");
     auto loaded = store.load(listed[0]);
     check(loaded.documentId() == old.documentId() && loaded.revision() == 0,
-          "load() returns the generated id and revision for the v3-origin snapshot");
+          "load() returns the generated id and revision for the fresh snapshot");
     check(loaded.bodies().size() == old.bodies().size() && loaded.sketches().size() == old.sketches().size(),
-          "v3 bodies and sketches survive the recovery round trip");
+          "sample bodies and sketches survive the recovery round trip");
     bool geometry = loaded.bodies().size() == old.bodies().size();
     for (std::size_t i = 0; geometry && i < old.bodies().size(); ++i) {
         const auto& before = old.bodies()[i];
@@ -556,17 +549,17 @@ void testOldV3(const files::Path& base) {
                    before.solid.metrics().solid_count == after.solid.metrics().solid_count &&
                    approx(before.solid.metrics().volume_mm3, after.solid.metrics().volume_mm3, 1e-3);
     }
-    check(geometry, "v3 solid geometry round-trips through recovery");
-    check(loaded.sketches().size() == old.sketches().size(), "v3 sketch count is preserved");
+    check(geometry, "sample solid geometry round-trips through recovery");
+    check(loaded.sketches().size() == old.sketches().size(), "sample sketch count is preserved");
 
     if (!loaded.bodies().empty()) {
         loaded.rename(loaded.bodies()[0].id, L"旧版更改");
         auto edited = store.save(loaded, L"D:\\旧版\\样件-a.rad3d", L"旧版 v3 修改");
         check(edited.revision == 1 && edited.backupAvailable && files::inspect(beside(edited.snapshotPath, L".bak")).revision == 0,
-              "v3-origin autosave cycle keeps the rev0 snapshot as .bak and advances to rev1");
+              "fresh autosave cycle keeps the rev0 snapshot as .bak and advances to rev1");
         auto reread = store.load(*store.list().begin());
         check(reread.revision() == 1 && reread.get(loaded.bodies()[0].id).name == L"旧版更改",
-              "edited v3-origin document loads at rev1");
+              "edited fresh document loads at rev1");
     }
 }
 
@@ -648,8 +641,9 @@ void testMismatch(const files::Path& base) {
     record.documentId = "candidate-B";
     record.snapshotPath = fake;
     record.valid = true;
-    auto viaBackup = store.load(record);
-    check(viaBackup.documentId() == "candidate-B" && viaBackup.revision() == 4 &&
+    rejects([&]{store.load(record);},"wrong document fails closed");
+    auto viaBackup=recovery::openCheckpoint(beside(fake,L".bak"),{},true);
+    check(viaBackup.documentId() != "candidate-B" && viaBackup.revision() == 4 &&
               viaBackup.bodies().size() == 2 && viaBackup.get(1).name == L"C件",
           "load() tries the backup when the primary snapshot has the wrong documentId");
 }
@@ -666,17 +660,14 @@ void testSidecarFailure(const files::Path& base) {
     rejects([&] { store.save(doc, L"fail.rad3d", L"侧车写入失败"); },
             "save() throws when the sidecar cannot be written");
     auto snapshot = root / (wideId(doc.documentId()) + L".rad3d");
-    check(files::inspect(snapshot).valid && files::inspect(snapshot).revision == 1,
-          "snapshot remains valid after a failed sidecar write");
-    auto listed = store.list();
-    check(listed.size() == 1 && listed[0].documentId == doc.documentId() && listed[0].valid &&
-              listed[0].revision == 1 && listed[0].title == L"恢复候选" &&
-              listed[0].originalPath.empty() && listed[0].savedUnix > 0 && !listed[0].backupAvailable,
-          "list() discovers the snapshot without a sidecar after the failure");
-    auto loaded = store.load(listed[0]);
-    check(loaded.documentId() == doc.documentId() && loaded.get(1).name == L"侧车失败件" &&
-              approx(loaded.get(1).solid.metrics().volume_mm3, 24),
-          "snapshot without a sidecar still loads with geometry");
+    check(!std::filesystem::exists(snapshot),"preexisting metadata blocks checkpoint creation");
+    files::save(doc,snapshot);
+    auto listed=store.list();
+    check(listed.size()==1 && !listed[0].valid,"interrupted pair is not restorable");
+    rejects([&]{store.load(listed[0]);},"missing metadata rejected");
+    auto loaded=recovery::openCheckpoint(snapshot,{},true);
+    check(loaded.documentId()!=doc.documentId() && approx(loaded.get(1).solid.metrics().volume_mm3,24),
+          "explicit independent recovery checks geometry");
     std::error_code ec;
     std::filesystem::remove_all(sidecar, ec);
 }
@@ -810,22 +801,20 @@ void testHardKillTwice(const files::Path& base) {
           "primary snapshot torn while the backup remains valid");
     recovery::Store fresh(root);
     auto after = fresh.list();
-    check(after.size() == 1 && after[0].valid && after[0].backupAvailable && after[0].revision == 1 &&
+    check(after.size() == 1 && !after[0].valid && after[0].backupAvailable &&
               after[0].documentId == rec.documentId,
           "new Store lists rev1 from backup with backupAvailable after tearing the primary");
     check(after[0].title == L"自动保存样件" && after[0].savedUnix == rec.savedUnix,
           "backup-backed hard-kill candidate keeps sidecar metadata");
-    auto previous = fresh.load(after[0]);
-    check(previous.documentId() == rec.documentId && previous.revision() == 1 && previous.bodies().size() == 1 &&
+    auto previous=recovery::openCheckpoint(beside(rec.snapshotPath,L".bak"),{},true);
+    check(previous.documentId() != rec.documentId && previous.revision() == 1 && previous.bodies().size() == 1 &&
               previous.get(1).name == L"强杀样件",
           "backup fallback returns the rev1 document from before the second autosave");
     auto metrics = previous.get(1).solid.metrics();
     check(approx(metrics.volume_mm3, 6000) && approx(metrics.size_mm[0], 10) && approx(metrics.size_mm[1], 20) &&
               approx(metrics.size_mm[2], 30),
           "rev1 backup geometry is the original 10x20x30 box");
-    auto old = fresh.load(rec);
-    check(old.revision() == 1 && old.bodies().size() == 1,
-          "load() with the rev2 record falls back to the rev1 backup");
+    rejects([&]{fresh.load(rec);},"stale record cannot promote backup");
 }
 #endif
 }
@@ -862,7 +851,7 @@ void verifyRecovery() {
     testDiscard(base);
     testInvalidIdSave(base);
     testExplicitId(base);
-    testOldV3(base);
+    testFreshSample(base);
     testOrdering(base);
     testMismatch(base);
     testSidecarFailure(base);

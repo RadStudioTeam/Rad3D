@@ -27,11 +27,16 @@ typedef struct {
                             values:(NSArray<NSNumber *> *)values error:(NSError **)error;
 - (nullable NSArray<NSArray<NSNumber *> *> *)itemsWithError:(NSError **)error;
 @property(nonatomic, readonly) NSArray<NSNumber *> *plateValues;
+- (BOOL)saveCheckpoint:(NSString *)path error:(NSError **)error;
+- (BOOL)saveDiagnosticCopy:(NSString *)path error:(NSError **)error;
+- (nullable Rad3DCoreBridge *)openCheckpoint:(NSString *)path error:(NSError **)error;
 - (nullable Rad3DCoreBridge *)openProject:(NSString *)path error:(NSError **)error;
 - (nullable Rad3DCoreBridge *)importSTEP:(NSString *)path revision:(uint64_t)revision
                                     error:(NSError **)error;
 - (nullable Rad3DCoreBridge *)importSTL:(NSString *)path revision:(uint64_t)revision
                                    error:(NSError **)error;
+@property(nonatomic, readonly) NSString *documentID;
+- (nullable Rad3DCoreBridge *)saveIndependentProject:(NSString *)path error:(NSError **)error;
 - (BOOL)saveProject:(NSString *)path create:(BOOL)create revision:(uint64_t)revision error:(NSError **)error;
 - (BOOL)exportProject:(NSString *)path format:(int)format error:(NSError **)error;
 - (nullable Rad3DCoreBridge *)candidate:(NSInteger)action revision:(uint64_t)revision
@@ -39,6 +44,9 @@ typedef struct {
 - (nullable NSData *)meshWithError:(NSError **)error;
 - (nullable NSDictionary<NSString *, NSData *> *)sceneWithError:(NSError **)error;
 - (nullable NSString *)sketchesJSONWithError:(NSError **)error;
+- (nullable NSString *)referenceDiagnosisWithError:(NSError **)error;
+- (nullable Rad3DCoreBridge *)rebindPreview:(NSString *)json revision:(uint64_t)revision error:(NSError **)error;
+- (BOOL)applyRebind:(Rad3DCoreBridge *)preview error:(NSError **)error;
 - (nullable NSString *)dependenciesJSONWithError:(NSError **)error;
 - (nullable NSString *)affectedFeaturesJSONForKind:(NSInteger)kind id:(NSInteger)id
                                               error:(NSError **)error;

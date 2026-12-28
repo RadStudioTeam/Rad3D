@@ -116,7 +116,7 @@ void Panel::performAutosave() {
     updateTitle();
     try {
         auto title=path.empty()?std::wstring(ui::tr(L"未命名工程")):path.stem().wstring();
-        recovery.save(doc,path,title);
+        autosaveId=recovery.save(doc,path,title).saveId;
         autoRevision=doc.revision();
         saveState=SaveState::AutoSaved;
     } catch (const std::exception& error) {
@@ -161,7 +161,11 @@ void Panel::store(const Path& dest) {
     saveState=SaveState::Saving;
     updateTitle();
     try {
-        auto receipt=files::save(doc,dest,options);
+        const bool fork=!path.empty() && dest!=path;
+        options.mustNotExist=dest!=path;
+        auto candidate=fork?doc.independentCopy():doc;
+        auto receipt=files::save(candidate,dest,options);
+        doc=std::move(candidate);
         path=dest;
         legacy.clear();
         dirty=false;
@@ -170,7 +174,8 @@ void Panel::store(const Path& dest) {
         saveState=SaveState::Clean;
         autosaveArmed=false;
         if (parent) KillTimer(parent,902);
-        try { recovery.discard(doc.documentId()); } catch (...) {}
+        if (!fork && !autosaveId.empty()) recovery.discard(doc.documentId(),autosaveId);
+        autosaveId.clear();
         updateTitle();
         // R20: manual saves refresh the project's thumbnail sidecar. Capture
         // and encoding are best-effort: a failure never fails the save or
@@ -202,6 +207,7 @@ void Panel::replaceScene(Document next,int id) {
 void Panel::load(Document next,Path dest) {
     cancelPreview();
     replaceScene(std::move(next),0);
+    autosaveId.clear();
     legacy.clear();
     path=std::move(dest);
     status(false);
@@ -232,13 +238,7 @@ bool Panel::fileAction(int action) try {
     } else if (action==Open) {
         auto source=dialog(parent,Open);
         if (source.empty() || !confirm()) return false;
-        int schema=0;
-        auto incoming=files::open(source,&schema);
-        load(std::move(incoming),schema<7 ? Path{} : source);
-        if (schema<7) {
-            legacy=source;
-            MessageBoxW(parent,ui::tr(L"已载入旧版工程（v1–v6）。保存时请选择其他文件名，原文件将保留。"),ui::tr(L"升级到 v7"),MB_OK);
-        }
+        load(files::open(source),source);
     } else if (action==Import) {
         auto source=dialog(parent,Import);
         if (source.empty()) return false;

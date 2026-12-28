@@ -5,6 +5,18 @@ import UIKit
 #if !UI_PREVIEW
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
 extension PlateSession {
+    // Save a real independent project, then exercise a guarded overwrite
+    // against its own baseline. Never change the editing session's receipt.
+    func writeSoakSlot(_ url: URL) throws -> (String, UInt64) {
+        let revision = core.revision()
+        let copy = try core.saveIndependentProject(url.path)
+        guard copy.documentID != core.documentID, copy.revision() == revision else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try copy.saveProject(url.path, create: false, revision: revision)
+        return (copy.documentID, revision)
+    }
+
     func sample() throws -> PlateState {
         let block = ModelEdit(op:.extrude,data:[0,0,80,50])
         let staged = try apply(block,revision:0,preview:true)
@@ -1074,6 +1086,7 @@ extension PlateSession {
 
         // App-local project, then a standalone snapshot for a Files export.
         let local = try await trial.save("交付源", diskRevision: nil)
+        let sourceID = await trial.documentID()
         let copy = try await trial.exportProjectCopy(named: "交付源")
         guard fm.fileExists(atPath: copy.path),
               copy.deletingLastPathComponent() != local.deletingLastPathComponent(),
@@ -1081,7 +1094,8 @@ extension PlateSession {
             return "FAIL delivery export copy"
         }
         let opened = try Rad3DCoreBridge().openProject(copy.path)
-        guard opened.stage == 3, opened.bodyCount() == 1,
+        guard !sourceID.isEmpty, opened.documentID != sourceID, await trial.documentID() == sourceID,
+              opened.stage == 3, opened.bodyCount() == 1,
               abs(try opened.volume().doubleValue - expected) < 1e-5 else {
             return "FAIL delivery external readback"
         }
@@ -1113,7 +1127,9 @@ extension PlateSession {
         // R01 project management: copy, rename, trash and restore without
         // overwriting or losing geometry.
         let copied = try await trial.copyProject(local)
-        guard copied != local, fm.fileExists(atPath: copied.path),
+        let duplicateID = try Rad3DCoreBridge().openProject(copied.path).documentID
+        guard duplicateID != sourceID, duplicateID != opened.documentID,
+              copied != local, fm.fileExists(atPath: copied.path),
               fm.fileExists(atPath: local.path),
               abs(try Rad3DCoreBridge().openProject(copied.path).volume().doubleValue - expected) < 1e-5 else {
             return "FAIL delivery project copy"
@@ -1211,8 +1227,30 @@ extension PlateSession {
             return "FAIL delivery recovery readback"
         }
 
+        let restoredFork = PlateSession()
+        _ = try await restoredFork.load(recovery)
+        let localBytes = try Data(contentsOf: local)
+        guard await restoredFork.documentID() == sourceID else { return "FAIL recovery identity" }
+        do {
+            _ = try await restoredFork.saveAs("交付源", sourceID: sourceID, revision: recovered.revision)
+            return "FAIL duplicate destination"
+        } catch { }
+        guard await restoredFork.documentID() == sourceID else { return "FAIL save-as switched on failure" }
+        let forkURL = try await restoredFork.saveAs("交付新工程", sourceID: sourceID, revision: recovered.revision)
+        let forkID = await restoredFork.documentID()
+        guard forkID != sourceID, try Rad3DCoreBridge().openProject(forkURL.path).documentID == forkID,
+              try Data(contentsOf: local) == localBytes else { return "FAIL save-as identity" }
+        _ = try await restoredFork.save(to: forkURL, diskRevision: recovered.revision)
+        let liveFork = try await trial.saveAs("交付编辑验证", sourceID: sourceID, revision: done.revision)
+        guard await trial.recoverySnapshotURL() == nil else { return "FAIL save-as recovery isolation" }
         let previousBytes = try Data(contentsOf: recovery)
         let afterUndo = try await trial.run(PlateCommand(action:4, revision:done.revision, values:[]), preview:false)
+        _ = try await trial.save(to: liveFork, diskRevision: done.revision)
+        let reopenedFork = try Rad3DCoreBridge().openProject(liveFork.path)
+        guard reopenedFork.stage == afterUndo.stage, reopenedFork.documentID != sourceID,
+              reopenedFork.revision() == afterUndo.revision, try Data(contentsOf: local) == localBytes else {
+            return "FAIL save-as subsequent edit"
+        }
         await trial.failNextCheckpoint()
         do {
             _ = try await trial.checkpoint("交付恢复")
@@ -1272,7 +1310,12 @@ extension PlateSession {
                     if entry.pathExtension == "rad3d" { basePath = entry.path }
                     else if entry.lastPathComponent.hasSuffix(".rad3d.bak") { basePath = String(entry.path.dropLast(4)) }
                     else { basePath = String(entry.path.dropLast(5)) }
-                    if !priorRecovery.contains(basePath) { try? fm.removeItem(at: entry) }
+                    if !priorRecovery.contains(basePath) {
+                        if entry.pathExtension == "rad3d" {
+                            try? fm.removeItem(at: entry.deletingPathExtension().appendingPathExtension("json"))
+                        }
+                        try? fm.removeItem(at: entry)
+                    }
                 }
             }
             for dir in failDirs {
@@ -1375,8 +1418,10 @@ extension PlateSession {
         }
         guard try Data(contentsOf: pFile) == bytesB else { throw fail("recovery writes touched manual file P") }
 
-        // 4. Bounded 20, orphan .bak cleanup, symlink/dir safety and empty-document preservation.
-        try Data("orphan".utf8).write(to: recDir.appendingPathComponent("orphan.rad3d.bak"))
+        // 4. Bounded 20, orphan .bak preservation, symlink/dir safety and empty-document preservation.
+        let orphan = recDir.appendingPathComponent(UUID().uuidString + ".rad3d.bak")
+        try Data("orphan".utf8).write(to: orphan)
+        defer { try? fm.removeItem(at: orphan) }
         let decoyDir = recDir.appendingPathComponent("decoy-\(UUID().uuidString.prefix(6)).rad3d")
         try fm.createDirectory(at: decoyDir, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: decoyDir) }
@@ -1390,10 +1435,20 @@ extension PlateSession {
         let remainingBak = (try fm.contentsOfDirectory(at: recDir, includingPropertiesForKeys: nil)).filter {
             $0.lastPathComponent.hasSuffix(".rad3d.bak") && ProjectStorage.isPlainFile($0)
         }
-        guard bounded.count <= 20, bounded.count >= 20, remainingBak.isEmpty,
-              fm.fileExists(atPath: decoyDir.path),
-              bounded.allSatisfy({ fm.fileExists(atPath: $0.path) && $0.path != decoyDir.path }) else {
-            throw fail("bounded retention or bak cleanup failed: count=\(bounded.count) bak=\(remainingBak.count)")
+        let managed = bounded.filter { $0.lastPathComponent.hasPrefix("beta-bounded") }
+        guard managed.count == 20, Set(bounded.map(\.path)).isSuperset(of: priorRecovery) else {
+            throw fail("checkpoint rotation managed=\(managed.count) total=\(bounded.count)")
+        }
+        guard remainingBak.contains(where: { $0.lastPathComponent == orphan.lastPathComponent }),
+              try Data(contentsOf: orphan) == Data("orphan".utf8) else {
+            throw fail("unowned backup changed")
+        }
+        guard fm.fileExists(atPath: decoyDir.path),
+              bounded.allSatisfy({ fm.fileExists(atPath: $0.path) && $0.lastPathComponent != decoyDir.lastPathComponent }) else {
+            throw fail("checkpoint directory safety")
+        }
+        for url in managed {
+            guard try ProjectStorage.Checkpoint(url).intact() else { throw fail("invalid retained pair") }
         }
 
         let se = PlateSession()
@@ -1476,20 +1531,25 @@ extension PlateSession {
         trackedFiles.append(copy1)
         let copy2 = try await live.copyProject(sample)
         trackedFiles.append(copy2)
-        guard copy1.path != copy2.path, copy1.path != sample.path, copy2.path != sample.path,
-              try Data(contentsOf: copy1) == sampleBytes, try Data(contentsOf: copy2) == sampleBytes else {
+        let firstBytes = try Data(contentsOf: copy1)
+        let secondBytes = try Data(contentsOf: copy2)
+        let identities = try [sample, copy1, copy2].map { try Rad3DCoreBridge().openProject($0.path).documentID }
+        guard Set(identities).count == 3, !identities.contains(""),
+              try Data(contentsOf: sample) == sampleBytes,
+              copy1.path != copy2.path, copy1.path != sample.path, copy2.path != sample.path,
+              !firstBytes.isEmpty, !secondBytes.isEmpty else {
             throw fail("copy collision protection failed")
         }
         var renameBlocked = false
         do { _ = try await live.renameProject(copy2, to: sample.deletingPathExtension().lastPathComponent) }
         catch { renameBlocked = true }
-        guard renameBlocked, fm.fileExists(atPath: copy2.path), try Data(contentsOf: copy1) == sampleBytes else {
+        guard renameBlocked, fm.fileExists(atPath: copy2.path), try Data(contentsOf: copy1) == firstBytes else {
             throw fail("rename collision overwrote target")
         }
         let renamed = try await live.renameProject(copy2, to: "改名验证-\(UUID().uuidString.prefix(8))")
         trackedFiles.append(renamed)
         guard !fm.fileExists(atPath: copy2.path), fm.fileExists(atPath: renamed.path),
-              try Data(contentsOf: renamed) == sampleBytes else { throw fail("rename move failed") }
+              try Data(contentsOf: renamed) == secondBytes else { throw fail("rename move failed") }
         var nonTrashDeleteBlocked = false
         do { try await live.permanentlyDeleteTrash(sample) } catch { nonTrashDeleteBlocked = true }
         guard nonTrashDeleteBlocked, fm.fileExists(atPath: sample.path) else { throw fail("non-trash permanent delete guard failed") }

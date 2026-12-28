@@ -1,6 +1,7 @@
 #pragma once
 #include <rad3d/solid.hpp>
 #include <optional>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@ struct Segment {
     // handles repeat the endpoint itself.
     std::vector<UV> splineHandles;
     SplineKind splineKind=SplineKind::Interpolating;
+    std::uint64_t elementId=0;
     bool splineLike() const { return splineKind!=SplineKind::Interpolating || !spline.empty(); }
     bool splineHasHandles() const {
         return splineKind==SplineKind::Fit ||
@@ -47,6 +49,7 @@ struct Profile {
     // Reference-only geometry. It still participates in snapping and
     // constraints, but never bounds a region or forms a solid.
     bool construction=false;
+    std::uint64_t elementId=0;
     static Profile rectangle(UV a, UV b);
     static Profile circle(UV center,double radius);
     bool closed() const;

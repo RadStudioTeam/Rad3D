@@ -6,6 +6,10 @@
 
 namespace rad3d::recovery {
 
+void saveCheckpoint(const Document&,const files::Path&,const std::vector<double>& plate={});
+Document openCheckpoint(const files::Path&,const files::Path& original={},bool independent=false,
+                        std::vector<double>* plate=nullptr);
+
 struct Record {
     std::string documentId;
     std::wstring title;
@@ -16,6 +20,7 @@ struct Record {
     bool valid=false;
     bool backupAvailable=false;
     std::wstring error;
+    std::string saveId;
 };
 
 // Autosave snapshots live outside manual project files. A snapshot is written
@@ -29,9 +34,9 @@ public:
     files::Path ensure() const;
     Record save(const Document& document,const files::Path& originalPath,const std::wstring& title) const;
     std::vector<Record> list() const;
-    // Loads the snapshot, falling back to its previous valid backup if needed.
+    // Requires a matching checkpoint and sidecar. Never promotes a backup.
     Document load(const Record& record) const;
-    bool discard(const std::string& documentId) const;
+    bool discard(const std::string& documentId,const std::string& expectedSaveId={}) const;
 private:
     files::Path folder;
 };

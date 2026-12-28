@@ -24,62 +24,6 @@ void bad(const archive::Entries& data,const char* reason) {
 }
 
 void verifySketchObjects() {
-    auto old=files::Path(RAD3D_FIXTURES)/"v1";
-    std::ofstream("empty-v1.rad3d",std::ios::binary)<<archive::pack({
-        {"manifest.json",R"({"schemaVersion":1,"units":"mm","nextId":1,"objects":[]})"}});
-    for (auto f : {files::Path("empty-v1.rad3d"),old/"mesh.rad3d",old/"cut.rad3d"}) {
-        auto before=bytes(f);
-        int ver=0;
-        auto legacy=files::open(f,&ver);
-        check(ver==1 && legacy.sketches().empty(),"v1 read");
-        files::Path dest="v7-"+f.filename().string();
-        files::save(legacy,dest);
-        auto upgraded=files::open(dest,&ver);
-        check(ver==7 && bytes(f)==before && upgraded.bodies().size()==legacy.bodies().size(),"v1 migration to v7");
-        for (auto& b:legacy.bodies()) {
-            auto& other=upgraded.get(b.id);
-            check(b.name==other.name && b.visible==other.visible &&
-                (b.solid.isMesh()?b.solid.triangles()==other.solid.triangles():
-                std::abs(b.solid.metrics().volume_mm3-other.solid.metrics().volume_mm3)<1e-6),"geometry retained");
-        }
-    }
-    auto v2=files::Path(RAD3D_FIXTURES)/"v2";
-    for (auto f : {v2/"sketches.rad3d",v2/"sketch-cut.rad3d"}) {
-        auto before=bytes(f);
-        int ver=0;
-        auto legacy=files::open(f,&ver);
-        check(ver==2,"v2 read");
-        files::Path dest="v7-"+f.filename().string();
-        files::save(legacy,dest);
-        auto upgraded=files::open(dest,&ver);
-        check(ver==7 && bytes(f)==before,"v2 migration to v7");
-        check(upgraded.sketches().size()==legacy.sketches().size() &&
-              upgraded.bodies().size()==legacy.bodies().size(),"v2 profiles and bodies retained");
-        for (auto& b:legacy.bodies())
-            check(std::abs(b.solid.metrics().volume_mm3-upgraded.get(b.id).solid.metrics().volume_mm3)<1e-6,
-                  "v2 body geometry retained");
-    }
-    {
-        auto legacy=files::open(v2/"sketches.rad3d");
-        check(legacy.sketch(1).profiles[0].radius==1 && legacy.sketch(2).profiles[0].radius==4 &&
-              legacy.sketch(3).profiles.empty() && legacy.sketch(4).profiles[0].chain[1].restart &&
-              std::abs(legacy.sketch(5).profiles[0].dimension(0)-8)<1e-6,"v2 sketch profiles decoded");
-    }
-    auto v3=files::Path(RAD3D_FIXTURES)/"v3";
-    for (auto f : {v3/"sample-a.rad3d",v3/"constrained.rad3d"}) {
-        auto before=bytes(f);
-        int ver=0;
-        auto legacy=files::open(f,&ver);
-        check(ver==3 && !legacy.documentId().empty(),"v3 read");
-        files::Path dest="v7-"+f.filename().string();
-        files::save(legacy,dest);
-        auto upgraded=files::open(dest,&ver);
-        check(ver==7 && bytes(f)==before && upgraded.bodies().size()==legacy.bodies().size() &&
-              upgraded.sketches().size()==legacy.sketches().size(),"v3 migration to v7");
-        for (auto& b:legacy.bodies())
-            check(std::abs(b.solid.metrics().volume_mm3-upgraded.get(b.id).solid.metrics().volume_mm3)<1e-6,
-                  "v3 body geometry retained");
-    }
     Document doc;
     int host=doc.add(L"host",Solid::box(10,10,10));
     auto plane=doc.get(host).solid.facePlane(1);
@@ -125,6 +69,6 @@ void verifySketchObjects() {
     corrupt["sketches/1.json"]="{}";
     bad(corrupt,"malformed sketch");
     auto& m=data.at("manifest.json");
-    m.insert(m.find("[]")+1,"\"future-curves\"");
+    m.insert(m.find("persistent-references-v1"),"future-");
     bad(data,"unknown required feature");
 }

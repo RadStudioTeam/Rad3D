@@ -60,6 +60,30 @@ void verifyFeaturesProjects() {
         check(readAll(source)==sourceBytes &&
               files::open(source).featureHistory().list[0].extent==5,
               "editing the copy leaves the source project and its history unchanged");
+        auto pending=doc;
+        auto changed=pending.sketch(1);
+        changed.profiles[0]=Profile::rectangle({0,0},{12,10});
+        pending.putSketch(changed,true);
+        check(pending.featureHistory().needsRebuild,"edited sketch leaves the old body pending");
+        const auto diagnostic=root/L"Diagnostic.rad3d";
+        files::saveDiagnosticCopy(pending,diagnostic);
+        const auto bytes=readAll(diagnostic);
+        auto refused=[](auto operation) {
+            try { operation(); }
+            catch (const std::runtime_error& e) {
+                return std::string(e.what()).find("重建")!=std::string::npos;
+            }
+            return false;
+        };
+        const bool createBlocked=refused([&]{library.create(L"Pending",pending);});
+        const bool copyBlocked=refused([&]{library.copy(diagnostic,L"PendingCopy");});
+        check(createBlocked && copyBlocked && !std::filesystem::exists(root/L"Pending.rad3d") &&
+              !std::filesystem::exists(root/L"PendingCopy.rad3d") && readAll(diagnostic)==bytes,
+              "project library cannot publish a pending diagnostic as a fresh project");
+        auto repaired=library.open(diagnostic);
+        check(repaired.rebuildFeatureHistory(error) &&
+              std::abs(library.open(library.create(L"Repaired",repaired)).get(result).solid.metrics().volume_mm3-600)<1e-5 &&
+              readAll(diagnostic)==bytes,"repair allows a fresh project without changing the diagnostic");
         std::filesystem::remove_all(root,ec);
         check(!std::filesystem::exists(root),"temporary feature-copy directory is removed");
         std::cout<<"Features projects checks passed: copy history preserved"<<std::endl;

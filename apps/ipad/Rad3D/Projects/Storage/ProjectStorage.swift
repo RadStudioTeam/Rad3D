@@ -51,9 +51,17 @@ actor ProjectStorage {
         return folder
     }
 
+    static func isCheckpoint(_ url: URL) -> Bool {
+        guard let folder = try? directory().appendingPathComponent(".recovery") else { return false }
+        return url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path
+    }
+
     static func recoveryDirectory() throws -> URL {
         let folder = try directory().appendingPathComponent(".recovery")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
         return folder
     }
 
@@ -98,34 +106,48 @@ actor ProjectStorage {
         return values.isDirectory == false && values.isSymbolicLink != true
     }
 
-    /// Removes orphan `.rad3d.bak` companions only inside `.recovery`. Directories
-    /// and symbolic links are never touched.
-    func cleanupRecoveryBackups(in folder: URL) {
-        let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return }
-        for entry in entries where entry.lastPathComponent.hasSuffix(".rad3d.bak") {
-            if Self.isPlainFile(entry) { try? fm.removeItem(at: entry) }
+    // Only rotate pairs observed at publication within one live editing session.
+    // Neither filenames nor directory timestamps prove ownership or succession.
+    struct Checkpoint: Sendable {
+        struct Baseline: Decodable, Equatable {
+            let documentId, revision, saveId: String
         }
-    }
+        struct Metadata: Decodable, Equatable {
+            let documentId, revision, saveId: String
+            let savedBaseline: Baseline?
+        }
+        let url: URL
+        let metadata: Metadata
+        var sidecar: URL { url.deletingPathExtension().appendingPathExtension("json") }
 
-    func pruneRecoverySnapshots(keeping current: URL, in folder: URL) throws {
-        let list = try snapshots()
-        guard list.count > 20 else { return }
-        let fm = FileManager.default
-        for item in list.dropFirst(20) where item.path != current.path {
-            guard Self.isPlainFile(item) else { continue }
-            try? fm.removeItem(at: item)
-            for suffix in [".bak", ".lock"] {
-                let companion = URL(fileURLWithPath: item.path + suffix)
-                if Self.isPlainFile(companion) { try? fm.removeItem(at: companion) }
+        init(_ url: URL) throws {
+            let json = url.deletingPathExtension().appendingPathExtension("json")
+            guard ProjectStorage.isCheckpoint(url), ProjectStorage.isPlainFile(json),
+                  (try json.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 1_048_576 else {
+                throw CocoaError(.fileReadCorruptFile)
             }
+            self.url = url
+            metadata = try JSONDecoder().decode(Metadata.self, from: Data(contentsOf: json))
+        }
+
+        func continues(_ older: Self) -> Bool {
+            guard let revision = UInt64(metadata.revision), let previous = UInt64(older.metadata.revision) else { return false }
+            return metadata.documentId == older.metadata.documentId && metadata.savedBaseline == older.metadata.savedBaseline
+                && metadata.saveId != older.metadata.saveId && revision >= previous
+        }
+
+        func intact() -> Bool {
+            guard ProjectStorage.isPlainFile(url), (try? Self(url).metadata) == metadata else { return false }
+            return (try? Rad3DCoreBridge().openCheckpoint(url.path).documentID) == metadata.documentId
         }
     }
 
-    func finishCheckpoint(keeping current: URL?, in folder: URL) throws -> [URL] {
-        cleanupRecoveryBackups(in: folder)
-        if let current {
-            try pruneRecoverySnapshots(keeping: current, in: folder)
+    func finishCheckpoint(_ current: Checkpoint, replacing old: Checkpoint?) throws -> [URL] {
+        let fm = FileManager.default
+        if let old, current.continues(old), current.url != old.url,
+           !fm.fileExists(atPath: old.url.path + ".bak"), current.intact(), old.intact() {
+            try fm.removeItem(at: old.url)
+            try fm.removeItem(at: old.sidecar)
         }
         return try snapshots()
     }
@@ -220,7 +242,8 @@ actor ProjectStorage {
                 .appendingPathExtension("rad3d")
             suffix += 1
         }
-        try fm.copyItem(at: url, to: destination)
+        let source = try Rad3DCoreBridge().openProject(url.path)
+        _ = try source.saveIndependentProject(destination.path)
         return destination
     }
 

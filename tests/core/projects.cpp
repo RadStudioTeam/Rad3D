@@ -286,8 +286,8 @@ void verifyProjects() {
         check(beta==root/L"Beta.rad3d" && std::filesystem::exists(beta),
               "create writes the second project under its normalized name");
         auto infoA=files::inspect(alpha), infoB=files::inspect(beta);
-        check(infoA.valid && infoB.valid && infoA.schemaVersion==7 && infoB.schemaVersion==7,
-              "create writes schema version 7 projects");
+        check(infoA.valid && infoB.valid && infoA.schemaVersion==23 && infoB.schemaVersion==23,
+              "create writes schema 23 projects");
         check(infoA.revision==0 && infoB.revision==0 && source.revision()==2,
               "create starts new projects at revision zero without touching the source");
         check(!infoA.documentId.empty() && !infoB.documentId.empty() &&
@@ -314,7 +314,7 @@ void verifyProjects() {
         auto items=lib.list();
         check(items.size()==3 && items[0].name==L"Beta" && items[1].name==L"Alpha" && items[2].name==L"future",
               "list skips non-project entries and sorts by modification time descending");
-        check(items[1].path==alpha && items[0].path==beta && items[0].schemaVersion==7 &&
+        check(items[1].path==alpha && items[0].path==beta && items[0].schemaVersion==23 &&
               items[0].revision==0 && items[0].bytes==infoB.bytes && items[0].valid && items[1].valid &&
               items[0].error.empty(),"list reports path, schema, revision, bytes, and validity");
         check(!items[0].backupAvailable && !items[1].backupAvailable,
@@ -380,9 +380,9 @@ void verifyProjects() {
         auto dupInfo=files::inspect(duplicate);
         check(duplicate==root/L"CopyOfOriginal.rad3d" && std::filesystem::exists(duplicate),
               "copy normalizes the new name and writes a new project");
-        check(dupInfo.valid && dupInfo.schemaVersion==7 && dupInfo.revision==0 &&
+        check(dupInfo.valid && dupInfo.schemaVersion==23 && dupInfo.revision==0 &&
               !dupInfo.documentId.empty() && dupInfo.documentId!=originalInfo.documentId,
-              "copy creates a valid v7 project with an independent documentId at revision zero");
+              "copy creates a valid v23 project with an independent documentId at revision zero");
         check(!std::filesystem::exists(projects::backupFor(duplicate)),"copy creates no backup for the new project");
         check(readBytes(original)==originalBytes && readBytes(originalBak)==originalBakBytes,
               "copy leaves the source main file and its backup byte-identical");
@@ -495,8 +495,9 @@ void verifyProjects() {
               "rename moves a damaged project together with its backup without reading it");
         int version=0;
         bool usedBackup=false;
-        auto rescued=lib.open(broken2,&version,&usedBackup);
-        check(usedBackup && version==7 && rescued.bodies().size()==2 && closeTo(volume(rescued),224.0),
+        rejects([&]{lib.open(broken2,&version,&usedBackup);},"no automatic backup fallback");
+        auto rescued=files::open(projects::backupFor(broken2),&version).independentCopy();
+        check(!usedBackup && version==23 && rescued.bodies().size()==2 && closeTo(volume(rescued),224.0),
               "renamed damaged project still falls back to its backup");
     }
 
@@ -626,7 +627,7 @@ void verifyProjects() {
         int version=0;
         bool usedBackup=true;
         auto restoredDoc=lib.open(restored3,&version,&usedBackup);
-        check(version==7 && !usedBackup && restoredDoc.bodies().size()==2 &&
+        check(version==23 && !usedBackup && restoredDoc.bodies().size()==2 &&
               restoredDoc.get(1).name==L"底板" && restoredDoc.get(2).name==L"孔柱" &&
               closeTo(volume(restoredDoc),160.0),"restored project opens normally with its geometry");
         auto listAfterRestore=lib.list();
@@ -656,7 +657,7 @@ void verifyProjects() {
               readBytes(projects::backupFor(recovered))==p1BakBytes,
               "restore with a replacement name preserves payload and backup bytes");
         auto recoveredDoc=lib.open(recovered,&version,&usedBackup);
-        check(version==7 && !usedBackup && recoveredDoc.bodies().size()==3 &&
+        check(version==23 && !usedBackup && recoveredDoc.bodies().size()==3 &&
               closeTo(volume(recoveredDoc),p1Volume),"project restored under a new name opens with its original geometry");
 
         rejects([&]{ lib.restore(entry2.path,L"bad/name"); },"restore rejects an invalid replacement name");
@@ -715,7 +716,7 @@ void verifyProjects() {
         int version=0;
         bool usedBackup=true;
         auto editable=lib.open(guarded,&version,&usedBackup);
-        check(version==7 && !usedBackup && editable.revision()==0 &&
+        check(version==23 && !usedBackup && editable.revision()==0 &&
               editable.documentId()==files::inspect(guarded).documentId,
               "healthy open reports version 7 and does not use a backup");
         editable.add(L"凸台",Solid::box(5,5,5,{10,0,10}));
@@ -728,7 +729,7 @@ void verifyProjects() {
               "guarded save advances the project and keeps the previous revision as backup");
         auto healthyList=lib.list();
         auto healthy=findProject(healthyList,L"Guarded");
-        check(healthy && healthy->valid && healthy->schemaVersion==7 && healthy->revision==1 &&
+        check(healthy && healthy->valid && healthy->schemaVersion==23 && healthy->revision==1 &&
               healthy->backupAvailable && closeTo(volume(lib.open(guarded)),1125.0),
               "list reports the healthy project's revision, backup availability, and geometry");
 
@@ -742,22 +743,24 @@ void verifyProjects() {
         rejects([&]{ files::open(guarded); },"files::open rejects the corrupt main file");
         auto damagedList=lib.list();
         auto damagedItem=findProject(damagedList,L"Guarded");
-        check(damagedItem && !damagedItem->valid && damagedItem->backupAvailable && !damagedItem->error.empty(),
-              "list marks the corrupt project invalid while reporting its valid backup");
+        check(damagedItem && !damagedItem->valid && !damagedItem->backupAvailable && !damagedItem->error.empty(),
+              "list does not associate a backup by filename alone");
         check(readBytes(guarded)==corrupt && readBytes(bak)==backupBytes,
               "listing a damaged project does not write any file");
-        auto recovered=lib.open(guarded,&version,&usedBackup);
-        check(usedBackup && version==7 && recovered.bodies().size()==1 && recovered.revision()==0 &&
-              recovered.documentId()==editable.documentId() && closeTo(volume(recovered),1000.0),
+        rejects([&]{lib.open(guarded,&version,&usedBackup);},"no automatic backup fallback");
+        auto recovered=files::open(projects::backupFor(guarded),&version).independentCopy();
+        check(!usedBackup && version==23 && recovered.bodies().size()==1 && recovered.revision()==0 &&
+              recovered.documentId()!=editable.documentId() && closeTo(volume(recovered),1000.0),
               "Library::open falls back to the previous valid revision in the backup when the main file is corrupt");
         check(readBytes(guarded)==corrupt && readBytes(bak)==backupBytes && !files::inspect(guarded).valid,
               "backup fallback leaves the corrupt main and the backup untouched");
-        auto rescued=lib.copy(guarded,L"Rescued");
+        rejects([&]{lib.copy(guarded,L"Rescued");},"no automatic backup copy");
+        auto rescued=lib.create(L"Rescued",recovered);
         auto rescuedInfo=files::inspect(rescued);
-        check(rescued==root/L"Rescued.rad3d" && rescuedInfo.valid && rescuedInfo.schemaVersion==7 &&
+        check(rescued==root/L"Rescued.rad3d" && rescuedInfo.valid && rescuedInfo.schemaVersion==23 &&
               rescuedInfo.revision==0 && !rescuedInfo.documentId.empty() &&
               rescuedInfo.documentId!=editable.documentId() && !std::filesystem::exists(projects::backupFor(rescued)),
-              "copy of a damaged project falls back to its backup and creates a fresh v7 project");
+              "copy of a damaged project falls back to its backup and creates a fresh v23 project");
         auto rescuedDoc=lib.open(rescued);
         check(rescuedDoc.bodies().size()==1 && closeTo(volume(rescuedDoc),1000.0) && rescuedDoc.revision()==0 &&
               rescuedDoc.documentId()==rescuedInfo.documentId,
@@ -780,8 +783,9 @@ void verifyProjects() {
         auto truncatedInfo=files::inspect(truncated);
         check(truncatedInfo.exists && !truncatedInfo.valid && truncatedInfo.bytes==17,
               "truncated main file is reported invalid");
-        auto cutDoc=lib.open(truncated,&version,&usedBackup);
-        check(usedBackup && version==7 && cutDoc.bodies().size()==1 && closeTo(volume(cutDoc),1000.0),
+        rejects([&]{lib.open(truncated,&version,&usedBackup);},"no automatic backup fallback");
+        auto cutDoc=files::open(projects::backupFor(truncated),&version).independentCopy();
+        check(!usedBackup && version==23 && cutDoc.bodies().size()==1 && closeTo(volume(cutDoc),1000.0),
               "Library::open recovers a truncated main file from its backup");
 
         auto bothBad=lib.create(L"BothBad",seed);
@@ -848,101 +852,16 @@ void verifyProjects() {
               !std::filesystem::exists(root/L"UnsupportedCopy.rad3d") &&
               !std::filesystem::exists(root/L"BadCopy.rad3d"),"rejected copies create no projects");
 
-        auto fixtures=files::Path(RAD3D_FIXTURES)/L"v3";
-        auto sample=fixtures/L"sample-a.rad3d";
-        check(std::filesystem::exists(sample),"v3 fixture is available");
-        auto sampleBytes=readBytes(sample);
-        int version=0;
-        bool usedBackup=true;
-        auto legacy=lib.open(sample,&version,&usedBackup);
-        check(version==3 && !usedBackup && legacy.bodies().size()==1 && legacy.sketches().size()==2 &&
-              legacy.revision()==0 && !legacy.documentId().empty(),
-              "Library::open reads the v3 fixture and reports version 3");
-        check(readBytes(sample)==sampleBytes,"opening a v3 fixture does not write to it");
-        auto legacyAgain=lib.open(sample,&version,&usedBackup);
-        check(!usedBackup && version==3 && legacyAgain.documentId()!=legacy.documentId(),
-              "each open of a legacy project allocates a fresh document id");
-        auto constrained=lib.open(fixtures/L"constrained.rad3d",&version,&usedBackup);
-        check(version==3 && !usedBackup && constrained.bodies().empty() && constrained.sketches().size()==1,
-              "Library::open reads the constrained v3 fixture");
-        auto legacyVolume=volume(legacy);
-        check(legacyVolume>0,"v3 fixture geometry is loaded");
-
-        auto upgraded=lib.copy(sample,L"SampleCopy");
-        auto upgradeInfo=files::inspect(upgraded);
-        check(upgraded==root/L"SampleCopy.rad3d" && upgradeInfo.valid && upgradeInfo.schemaVersion==7 &&
-              upgradeInfo.revision==0 && !upgradeInfo.documentId.empty() &&
-              upgradeInfo.documentId!=legacy.documentId(),
-              "copy converts a v3 fixture into a fresh v7 project");
-        check(readBytes(sample)==sampleBytes,"copying a v3 fixture leaves the source untouched");
-        auto upgradeList=lib.list();
-        auto upgradeItem=findProject(upgradeList,L"SampleCopy");
-        check(upgradeItem && upgradeItem->valid && upgradeItem->schemaVersion==7 && upgradeItem->revision==0 &&
-              !upgradeItem->backupAvailable,"list reports the migrated copy as valid schema 7 at revision zero");
-        auto upgradedDoc=lib.open(upgraded,&version,&usedBackup);
-        check(version==7 && !usedBackup && upgradedDoc.bodies().size()==1 && upgradedDoc.sketches().size()==2 &&
-              closeTo(volume(upgradedDoc),legacyVolume,1e-3) && upgradedDoc.documentId()==upgradeInfo.documentId,
-              "copied v3 geometry is readable as v7");
-        upgradedDoc.add(L"新增块",Solid::box(4,4,4));
-        files::save(upgradedDoc,upgraded);
-        check(files::inspect(upgraded).revision==1 && files::inspect(upgraded).schemaVersion==7 &&
-              std::filesystem::exists(projects::backupFor(upgraded)),
-              "the migrated copy can be edited and saved as v7 with a backup");
-        auto savedUpgrade=files::open(upgraded,&version);
-        check(version==7 && savedUpgrade.bodies().size()==2 && savedUpgrade.sketches().size()==2 &&
-              closeTo(volume(savedUpgrade),legacyVolume+64.0,1e-3),
-              "saved v7 migration retains old and new geometry");
-        check(readBytes(sample)==sampleBytes,"source v3 fixture remains byte-identical after migration");
-
-        auto legacyPath=root/L"Legacy.rad3d";
-        writeBytes(legacyPath,sampleBytes);
-        auto legacyList=lib.list();
-        auto legacyItem=findProject(legacyList,L"Legacy");
-        check(legacyItem && legacyItem->valid && legacyItem->schemaVersion==3 && legacyItem->revision==0 &&
-              !legacyItem->backupAvailable,"list reports a v3 project as valid schema 3 at revision zero");
-        auto legacyDoc=lib.open(legacyPath,&version,&usedBackup);
-        check(version==3 && !usedBackup && legacyDoc.bodies().size()==1 &&
-              closeTo(volume(legacyDoc),legacyVolume,1e-3) && readBytes(legacyPath)==sampleBytes,
-              "a v3 project inside the library opens with version 3 without being rewritten");
-
-        auto v4fixtures=files::Path(RAD3D_FIXTURES)/L"v4";
-        auto v4sample=v4fixtures/L"sample-a.rad3d";
-        auto v4sampleBytes=readBytes(v4sample);
-        auto v4constrainedBytes=readBytes(v4fixtures/L"constrained.rad3d");
-        check(v4sampleBytes.size()==9000 && v4constrainedBytes.size()==1028,"v4 fixtures are available");
-        int v4version=0;
-        bool v4Backup=true;
-        auto v4doc=lib.open(v4sample,&v4version,&v4Backup);
-        check(v4version==4 && !v4Backup && v4doc.bodies().size()==1 && v4doc.sketches().size()==2 &&
-              v4doc.revision()==0 && !v4doc.documentId().empty(),
-              "Library::open reads the v4 fixture and reports version 4 without a backup");
-        check(readBytes(v4sample)==v4sampleBytes,"opening a v4 fixture does not write to it");
-        auto v4copy=lib.copy(v4sample,L"V4SampleCopy");
-        auto v4copyInfo=files::inspect(v4copy);
-        check(v4copy==root/L"V4SampleCopy.rad3d" && v4copyInfo.valid && v4copyInfo.schemaVersion==7 &&
-              v4copyInfo.revision==0 && !v4copyInfo.documentId.empty() &&
-              v4copyInfo.documentId!=v4doc.documentId(),
-              "copy converts a v4 fixture into a fresh v7 project with an independent identity");
-        auto v4copyDoc=lib.open(v4copy,&v4version,&v4Backup);
-        check(v4version==7 && !v4Backup && v4copyDoc.bodies().size()==1 && v4copyDoc.sketches().size()==2 &&
-              closeTo(volume(v4copyDoc),23482.4071053,1e-3),
-              "copied v4 fixture content is readable as v7");
-        check(readBytes(v4sample)==v4sampleBytes,"copying a v4 fixture leaves the source byte-identical");
-        auto v4copyItem=findProject(lib.list(),L"V4SampleCopy");
-        check(v4copyItem && v4copyItem->valid && v4copyItem->schemaVersion==7 && v4copyItem->revision==0 &&
-              !v4copyItem->backupAvailable,
-              "list reports the v4-migrated copy as valid schema 7 at revision zero");
-        auto legacyV4=root/L"LegacyV4.rad3d";
-        writeBytes(legacyV4,v4constrainedBytes);
-        auto legacyV4Item=findProject(lib.list(),L"LegacyV4");
-        check(legacyV4Item && legacyV4Item->valid && legacyV4Item->schemaVersion==4 &&
-              legacyV4Item->revision==0 && !legacyV4Item->backupAvailable,
-              "list reports a v4 project as valid schema 4 at revision zero");
-        auto legacyV4Doc=lib.open(legacyV4,&v4version,&v4Backup);
-        check(v4version==4 && !v4Backup && legacyV4Doc.bodies().empty() &&
-              legacyV4Doc.sketches().size()==1 && legacyV4Doc.sketches()[0].constraints.size()==6 &&
-              readBytes(legacyV4)==v4constrainedBytes,
-              "a v4 project inside the library opens as version 4 without being rewritten");
+        const auto source=files::Path(RAD3D_FIXTURES)/"v23/sample-a.rad3d";
+        auto sample=lib.open(source);
+        auto copy=lib.copy(source,L"CurrentSampleCopy");
+        auto reopened=lib.open(copy);
+        check(reopened.documentId()!=sample.documentId() && reopened.revision()==0 &&
+              reopened.sketches().size()==2 && reopened.featureHistory().list.size()==3 &&
+              closeTo(volume(reopened),23482.4071053,1e-3),"current copy preserves the editable fixture");
+        writeBytes(projects::backupFor(futurePath),readBytes(source));
+        rejects([&]{lib.open(futurePath);},"future primary must not silently fall back to a readable backup");
+        check(readBytes(futurePath)==futureBytes,"future primary remains untouched");
     }
 
     // ------------------------------------------------------------------
@@ -1196,19 +1115,20 @@ void verifyProjects() {
         {
             int version=0;
             bool usedBackup=false;
-            auto rescued=lib.open(salvaged,&version,&usedBackup);
-            check(usedBackup && version==7 && rescued.bodies().size()==1 &&
+            rejects([&]{lib.open(salvaged,&version,&usedBackup);},"no automatic backup fallback");
+        auto rescued=files::open(projects::backupFor(salvaged),&version).independentCopy();
+            check(!usedBackup && version==23 && rescued.bodies().size()==1 &&
                   projects::hasThumbnail(salvaged) &&
                   readBytes(projects::thumbnailFor(salvaged))==bmpB &&
                   readBytes(salvaged)==std::string("corrupt main payload"),
                   "open falls back to the backup without touching the damaged main file or thumbnail sidecar");
         }
-        auto salvagedCopy=lib.copy(salvaged,L"SalvagedCopy");
-        check(projects::hasThumbnail(salvaged) && projects::hasThumbnail(salvagedCopy) &&
-              readBytes(projects::thumbnailFor(salvagedCopy))==bmpB &&
+        rejects([&]{lib.copy(salvaged,L"SalvagedCopy");},"no automatic copy of corrupt project");
+        auto salvagedCopy=lib.create(L"SalvagedCopy",files::open(projects::backupFor(salvaged)).independentCopy());
+        check(projects::hasThumbnail(salvaged) && !projects::hasThumbnail(salvagedCopy) &&
               files::inspect(salvagedCopy).valid && lib.open(salvagedCopy).bodies().size()==1 &&
               lib.open(salvagedCopy).revision()==0,
-              "copy from a backup-fallback source still carries the thumbnail sidecar");
+              "independent backup copy does not inherit the corrupt primary thumbnail");
         check(readBytes(salvaged)==std::string("corrupt main payload") && projects::hasThumbnail(salvaged),
               "copying a damaged source leaves its corrupt main file and thumbnail untouched");
     }

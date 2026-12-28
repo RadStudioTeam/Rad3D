@@ -23,6 +23,22 @@ static NSError *Rad3DError(void) {
     for (int i=0;i<count;++i) [result addObject:@(values[i])];
     return result;
 }
+- (BOOL)saveCheckpoint:(NSString *)path error:(NSError **)error {
+    if (!rad3d_save_checkpoint(_session,path.UTF8String)) return YES;
+    if (error) *error = Rad3DError();
+    return NO;
+}
+- (BOOL)saveDiagnosticCopy:(NSString *)path error:(NSError **)error {
+    if (!rad3d_save_diagnostic_copy(_session,path.UTF8String)) return YES;
+    if (error) *error = Rad3DError();
+    return NO;
+}
+- (Rad3DCoreBridge *)openCheckpoint:(NSString *)path error:(NSError **)error {
+    auto opened = rad3d_open_checkpoint(path.UTF8String,nullptr,0);
+    if (opened) return [[Rad3DCoreBridge alloc] initWithSession:opened];
+    if (error) *error = Rad3DError();
+    return nil;
+}
 - (Rad3DCoreBridge *)openProject:(NSString *)path error:(NSError **)error {
     auto opened = rad3d_open_project(path.UTF8String);
     if (opened) return [[Rad3DCoreBridge alloc] initWithSession:opened];
@@ -38,6 +54,16 @@ static NSError *Rad3DError(void) {
 - (Rad3DCoreBridge *)importSTL:(NSString *)path revision:(uint64_t)revision error:(NSError **)error {
     auto next = rad3d_import_stl(_session,revision,path.UTF8String);
     if (next) return [[Rad3DCoreBridge alloc] initWithSession:next];
+    if (error) *error = Rad3DError();
+    return nil;
+}
+- (NSString *)documentID {
+    const char *identity = rad3d_document_id(_session);
+    return identity ? [NSString stringWithUTF8String:identity] : @"";
+}
+- (Rad3DCoreBridge *)saveIndependentProject:(NSString *)path error:(NSError **)error {
+    auto copy = rad3d_save_independent_project(_session,path.UTF8String);
+    if (copy) return [[Rad3DCoreBridge alloc] initWithSession:copy];
     if (error) *error = Rad3DError();
     return nil;
 }
@@ -131,6 +157,23 @@ static NSError *Rad3DError(void) {
         return nil;
     }
     return [NSString stringWithUTF8String:json];
+}
+- (NSString *)referenceDiagnosisWithError:(NSError **)error {
+    const char *json = rad3d_reference_diagnosis_json(_session);
+    if (json) return [NSString stringWithUTF8String:json];
+    if (error) *error = Rad3DError();
+    return nil;
+}
+- (Rad3DCoreBridge *)rebindPreview:(NSString *)json revision:(uint64_t)revision error:(NSError **)error {
+    auto next = rad3d_rebind_preview(_session, revision, json.UTF8String);
+    if (next) return [[Rad3DCoreBridge alloc] initWithSession:next];
+    if (error) *error = Rad3DError();
+    return nil;
+}
+- (BOOL)applyRebind:(Rad3DCoreBridge *)preview error:(NSError **)error {
+    if (preview && rad3d_apply_rebind(_session, preview->_session)) return YES;
+    if (error) *error = Rad3DError();
+    return NO;
 }
 - (NSString *)dependenciesJSONWithError:(NSError **)error {
     const char *json = rad3d_dependencies_json(_session);

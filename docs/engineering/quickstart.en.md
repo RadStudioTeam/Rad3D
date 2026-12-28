@@ -6,6 +6,8 @@ Rad3D targets iPad and Android tablets. Windows material is historical. Current 
 
 For device setup see the [iPad guide](../guides/ipad.md) or [Android guide](../../apps/android/README.md). Check the [document index](../catalog.md) and [documentation rules](../../AGENTS.md#文档组织与清理规则) before adding or retiring a page.
 
+Review the [P2 persistent reference design](../decisions/0003-persistent-references.md) before changing model identity or storage. Breaking updates may reject older project formats. Preserve unsupported files and verify round trips between matching app versions.
+
 ## Run the shared tests first
 
 From the repository root, use CMake 3.25 or later, a C++20 compiler, a build tool, RapidJSON headers and Python 3. Ubuntu packages include cmake, build-essential, clang, python3 and rapidjson-dev. On macOS use Xcode command line tools and Homebrew cmake and rapidjson. This path needs neither OCCT nor a mobile SDK.

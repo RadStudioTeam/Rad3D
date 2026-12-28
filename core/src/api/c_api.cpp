@@ -1,10 +1,12 @@
 #include <rad3d/regions.hpp>
+#include <charconv>
 #include <rad3d/c_api.h>
 #include "../sketch/edit_tools.hpp"
 #include "../sketch/pattern_json.hpp"
 #include <rad3d/document.hpp>
 #include <rad3d/constraints.hpp>
 #include <rad3d/files.hpp>
+#include <rad3d/recovery.hpp>
 #include <rad3d/solid.hpp>
 #include "../geometry/occt_display.hpp"
 #include "../geometry/spline_curve.hpp"
@@ -26,6 +28,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <array>
 #include <atomic>
 #include <random>
@@ -45,6 +48,16 @@ struct rad3d_session {
     rad3d::Document document;
     int stage = 0;
     double length{}, width{}, height{}, x{}, y{}, holeRadius{}, fillet{};
+    mutable std::shared_ptr<const std::vector<rad3d::Document::RepairInput>> inputs{};
+    mutable uint64_t attempt=0;
+    uint64_t ticket=0;
+    mutable uint64_t firstOption=0;
+    rad3d_session forkModel() const {
+        if (document.isRepairPreview()) throw std::invalid_argument("Unconfirmed repair preview");
+        return {document,stage,length,width,height,x,y,holeRadius,fillet};
+    }
+    std::shared_ptr<rad3d::refs::Repair> repair{};
+    rad3d::ModelScope displayScope{};
 };
 static thread_local std::string error;
 static std::string safeWhat(const std::exception& e, const char* fallback) {
@@ -259,7 +272,7 @@ extern "C" rad3d_session* rad3d_plate_next(const rad3d_session* source, uint64_t
     int failed = guard([&] {
         if (!source || source->document.revision()!=base)
             throw std::invalid_argument("工程已更新，请重新确认");
-        next = std::make_unique<rad3d_session>(*source);
+        next = std::make_unique<rad3d_session>(source->forkModel());
         auto& s = *next;
         auto& doc = s.document;
         if (action == RAD3D_UNDO || action == RAD3D_REDO) {
@@ -382,6 +395,129 @@ extern "C" int rad3d_items(const rad3d_session* s, rad3d_item_sink sink, void* c
     });
 }
 
+extern "C" const char* rad3d_reference_diagnosis_json(const rad3d_session* s) {
+    static thread_local std::string buffer;
+    if (guard([&] {
+        if (!s) throw std::invalid_argument("Missing source");
+        const auto scope=s->document.scope();
+        const auto generation=s->document.diagnosisGeneration();
+        auto inputs=std::make_shared<std::vector<rad3d::Document::RepairInput>>(s->document.repairInputs());
+        static std::atomic<uint64_t> options{1};
+        const auto first=options.fetch_add(4097);
+        auto serial=first;
+        rapidjson::StringBuffer out;
+        rapidjson::Writer<rapidjson::StringBuffer> w(out);
+        auto field=[&](const char* key,const std::string& text) {
+            if (text.size()>UINT32_MAX) throw std::length_error("Diagnosis too long");
+            w.Key(key); w.String(text.data(),static_cast<rapidjson::SizeType>(text.size()));
+        };
+        w.StartObject();
+        w.Key("version"); w.Int(1);
+        w.Key("inputs"); w.StartArray();
+        for (const auto& input:*inputs) {
+            w.StartObject();
+            w.Key("feature"); w.Int(input.feature);
+            w.Key("body"); w.Int(input.body);
+            w.Key("slot"); w.Uint64(input.slot);
+            field("target",input.target); field("reason",input.reason);
+            field("recovery",input.recovery); field("detail",input.detail);
+            w.Key("blocked"); w.StartArray();
+            for (auto id:input.blocked) w.Int(id);
+            w.EndArray();
+            w.Key("options"); w.StartArray();
+            for (const auto& o:input.options) {
+                w.StartObject();
+                field("exclusion",o.exclusion);
+                w.Key("producer"); w.Int(o.producer);
+                w.Key("output"); w.Int(o.output);
+                w.Key("element"); w.Uint64(o.element);
+                w.Key("anchor"); w.StartArray();
+                for (double x:{o.anchor.x,o.anchor.y,o.anchor.z})
+                    if (!w.Double(x)) throw std::runtime_error("Invalid repair anchor");
+                w.EndArray();
+                w.Key("selection"); w.StartObject();
+                w.Key("version"); w.Int(1);
+                field("document",scope.document);
+                w.Key("session"); w.Uint64(scope.session);
+                w.Key("revision"); w.Uint64(scope.revision);
+                w.Key("generation"); w.Uint64(generation);
+                w.Key("feature"); w.Int(input.feature);
+                w.Key("body"); w.Int(input.body);
+                w.Key("slot"); w.Uint64(input.slot);
+                w.Key("index"); w.Int(o.index);
+                w.Key("option"); w.Uint64(serial++);
+                w.Key("rebind"); w.Bool(true);
+                w.EndObject(); w.EndObject();
+            }
+            w.EndArray(); w.EndObject();
+        }
+        w.EndArray(); w.EndObject();
+        buffer.assign(out.GetString(),out.GetSize());
+        s->firstOption=first;
+        s->inputs=std::move(inputs);
+    })) return nullptr;
+    return buffer.c_str();
+}
+
+extern "C" rad3d_session* rad3d_rebind_preview(const rad3d_session* s,uint64_t revision,const char* json) {
+    std::unique_ptr<rad3d_session> result;
+    if (guard([&] {
+        if (!s || s->document.isRepairPreview()) throw std::invalid_argument("Missing repair source");
+        ++s->attempt;
+        if (!s->inputs || !json || std::strlen(json)>4096)
+            throw std::invalid_argument("Missing diagnosis or invalid selection length");
+        rapidjson::Document v;
+        v.Parse<rapidjson::kParseValidateEncodingFlag|rapidjson::kParseIterativeFlag|
+                rapidjson::kParseFullPrecisionFlag>(json);
+        if (!v.IsObject()) throw std::invalid_argument("Expected selection object");
+        std::set<std::string_view> keys;
+        for (auto& m:v.GetObject()) {
+            std::string_view k(m.name.GetString(),m.name.GetStringLength());
+            if (!keys.insert(k).second) throw std::invalid_argument("Duplicate selection field");
+        }
+        for (auto k:{"version","document","session","revision","generation","feature","body","slot","index","option","rebind"})
+            if (!keys.erase(k)) throw std::invalid_argument("Incomplete selection");
+        std::optional<double> value;
+        if (keys.erase("value")) {
+            if (!v["value"].IsNumber() || !std::isfinite(v["value"].GetDouble()))
+                throw std::invalid_argument("Invalid repair value");
+            value=v["value"].GetDouble();
+        }
+        const auto scope=s->document.scope();
+        auto matches=[&](const char* key,uint64_t n) {return v[key].IsUint64() && v[key].GetUint64()==n;};
+        if (!keys.empty() || !matches("version",1) || !v["document"].IsString() ||
+            std::string_view(v["document"].GetString(),v["document"].GetStringLength())!=scope.document ||
+            revision!=scope.revision || !matches("revision",revision) || !matches("session",scope.session) ||
+            !matches("generation",s->document.diagnosisGeneration()) || !v["slot"].IsUint() ||
+            v["slot"].GetUint()>=s->inputs->size() || !v["feature"].IsInt() || !v["body"].IsInt() ||
+            !v["index"].IsInt() || !v["rebind"].IsBool())
+            throw std::invalid_argument("Invalid or stale repair selection");
+        const auto slot=v["slot"].GetUint();
+        auto expected=s->firstOption;
+        for (size_t i=0;i<slot;++i) expected+=s->inputs->at(i).options.size();
+        const auto& choices=s->inputs->at(slot).options;
+        auto choice=std::ranges::find(choices,v["index"].GetInt(),&rad3d::Document::RepairOption::index);
+        if (choice==choices.end() || !matches("option",expected+(choice-choices.begin())))
+            throw std::invalid_argument("Wrong option or expired diagnosis");
+        result=std::make_unique<rad3d_session>();
+        result->repair=s->document.previewRepair(s->inputs->at(slot),v["feature"].GetInt(),
+            v["body"].GetInt(),slot,v["index"].GetInt(),value,v["rebind"].GetBool(),result->document);
+        result->ticket=s->attempt;
+        result->displayScope=result->document.scope();
+    })) return nullptr;
+    return result.release();
+}
+
+extern "C" int rad3d_apply_rebind(rad3d_session* s,rad3d_session* preview) {
+    return guard([&] {
+        if (!s || !preview || !preview->repair || s->attempt!=preview->ticket ||
+            preview->displayScope!=preview->document.scope() || !s->document.adoptRepair(*preview->repair))
+            throw std::invalid_argument("Stale or already consumed repair");
+        preview->repair.reset();
+        s->inputs.reset();
+    })==0;
+}
+
 thread_local std::string dependencyJsonBuffer;
 thread_local std::string affectedFeaturesJsonBuffer;
 extern "C" const char* rad3d_dependencies_json(const rad3d_session* s) {
@@ -489,7 +625,7 @@ extern "C" rad3d_session* rad3d_edit_next(const rad3d_session* source,uint64_t r
         };
         for (double v:{e.amount,e.x,e.y,e.z}) check(v);
         for (size_t i=0;i<count;++i) check(data[i]);
-        next=std::make_unique<rad3d_session>(*source);
+        next=std::make_unique<rad3d_session>(source->forkModel());
         auto& doc=next->document;
         const int op=e.operation;
         if (op==R3_UNDO || op==R3_REDO) {
@@ -658,7 +794,7 @@ PlateTemplateCheck checkPlateTemplate(const rad3d::Document& doc,const std::vect
         out.error="安装板参数数量无效（须为 3、6 或 7 个）";
         return out;
     }
-    if (schema!=7 || doc.bodies().size()!=1 || !doc.bodies()[0].visible ||
+    if (schema!=23 || doc.bodies().size()!=1 || !doc.bodies()[0].visible ||
         doc.bodies()[0].solid.isMesh() || !doc.sketches().empty() || doc.hasFeatureHistory()) {
         out.error="仅支持结构完整的本地安装板模板工程（或不含 mountingPlateMM 参数的通用工程）";
         return out;
@@ -717,7 +853,7 @@ extern "C" int rad3d_save_project(const rad3d_session* s,const char* path,int cr
         // validate; sketches, extra bodies or feature history fall back to a
         // general project without mountingPlateMM.
         const std::vector<double> plate(values,values+n);
-        if (checkPlateTemplate(s->document,plate,7).valid) options.plate=plate;
+        if (checkPlateTemplate(s->document,plate,23).valid) options.plate=plate;
         options.mustNotExist=create!=0;
         if (!create) {
             options.expectedDocumentId=s->document.documentId();
@@ -727,12 +863,54 @@ extern "C" int rad3d_save_project(const rad3d_session* s,const char* path,int cr
     });
 }
 
-extern "C" rad3d_session* rad3d_open_project(const char* path) {
+extern "C" const char* rad3d_document_id(const rad3d_session* s) {
+    const char* result=nullptr;
+    guard([&] {
+        if (!s) throw std::invalid_argument("Missing session");
+        result=s->document.documentId().c_str();
+    });
+    return result;
+}
+
+extern "C" rad3d_session* rad3d_save_independent_project(const rad3d_session* s,const char* path) {
+    std::unique_ptr<rad3d_session> copy;
+    if (guard([&] {
+        if (!s) throw std::invalid_argument("Missing session");
+        copy=std::make_unique<rad3d_session>(rad3d_session{
+            s->document.independentCopy(),s->stage,s->length,s->width,s->height,
+            s->x,s->y,s->holeRadius,s->fillet});
+    })) return nullptr;
+    if (rad3d_save_project(copy.get(),path,1,0)) return nullptr;
+    return copy.release();
+}
+
+extern "C" int rad3d_save_checkpoint(const rad3d_session* s,const char* path) {
+    return guard([&] {
+        if (!s) throw std::invalid_argument("Missing session");
+        double values[7]{};
+        int n=rad3d_plate_values(s,values);
+        std::vector<double> plate(values,values+n);
+        if (!checkPlateTemplate(s->document,plate,23).valid) plate.clear();
+        rad3d::recovery::saveCheckpoint(s->document,projectPath(path),plate);
+    });
+}
+
+extern "C" int rad3d_save_diagnostic_copy(const rad3d_session* s,const char* path) {
+    return guard([&] {
+        if (!s) throw std::invalid_argument("Missing session");
+        rad3d::files::saveDiagnosticCopy(s->document,projectPath(path));
+    });
+}
+
+static rad3d_session* openSession(const char* path,bool checkpoint,const char* original,int independent) {
     std::unique_ptr<rad3d_session> result;
     int failed=guard([&] {
         std::vector<double> p;
-        int schema=0;
-        auto doc=rad3d::files::open(projectPath(path),&schema,&p);
+        if (independent!=0 && independent!=1) throw std::invalid_argument("Invalid restore mode");
+        int schema=23;
+        auto doc=checkpoint ? rad3d::recovery::openCheckpoint(projectPath(path),
+            original?projectPath(original):rad3d::files::Path{},independent!=0,&p)
+            : rad3d::files::open(projectPath(path),&schema,&p);
         // 安装板向导模板分支：保留原有 schema 与参数尺寸一致性校验。
         if (!p.empty()) {
             const auto plateCheck=checkPlateTemplate(doc,p,schema);
@@ -756,6 +934,14 @@ extern "C" rad3d_session* rad3d_open_project(const char* path) {
     return failed ? nullptr : result.release();
 }
 
+extern "C" rad3d_session* rad3d_open_project(const char* path) {
+    return openSession(path,false,nullptr,0);
+}
+
+extern "C" rad3d_session* rad3d_open_checkpoint(const char* path,const char* original,int independent) {
+    return openSession(path,true,original,independent);
+}
+
 extern "C" rad3d_session* rad3d_import_step(const rad3d_session* source,
                                             uint64_t revision, const char* path) {
     std::unique_ptr<rad3d_session> result;
@@ -767,7 +953,7 @@ extern "C" rad3d_session* rad3d_import_step(const rad3d_session* source,
         std::string ext=input.extension().string();
         std::ranges::transform(ext,ext.begin(),[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
         if (ext!=".step" && ext!=".stp") throw std::invalid_argument("请选择 .step 或 .stp 文件");
-        result=std::make_unique<rad3d_session>(*source);
+        result=std::make_unique<rad3d_session>(source->forkModel());
         rad3d::files::importFile(result->document,input,1);
     });
     return failed ? nullptr : result.release();
@@ -783,7 +969,7 @@ extern "C" rad3d_session* rad3d_import_stl(const rad3d_session* source,
         std::string ext=input.extension().string();
         std::ranges::transform(ext,ext.begin(),[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
         if (ext!=".stl") throw std::invalid_argument("请选择 .stl 文件");
-        result=std::make_unique<rad3d_session>(*source);
+        result=std::make_unique<rad3d_session>(source->forkModel());
         rad3d::files::importFile(result->document,input,1);
     });
     return failed ? nullptr : result.release();
@@ -1117,6 +1303,19 @@ rad3d::Constraint readConstraintJSON(const rapidjson::Value& record) {
     c.value=jsonDouble(record,"value");
     return c;
 }
+static std::uint64_t sketchElementId(const rapidjson::Value& item) {
+    if (!item.HasMember("elementId")) return 0;
+    const auto& value=item["elementId"];
+    if (!value.IsString() || !value.GetStringLength() || value.GetStringLength()>20)
+        throw std::invalid_argument("Invalid elementId");
+    const auto first=value.GetString(),end=first+value.GetStringLength();
+    std::uint64_t id=0;
+    const auto result=std::from_chars(first,end,id);
+    if (*first=='0' || result.ec!=std::errc{} || result.ptr!=end)
+        throw std::invalid_argument("Invalid elementId");
+    return id;
+}
+
 rad3d::Sketch readSketchJSON(const rapidjson::Value& record) {
     using namespace rad3d;
     if (!record.IsObject()) throw std::invalid_argument("Sketch payload must be an object");
@@ -1136,6 +1335,7 @@ rad3d::Sketch readSketchJSON(const rapidjson::Value& record) {
         if (!item.IsObject() || !item.HasMember("start") || !item.HasMember("chain"))
             throw std::invalid_argument("Invalid sketch profile");
         Profile p;
+        p.elementId=sketchElementId(item);
         p.start=jsonUV(item["start"]);
         p.radius=jsonDouble(item,"radius");
         if (item.HasMember("guideIsIncircle")) p.guideIsIncircle=jsonBool(item,"guideIsIncircle");
@@ -1150,6 +1350,7 @@ rad3d::Sketch readSketchJSON(const rapidjson::Value& record) {
         for (const auto& raw:item["chain"].GetArray()) {
             if (!raw.IsObject() || !raw.HasMember("end")) throw std::invalid_argument("Invalid segment");
             Segment segment;
+            segment.elementId=sketchElementId(raw);
             segment.end=jsonUV(raw["end"]);
             if (raw.HasMember("through") && !raw["through"].IsNull()) segment.through=jsonUV(raw["through"]);
             if (raw.HasMember("restart") && !raw["restart"].IsNull()) segment.restart=jsonUV(raw["restart"]);
@@ -1425,6 +1626,7 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
             w.Key("profiles"); w.StartArray();
             for (const auto& profile:sketch.profiles) {
                 w.StartObject();
+                w.Key("elementId"); w.String(std::to_string(profile.elementId).c_str());
                 w.Key("start"); writeUV(w,profile.start);
                 w.Key("radius"); w.Double(profile.radius);
                 if (profile.guideIsIncircle) { w.Key("guideIsIncircle"); w.Bool(*profile.guideIsIncircle); }
@@ -1440,6 +1642,7 @@ extern "C" const char* rad3d_sketches_json(const rad3d_session* s) {
                 w.Key("chain"); w.StartArray();
                 for (const auto& segment:profile.chain) {
                     w.StartObject();
+                    w.Key("elementId"); w.String(std::to_string(segment.elementId).c_str());
                     w.Key("end"); writeUV(w,segment.end);
                     if (segment.through) { w.Key("through"); writeUV(w,*segment.through); }
                     if (segment.restart) { w.Key("restart"); writeUV(w,*segment.restart); }
@@ -1612,7 +1815,7 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
         if (command.HasParseError() || !command.IsObject() || !command.HasMember("action") ||
             !command["action"].IsString()) throw std::invalid_argument("无效的草图操作（JSON 解析失败或非对象/action 非字符串）");
         const std::string action(command["action"].GetString(),command["action"].GetStringLength());
-        next=std::make_unique<rad3d_session>(*source);
+        next=std::make_unique<rad3d_session>(source->forkModel());
         auto& doc=next->document;
         if (action=="put" || action=="reshape") {
             auto sketch=readSketchJSON(command);
@@ -1877,7 +2080,7 @@ extern "C" rad3d_session* rad3d_sketch_form_region(const rad3d_session* source,u
         if (form<0 || form>2) throw std::invalid_argument("未知成型方式");
         if (!std::isfinite(amount) || std::abs(amount)>100000 || std::abs(amount)<1e-7)
             throw std::invalid_argument("请输入有效的成型距离");
-        next=std::make_unique<rad3d_session>(*source);
+        next=std::make_unique<rad3d_session>(source->forkModel());
         auto& doc=next->document;
         SketchFeatureRequest request;
         request.sketch=doc.sketch(sketchId);
@@ -1910,7 +2113,7 @@ extern "C" rad3d_session* rad3d_loft_next(const rad3d_session* source,uint64_t r
     const int failed=guard([&] {
         if (!source || source->document.revision()!=revision)
             throw std::invalid_argument("工程已更新，请重新确认");
-        next=std::make_unique<rad3d_session>(*source);
+        next=std::make_unique<rad3d_session>(source->forkModel());
         next->document.applyLoftFeature(sketchA,profileA,sketchB,profileB);
     });
     return failed ? nullptr : next.release();
@@ -1923,7 +2126,7 @@ extern "C" rad3d_session* rad3d_sweep_next(const rad3d_session* source,uint64_t 
     const int failed=guard([&] {
         if (!source || source->document.revision()!=revision)
             throw std::invalid_argument("工程已更新，请重新确认");
-        next=std::make_unique<rad3d_session>(*source);
+        next=std::make_unique<rad3d_session>(source->forkModel());
         next->document.applySweepFeature(sketchA,profileA,sketchB,profileB);
     });
     return failed ? nullptr : next.release();

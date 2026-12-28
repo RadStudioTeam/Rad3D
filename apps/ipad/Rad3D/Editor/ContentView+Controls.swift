@@ -760,6 +760,9 @@ extension ContentView {
     }
 
     func modelControlAnchor(_ cmd: ModelEdit, _ mesh: SceneMesh) -> CGPoint {
+        if let option = cmd.repairChoice {
+            return camera.project(option.point, mesh: mesh, viewport: canvasSize)
+        }
         if cmd.sketchId != 0 && !cmd.op.directSolid { return distanceAnchor(cmd, mesh: mesh) }
         if (cmd.op == .fillet || cmd.op == .chamfer), let handle = activeEdgeHandle {
             let signed = cmd.op == .fillet ? cmd.amount : -cmd.amount
@@ -1457,15 +1460,15 @@ extension ContentView {
         .buttonStyle(.bordered)
     }
 
-    var dependencySummary: (nodes: Int, edges: Int, broken: Int, needsRebuild: Bool, detached: Bool)? {
+    var dependencySummary: (nodes: Int, edges: Int, broken: Int, needsRebuild: Bool, detached: Bool, failedID: Int?)? {
         guard let text = dependencyJSON, let data = text.data(using: .utf8),
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let nodes = object["nodes"] as? [[String: Any]],
               let edges = object["edges"] as? [[String: Any]] else { return nil }
-        let broken = nodes.filter { ($0["broken"] as? Bool) == true }.count
-        return (nodes.count, edges.count, broken,
+        let failures = nodes.filter { ($0["broken"] as? Bool) == true }
+        return (nodes.count, edges.count, failures.count,
                 (object["needsRebuild"] as? Bool) == true,
-                (object["detached"] as? Bool) == true)
+                (object["detached"] as? Bool) == true, failures.first?["id"] as? Int)
     }
 
     var dependencyImpactQuery: String {
@@ -1491,6 +1494,23 @@ extension ContentView {
                                         summary.nodes, summary.edges, summary.broken))
                         .font(.caption)
                         .foregroundStyle(primaryInk)
+                    if let id = summary.failedID {
+                        Label(AppText.format("Feature #%@ failed to rebuild. The model shows the last valid shape. Repair the feature or open a working copy before saving or exporting.", String(id)),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(primaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("workspace.failedFeature")
+                        ForEach(repairInputs.filter { committed.mesh != nil && $0.feature == id && !$0.eligible.isEmpty }) { input in
+                            Button {
+                                beginRepair(input)
+                            } label: {
+                                Label(AppText.format("Reselect input %ld", input.slot + 1),
+                                      systemImage: "scope")
+                            }
+                            .disabled(busy || saving || draft != nil || edit != nil)
+                        }
+                    }
                     if let affected = affectedFeaturesText {
                         Text(AppText.format("Downstream features: %@",
                                             affected == "[]" ? AppText.text("None") : affected))
@@ -1727,16 +1747,28 @@ extension ContentView {
         .frame(width: panelWidth)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workspace.objectTooltip")
-        .task(id: committed.revision) {
-            dependencyJSON = try? await session.dependenciesJSON()
-        }
-        .task(id: dependencyImpactQuery) {
-            let query = dependencyImpactQuery
-            guard query.hasPrefix("body:"), let id = Int(query.dropFirst(5)) else {
-                affectedFeaturesText = nil
-                return
+        .task(id: committed.id) {
+            let source = session, stateID = committed.id
+            repairInputs = []
+            dependencyJSON = nil
+            let graph = try? await source.dependenciesJSON()
+            guard !Task.isCancelled, source === session, stateID == committed.id else { return }
+            dependencyJSON = graph
+            if dependencySummary?.failedID != nil {
+                let inputs = try? await source.repairInputs()
+                guard !Task.isCancelled, source === session, stateID == committed.id else { return }
+                repairInputs = inputs ?? []
             }
-            affectedFeaturesText = try? await session.affectedFeaturesJSON(kind: 1, id: id)
+        }
+        .task(id: committed.id.uuidString + dependencyImpactQuery) {
+            affectedFeaturesText = nil
+            let query = dependencyImpactQuery
+            let source = session, stateID = committed.id
+            guard query.hasPrefix("body:"), let id = Int(query.dropFirst(5)) else { return }
+            let affected = try? await source.affectedFeaturesJSON(kind: 1, id: id)
+            guard !Task.isCancelled, source === session, stateID == committed.id,
+                  query == dependencyImpactQuery else { return }
+            affectedFeaturesText = affected
         }
     }
 

@@ -60,6 +60,7 @@ struct PlateCommand: Equatable {
 }
 
 struct PreparedOpen {
+    let systemSource: URL?
     let document: StagedDocument
     let session: PlateSession
     let state: PlateState
@@ -75,7 +76,10 @@ actor PlateSession {
     var dimensions = ""
     var pending: (PlateCommand, Rad3DCoreBridge, PlateState)?
     var candidate: (ModelEdit, Rad3DCoreBridge, PlateState)?
-    var recovery: (url: URL, revision: UInt64)?
+    private var recentCheckpoints: [ProjectStorage.Checkpoint] = []
+    var recovery: (url: URL, revision: UInt64)? {
+        didSet { if recovery == nil { recentCheckpoints.removeAll() } }
+    }
     var checkpointSerial = 0
 
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
@@ -119,7 +123,16 @@ actor PlateSession {
         guard revision == core.revision() else { throw CocoaError(.fileWriteFileExists) }
         if candidate?.0 != edit {
             let next: Rad3DCoreBridge
-            if edit.op == .sweep {
+            if let input = edit.repairInput {
+                candidate = nil
+                guard preview, let choice = edit.repairChoice, input.eligible.contains(choice) else {
+                    throw CocoaError(.coderInvalidValue)
+                }
+                var selection = choice.selection
+                selection.value = edit.amount
+                let json = String(decoding: try JSONEncoder().encode(selection), as: UTF8.self)
+                next = try core.rebindPreview(json, revision: revision)
+            } else if edit.op == .sweep {
                 next = try core.sweep(fromSketch: NSInteger(edit.sketchId), profile: NSInteger(edit.profileA),
                                       sketch: NSInteger(edit.sketchIdB), profile: NSInteger(edit.profileB),
                                       revision: revision)
@@ -155,8 +168,19 @@ actor PlateSession {
         }
         try Task.checkCancellation()
         guard let (_, next, state) = candidate else { throw CancellationError() }
-        if !preview { core = next; discard() }
+        if !preview {
+            if edit.repairInput != nil {
+                defer { discard() }
+                try core.applyRebind(next)
+            } else { core = next; discard() }
+        }
         return state
+    }
+
+    func repairInputs() throws -> [ReferenceDiagnosis.Input] {
+        let report = try JSONDecoder().decode(ReferenceDiagnosis.self, from: Data(core.referenceDiagnosis().utf8))
+        guard report.version == 1 else { throw CocoaError(.coderInvalidValue) }
+        return report.inputs
     }
 
     func applySketch(_ command: SketchCommand, previewOnly: Bool = false, baseRevision: UInt64? = nil) throws -> PlateState {
@@ -233,12 +257,12 @@ actor PlateSession {
         let folder = try ProjectStorage.recoveryDirectory()
         if let previous = recovery, !fm.fileExists(atPath: previous.url.path) { recovery = nil }
         if !force, let previous = recovery, previous.revision == core.revision() {
-            return try await storage.finishCheckpoint(keeping: nil, in: folder)
+            return try await storage.snapshots()
         }
         // A body already proves the document is nonempty. Avoid serializing
         // and decoding all sketches on each solid-model checkpoint.
         if core.bodyCount() == 0, try sketchSnapshots(core).isEmpty {
-            return try await storage.finishCheckpoint(keeping: nil, in: folder)
+            return try await storage.snapshots()
         }
         checkpointSerial &+= 1
         let datePart = Date().formatted(.dateTime.month().day().hour().minute().second())
@@ -256,9 +280,29 @@ actor PlateSession {
 #endif
         // New unique path: `files::save` atomically renames a complete temp file
         // into place. Until it returns, `recovery` and all older copies stay valid.
-        try core.saveProject(url.path, create: true, revision: 0)
+        try core.saveCheckpoint(url.path)
         recovery = (url, core.revision())
-        return try await storage.finishCheckpoint(keeping: url, in: folder)
+        let current = try ProjectStorage.Checkpoint(url)
+        if let last = recentCheckpoints.last, !current.continues(last) {
+            recentCheckpoints.removeAll()
+        }
+        recentCheckpoints.append(current)
+        let expired = recentCheckpoints.count > 20 ? recentCheckpoints.removeFirst() : nil
+        return try await storage.finishCheckpoint(current, replacing: expired)
+    }
+
+    func documentID() -> String { core.documentID }
+
+    func saveAs(_ name: String, sourceID: String, revision: UInt64) throws -> URL {
+        guard core.documentID == sourceID, core.revision() == revision else { throw CancellationError() }
+        let stem = try ProjectStorage.validatedProjectStem(name)
+        let url = try ProjectStorage.directory().appendingPathComponent(stem).appendingPathExtension("rad3d")
+        // Publish and adopt in the same actor turn. A failed write leaves every
+        // part of the live session, including recovery and previews, intact.
+        core = try core.saveIndependentProject(url.path)
+        recovery = nil
+        discard()
+        return url
     }
 
     func save(_ name: String, diskRevision: UInt64?) throws -> URL {
@@ -275,6 +319,7 @@ actor PlateSession {
             throw FileIssue.message(.duplicateName)
         }
         try core.saveProject(url.path, create: diskRevision == nil, revision: diskRevision ?? 0)
+        recentCheckpoints.removeAll()
         return url
     }
 
@@ -287,7 +332,7 @@ actor PlateSession {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         let url = folder.appendingPathComponent(ProjectStorage.projectStem(name)).appendingPathExtension("rad3d")
         do {
-            try core.saveProject(url.path, create: true, revision: 0)
+            _ = try core.saveIndependentProject(url.path)
             return url
         } catch {
             try? FileManager.default.removeItem(at: folder)
@@ -355,7 +400,8 @@ actor PlateSession {
     }
 
     func load(_ url: URL) throws -> (PlateState, [[String]]) {
-        let opened = try core.openProject(url.path)
+        let opened = try ProjectStorage.isCheckpoint(url)
+            ? core.openCheckpoint(url.path) : core.openProject(url.path)
         let p = opened.plateValues.map { $0.doubleValue }
         if p.isEmpty {
             let state = try snapshot(opened)

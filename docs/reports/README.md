@@ -20,7 +20,7 @@
 
 - [Android 首个编辑范围：任意名称的无约束直线草图](android-read-scope.md)
 - [工程文档重整 · 主机基线](engineering-baseline.md)
-- [ARCH-P0.1 基线入口与工作区指纹（2026-12-27 历史基线）](arch-p0.1-baseline.md)
+- [ARCH-P0.1 工程收口后基线、T2–T8、P1/P2 复验与历史指纹](arch-p0.1-baseline.md)
 - [Rad3D M0/M1：交互回放与共享拖动](m0-m1-interaction.md)
 - [Rad3D：Android M2 最小交互验证](m2-android.md)
 - [Rad3D M3：共享交互工具迁移完成报告](m3-shared-interaction.md)
@@ -41,7 +41,8 @@
 
 - [T2 单孔 STEP 反例](arch-p0.3-hole.md)
 - [ARCH-P0.3 补充：拓扑与尺寸夹具复现](arch-p0.3-topology-readback.md)
-- [ARCH-P2.1 只读依赖图首版](arch-p2.1-dependency-graph.md)
+- [ARCH-P2.1 模型身份、依赖图与工程副本验收](arch-p2.1-dependency-graph.md)
+- [ARCH-P2 持久引用、工程格式、重建与集成验收](arch-p2-references.md)
 - [ARCH-P1.1 移动端失败特征修复流程](arch-p1.1-broken-repair.md)
 - [Android 多草图切换与只读提示（AND-1 增量）](android-sketch-switch.md)
 

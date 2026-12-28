@@ -3,6 +3,7 @@
 #include <rad3d/document.hpp>
 #include <rad3d/c_api.h>
 #include <memory>
+#include <chrono>
 #include <set>
 #include <filesystem>
 
@@ -57,6 +58,23 @@ void check(const Solid& shape, double tolerance, double relative_volume_error) {
 
 int main(int argc, char** argv) try {
     const std::string_view mode = argc == 2 ? argv[1] : "";
+    // Never overwrite an archive left by a different format or a parallel run.
+    struct Sandbox {
+        std::filesystem::path old=std::filesystem::current_path(),dir;
+        explicit Sandbox(std::string_view suite) {
+            dir=old/("verify-"+std::string(suite)+"-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            if (!std::filesystem::create_directory(dir)) throw std::runtime_error("Test directory collision");
+            std::filesystem::current_path(dir);
+        }
+        ~Sandbox() {
+            std::error_code ec;
+            std::filesystem::current_path(old,ec);
+            std::filesystem::remove_all(dir,ec);
+        }
+    };
+    std::unique_ptr<Sandbox> sandbox;
+    if (mode=="files" || mode=="tools" || mode=="sketch" || mode=="features" ||
+        mode=="sketch_objects" || mode=="s3") sandbox=std::make_unique<Sandbox>(mode);
 #ifdef RAD3D_TEST_PLUGINS
     if (mode == "plugins") {
         verifyPlugins();

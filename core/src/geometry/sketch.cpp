@@ -1,3 +1,4 @@
+#include "evolution.hpp"
 #include "occt_display.hpp"
 #include "ellipse.hpp"
 #include "spline_curve.hpp"
@@ -278,7 +279,9 @@ TopoDS_Edge edge2d(const Definition& def) {
 }
 } // namespace spline
 namespace {
-TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
+struct SourceEdge { TopoDS_Shape edge; std::uint64_t profile,segment; };
+using WireOrigins=std::vector<SourceEdge>;
+TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile,WireOrigins* sources=nullptr) {
     auto last=point(a,profile.start);
     BRepBuilderAPI_MakeWire build;
     if (profile.ellipse) {
@@ -290,6 +293,8 @@ TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
         center.SetLocation(last);
         build.Add(BRepBuilderAPI_MakeEdge(gp_Circ(center,profile.radius)).Edge());
     }
+    if (sources && profile.chain.empty() && build.IsDone())
+        sources->push_back({build.Edge(),profile.elementId,0});
     for (size_t i=0;i<profile.chain.size();++i) {
         const auto& segment=profile.chain[i];
         auto end=point(a,segment.end);
@@ -304,6 +309,7 @@ TopoDS_Wire wire(const gp_Ax2& a,const Profile& profile) {
             build.Add(BRepBuilderAPI_MakeEdge(arc.Value()).Edge());
         } else build.Add(BRepBuilderAPI_MakeEdge(last,end).Edge());
         if (!build.IsDone()) throw std::invalid_argument("Disconnected wire");
+        if (sources) sources->push_back({build.Edge(),profile.elementId,segment.elementId});
         last=end;
     }
     return build.Wire();
@@ -324,8 +330,10 @@ double signedArea(const Profile& profile) {
             double d=2*(cross(p0,*m)+cross(*m,p1)+cross(p1,p0));
             if (std::abs(d)<=1e-18) throw std::invalid_argument("Collinear arc");
             auto sq=[](UV p){return p.u*p.u+p.v*p.v;};
-            double cx=(sq(p0)*(p1.v-m->v)+sq(p1)*(m->v-p0.v)+sq(*m)*(p0.v-p1.v))/d;
-            double cy=(sq(p0)*(m->u-p1.u)+sq(p1)*(p0.u-m->u)+sq(*m)*(p1.u-p0.u))/d;
+            // The determinant follows start, through, end. Keep that
+            // orientation for both Cramer numerators as well.
+            double cx=(sq(p0)*(m->v-p1.v)+sq(p1)*(p0.v-m->v)+sq(*m)*(p1.v-p0.v))/d;
+            double cy=(sq(p0)*(p1.u-m->u)+sq(p1)*(m->u-p0.u)+sq(*m)*(p0.u-p1.u))/d;
             double r=std::hypot(p0.u-cx,p0.v-cy);
             auto angle=[&](UV p){return std::atan2(p.v-cy,p.u-cx);};
             double a0=angle(p0),a1=angle(p1),am=angle(*m);
@@ -343,13 +351,13 @@ void orient(TopoDS_Wire& w,double area,bool outer) {
 }
 
 TopoDS_Face regionFace(const gp_Ax2& a,const std::vector<Profile>& profiles,
-                       const regions::Region& region) {
-    auto outer=wire(a,profiles.at(size_t(region.outer)));
+                       const regions::Region& region,WireOrigins* sources=nullptr) {
+    auto outer=wire(a,profiles.at(size_t(region.outer)),sources);
     orient(outer,signedArea(profiles.at(size_t(region.outer))),true);
     BRepBuilderAPI_MakeFace make(gp_Pln(gp_Ax3(a)),outer,true);
     if (!make.IsDone()) throw std::invalid_argument("Invalid outer boundary");
     for (int index:region.holes) {
-        auto hole=wire(a,profiles.at(size_t(index)));
+        auto hole=wire(a,profiles.at(size_t(index)),sources);
         orient(hole,signedArea(profiles.at(size_t(index))),false);
         make.Add(hole);
         if (!make.IsDone()) throw std::invalid_argument("Invalid inner boundary");
@@ -389,16 +397,45 @@ TopoDS_Compound faces(const gp_Ax2& a,const std::vector<Profile>& profiles,
 }
 
 TopoDS_Shape prism(const gp_Ax2& a,const std::vector<Profile>& profiles,
-                   const std::vector<int>& selected,double signedLength,double startOffset) {
+                   const std::vector<int>& selected,double signedLength,double startOffset,Evolution& record) {
     auto analysis=regions::analyze(profiles);
     auto ids=selectedRegions(analysis,selected);
-    auto group=faces(a,profiles,analysis,ids);
-    auto shape=BRepPrimAPI_MakePrism(group,gp_Vec(a.Direction())*signedLength).Shape();
+    WireOrigins sources;
+    BRep_Builder builder;
+    TopoDS_Compound group;
+    builder.MakeCompound(group);
+    std::vector<std::pair<TopoDS_Shape,std::uint64_t>> caps;
+    for (int id:ids) {
+        const auto& region=analysis.regions.at(id);
+        auto cap=regionFace(a,profiles,region,&sources);
+        builder.Add(group,cap);
+        caps.emplace_back(cap,profiles.at(region.outer).elementId);
+    }
+    BRepPrimAPI_MakePrism maker(group,gp_Vec(a.Direction())*signedLength);
+    auto shape=maker.Shape();
+    BRepBuilderAPI_Transform transform(gp_Trsf{});
     if (startOffset!=0) {
         gp_Trsf tr;
         tr.SetTranslation(gp_Vec(a.Direction())*startOffset);
-        shape=BRepBuilderAPI_Transform(shape,tr,false).Shape();
+        transform=BRepBuilderAPI_Transform(shape,tr,false);
+        shape=transform.Shape();
     }
+    NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> result;
+    TopExp::MapShapes(shape,TopAbs_FACE,result);
+    using Role=Evolution::Role;
+    auto birth=[&](const TopoDS_Shape& output,Role role,std::uint64_t profileId,std::uint64_t segment=0) {
+            if (output.IsNull() || output.ShapeType()!=TopAbs_FACE) return;
+            const int index=result.FindIndex(startOffset==0?output:transform.ModifiedShape(output));
+            if (index) record.steps.push_back({Evolution::Kind::Face,0,0,1,index,
+                                              Evolution::Change::Generated,role,profileId,segment});
+    };
+    for (const auto& [face,id]:caps) {
+        birth(maker.FirstShape(face),Role::Start,id);
+        birth(maker.LastShape(face),Role::End,id);
+    }
+    for (const auto& source:sources)
+        for (const auto& side:maker.Generated(source.edge))
+            birth(side,Role::Wall,source.profile,source.segment);
     return shape;
 }
 }
@@ -575,6 +612,11 @@ size_t Profile::vertexFromPoint(size_t edge,bool end) const {
     if (radius>0 || edge>=chain.size()) throw std::invalid_argument("Not an edge vertex");
     if (!closed()) return edge+(end?1:0);
     return end && edge+1==chain.size() ? 0 : edge+(end?1:0);
+}
+
+int Solid::winding(const Profile& profile) {
+    const auto area=signedArea(profile);
+    return area>0?1:area<0?-1:0;
 }
 
 TopoDS_Shape OcctDisplay::outline(const Plane& p,const Profile& profile) {
@@ -825,7 +867,9 @@ void Profile::resizeElement(size_t i,double size) {
         auto opposite=chain[1].end;
         if (i%2==0) opposite.u=start.u+std::copysign(size,opposite.u-start.u);
         else opposite.v=start.v+std::copysign(size,opposite.v-start.v);
-        *this=rectangle(start,opposite);
+        // Resizing keeps each side and its identity, including construction edges.
+        const auto resized=rectangle(start,opposite);
+        for (size_t edge=0;edge<chain.size();++edge) chain[edge].end=resized.chain[edge].end;
     } else movePoint(i+1,{a.u+x*size/len,a.v+y*size/len});
 }
 
@@ -840,8 +884,12 @@ Solid Solid::form(const Plane& p,const std::vector<Profile>& profiles,Form mode,
     auto a=axes(p);
     auto analysis=regions::analyze(profiles);
     auto ids=selectedRegions(analysis,selected);
-    if (mode==Form::Extrude)
-        return checked(prism(a,profiles,selected,amount,0));
+    if (mode==Form::Extrude) {
+        auto history=std::make_shared<Evolution>(Evolution::Operation::Extrusion);
+        auto result=checked(prism(a,profiles,selected,amount,0,*history));
+        Evolution::attach(result,history);
+        return result;
+    }
     if (std::abs(amount)>360) throw std::invalid_argument("Angle exceeds one turn");
     if (ids.size()!=1) throw std::invalid_argument("Revolve supports one region");
     // Test the full curve bounds, including arc extrema, in sketch coordinates.
@@ -891,6 +939,9 @@ Solid Solid::formThrough(const Plane& p,const std::vector<Profile>& profiles,int
         start=margin;
         signedLength=-(-tmin+2*margin);
     }
-    return checked(prism(a,profiles,selected,signedLength,start));
+    auto history=std::make_shared<Evolution>(Evolution::Operation::Extrusion);
+    auto result=checked(prism(a,profiles,selected,signedLength,start,*history));
+    Evolution::attach(result,history);
+    return result;
 }
 }

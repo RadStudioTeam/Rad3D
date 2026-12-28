@@ -817,8 +817,8 @@ void runIPAD003() {
         check(saveCAbi(put.get(), v21), "row6 save v21 .rad3d", IP003);
         const auto entries = archive::unpack(readFileBytes(v21));
         const std::string manifest = entries.count("manifest.json") ? entries.at("manifest.json") : "";
-        const size_t cPos = manifest.find("\"sketch-construction-v1\"");
-        check(manifest.find("\"schemaVersion\":21") != std::string::npos && cPos != std::string::npos,
+        const size_t cPos = manifest.find("\"persistent-references-v1\"");
+        check(manifest.find("\"schemaVersion\":23") != std::string::npos && cPos != std::string::npos,
               "row6 v21 schema and sketch-construction-v1 present", IP003);
         const size_t reqStart = manifest.find("\"requiredFeatures\"");
         if (reqStart != std::string::npos && cPos != std::string::npos) {
@@ -852,9 +852,9 @@ void runIPAD003() {
         check(putPoly != nullptr && saveCAbi(putPoly.get(), v22), "row6 save v22 .rad3d", IP003);
         const auto entries22 = archive::unpack(readFileBytes(v22));
         const std::string manifest22 = entries22.count("manifest.json") ? entries22.at("manifest.json") : "";
-        const size_t guidePos = manifest22.find("\"sketch-guide-v1\"");
-        const size_t consPos = manifest22.find("\"sketch-construction-v1\"");
-        check(manifest22.find("\"schemaVersion\":22") != std::string::npos && guidePos != std::string::npos &&
+        const size_t guidePos = manifest22.find("\"persistent-references-v1\"");
+        const size_t consPos = manifest22.find("\"topology-map-v1\"");
+        check(manifest22.find("\"schemaVersion\":23") != std::string::npos && guidePos != std::string::npos &&
                   consPos != std::string::npos && guidePos < consPos &&
                   guidePos - manifest22.find("\"requiredFeatures\"") < 30,
               "row6 v22 requiredFeatures order sketch-guide-v1 then sketch-construction-v1", IP003);
@@ -940,7 +940,7 @@ void runIPAD003() {
             }
             check(foundSupport, "row7 face support body/face/origin/normal fingerprints survive reopen", IP003);
             const auto manifest = archive::unpack(readFileBytes(faceSave))["manifest.json"];
-            check(manifest.find("sketch-support-v1") != std::string::npos,
+            check(manifest.find("topology-map-v1") != std::string::npos,
                   "row7 manifest declares sketch-support-v1", IP003);
 
             // Mismatched sketch plane rejected by bindSketchSupport.

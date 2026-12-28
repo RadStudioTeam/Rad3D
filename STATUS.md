@@ -19,9 +19,11 @@
 
 ## 工作区与下一步
 
-工程重构已按 E0 完成各批实施：E1–E6 已验收，E7 收口已交验待维护者签收，详见 [ARCH-E7 收口交接报告](docs/reports/arch-e7-closeout.md)、[执行计划](docs/engineering/plan.md) 与 [工程目录/冻结清单](docs/engineering/e0.md)。Beta 候选尚未锁定，尚未开放下载或发布。
+工程重构已按 E0 完成各批实施：E1–E6 已验收，项目负责人已确认 E0 范围、接受 E7 工程交付，已合入 `main`（`6150029`），详见 [ARCH-E7 收口交接报告](docs/reports/arch-e7-closeout.md)、[执行计划](docs/engineering/plan.md) 与 [工程目录/冻结清单](docs/engineering/e0.md)。Beta 候选尚未锁定，尚未开放下载或发布。
 
-[后续 T4/P2 报告](docs/reports/ipad-t4-p2.md)记录了双语、外观、文件路由、错误提示与许可页的模拟器和 M4 真机自动检查。报告覆盖未提交工作区，不能转签为最终发布包。仍需锁定最终候选及最终候选远程 CI、签名归档和 TestFlight、mixedSoak 面引用失效复测与真机长稳、MPL 逐文件声明补齐、Pencil 与系统文件提供者人工验收、VoiceOver、离线及独立用户测试；Android 完整交互 UI/实体触笔/真机、Windows 实机与旧 Air 模拟器性能仍未验或未解除。
+在 `develop` 上完成 [ARCH-P0 开发基线重建与 P1/P2 首批复验](docs/reports/arch-p0.1-baseline.md)。项目库拒绝待重建和失败工程的正式交付。修复单矩形拉伸端面推拉后改宽失效，新增旧区域换位保护，补全部分实体依赖关系。[P1.1、P1.2 与 P2.1–P2.7 已按工程范围验收](docs/reports/arch-p2-references.md)。当前开发版仅支持 schema 23 和引用版本 1。P2.8 正在集成验收，实施与验收按[执行计划](docs/engineering/plan.md)逐项推进。后续破坏性更新无需兼容旧工程，详见[格式决策](docs/decisions/0001-modeling.md)。
+
+[后续 T4/P2 报告](docs/reports/ipad-t4-p2.md)记录了双语、外观、文件路由、错误提示与许可页的模拟器和 M4 真机自动检查。报告覆盖未提交工作区，不能转签为最终发布包。仍需锁定最终候选及最终候选远程 CI、签名归档和 TestFlight、发布候选真机长稳和大模型性能、MPL 逐文件声明补齐、Pencil 与系统文件提供者人工验收、VoiceOver、离线及独立用户测试；Android 完整交互 UI/实体触笔/真机、Windows 实机与旧 Air 模拟器性能仍未验或未解除。
 
 [生产建模架构](docs/10-production-architecture.md)方向已批准。共享事务、完整持久引用和 Agent 建模仍属路线图。见[执行计划与证据](docs/engineering/plan.md)及[文档中心](docs/README.md)。
 

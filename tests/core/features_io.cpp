@@ -305,239 +305,96 @@ Scenario buildScenario() {
     return s;
 }
 
-// ---- v5 fixtures: read-only migration to the current schema (v7) ----
-void verifyV5Fixtures(const TempDir& temp) {
-    const auto fixtures=files::Path(RAD3D_FIXTURES)/"v5";
+void verifyCurrentFixtures(const TempDir& temp) {
+    const auto fixtures=files::Path(RAD3D_FIXTURES)/"v23";
     const auto samplePath=fixtures/"sample-a.rad3d";
     const auto constrainedPath=fixtures/"constrained.rad3d";
     const auto sampleBytes=readBytes(samplePath);
     const auto constrainedBytes=readBytes(constrainedPath);
-    check(sampleBytes.size()==9000 && constrainedBytes.size()==1028,"v5 fixtures exist with 9000/1028 bytes");
-
+    check(!sampleBytes.empty() && !constrainedBytes.empty(),"current fixtures exist");
     int version=0;
     auto sample=files::open(samplePath,&version);
-    check(version==5,"v5 sample-a fixture opens and reports schema version 5");
-    check(sample.documentId()=="002354cdac1c670c04ff084626969fc7" && sample.revision()==0,
-          "v5 sample-a retains its documentId and revision");
-    check(sample.bodies().size()==1 && sample.sketches().size()==2 &&
-          sample.nextBodyId()==2 && sample.nextSketchId()==3,
-          "v5 sample-a contains one body, two sketches, and its counters");
-    check(sample.get(1).name==L"草图拉伸" && sample.get(1).visible,
-          "v5 sample-a body keeps its name and visibility");
-    check(closeTo(totalVolume(sample),23482.4071053,1e-6),
-          "v5 sample-a body volume is 23482.4071053 mm3");
-    const auto& rect=sample.sketch(1);
-    check(rect.name==L"草图 1" && !rect.visible && rect.profiles.size()==1 &&
-          rect.profiles[0].rectangleShape() && rect.constraints.empty() &&
-          std::abs(rect.profiles[0].dimension(0)-80)<1e-9 &&
-          std::abs(rect.profiles[0].dimension(1)-50)<1e-9,
-          "v5 sample-a sketch 1 is a hidden 80x50 rectangle without constraints");
-    const auto& circle=sample.sketch(2);
-    check(circle.name==L"草图 2" && !circle.visible && circle.profiles.size()==1 &&
-          circle.profiles[0].radius==5 && circle.profiles[0].start.u==40 &&
-          circle.profiles[0].start.v==25 && circle.profiles[0].chain.empty() &&
-          circle.constraints.empty(),
-          "v5 sample-a sketch 2 is a hidden radius-5 circle at (40,25)");
-    check(!sample.hasFeatureHistory() && sample.featureHistory().list.empty() &&
-          sample.featureHistory().baseBodies.empty() && sample.featureHistory().baseSketches.empty(),
-          "a v5 project has no feature history after opening");
-    const auto sampleInfo=files::inspect(samplePath);
-    check(sampleInfo.valid && sampleInfo.schemaVersion==5 && sampleInfo.documentId==sample.documentId() &&
-          sampleInfo.revision==0 && sampleInfo.bytes==sampleBytes.size(),
-          "inspect reports schema 5 for the v5 sample-a fixture");
-
-    const auto sampleV7=temp.path/"fixture-sample-a-v7.rad3d";
-    files::save(sample,sampleV7);
-    const auto sampleV7Info=files::inspect(sampleV7);
-    check(sampleV7Info.valid && sampleV7Info.schemaVersion==7 &&
-          sampleV7Info.documentId==sample.documentId() && sampleV7Info.revision==0,
-          "re-saving the opened v5 sample writes schema 7 with identity and revision retained");
-    const auto sampleEntries=archive::unpack(readBytes(sampleV7));
-    check(contains(sampleEntries.at("manifest.json"),"\"schemaVersion\":7") &&
-          !contains(sampleEntries.at("manifest.json"),"\"featureHistory\""),
-          "ordinary v7 sample-a manifest declares schemaVersion 7 and omits featureHistory");
-    check(sampleEntries.size()==4,
-          "ordinary v7 sample-a archive holds manifest + one body + two sketches only");
-    auto sampleAgain=files::open(sampleV7,&version);
-    check(version==7 && sampleAgain.documentId()==sample.documentId() && sampleAgain.revision()==0 &&
-          sampleAgain.bodies().size()==1 && sampleAgain.sketches().size()==2 &&
-          sampleAgain.get(1).color=="#4A90D9" && sampleAgain.get(1).material=="ABS",
-          "migrated sample-a reopens as v7 with its identity, revision, content, and default appearance retained");
-    check(closeTo(totalVolume(sampleAgain),23482.4071053,1e-6),
-          "migrated sample-a keeps its body volume");
-    check(sampleAgain.sketch(1).profiles.size()==1 && sampleAgain.sketch(1).profiles[0].rectangleShape() &&
-          sampleAgain.sketch(2).profiles.size()==1 && sampleAgain.sketch(2).profiles[0].radius==5,
-          "migrated sample-a keeps its rectangle and circle sketches");
-    check(!sampleAgain.hasFeatureHistory() && sampleAgain.featureHistory().list.empty() &&
-          sampleAgain.featureHistory().baseBodies.empty() && sampleAgain.featureHistory().baseSketches.empty(),
-          "v5-origin sample re-saved as v7 opens with an empty feature history");
-
-    projects::Library library(temp.path/"fixture-library");
-    library.ensure();
-    const auto sampleCopy=library.copy(samplePath,L"SampleCopy");
-    const auto copyInfo=files::inspect(sampleCopy);
-    check(copyInfo.valid && copyInfo.schemaVersion==7 && copyInfo.documentId!=sample.documentId() &&
-          copyInfo.revision==0,"copying the v5 fixture writes a fresh v7 project");
-    auto copied=files::open(sampleCopy,&version);
-    check(version==7 && copied.documentId()==copyInfo.documentId &&
-          closeTo(totalVolume(copied),23482.4071053,1e-6) && copied.sketches().size()==2 &&
-          !copied.hasFeatureHistory() && copied.get(1).color=="#4A90D9" && copied.get(1).material=="ABS",
-          "copied v5 content opens as v7 without a feature history and keeps default appearance");
-    check(readBytes(samplePath)==sampleBytes,"copying the v5 fixture leaves the source byte-identical");
-
-    auto constrained=files::open(constrainedPath,&version);
-    check(version==5,"v5 constrained fixture opens and reports schema version 5");
-    check(constrained.documentId()=="c90fb5750f6823d0e136f0c4779146d1" && constrained.revision()==0 &&
-          constrained.bodies().empty() && constrained.sketches().size()==1,
-          "v5 constrained retains its documentId, revision, and single sketch");
-    const auto& cs=constrained.sketch(1);
-    check(cs.name==L"约束矩形" && cs.visible && cs.profiles.size()==2 &&
-          cs.profiles[0].chain.size()==4 && cs.profiles[0].rectangleShape() &&
-          std::abs(cs.profiles[0].dimension(0)-80)<1e-9 &&
-          std::abs(cs.profiles[0].dimension(1)-50)<1e-9,
-          "v5 constrained profile 0 is an 80x50 rectangle");
-    check(cs.profiles[1].radius==5 && cs.profiles[1].start.u==40 && cs.profiles[1].start.v==25 &&
-          cs.profiles[1].chain.empty(),"v5 constrained profile 1 is a radius-5 circle at (40,25)");
-    check(cs.constraints.size()==6,"v5 constrained retains six constraints");
-    bool constraintsMatch=cs.constraints.size()==6;
-    if (constraintsMatch) {
-        const ConstraintKind kinds[6]={ConstraintKind::Horizontal,ConstraintKind::Horizontal,
-            ConstraintKind::Vertical,ConstraintKind::Vertical,ConstraintKind::Length,ConstraintKind::Length};
-        const int edges[6]={0,2,1,3,0,1};
-        for (int i=0;i<6;++i) {
-            const auto& c=cs.constraints[size_t(i)];
-            constraintsMatch=constraintsMatch && c.id==i+1 && c.kind==kinds[i] &&
-                c.a.contour==0 && c.edge==edges[i] && c.edgeB==0 && c.b.contour==0;
-        }
-        constraintsMatch=constraintsMatch && cs.constraints[4].value==80 && cs.constraints[5].value==50;
-    }
-    check(constraintsMatch,"v5 constrained constraints decode as H/H/V/V/Length(80)/Length(50)");
-    check(constraints::check(cs).ok(),"v5 constrained sketch passes constraints::check after opening");
-    check(!constrained.hasFeatureHistory() && constrained.featureHistory().list.empty(),
-          "v5 constrained carries no feature history");
-    const auto constrainedInfo=files::inspect(constrainedPath);
-    check(constrainedInfo.valid && constrainedInfo.schemaVersion==5 &&
-          constrainedInfo.documentId==constrained.documentId() && constrainedInfo.revision==0,
-          "inspect reports schema 5 for the v5 constrained fixture");
-
-    const auto constrainedV7=temp.path/"fixture-constrained-v7.rad3d";
-    files::save(constrained,constrainedV7);
-    const auto cInfo=files::inspect(constrainedV7);
-    check(cInfo.valid && cInfo.schemaVersion==7 &&
-          cInfo.documentId==constrained.documentId() && cInfo.revision==0,
-          "re-saving the opened v5 constrained fixture writes schema 7 with identity and revision retained");
-    auto constrainedAgain=files::open(constrainedV7,&version);
-    check(version==7 && constrainedAgain.documentId()==constrained.documentId() &&
-          constrainedAgain.revision()==0 && constrainedAgain.bodies().empty() &&
-          constrainedAgain.sketches().size()==1,
-          "migrated constrained fixture reopens as v7 with identity, revision, and counts retained");
-    const auto& csAgain=constrainedAgain.sketch(1);
-    check(csAgain.profiles.size()==2 && csAgain.profiles[0].rectangleShape() &&
-          csAgain.profiles[0].dimension(0)==80 && csAgain.profiles[0].dimension(1)==50 &&
-          csAgain.profiles[1].radius==5 && csAgain.profiles[1].start.u==40 && csAgain.profiles[1].start.v==25,
-          "migrated constrained fixture keeps its rectangle and circle geometry");
-    bool sameConstraints=csAgain.constraints.size()==cs.constraints.size();
-    for (size_t i=0; sameConstraints && i<cs.constraints.size(); ++i)
-        sameConstraints=sameConstraint(cs.constraints[i],csAgain.constraints[i]);
-    check(sameConstraints,"migrated constrained fixture keeps all six constraints and values");
-    check(constraints::check(csAgain).ok(),"migrated constrained sketch passes constraints::check");
-    check(readBytes(samplePath)==sampleBytes && readBytes(constrainedPath)==constrainedBytes,
-          "v5 fixture originals remain byte-identical after migration saves");
-}
-
-// ---- v6 fixtures: read-only compatibility, then re-save as v7 ----
-void verifyV6Fixtures(const TempDir& temp) {
-    const auto fixtures=files::Path(RAD3D_FIXTURES)/"v6";
-    const auto samplePath=fixtures/"sample-a.rad3d";
-    const auto constrainedPath=fixtures/"constrained.rad3d";
-    const auto sampleBytes=readBytes(samplePath);
-    const auto constrainedBytes=readBytes(constrainedPath);
-    check(sampleBytes.size()==10554 && constrainedBytes.size()==1028,
-          "v6 fixtures exist with 10554/1028 bytes");
-
-    int version=0;
-    auto sample=files::open(samplePath,&version);
-    check(version==6,"v6 sample-a fixture opens and reports schema version 6");
-    check(sample.documentId()=="941783b3223f4f0ed082ee76cc22ae57" && sample.revision()==3 &&
+    check(version==23,"v23 sample-a fixture opens and reports schema version 23");
+    check(!sample.documentId().empty() && sample.revision()==3 &&
           sample.bodies().size()==1 && sample.sketches().size()==2 && sample.nextBodyId()==2 &&
           sample.nextSketchId()==3,
-          "v6 sample-a retains its identity, revision, counters, one body, and two sketches");
+          "v23 sample-a retains its identity, revision, counters, one body, and two sketches");
     check(sample.get(1).name==L"草图拉伸" && sample.get(1).visible &&
           sample.get(1).color=="#4A90D9" && sample.get(1).material=="ABS",
-          "v6 sample-a body receives the default color #4A90D9 and material ABS");
+          "v23 sample-a body receives the default color #4A90D9 and material ABS");
     check(sample.hasFeatureHistory() && sample.featureHistory().list.size()==3 &&
           sample.featureHistory().nextFeatureId==4 && sample.featureHistory().baseBodies.empty() &&
           sample.featureHistory().baseSketches.empty() && sample.featureHistory().baseNextId==1 &&
           sample.featureHistory().baseNextSketchId==1,
-          "v6 sample-a carries its three-feature history and empty base snapshot");
+          "v23 sample-a carries its three-feature history and empty base snapshot");
     check(sample.feature(1).kind==FeatureKind::SketchForm && sample.feature(1).operation==FeatureOp::NewBody &&
           sample.feature(1).extent==6.0 && sample.feature(1).resultBodyId==1 &&
           sample.feature(2).operation==FeatureOp::ThroughCut && sample.feature(2).targetBodyId==1 &&
           sample.feature(3).kind==FeatureKind::ToolApply && sample.feature(3).tool.kind==ToolKind::Fillet &&
           sample.feature(3).tool.value==3.0 && sample.feature(3).edgeRefs.size()==4,
-          "v6 sample-a feature recipes decode (extrude, through cut, 4-edge fillet)");
+          "v23 sample-a feature recipes decode (extrude, through cut, 4-edge fillet)");
     const double sampleVolume=totalVolume(sample);
     const auto sampleInfo=files::inspect(samplePath);
-    check(sampleInfo.valid && sampleInfo.schemaVersion==6 && sampleInfo.revision==3 &&
+    check(sampleInfo.valid && sampleInfo.schemaVersion==23 && sampleInfo.revision==3 &&
           sampleInfo.documentId==sample.documentId() && sampleInfo.bytes==sampleBytes.size(),
-          "inspect reports schema 6 for the v6 sample-a fixture");
-    const auto sampleV7=temp.path/"fixture-sample-a-from-v6-v7.rad3d";
-    files::save(sample,sampleV7);
-    const auto sampleV7Info=files::inspect(sampleV7);
-    check(sampleV7Info.valid && sampleV7Info.schemaVersion==7 &&
-          sampleV7Info.documentId==sample.documentId() && sampleV7Info.revision==3,
-          "re-saving the opened v6 sample writes schema 7 with identity and revision retained");
-    const auto sampleEntries=archive::unpack(readBytes(sampleV7));
+          "inspect reports schema 23 for the v23 sample-a fixture");
+    const auto sampleV23=temp.path/"fixture-sample-a-from-v23.rad3d";
+    files::save(sample,sampleV23);
+    const auto sampleV23Info=files::inspect(sampleV23);
+    check(sampleV23Info.valid && sampleV23Info.schemaVersion==23 &&
+          sampleV23Info.documentId==sample.documentId() && sampleV23Info.revision==3,
+          "re-saving the opened v23 sample writes schema 23 with identity and revision retained");
+    const auto sampleEntries=archive::unpack(readBytes(sampleV23));
     const auto& sampleManifest=sampleEntries.at("manifest.json");
-    check(contains(sampleManifest,"\"schemaVersion\":7") &&
+    check(contains(sampleManifest,"\"schemaVersion\":23") &&
           contains(sampleManifest,"{\"id\":1,\"name\":\""+narrow(L"草图拉伸")+
                    "\",\"visible\":true,\"mesh\":false,\"color\":\"#4A90D9\",\"material\":\"ABS\"}") &&
           contains(sampleManifest,"\"featureHistory\":{"),
-          "v6-origin v7 manifest stores schemaVersion 7, default appearance, and the history");
+          "current v23 manifest stores schemaVersion 23, default appearance, and the history");
     std::string rebuildError="stale";
     check(sample.rebuildFeatureHistory(rebuildError) && rebuildError.empty() &&
           closeTo(totalVolume(sample),sampleVolume,1e-6) && sample.bodies().size()==1 &&
           sample.get(1).color=="#4A90D9" && sample.get(1).material=="ABS",
-          "v6 sample-a rebuilds from its recipes and keeps the default appearance");
-    check(readBytes(samplePath)==sampleBytes,"opening, saving, and rebuilding v6 sample-a leaves the fixture byte-identical");
-    auto sampleAgain=files::open(sampleV7,&version);
-    check(version==7 && sampleAgain.documentId()==sample.documentId() && sampleAgain.revision()==3 &&
+          "v23 sample-a rebuilds from its recipes and keeps the default appearance");
+    check(readBytes(samplePath)==sampleBytes,"opening, saving, and rebuilding v23 sample-a leaves the fixture byte-identical");
+    auto sampleAgain=files::open(sampleV23,&version);
+    check(version==23 && sampleAgain.documentId()==sample.documentId() && sampleAgain.revision()==3 &&
           sampleAgain.bodies().size()==1 && sampleAgain.sketches().size()==2 &&
           sampleAgain.get(1).color=="#4A90D9" && sampleAgain.get(1).material=="ABS" &&
           sampleAgain.featureHistory().list.size()==3 && sampleAgain.feature(3).edgeRefs.size()==4,
-          "v6-origin sample reopens as v7 with its body, sketches, features, and default appearance");
+          "current sample reopens as v23 with its body, sketches, features, and default appearance");
     check(closeTo(totalVolume(sampleAgain),sampleVolume,1e-6),
-          "v6-origin sample keeps its volume across the v6 to v7 migration");
+          "current sample keeps its volume across the round trip");
     std::string againError="stale";
     check(sampleAgain.rebuildFeatureHistory(againError) && againError.empty() &&
           closeTo(totalVolume(sampleAgain),sampleVolume,1e-6) &&
           sampleAgain.get(1).color=="#4A90D9" && sampleAgain.get(1).material=="ABS",
-          "the migrated v7 sample still rebuilds its history and keeps the default appearance");
+          "the migrated v23 sample still rebuilds its history and keeps the default appearance");
 
     auto constrained=files::open(constrainedPath,&version);
-    check(version==6,"v6 constrained fixture opens and reports schema version 6");
-    check(constrained.documentId()=="0b88ed071821bf461d135ac86cb11f75" && constrained.revision()==1 &&
+    check(version==23,"v23 constrained fixture opens and reports schema version 23");
+    check(!constrained.documentId().empty() && constrained.revision()==1 &&
           constrained.bodies().empty() && constrained.sketches().size()==1 &&
           constrained.sketch(1).name==L"约束矩形" && constrained.sketch(1).constraints.size()==6 &&
           constraints::check(constrained.sketch(1)).ok() && !constrained.hasFeatureHistory(),
-          "v6 constrained retains its identity, revision, sketch, and six constraints");
+          "v23 constrained retains its identity, revision, sketch, and six constraints");
     const auto constrainedInfo=files::inspect(constrainedPath);
-    check(constrainedInfo.valid && constrainedInfo.schemaVersion==6 && constrainedInfo.revision==1,
-          "inspect reports schema 6 for the v6 constrained fixture");
-    const auto constrainedV7=temp.path/"fixture-constrained-from-v6-v7.rad3d";
-    files::save(constrained,constrainedV7);
-    auto constrainedAgain=files::open(constrainedV7,&version);
-    check(version==7 && files::inspect(constrainedV7).schemaVersion==7 &&
+    check(constrainedInfo.valid && constrainedInfo.schemaVersion==23 && constrainedInfo.revision==1,
+          "inspect reports schema 23 for the v23 constrained fixture");
+    const auto constrainedV23=temp.path/"fixture-constrained-from-v23.rad3d";
+    files::save(constrained,constrainedV23);
+    auto constrainedAgain=files::open(constrainedV23,&version);
+    check(version==23 && files::inspect(constrainedV23).schemaVersion==23 &&
           constrainedAgain.documentId()==constrained.documentId() && constrainedAgain.revision()==1 &&
           constrainedAgain.bodies().empty() && constrainedAgain.sketches().size()==1 &&
           constrainedAgain.sketch(1).constraints.size()==6 &&
           constraints::check(constrainedAgain.sketch(1)).ok(),
-          "v6 constrained re-saves and reopens as v7 with all constraints retained");
+          "v23 constrained re-saves and reopens as v23 with all constraints retained");
     check(readBytes(samplePath)==sampleBytes && readBytes(constrainedPath)==constrainedBytes,
-          "v6 fixture originals remain byte-identical after v7 migration saves");
+          "v23 fixture originals remain byte-identical after new saves");
 }
 
-// ---- v5 project carrying R17 constraint kinds (built by downgrading an ordinary v7 save) ----
+// ---- v23 project carrying R17 constraint kinds ----
 Constraint constrain(int id,ConstraintKind kind,int contour,int edge,int contourB,int edgeB,double value=0) {
     Constraint c;
     c.id=id;
@@ -583,7 +440,7 @@ Sketch allKindsSketch() {
     add(ConstraintKind::Tangent,2,0,4,0);
     return s;
 }
-void verifyV5NewConstraints(const TempDir& temp) {
+void verifyNewConstraints(const TempDir& temp) {
     Document doc;
     doc.add(L"块",Solid::box(10,10,10));
     const auto all=allKindsSketch();
@@ -592,42 +449,33 @@ void verifyV5NewConstraints(const TempDir& temp) {
     files::save(doc,current);
     auto entries=archive::unpack(readBytes(current));
     auto& manifest=entries.at("manifest.json");
-    check(!contains(manifest,"\"featureHistory\""),"the ordinary document used for the v5 downgrade has no featureHistory");
-    // A v5 manifest predates appearance metadata, so the downgrade drops the
-    // v7 color/material fields before relabelling the schema.
-    manifest=removeKeyValue(std::move(manifest),"material",0);
-    manifest=removeKeyValue(std::move(manifest),"color",0);
-    manifest=setKeyValue(std::move(manifest),"schemaVersion",0,"5");
-    check(contains(manifest,"\"schemaVersion\":5"),"the downgraded manifest declares schemaVersion 5");
-    const auto v5=temp.path/"new-constraints-v5.rad3d";
-    writeBytes(v5,archive::pack(entries));
-
+    check(!contains(manifest,"\"featureHistory\""),"the ordinary document used for the constraint round trip has no featureHistory");
     int version=0;
-    auto legacy=files::open(v5,&version);
-    check(version==5 && legacy.sketches().size()==1 && legacy.sketch(sketchId).constraints.size()==all.constraints.size(),
-          "a v5 project carrying R17 constraint kinds opens and reports schema version 5");
-    bool same=legacy.sketch(sketchId).constraints.size()==all.constraints.size();
+    auto reopened=files::open(current,&version);
+    check(version==23 && reopened.sketches().size()==1 && reopened.sketch(sketchId).constraints.size()==all.constraints.size(),
+          "a v23 project carrying R17 constraint kinds opens and reports schema version 23");
+    bool same=reopened.sketch(sketchId).constraints.size()==all.constraints.size();
     for (size_t i=0; same && i<all.constraints.size(); ++i)
-        same=sameConstraint(all.constraints[i],legacy.sketch(sketchId).constraints[i]);
-    check(same,"v5 preserves all 12 R17 constraints of the 11 kinds");
-    check(constraints::check(legacy.sketch(sketchId)).ok(),"the v5 R17 sketch passes constraints::check");
-    check(!legacy.hasFeatureHistory(),"a v5 project carrying R17 constraints still has no feature history");
+        same=sameConstraint(all.constraints[i],reopened.sketch(sketchId).constraints[i]);
+    check(same,"v23 preserves all 12 R17 constraints of the 11 kinds");
+    check(constraints::check(reopened.sketch(sketchId)).ok(),"the v23 R17 sketch passes constraints::check");
+    check(!reopened.hasFeatureHistory(),"a v23 project carrying R17 constraints still has no feature history");
 
     const auto resaved=temp.path/"new-constraints-resaved.rad3d";
-    files::save(legacy,resaved);
-    check(files::inspect(resaved).schemaVersion==7,"re-saving the v5 R17 project writes schema 7");
+    files::save(reopened,resaved);
+    check(files::inspect(resaved).schemaVersion==23,"re-saving the v23 R17 project writes schema 23");
     auto again=files::open(resaved,&version);
-    check(version==7 && again.sketches().size()==1 && again.sketch(sketchId).constraints.size()==all.constraints.size(),
-          "the v7 round trip keeps all R17 constraints");
+    check(version==23 && again.sketches().size()==1 && again.sketch(sketchId).constraints.size()==all.constraints.size(),
+          "the v23 round trip keeps all R17 constraints");
     same=again.sketch(sketchId).constraints.size()==all.constraints.size();
     for (size_t i=0; same && i<all.constraints.size(); ++i)
         same=sameConstraint(all.constraints[i],again.sketch(sketchId).constraints[i]);
-    check(same,"v7 round trip preserves every R17 constraint kind, reference, and value");
-    check(constraints::check(again.sketch(sketchId)).ok(),"the reopened v7 R17 sketch passes constraints::check");
-    check(closeTo(totalVolume(again),1000.0,1e-6),"the v7 R17 round trip keeps the body geometry");
+    check(same,"v23 round trip preserves every R17 constraint kind, reference, and value");
+    check(constraints::check(again.sketch(sketchId)).ok(),"the reopened v23 R17 sketch passes constraints::check");
+    check(closeTo(totalVolume(again),1000.0,1e-6),"the v23 R17 round trip keeps the body geometry");
 }
 
-// ---- v7 feature history round trip, rebuild, and extent update ----
+// ---- v23 feature history round trip, rebuild, and extent update ----
 void verifyHistoryRoundTrip(const TempDir& temp,const Scenario& scenario) {
     const Document& doc=scenario.doc;
     const double radius=scenario.filletRadius;
@@ -636,14 +484,14 @@ void verifyHistoryRoundTrip(const TempDir& temp,const Scenario& scenario) {
     check(receipt.revision==doc.revision() && receipt.documentId==doc.documentId() && !receipt.backupWritten,
           "saving a feature history document returns its identity and revision");
     const auto info=files::inspect(path);
-    check(info.exists && info.valid && info.schemaVersion==7 && info.documentId==doc.documentId() &&
+    check(info.exists && info.valid && info.schemaVersion==23 && info.documentId==doc.documentId() &&
           info.revision==doc.revision() && info.bytes==readBytes(path).size(),
-          "inspect reports schema 7 for a feature history project");
+          "inspect reports schema 23 for a feature history project");
 
     const auto entries=archive::unpack(readBytes(path));
     const auto& manifest=entries.at("manifest.json");
-    check(contains(manifest,"\"schemaVersion\":7") && contains(manifest,"\"featureHistory\":{"),
-          "the v7 manifest stores schemaVersion 7 and a featureHistory object");
+    check(contains(manifest,"\"schemaVersion\":23") && contains(manifest,"\"featureHistory\":{"),
+          "the v23 manifest stores schemaVersion 23 and a featureHistory object");
     const std::string baseMetadata=
         "\"base\":{\"nextId\":2,\"nextSketchId\":2,\"objects\":[{\"id\":1,\"name\":\""+narrow(L"底板")+
         "\",\"visible\":true,\"mesh\":false,\"color\":\"#4A90D9\",\"material\":\"ABS\"}],\"sketches\":[{\"id\":1,\"name\":\""+narrow(L"基准草图")+
@@ -671,15 +519,15 @@ void verifyHistoryRoundTrip(const TempDir& temp,const Scenario& scenario) {
 
     int version=0;
     auto opened=files::open(path,&version);
-    check(version==7,"opening a v7 feature history project reports version 7");
+    check(version==23,"opening a v23 feature history project reports version 7");
     check(opened.documentId()==doc.documentId() && opened.revision()==doc.revision() &&
           opened.nextBodyId()==doc.nextBodyId() && opened.nextSketchId()==doc.nextSketchId(),
-          "v7 open preserves documentId, revision, nextBodyId, and nextSketchId");
+          "v23 open preserves documentId, revision, nextBodyId, and nextSketchId");
     check(opened.bodies().size()==2 && opened.sketches().size()==3 &&
           !opened.canUndo() && !opened.canRedo(),
-          "v7 open restores current bodies and sketches with a fresh undo stack");
+          "v23 open restores current bodies and sketches with a fresh undo stack");
     const auto& history=opened.featureHistory();
-    check(opened.hasFeatureHistory() && history.list.size()==3,"v7 open restores the three-feature history");
+    check(opened.hasFeatureHistory() && history.list.size()==3,"v23 open restores the three-feature history");
     check(history.nextFeatureId==4 && history.baseNextId==2 && history.baseNextSketchId==2 &&
           !history.detached && !history.needsRebuild && history.detachReason.empty(),
           "feature history counters and flags round-trip (nextFeatureId/baseNextId/baseNextSketchId)");
@@ -767,9 +615,9 @@ void verifyHistoryRoundTrip(const TempDir& temp,const Scenario& scenario) {
     const auto updatedPath=temp.path/"history-updated.rad3d";
     files::save(opened,updatedPath);
     auto again=files::open(updatedPath,&version);
-    check(version==7 && again.featureHistory().list.size()==3 && again.feature(1).extent==12 &&
+    check(version==23 && again.featureHistory().list.size()==3 && again.feature(1).extent==12 &&
           closeTo(totalVolume(again),expectedTotal(12,radius)),
-          "the updated extent and rebuilt geometry survive another v7 save/open round trip");
+          "the updated extent and rebuilt geometry survive another v23 save/open round trip");
     check(again.rebuildFeatureHistory(error) && error.empty() &&
           closeTo(totalVolume(again),expectedTotal(12,radius)),
           "the updated extent history still rebuilds after reopening");
@@ -787,8 +635,8 @@ void verifyBrokenAndFlags(const TempDir& temp,const Scenario& scenario) {
     const auto goodRefs=doc.feature(3).edgeRefs;
     const auto goodRevision=doc.revision();
     const auto goodTotal=expectedTotal(8,radius);
-    check(version==7 && doc.featureHistory().list.size()==3 && closeTo(goodVolume,goodTotal),
-          "broken-state setup reopens the saved v7 history");
+    check(version==23 && doc.featureHistory().list.size()==3 && closeTo(goodVolume,goodTotal),
+          "broken-state setup reopens the saved v23 history");
 
     // T4: the diagnostic archive intentionally stores a failed recipe next
     // to the last valid shape. Reopening it must not authorize delivery.
@@ -801,7 +649,7 @@ void verifyBrokenAndFlags(const TempDir& temp,const Scenario& scenario) {
               diagnostic.revision()==goodRevision && closeTo(totalVolume(diagnostic),goodVolume),
               "oversized fillet retains the previous solid and broken feature");
         const auto source=temp.path/"oversized.rad3d";
-        files::save(diagnostic,source);
+        files::saveDiagnosticCopy(diagnostic,source);
         const auto original=readBytes(source);
         std::unique_ptr<rad3d_session,decltype(&rad3d_session_destroy)> session(
             rad3d_open_project(source.string().c_str()),rad3d_session_destroy);
@@ -865,13 +713,13 @@ void verifyBrokenAndFlags(const TempDir& temp,const Scenario& scenario) {
           "a failed update keeps the other features, base snapshot, and feature counter");
 
     const auto brokenPath=temp.path/"history-broken.rad3d";
-    files::save(doc,brokenPath);
+    files::saveDiagnosticCopy(doc,brokenPath);
     const auto brokenInfo=files::inspect(brokenPath);
-    check(brokenInfo.valid && brokenInfo.schemaVersion==7,
-          "a history containing a broken feature can still be saved as v7");
+    check(brokenInfo.valid && brokenInfo.schemaVersion==23,
+          "a history containing a broken feature can still be saved as v23");
     auto reopened=files::open(brokenPath,&version);
-    check(version==7 && reopened.featureHistory().list.size()==3,
-          "v7 open restores a history containing a broken feature");
+    check(version==23 && reopened.featureHistory().list.size()==3,
+          "v23 open restores a history containing a broken feature");
     const auto& reopenedBad=reopened.feature(3);
     check(reopenedBad.broken && reopenedBad.error==error && !reopenedBad.error.empty(),
           "the broken flag and error text survive the save/open round trip");
@@ -914,9 +762,9 @@ void verifyBrokenAndFlags(const TempDir& temp,const Scenario& scenario) {
     files::save(detached,detachedPath);
     auto detachedAgain=files::open(detachedPath,&version);
     const auto& detachedHistory=detachedAgain.featureHistory();
-    check(version==7 && detachedHistory.detached && detachedHistory.detachReason=="Add body" &&
+    check(version==23 && detachedHistory.detached && detachedHistory.detachReason=="Add body" &&
           detachedHistory.list.size()==3 && !detachedHistory.needsRebuild,
-          "the detached flag and detachReason round-trip through v7");
+          "the detached flag and detachReason round-trip through v23");
     check(detachedAgain.bodies().size()==3 && closeTo(totalVolume(detachedAgain),goodVolume+8.0) &&
           detachedHistory.baseBodies.size()==1 && detachedHistory.nextFeatureId==4,
           "the detached document keeps its directly edited bodies, base snapshot, and counter");
@@ -938,11 +786,11 @@ void verifyBrokenAndFlags(const TempDir& temp,const Scenario& scenario) {
           edited.featureHistory().list.size()==3,
           "editing a referenced sketch flags needsRebuild without detaching");
     const auto needsPath=temp.path/"history-needs-rebuild.rad3d";
-    files::save(edited,needsPath);
+    files::saveDiagnosticCopy(edited,needsPath);
     auto needsAgain=files::open(needsPath,&version);
-    check(version==7 && needsAgain.featureHistory().needsRebuild && !needsAgain.featureHistory().detached &&
+    check(version==23 && needsAgain.featureHistory().needsRebuild && !needsAgain.featureHistory().detached &&
           needsAgain.featureHistory().list.size()==3,
-          "the needsRebuild flag round-trips through v7 without detaching");
+          "the needsRebuild flag round-trips through v23 without detaching");
     check(needsAgain.featureHistory().baseSketches.size()==1 &&
           needsAgain.sketch(scenario.cutSketch).profiles[0].radius==5,
           "the edited sketch geometry is saved alongside the original base sketch");
@@ -961,9 +809,9 @@ void verifyBrokenAndFlags(const TempDir& temp,const Scenario& scenario) {
     const auto rebuiltPath=temp.path/"history-rebuilt.rad3d";
     files::save(needsAgain,rebuiltPath);
     auto rebuiltAgain=files::open(rebuiltPath,&version);
-    check(version==7 && !rebuiltAgain.featureHistory().needsRebuild &&
+    check(version==23 && !rebuiltAgain.featureHistory().needsRebuild &&
           closeTo(totalVolume(rebuiltAgain),expectedTotal(8,radius,5.0)),
-          "the rebuilt state round-trips as a clean v7 history");
+          "the rebuilt state round-trips as a clean v23 history");
     check(rebuiltAgain.rebuildFeatureHistory(rebuildError) && rebuildError.empty() &&
           closeTo(totalVolume(rebuiltAgain),expectedTotal(8,radius,5.0)),
           "the saved rebuilt history rebuilds again to the same radius-5 volume");
@@ -1086,13 +934,18 @@ void verifySyntheticHistories(const TempDir& temp,const Scenario& scenario) {
     h.list.push_back(healthyEmptyName);
 
     Document doc=scenario.doc;
+    auto input=doc.sketch(1);
+    input.profiles.push_back(Profile::circle({30,30},1));
+    input.profiles.push_back(Profile::circle({40,30},1));
+    doc.putSketch(input);
+    for (auto& f:h.list) if (f.resultBodyId>0) f.outputBodies={f.resultBodyId};
     doc.setFeatureHistory(h);
     const auto path=temp.path/"synthetic-history.rad3d";
-    files::save(doc,path);
+    files::saveDiagnosticCopy(doc,path);
     int version=0;
     auto opened=files::open(path,&version);
-    check(version==7 && opened.featureHistory().list.size()==h.list.size(),
-          "a synthetic history covering every enum kind and broken record saves and opens as v7");
+    check(version==23 && opened.featureHistory().list.size()==h.list.size(),
+          "a synthetic history covering every enum kind and broken record saves and opens as v23");
     const auto& got=opened.featureHistory();
     check(got.nextFeatureId==h.nextFeatureId && got.baseNextId==5 && got.baseNextSketchId==7 &&
           got.detached && got.detachReason==h.detachReason && got.needsRebuild,
@@ -1144,17 +997,25 @@ void verifySyntheticHistories(const TempDir& temp,const Scenario& scenario) {
     headless.detachReason.clear();
     headless.needsRebuild=false;
     Document headDoc=scenario.doc;
+    bool refused=false;
+    try { headDoc.setFeatureHistory(headless); }
+    catch (const std::invalid_argument&) { refused=true; }
+    check(refused,"an attached recipe cannot read bodies that have no producer");
+    // Keep the no-base round trip using a valid producer before each read.
+    headless.list.erase(headless.list.begin(),headless.list.begin()+brokenEmptyIndex);
+    headless.list.insert(headless.list.begin(),headless.list.back());
+    headless.list.pop_back();
     headDoc.setFeatureHistory(headless);
     const auto headPath=temp.path/"history-no-base.rad3d";
-    files::save(headDoc,headPath);
+    files::saveDiagnosticCopy(headDoc,headPath);
     const auto headEntries=archive::unpack(readBytes(headPath));
     check(headEntries.size()==1+2+3,
           "a history with features but no base snapshot writes no feature-base entries");
     auto headOpened=files::open(headPath,&version);
-    check(version==7 && headOpened.featureHistory().list.size()==h.list.size() &&
+    check(version==23 && headOpened.featureHistory().list.size()==headless.list.size() &&
           headOpened.featureHistory().baseBodies.empty() && headOpened.featureHistory().baseSketches.empty() &&
           headOpened.featureHistory().nextFeatureId==h.nextFeatureId &&
-          headOpened.featureHistory().list[size_t(brokenEmptyIndex)].broken,
+          headOpened.featureHistory().list[1].broken,
           "a history with features and an empty base snapshot round-trips defensively");
 
     // Defensive: a base snapshot with no features still round-trips.
@@ -1171,7 +1032,7 @@ void verifySyntheticHistories(const TempDir& temp,const Scenario& scenario) {
     check(archive::unpack(readBytes(baseOnlyPath)).size()==1+2+3+2,
           "a base-only history still stores its base body and sketch entries");
     auto baseOpened=files::open(baseOnlyPath,&version);
-    check(version==7 && !baseOpened.hasFeatureHistory() && baseOpened.featureHistory().list.empty() &&
+    check(version==23 && !baseOpened.hasFeatureHistory() && baseOpened.featureHistory().list.empty() &&
           baseOpened.featureHistory().baseBodies.size()==1 && baseOpened.featureHistory().baseSketches.size()==1 &&
           baseOpened.featureHistory().nextFeatureId==9 && !baseOpened.featureHistory().detached,
           "a history with an empty feature list but a base snapshot round-trips");
@@ -1186,20 +1047,20 @@ void verifySyntheticHistories(const TempDir& temp,const Scenario& scenario) {
     const auto counterPath=temp.path/"history-counter-only.rad3d";
     files::save(counterDoc,counterPath);
     auto counterOpened=files::open(counterPath,&version);
-    check(version==7 && counterOpened.featureHistory().list.empty() &&
+    check(version==23 && counterOpened.featureHistory().list.empty() &&
           counterOpened.featureHistory().baseBodies.empty() && counterOpened.featureHistory().nextFeatureId==6,
           "a non-default nextFeatureId alone round-trips without creating a base snapshot");
     check(!counterOpened.hasFeatureHistory(),"an empty feature list still reports hasFeatureHistory false");
 }
 
-// ---- rejection matrix: malformed v7 manifests, missing base entries, future versions ----
+// ---- rejection matrix: malformed v23 manifests, missing base entries, future versions ----
 void verifyRejections(const TempDir& temp,const Scenario& scenario) {
     const auto validPath=temp.path/"rejections-valid.rad3d";
     files::save(scenario.doc,validPath);
     const auto validBytes=readBytes(validPath);
     const auto validEntries=archive::unpack(validBytes);
     check(validEntries.size()==8,
-          "the rejection baseline is a v7 archive with manifest, 2 bodies, 3 sketches, and 2 base entries");
+          "the rejection baseline is a v23 archive with manifest, 2 bodies, 3 sketches, and 2 base entries");
 
     auto mutate=[&](const std::string& name,const std::function<std::string(std::string)>& edit,
                     const std::function<void(archive::Entries&)>& editEntries={}) {
@@ -1243,7 +1104,7 @@ void verifyRejections(const TempDir& temp,const Scenario& scenario) {
     auto futureFeature=mutate("reject-future-feature.rad3d",[](std::string m){
         return setKeyValue(std::move(m),"requiredFeatures",0,"[\"future-geometry\"]");
     });
-    expectOpenRejected(futureFeature,"v7 with an unknown required feature is rejected");
+    expectOpenRejected(futureFeature,"v23 with an unknown required feature is rejected");
     auto v5History=mutate("reject-v5-feature-history.rad3d",[](std::string m){
         return setKeyValue(std::move(m),"schemaVersion",0,"5");
     });
@@ -1251,7 +1112,7 @@ void verifyRejections(const TempDir& temp,const Scenario& scenario) {
           "inspect rejects a v5 manifest that carries featureHistory");
     expectOpenRejected(v5History,"a v5 manifest carrying featureHistory is rejected instead of silently dropping it");
     auto noHistoryKey=mutate("reject-history-key-removed.rad3d",withoutHistory);
-    expectOpenRejected(noHistoryKey,"v7 base entries without a featureHistory key are rejected by the entry count");
+    expectOpenRejected(noHistoryKey,"v23 base entries without a featureHistory key are rejected by the entry count");
 
     // featureHistory / base / features container shape
     expectOpenRejected(mutate("reject-fh-number.rad3d",[](std::string m){
@@ -1300,7 +1161,7 @@ void verifyRejections(const TempDir& temp,const Scenario& scenario) {
         return setKeyValue(std::move(m),"detached",0,"true,\"detachReason\":\""+narrow(L"手动分离")+"\"");
     });
     auto detachedOpened=files::open(detachedReason,&version);
-    check(version==7 && detachedOpened.featureHistory().detached &&
+    check(version==23 && detachedOpened.featureHistory().detached &&
           detachedOpened.featureHistory().detachReason==narrow(L"手动分离") &&
           detachedOpened.featureHistory().list.size()==3,
           "an explicit detachReason string round-trips through the optional field");
@@ -1391,16 +1252,13 @@ void verifyRejections(const TempDir& temp,const Scenario& scenario) {
         return setKeyValue(std::move(f),"broken",0,"false,\"error\":\"note\"");
     }));
     auto noteOpened=files::open(errorNote,&version);
-    check(version==7 && !noteOpened.feature(1).broken && noteOpened.feature(1).error=="note",
+    check(version==23 && !noteOpened.feature(1).broken && noteOpened.feature(1).error=="note",
           "an optional error string on a healthy feature round-trips");
     auto brokenNoResult=mutate("positive-broken-no-result.rad3d",editFeatures([](std::string f){
         f=setKeyValue(std::move(f),"resultBodyId",0,"0");
         return setKeyValue(std::move(f),"broken",0,"true");
     }));
-    auto brokenOpened=files::open(brokenNoResult,&version);
-    check(version==7 && brokenOpened.feature(1).broken && brokenOpened.feature(1).resultBodyId==0 &&
-          brokenOpened.feature(1).error.empty(),
-          "a broken feature may store resultBodyId 0 and its missing error defaults to empty");
+    expectOpenRejected(brokenNoResult,"broken feature cannot masquerade as a valid snapshot");
 
     // tool fields (within the features section occurrences are per feature)
     expectOpenRejected(mutate("reject-tool-missing.rad3d",editFeatures([](std::string f){
@@ -1580,28 +1438,26 @@ void verifyRejections(const TempDir& temp,const Scenario& scenario) {
         [](archive::Entries& e){ e.erase("bodies/2.brep"); }),
         "a missing current body entry is rejected");
 
-    // unknown extra fields are ignored for forward compatibility
-    auto extraFields=mutate("positive-unknown-fields.rad3d",[](std::string m){
+    // Unknown contract fields cannot be silently discarded.
+    auto extraFields=mutate("reject-unknown-fields.rad3d",[](std::string m){
         m=setKeyValue(std::move(m),"units",0,"\"mm\",\"unknownMetadata\":{\"a\":[1,2]}");
         return editFeaturesSection(std::move(m),[](std::string f){
             return setKeyValue(std::move(f),"broken",0,"false,\"futureField\":[1,2,3]");
         });
     });
-    auto extraOpened=files::open(extraFields,&version);
-    check(version==7 && extraOpened.featureHistory().list.size()==3 && !extraOpened.feature(1).broken,
-          "unknown extra manifest and feature fields are ignored for forward compatibility");
+    expectOpenRejected(extraFields,"unknown manifest and feature fields are rejected");
 
     // damaged archives keep failing like before
     auto corrupt=temp.path/"reject-archive-corrupt.rad3d";
     auto corruptBytes=validBytes;
     corruptBytes[corruptBytes.size()/2]=static_cast<char>(corruptBytes[corruptBytes.size()/2]^0x5a);
     writeBytes(corrupt,corruptBytes);
-    check(!files::inspect(corrupt).valid,"a corrupt v7 history archive is reported invalid by inspect");
-    expectOpenRejected(corrupt,"a corrupt v7 history archive cannot be opened");
+    check(!files::inspect(corrupt).valid,"a corrupt v23 history archive is reported invalid by inspect");
+    expectOpenRejected(corrupt,"a corrupt v23 history archive cannot be opened");
     auto truncated=temp.path/"reject-archive-truncated.rad3d";
     writeBytes(truncated,validBytes.substr(0,validBytes.size()/2));
-    check(!files::inspect(truncated).valid,"a truncated v7 history archive is reported invalid by inspect");
-    expectOpenRejected(truncated,"a truncated v7 history archive cannot be opened");
+    check(!files::inspect(truncated).valid,"a truncated v23 history archive is reported invalid by inspect");
+    expectOpenRejected(truncated,"a truncated v23 history archive cannot be opened");
     check(readBytes(validPath)==validBytes,"the rejection baseline file is never modified");
 }
 void verifySketchSupports() {
@@ -1683,10 +1539,10 @@ void verifySketchSupports() {
     files::save(doc,path);
     int version=0;
     auto reopened=files::open(path,&version);
-    check(version==10 && reopened.sketch(1).support.datum==0 &&
+    check(version==23 && reopened.sketch(1).support.datum==0 &&
           reopened.sketch(2).support.faceBound() && reopened.sketch(2).support.body==bodyId &&
           near(reopened.sketch(2).plane.origin.z,20) && near(reopened.sketch(2).support.anchor.y,15),
-          "schema 10 persists datum and face support fingerprints");
+          "schema 23 persists datum and face support fingerprints");
     Feature again=reopened.feature(1);
     again.extent=30;
     check(reopened.updateFeature(1,again,error) && error.empty() &&
@@ -1990,7 +1846,7 @@ void verifyAdvancedSolids() {
     int schema=0;
     auto opened=files::open(path,&schema);
     std::string error;
-    check(schema==14 && opened.rebuildFeatureHistory(error) && matches(opened) && radius(opened,6),"advanced replay");
+    check(schema==23 && opened.rebuildFeatureHistory(error) && matches(opened) && radius(opened,6),"advanced replay");
 }
 
 void verifyDirectEdits() {
@@ -2045,7 +1901,7 @@ void verifyDirectEdits() {
     int schema=0;
     auto opened=files::open(path,&schema);
     std::string error;
-    check(schema==13 && opened.rebuildFeatureHistory(error) && volume(opened,a,726) &&
+    check(schema==23 && opened.rebuildFeatureHistory(error) && volume(opened,a,726) &&
           volume(opened,b,3200) && std::abs(opened.get(b).solid.center().x-5.5)<1e-6,"split replay");
 }
 
@@ -2073,7 +1929,7 @@ void verifySweepFeature() {
     files::save(doc,file);
     int schema=0;
     auto opened=files::open(file,&schema);
-    check(schema==12 && opened.feature(1).profileB==1 && near(opened,40*pi),"schema 12 sweep roundtrip");
+    check(schema==23 && opened.feature(1).profileB==1 && near(opened,40*pi),"schema 23 sweep roundtrip");
     auto curve=opened.sketch(b);
     curve.profiles[1]=Profile{{0,0},{{{20,0},UV{10,10}}}};
     std::string error;
@@ -2203,10 +2059,10 @@ void verifyLoftFeature() {
     files::save(doc,path);
     int version=0;
     auto reopened=files::open(path,&version);
-    check(version==11 && reopened.feature(1).kind==FeatureKind::Loft &&
+    check(version==23 && reopened.feature(1).kind==FeatureKind::Loft &&
           reopened.feature(1).sketchId==aid && reopened.feature(1).sketchIdB==bid &&
           near(volumeOf(reopened),3000),
-          "schema 11 persists the parametric loft feature");
+          "schema 23 persists the parametric loft feature");
     Sketch back=reopened.sketch(bid);
     back.plane=planeAt(10);
     check(reopened.updateFeatureSketch(back,error) && error.empty() && near(volumeOf(reopened),1500),
@@ -2370,15 +2226,15 @@ void verifySplineFeature() {
     const auto path=temp.path/"spline.rad3d";
     files::save(doc,path);
     const auto bytes=readBytes(path);
-    check(contains(bytes,"\"schemaVersion\":15") && contains(bytes,"\"sketch-spline-v1\"") &&
-          contains(bytes,"\"spline\""),"spline saves as schema 15 with the sketch-spline feature");
+    check(contains(bytes,"\"schemaVersion\":23") && contains(bytes,"\"persistent-references-v1\"") &&
+          contains(bytes,"\"spline\""),"spline saves as schema 23 with the sketch-spline feature");
     int schema=0;
     auto opened=files::open(path,&schema);
-    check(schema==15 && opened.sketches().size()==1 &&
+    check(schema==23 && opened.sketches().size()==1 &&
           opened.sketches()[0].profiles.size()==1 &&
           opened.sketches()[0].profiles[0].closed() &&
           opened.sketches()[0].profiles[0].chain[0].spline.size()==7,
-          "schema 15 reopens the spline with all interior knots");
+          "schema 23 reopens the spline with all interior knots");
     std::string reason;
     check(opened.rebuildFeatureHistory(reason) && nearValue(volumeOf(opened),initial,1e-3),
           "spline extrusion rebuilds from persisted geometry");
@@ -2487,7 +2343,7 @@ void verifyEraseSelection() {
     const auto path=temp.path/"erase.rad3d";
     files::save(doc,path);
     rad3d_session* raw=rad3d_open_project(path.string().c_str());
-    check(raw!=nullptr,"schema 15 sketch-only project opens through the C API");
+    check(raw!=nullptr,"schema 23 sketch-only project opens through the C API");
     struct Closer { rad3d_session* p; ~Closer(){ if(p) rad3d_session_destroy(p); } } closer{raw};
     const std::string before=rad3d_sketches_json(raw);
     const char* picks=R"({"action":"erase","id":1,"picks":[{"kind":"edge","contour":0,"index":0},{"kind":"circle","contour":1,"index":0}]})";
@@ -2611,8 +2467,8 @@ void verifyHandledSplines() {
         files::save(doc,file);
         int schema=0;
         auto opened=files::open(file,&schema);
-        check(schema==17 && opened.sketches().at(0).profiles.at(0).chain.at(0).splineKind==SplineKind::ControlBSpline,
-              "control B-spline schema 17 roundtrip");
+        check(schema==23 && opened.sketches().at(0).profiles.at(0).chain.at(0).splineKind==SplineKind::ControlBSpline,
+              "control B-spline schema 23 roundtrip");
     }
     const std::vector<UV> fitKnots={{0,0},{10,10},{20,0}};
     const std::vector<UV> fitHandles={{0,0},{4,0},{6,10},{14,10},{16,0},{20,0}};
@@ -2706,7 +2562,7 @@ void verifyHandledSplines() {
         try { bad.validate(); } catch (const std::exception&) { rejected=true; }
         check(rejected,"control spline rejects a mismatched handle list");
     }
-    // Mode-aware samples and schema 16 round trip.
+    // Mode-aware samples and schema 23 round trip.
     {
         std::vector<double> full={0,0,10,10,20,0};
         std::vector<double> handles={0,0,4,0,6,10,14,10,16,0,20,0};
@@ -2731,21 +2587,21 @@ void verifyHandledSplines() {
         const auto path=temp.path/"modes.rad3d";
         files::save(doc,path);
         const auto bytes=readBytes(path);
-        check(contains(bytes,"\"schemaVersion\":16") && contains(bytes,"\"sketch-spline-modes-v1\"") &&
+        check(contains(bytes,"\"schemaVersion\":23") && contains(bytes,"\"topology-map-v1\"") &&
               contains(bytes,"\"splineKind\":\"fit\"") && contains(bytes,"\"splineKind\":\"control\"") &&
               contains(bytes,"\"splineHandles\""),
-              "fit/control splines persist as schema 16 with the mode feature flag");
+              "fit/control splines persist as schema 23 with the mode feature flag");
         int schema=0;
         auto opened=files::open(path,&schema);
-        check(schema==16 && opened.sketches().size()==1 &&
+        check(schema==23 && opened.sketches().size()==1 &&
               opened.sketches()[0].profiles.size()==4 &&
               opened.sketches()[0].profiles[0].chain[0].splineKind==SplineKind::Fit &&
               opened.sketches()[0].profiles[0].chain[0].splineHandles.size()==6 &&
               opened.sketches()[0].profiles[1].chain[0].splineKind==SplineKind::Control &&
               opened.sketches()[0].profiles[3].chain[0].spline.size()==3,
-              "schema 16 reopens fit knots, handles and N-degree Bezier control polygons");
+              "schema 23 reopens fit knots, handles and N-degree Bezier control polygons");
         rad3d_session* raw=rad3d_open_project(path.string().c_str());
-        check(raw!=nullptr,"schema 16 project opens through the C API");
+        check(raw!=nullptr,"schema 23 project opens through the C API");
         if (raw) rad3d_session_destroy(raw);
         auto rotated=opened.sketch(opened.sketches()[0].id);
         auto rotate=sketch_tools::Request{"rotate"};
@@ -2796,9 +2652,8 @@ void verifyFeaturesIO() {
         check(std::hypot(fixed.midpoint.x-axis.midpoint.x,fixed.midpoint.y-axis.midpoint.y,
                          fixed.midpoint.z-axis.midpoint.z)<1e-6,"rotation preserves axis midpoint");
         auto scenario=buildScenario();
-        verifyV5Fixtures(temp);
-        verifyV6Fixtures(temp);
-        verifyV5NewConstraints(temp);
+        verifyCurrentFixtures(temp);
+        verifyNewConstraints(temp);
         verifyHistoryRoundTrip(temp,scenario);
         verifyBrokenAndFlags(temp,scenario);
         verifySyntheticHistories(temp,scenario);

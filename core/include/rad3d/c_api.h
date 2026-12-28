@@ -62,6 +62,18 @@ RAD3D_C_API int rad3d_can_undo(const rad3d_session*);
 // touching the destination. Opening diagnostic archives remains supported.
 // UTF-8 paths. New files never overwrite. Updates check identity and disk revision.
 RAD3D_C_API int rad3d_save_project(const rad3d_session*, const char* path, int create, uint64_t disk_revision);
+// Borrowed UTF-8 identity. Copy before mutating or destroying the session.
+RAD3D_C_API const char* rad3d_document_id(const rad3d_session* session);
+// Create only. Returns a new owned session (destroy with rad3d_session_destroy)
+// with an independent document ID. Null on failure. Never switches the source.
+RAD3D_C_API rad3d_session* rad3d_save_independent_project(const rad3d_session* source,const char* path);
+// Checkpoints are new files with a sibling .json. Neither write changes the live session.
+// Supply the trusted original path to verify its baseline. NULL restores unsaved.
+// independent=1 explicitly imports a validated snapshot with a fresh identity.
+// Returns a newly owned session (destroy as for open_project), or NULL on failure.
+RAD3D_C_API int rad3d_save_checkpoint(const rad3d_session*,const char* path);
+RAD3D_C_API rad3d_session* rad3d_open_checkpoint(const char* path,const char* original_path,int independent);
+RAD3D_C_API int rad3d_save_diagnostic_copy(const rad3d_session*,const char* path);
 RAD3D_C_API rad3d_session* rad3d_open_project(const char* path);
 // Imports STEP/STP solids (units converted by OCCT to mm) into a candidate
 // copy of a general project. The source file is only read; the source session
@@ -103,6 +115,15 @@ RAD3D_C_API rad3d_session* rad3d_edit_next(const rad3d_session*, uint64_t revisi
 RAD3D_C_API int rad3d_extrusion_sketch(const rad3d_session*, int feature);
 typedef void (*rad3d_item_sink)(void*, int id, int body, int operation, double amount);
 RAD3D_C_API int rad3d_items(const rad3d_session*, rad3d_item_sink, void*);
+/* Borrowed thread-local UTF-8 JSON v1. Copy before querying again.
+ * Submit one option's selection object, optionally adding a finite value.
+ * Each preview attempt supersedes earlier previews of this source. Destroy
+ * the returned session even after apply. It cannot be saved or exported.
+ * apply returns 1 on success, 0 on rejection. Serialize access per session. */
+RAD3D_C_API const char* rad3d_reference_diagnosis_json(const rad3d_session* source);
+RAD3D_C_API rad3d_session* rad3d_rebind_preview(const rad3d_session* source, uint64_t revision, const char* selection_json);
+RAD3D_C_API int rad3d_apply_rebind(rad3d_session* source, rad3d_session* preview);
+
 // Read-only dependency graph snapshot as JSON: hasFeatureHistory/detached/
 // needsRebuild/detachReason, nodes with kind/id/featureOrder/producedByFeature/
 // broken/error, and edges with from/fromId/to/toId/relation.  The returned

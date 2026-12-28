@@ -2,6 +2,8 @@
 
 [执行计划](plan.md) · [工作单](../templates/task.md) · [证据模板](../templates/evidence.md) · [交互验证详表](../06-interaction-rules.md)
 
+涉及 P2 时按[正式计划](plan.md#既有工作与后续队列)定位子项，逐项提交 [ADR 0003](../decisions/0003-persistent-references.md) 所列正反例。集成验收按 [P2.8](../decisions/0003-persistent-references.md#p2-8) 核对同一候选的模型身份、几何、跨端和性能证据。未冻结的预算、缺失的反例或未执行的门槛不得记录为通过。
+
 ## 谁负责什么
 
 | 阶段 | 责任 | 完成条件 |
@@ -23,7 +25,7 @@
 | 共享交互与意图 ABI | 先重建并运行 7 个 interaction 用例，再跑 iPad 自检、Android 探针。公开头核对 C11、两端桥接和旧调用方 |
 | 几何、约束、文档与历史 | [完整主机构建](../../DEVELOPMENT.md)，验证几何、单位、容差、稳定引用、失败后状态、一次撤销与重做。补受影响客户端 |
 | 草图、手柄、选择、标注 | `python3 scripts/check-sketch-style.py`、iPad 模拟器构建及 `./scripts/test-ipad.sh`、[截图矩阵](style.md)，含自由测量与旋转文字。触笔体验另做真机人工测试 |
-| 文件、恢复和互读 | 旧文件、只读、过期版本、磁盘满、打开取消、重启恢复，核对原文件字节。iPad 路由用 `./scripts/test-ipad-routing.sh`，跨端执行 `./scripts/test-interop.sh` |
+| 文件、恢复和互读 | 当前版本往返、只读、不支持版本明确拒绝、磁盘满、打开取消、重启恢复，核对原文件字节。iPad 路由用 `./scripts/test-ipad-routing.sh`，同版跨端执行 `./scripts/test-interop.sh`。破坏性改版无需读取或迁移旧工程，见[格式决策](../decisions/0001-modeling.md) |
 | 交换与生产交付 | 对照[生产样件和反例](../10-production-architecture.md)核实对象清单、尺寸、孔位、单位、体积与失效路径。按格式运行独立 STEP 或 STL 回读，标明目标下游与工艺未验项 |
 | 语言、主题与许可 | `python3 scripts/check-ipad-i18n.py`、涉及旧平台时 `python3 scripts/check-i18n-keys.py`、涉及许可时 `python3 scripts/check-licenses.py`，结合四组截图和设备读屏 |
 | 渲染与性能 | 同设备、同工程、同构建配置记录帧耗时、输入延迟分位、峰值内存、长稳时长与失败阈值。没有基线不宣称提速 |

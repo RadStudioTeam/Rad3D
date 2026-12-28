@@ -1,6 +1,57 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Reselect input %ld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reselect input %ld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重选输入 %ld"
+          }
+        }
+      }
+    },
+    "Tap a marked input with Pencil. Tap blank space to cancel.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap a marked input with Pencil. Tap blank space to cancel."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 Pencil 点选标记的输入，点空白处取消。"
+          }
+        }
+      }
+    },
+    "Rotate or zoom to separate the marked inputs.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rotate or zoom to separate the marked inputs."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请旋转或缩放视图，分开重叠的标记。"
+          }
+        }
+      }
+    },
     " plane to sketch": {
       "extractionState": "manual",
       "localizations": {

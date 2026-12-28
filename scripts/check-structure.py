@@ -926,8 +926,8 @@ class StructureChecker:
         )
         if len(public_headers) != 23:
             self.fail("private-headers", f"expected 23 public headers, found {len(public_headers)}")
-        if len(private_headers) != 7:
-            self.fail("private-headers", f"expected 7 private headers under core/src, found {len(private_headers)}")
+        if len(private_headers) != 9:
+            self.fail("private-headers", f"expected 9 private headers under core/src, found {len(private_headers)}")
 
         # Include directories must never expose core/src publicly.
         for target in self.targets.values():
