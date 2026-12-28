@@ -110,6 +110,27 @@ struct Solid::Impl {
 
 Solid::Solid(std::shared_ptr<const Impl> data) : data_(std::move(data)) {}
 
+Solid Solid::isolatedOperand() const {
+    if (isMesh()) throw std::invalid_argument("Mesh operand");
+    return kernel([&] {
+        BRepBuilderAPI_Copy copy(data_->shape,true,false);
+        // A copied operand retains P2's transient evolution only when every
+        // indexed subshape is proven to be the corresponding clone.
+        for (auto kind:{TopAbs_FACE,TopAbs_EDGE,TopAbs_VERTEX}) {
+            NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> oldMap,newMap;
+            TopExp::MapShapes(data_->shape,kind,oldMap);
+            TopExp::MapShapes(copy.Shape(),kind,newMap);
+            if (oldMap.Extent()!=newMap.Extent()) throw std::runtime_error("Copy topology changed");
+            for (int i=1;i<=oldMap.Extent();++i)
+                if (!newMap(i).IsSame(copy.ModifiedShape(oldMap(i))) || newMap(i).IsPartner(oldMap(i)))
+                    throw std::runtime_error("Unproven operand copy");
+        }
+        Solid isolated=checked(copy.Shape());
+        isolated.evolution_=evolution_;
+        return isolated;
+    });
+}
+
 Solid Solid::checked(const TopoDS_Shape& shape) {
     Solid result(std::make_shared<Impl>(shape));
     auto m=result.metrics();

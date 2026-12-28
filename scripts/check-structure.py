@@ -45,7 +45,7 @@ EXPECTED_TARGETS = {
     "rad3d_viewer", "rad3d_replay", "rad3d_selection_test", "rad3d_motion_test",
     "rad3d_edit_test", "rad3d_recognition_test", "rad3d_slot_test", "rad3d_solid_test",
     "rad3d_interaction_bench", "rad3d_verify", "rad3d_step_import_test",
-    "rad3d_topology_readback_test", "rad3d_dependencies_test",
+    "rad3d_topology_readback_test", "rad3d_dependencies_test", "rad3d_transactions_test",
     "rad3d_beta_geometry_test", "rad3d_beta_storage_test", "rad3d_beta_sketch_test",
     "rad3d_beta_c_api_test",
 }
@@ -54,7 +54,7 @@ TEST_TARGETS = {
     "rad3d_replay", "rad3d_selection_test", "rad3d_motion_test", "rad3d_edit_test",
     "rad3d_recognition_test", "rad3d_slot_test", "rad3d_solid_test",
     "rad3d_interaction_bench", "rad3d_verify", "rad3d_step_import_test",
-    "rad3d_topology_readback_test", "rad3d_dependencies_test",
+    "rad3d_topology_readback_test", "rad3d_dependencies_test", "rad3d_transactions_test",
     *(f"rad3d_{suite}_test" for suite in BETA_SUITES),
 }
 PRODUCT_TARGETS = {
@@ -62,6 +62,24 @@ PRODUCT_TARGETS = {
     "rad3d_viewer", "Rad3D",
 }
 KNOWN_DEPENDENCY_EXCEPTIONS = [
+    {
+        "source": "core/src/api/c_api.cpp",
+        "target": "core/src/execution/transaction.hpp",
+        "reason": "旧 ABI 仅在独立会话复用已验收拉伸命令",
+        "owner": "内核维护者",
+        "configs": "host,ipad,android",
+        "ptask": "P3/P4",
+        "review": "P4 会话接入时复核",
+    },
+    {
+        "source": "core/src/execution/plan.cpp",
+        "target": "core/src/document/references.hpp",
+        "reason": "只读 P2 引用快照与唯一解析，不公开拓扑索引",
+        "owner": "内核维护者",
+        "configs": "host,ipad,android",
+        "ptask": "P3",
+        "review": "P3.7 适配复核",
+    },
     {
         "source": "core/src/api/c_api.cpp",
         "target": "core/src/geometry/occt_display.hpp",
@@ -926,8 +944,21 @@ class StructureChecker:
         )
         if len(public_headers) != 23:
             self.fail("private-headers", f"expected 23 public headers, found {len(public_headers)}")
-        if len(private_headers) != 9:
-            self.fail("private-headers", f"expected 9 private headers under core/src, found {len(private_headers)}")
+        expected_private = {
+            "core/src/document/references.hpp",
+            "core/src/execution/plan.hpp",
+            "core/src/execution/transaction.hpp",
+            "core/src/geometry/ellipse.hpp",
+            "core/src/geometry/evolution.hpp",
+            "core/src/geometry/occt_display.hpp",
+            "core/src/geometry/spline_curve.hpp",
+            "core/src/interaction/sketch_geometry.hpp",
+            "core/src/sketch/edit_tools.hpp",
+            "core/src/sketch/pattern_json.hpp",
+            "core/src/storage/archive.hpp",
+        }
+        if difference := expected_private.symmetric_difference(private_headers):
+            self.fail("private-headers", f"private header inventory mismatch: {sorted(difference)}")
 
         # Include directories must never expose core/src publicly.
         for target in self.targets.values():

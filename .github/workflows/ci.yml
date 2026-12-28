@@ -173,6 +173,7 @@ jobs:
           print(f"PASS step interpreter gmsh version={gmsh.__version__}")
           PY
           bash scripts/test-step-hole.sh build/mac
+          bash scripts/test-transaction-delivery.sh build/mac
 
       - name: Run static iPad Q05 offline/privacy audit
         shell: bash

@@ -118,6 +118,7 @@ private:
     friend struct OcctDisplay;
     friend struct Evolution;
     friend class Document;
+    Solid isolatedOperand() const;
     friend class refs::Snapshot;
     static int winding(const Profile&);
     struct FaceImage {

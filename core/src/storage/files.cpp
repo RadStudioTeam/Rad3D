@@ -1711,6 +1711,10 @@ std::string serialize(const Document& doc,const std::vector<double>& plate,const
 }
 }
 
+std::string comparisonImage(const Document& doc) {
+    return serialize(doc,{},std::string(32,'0'));
+}
+
 FileInfo inspect(const Path& path) {
     FileInfo info;
     std::error_code ec;

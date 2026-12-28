@@ -8,6 +8,7 @@
 #include <string>
 
 namespace rad3d {
+namespace tx { struct Dispatch; }
 
 struct PreviewResult {
     std::optional<Document> document;
@@ -52,6 +53,7 @@ public:
     std::uint64_t completedCount() const;
     std::uint64_t discardedCount() const;
 private:
+    friend struct tx::Dispatch;
     struct Impl;
     std::unique_ptr<Impl> impl;
 };

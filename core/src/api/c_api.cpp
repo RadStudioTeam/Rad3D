@@ -1,6 +1,7 @@
 #include <rad3d/regions.hpp>
 #include <charconv>
 #include <rad3d/c_api.h>
+#include "../execution/transaction.hpp"
 #include "../sketch/edit_tools.hpp"
 #include "../sketch/pattern_json.hpp"
 #include <rad3d/document.hpp>
@@ -2062,6 +2063,54 @@ extern "C" rad3d_session* rad3d_sketch_next(const rad3d_session* source,uint64_t
     return failed ? nullptr : next.release();
 }
 
+static thread_local std::optional<rad3d::tx::Code> formOutcome;
+std::optional<rad3d::tx::Code> rad3d::tx::lastFormTransaction() { return formOutcome; }
+
+namespace {
+// Route only the proven legacy subset. Never retry a rejected transaction
+// through the general legacy path.
+bool simpleExtrusion(const rad3d::Document& d,const rad3d::SketchFeatureRequest& request) {
+    const auto& s=request.sketch;
+    if (request.operation!=rad3d::FeatureOp::NewBody || request.form || request.reverse ||
+        request.targetBodyId || !d.bodies().empty() || d.hasFeatureHistory() || d.sketches().size()!=1 ||
+        !d.sketch(s.id).visible || s.support.faceBound() || !s.constraints.empty() ||
+        !s.patterns.empty() || s.profiles.size()!=1 || s.plane.normal.z!=1 ||
+        s.plane.right.x!=1 || s.plane.origin.z!=0) return false;
+    auto& p=s.profiles.front();
+    if (p.chain.size()!=4 || !p.closed() || p.construction || p.ellipse || p.radius ||
+        p.standalonePoint || p.guideIsIncircle) return false;
+    for (auto& e:p.chain) if (e.through || e.restart || e.splineLike()) return false;
+    auto a=p.start,b=p.chain[0].end,c=p.chain[1].end,d4=p.chain[2].end;
+    // Retain legacy handling outside the numerical range of the fixed
+    // absolute volume check, especially for translated or very large shapes.
+    double span=std::max({std::abs(a.u),std::abs(a.v),std::abs(c.u),std::abs(c.v),
+                          std::abs(s.plane.origin.x),std::abs(s.plane.origin.y),std::abs(request.extent)});
+    if (span*span*span*128*std::numeric_limits<double>::epsilon()>1e-5) return false;
+    return a.u<b.u && a.v==b.v && b.u==c.u && b.v<c.v && c.v==d4.v && d4.u==a.u &&
+           p.chain[3].end.u==a.u && p.chain[3].end.v==a.v;
+}
+void formIndependent(rad3d::Document& fork,const rad3d::SketchFeatureRequest& r) {
+    using namespace rad3d::tx;
+    Engine engine(fork,{1,r.sketch.id,0,true,false});
+    auto q=engine.offer(Op::Extrude);
+    auto encoding=r.cell.empty()?Encoding::WholeSketch:Encoding::Cell;
+    Plan plan{1,q.ticket,{{Op::Extrude,"body",Extrude{r.extent,encoding}}}};
+    auto fail=[](Error e) {
+        formOutcome=e.code;
+        if (e.code==Code::Stale) throw std::invalid_argument("工程已更新，请重新确认");
+        if (e.code==Code::Allocation || e.code==Code::History || e.code==Code::Limit || e.code==Code::Timeout)
+            throw std::runtime_error("拉伸超出资源限制，未更改工程");
+        throw std::invalid_argument("无法拉伸，请检查草图和距离");
+    };
+    if (q.error) fail(q.error);
+    auto proposal=engine.preview(q,plan);
+    if (proposal.error) fail(proposal.error);
+    auto result=engine.confirm(proposal.diff);
+    if (result.error) fail(result.error);
+    formOutcome=Code::Ok;
+}
+}
+
 extern "C" rad3d_session* rad3d_sketch_form(const rad3d_session* source,uint64_t revision,
                                               int sketchId,int operation,int form,double amount,
                                               int reverse,int targetBody) {
@@ -2072,6 +2121,7 @@ extern "C" rad3d_session* rad3d_sketch_form_region(const rad3d_session* source,u
                                               int sketchId,int operation,int form,double amount,
                                               int reverse,int targetBody,int contour) {
     using namespace rad3d;
+    formOutcome.reset();
     std::unique_ptr<rad3d_session> next;
     const int failed=guard([&] {
         if (!source || source->document.revision()!=revision)
@@ -2101,7 +2151,8 @@ extern "C" rad3d_session* rad3d_sketch_form_region(const rad3d_session* source,u
         request.reverse=reverse!=0;
         request.targetBodyId=targetBody;
         request.name=L"实体 "+std::to_wstring(doc.nextBodyId());
-        doc.applySketchFeature(request);
+        if (simpleExtrusion(doc,request)) formIndependent(doc,request);
+        else doc.applySketchFeature(request);
     });
     return failed ? nullptr : next.release();
 }

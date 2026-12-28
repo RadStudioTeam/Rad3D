@@ -334,7 +334,10 @@ void historyBenchmark(int count) {
     bool passedBudget=true;
     for (int round=1;round<=3;++round) {
         std::array<std::array<double,20>,6> samples{};
+        std::array<double,20> sequence{};
+        double total=0;
         for (int i=0;i<20;++i) {
+            auto cycle=Clock::now();
             auto edit=d.feature(1);
             edit.extent=i%2?4:5;
             refs::Replay probe;
@@ -357,11 +360,16 @@ void historyBenchmark(int count) {
                 throw std::runtime_error("History or checkpoint mismatch");
             rusage usage{};
             if (getrusage(RUSAGE_SELF,&usage)) throw std::runtime_error("No RSS measurement");
+            sequence[i]=elapsed(cycle);
+            total+=sequence[i];
             samples[5][i]=usage.ru_maxrss/1024.;
 #ifdef __APPLE__
             samples[5][i]/=1024.;
 #endif
         }
+        std::ranges::sort(sequence);
+        std::cout<<"features="<<count<<" round="<<round<<" sequence n=20 p50="<<sequence[9]
+                 <<" p95="<<sequence[18]<<" max="<<sequence.back()<<" opsPerSecond="<<20000/total<<std::endl;
         for (size_t j=0;j<names.size();++j) {
             auto& values=samples[j];
             std::ranges::sort(values);

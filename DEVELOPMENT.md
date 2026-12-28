@@ -4,6 +4,8 @@
 
 从仓库根目录执行。当前长期开发分支为 `develop`。第一次贡献推荐先跑不依赖移动 SDK 的共享交互测试。产品支持范围与发布状态见 [STATUS](STATUS.md)；工程重构各批验收、E7 交接与未解除阻塞以[执行计划](docs/engineering/plan.md)为准。CMake 版本号及历史 Windows 版本不代表移动产品版本。
 
+涉及建模事务时，先核对[现有工程入口](docs/engineering/structure.md)和 [P3 事务设计](docs/decisions/0004-modeling-transactions.md)。拟议的命令、目录与测试只有在[执行计划](docs/engineering/plan.md)记录实施后才可作为开发依赖。
+
 ## 1. 最小可运行路径
 
 需要 Git、CMake ≥ 3.25、C++20 编译器、构建工具、RapidJSON 头文件及 Python 3。Ubuntu 可安装 `cmake build-essential clang python3 rapidjson-dev`，macOS 需 Xcode 命令行工具及 Homebrew 的 `cmake rapidjson`。从自己的克隆或分支开始，先检查 `git status --short`，保留已有改动。

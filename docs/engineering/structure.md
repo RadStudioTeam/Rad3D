@@ -42,7 +42,7 @@ ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁�
 ### ARCH-E6 结构边界检查与 CI
 
 - [scripts/check-structure.py](../../scripts/check-structure.py) 在干净检出执行静态边界检查：CMake 源清单存在/重复/大小写、动态 beta suite、正式 iPad 43 个 Swift 与预览 2 个 Swift 逐目标缺失/重复、公开/私有头与 include 解析、内核反向依赖、目标链接图无环与 `rad3d_interaction` 独立链接、Android/网站结构、遗留路径、Markdown 本地目标与 CI 接入。
-- 已知依赖例外精确到文件/头对，输出 source、target、reason、owner、configs、ptask、review；当前为 10 项依赖例外与 1 项公开头冻结注释例外，无目录豁免。历史报告 `ipad-beta-recheck-2026-12-25.md` 的 10 个 `build/` 日志链接改为行内代码路径并保留结论；本地链接校验不豁免 `build/`、`.deps/`。
+- 已知依赖例外精确到文件/头对，输出 source、target、reason、owner、configs、ptask、review；当前为 12 项依赖例外与 1 项公开头冻结注释例外，无目录豁免。历史报告 `ipad-beta-recheck-2026-12-25.md` 的 10 个 `build/` 日志链接改为行内代码路径并保留结论；本地链接校验不豁免 `build/`、`.deps/`。
 - [CI](../../.github/workflows/ci.yml) 在 interaction-and-guards、ipad-core、ipad-release、ipad-simulator 与新增 android-structure 任务调用检查；website-build 按锁文件执行 `npm ci`、`npm run build` 并核对 `assets/js/site.js`。CI 运行结果由验收人复验。
 
 ### ARCH-E7 收口与责任边界
@@ -55,6 +55,8 @@ ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁�
 
 | 调用者 | 提供者 | 用途 | 公开替代 | 复核阶段 |
 |---|---|---|---|---|
+| `core/src/api/c_api.cpp` | `core/src/execution/transaction.hpp` | 已证明等价的独立会话拉伸 | 沿用 C ABI | P4 |
+| `core/src/execution/plan.cpp` | `core/src/document/references.hpp` | 捕获、复核 P2 来源 | 不向外暴露拓扑索引 | P3.7 |
 | `core/src/api/c_api.cpp` | `core/src/geometry/occt_display.hpp` | `OcctDisplay::shape/facePlane`：导出与拓扑展示的 B-rep 转换 | 无公开 C++ 替代；对外仅 C ABI | E2 保留，P2/P3 评估 |
 | `core/src/api/c_api.cpp` | `core/src/geometry/spline_curve.hpp` | `spline::definition/samples`：样条轮廓读取与采样 | 无公开 C++ 替代 | E2 保留，P3/P4 评估 |
 | `core/src/api/c_api.cpp` | `core/src/sketch/edit_tools.hpp` | 草图编辑命令、阵列同步、extendLine/unlink | 外部经 C ABI；内部无公开替代 | E2 保留，P3/P4 评估 |

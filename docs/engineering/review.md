@@ -2,6 +2,8 @@
 
 [执行计划](plan.md) · [工作单](../templates/task.md) · [证据模板](../templates/evidence.md) · [交互验证详表](../06-interaction-rules.md)
 
+P3 遵循 [ADR 0004](../decisions/0004-modeling-transactions.md)。按阶段核对 TX01–TX12、历史与几何对照、资源预算、回退和独立证据。P3–P5 均通过后再启动 Beta 候选评估。提案本身不构成验收证据。
+
 涉及 P2 时按[正式计划](plan.md#既有工作与后续队列)定位子项，逐项提交 [ADR 0003](../decisions/0003-persistent-references.md) 所列正反例。集成验收按 [P2.8](../decisions/0003-persistent-references.md#p2-8) 核对同一候选的模型身份、几何、跨端和性能证据。未冻结的预算、缺失的反例或未执行的门槛不得记录为通过。
 
 ## 谁负责什么

@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace rad3d {
+namespace tx { struct Access; }
 namespace refs { class Repair; struct Replay; }
 namespace files { struct Persistence; }
 struct Body {
@@ -159,6 +160,7 @@ public:
     // history. Does not change revision or create an undo step.
     void setFeatureHistory(FeatureHistory history);
 private:
+    friend struct tx::Access;
     friend class refs::Repair;
     friend struct refs::Replay;
     bool updateRecipe(int,const Feature&,std::string&,refs::Replay*);
@@ -172,6 +174,9 @@ private:
     void commit(Bodies next);
     void commit(Bodies next,Sketches sketches);
     void trimHistory();
+    void isolateOperand(int body);
+    bool reservePublication(std::size_t bytes);
+    void publish(Document&& working,std::size_t bytes) noexcept;
     std::size_t estimate(const Bodies&,const Sketches&) const;
     struct Session {
         Session();

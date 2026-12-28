@@ -1,4 +1,5 @@
 #include <rad3d/execution.hpp>
+#include "transaction.hpp"
 
 #include <condition_variable>
 #include <exception>
@@ -9,6 +10,13 @@
 #include <utility>
 
 namespace rad3d {
+struct tx::Dispatch {
+    static Id submit(PreviewJob&,const std::shared_ptr<Task>&,Id);
+    static void accept(Task& t) {
+        std::lock_guard lock(t.gate);
+        t.polled=true;
+    }
+};
 namespace {
 
 PreviewResult failed(std::string message) {
@@ -71,6 +79,12 @@ struct PreviewJob::Impl {
     std::uint64_t completed = 0;
     std::uint64_t discarded = 0;
     bool shutdown = false;
+    // The reservation outlives the work lambda, from enqueue through poll.
+    std::shared_ptr<tx::Task> reservation;
+    void stopReservation() {
+        if (reservation) reservation->stop();
+        reservation.reset();
+    }
 
     Impl() {
         worker = std::thread([this] { run(); });
@@ -80,6 +94,7 @@ struct PreviewJob::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             shutdown = true;
+            stopReservation();
             // A pending request is dropped before it ever executes; a running
             // one is asked to stop and the worker keeps `running` alive until
             // its Work returns.
@@ -137,8 +152,10 @@ struct PreviewJob::Impl {
         }
     }
 
-    std::uint64_t submit(std::uint64_t revision, Work work) {
+    std::uint64_t submit(std::uint64_t revision, Work work,std::shared_ptr<tx::Task> task={}) {
         std::lock_guard<std::mutex> lock(mutex);
+        stopReservation();
+        reservation=std::move(task);
         const std::uint64_t sequence = ++nextSequence;
         ++submitted;
 
@@ -168,6 +185,7 @@ struct PreviewJob::Impl {
 
     void cancel() {
         std::lock_guard<std::mutex> lock(mutex);
+        stopReservation();
         if (pending) {
             pending->stopSource.request_stop();
             pending.reset();
@@ -186,6 +204,8 @@ struct PreviewJob::Impl {
     bool poll(PreviewOutcome& out) {
         std::lock_guard<std::mutex> lock(mutex);
         if (outcome && latestSequence != 0 && outcome->sequence == latestSequence) {
+            if (reservation) tx::Dispatch::accept(*reservation);
+            reservation.reset();
             out = std::move(*outcome);
             outcome.reset();
             return true;
@@ -223,6 +243,30 @@ struct PreviewJob::Impl {
         return discarded;
     }
 };
+
+tx::Id tx::Dispatch::submit(PreviewJob& job,const std::shared_ptr<Task>& task,Id revision) {
+    if (!task || !task.use_count() || !sameHandle(task,task->weak_from_this().lock()))
+        throw std::invalid_argument("Missing transaction task");
+    {
+        std::lock_guard lock(task->gate);
+        if (task->scheduled || task->done || task->running)
+            throw std::invalid_argument("Task already submitted");
+        task->scheduled=true;
+    }
+    try {
+        return job.impl->submit(revision,[task](std::stop_token) {
+            task->run();
+            return PreviewResult{};
+        },task);
+    } catch (...) {
+        task->stop();
+        throw;
+    }
+}
+
+tx::Id tx::dispatch(PreviewJob& job,const std::shared_ptr<Task>& task,Id revision) {
+    return Dispatch::submit(job,task,revision);
+}
 
 PreviewJob::PreviewJob() : impl(std::make_unique<Impl>()) {}
 PreviewJob::~PreviewJob() = default;

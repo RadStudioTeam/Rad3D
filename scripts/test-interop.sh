@@ -193,4 +193,21 @@ ipad_run verify-sweep "$ios_dir/I-sweep.rad3d" "" ipad-rebuild-sweep.txt
 grep -Fq "body=1 volume=125.663706" "$out/android-sweep-resave.txt"
 grep -Fq "body=1 volume=282.743339" "$out/ipad-rebuild-sweep.txt"
 
+# TX12 runs only with the host verifier supplied by the transaction suite.
+if [[ -n "${RAD3D_TX_HOST:-}" ]]; then
+    verifier="$RAD3D_TX_HOST/rad3d_transactions_test"
+    "$verifier" --tx-export "$out"
+    for kind in whole cell; do
+        cp "$out/$kind.rad3d" "$ios_dir/$kind.rad3d"
+        ipad_run resave "$ios_dir/$kind.rad3d" "$ios_dir/$kind-ios.rad3d" "$kind-ios.txt"
+        android_put "$ios_dir/$kind-ios.rad3d" "$kind-ios.rad3d"
+        android_run 3 "$kind-ios.rad3d" "$kind-return.rad3d" "$kind-android.txt"
+        android_get "$kind-return.rad3d" "$out/$kind-return.rad3d"
+        cp "$out/$kind-return.rad3d" "$ios_dir/$kind-return.rad3d"
+        ipad_run verify "$ios_dir/$kind-return.rad3d" "" "$kind-check.txt"
+        grep -Fq "body=1 volume=24000.000000" "$out/$kind-check.txt"
+    done
+    "$verifier" --tx-reopen "$out"
+fi
+
 echo "M4 cross-platform interop passed. Files and reports: $out"

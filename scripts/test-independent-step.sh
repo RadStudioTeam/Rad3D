@@ -121,6 +121,25 @@ try:
             z = want_bbox[2] + fraction * (want_bbox[5] - want_bbox[2])
             if any(gmsh.model.isInside(3, tag, [spec[0], spec[1], z]) for _, tag in volumes):
                 fail(f"hole axis obstructed at z={z}")
+            # Intersect the imported volume with an oversized plane. A clear
+            # axis alone cannot distinguish a through hole from a counterbore.
+            occ = gmsh.model.occ
+            xmin, ymin, _, xmax, ymax, _ = want_bbox
+            plane = occ.addRectangle(xmin-1, ymin-1, z, xmax-xmin+2, ymax-ymin+2)
+            section, _ = occ.intersect([(2, plane)], volumes, removeTool=False)
+            occ.synchronize()
+            if len(section) != 1 or section[0][0] != 2:
+                fail(f"split plate at z={z}")
+            loops, _ = occ.getCurveLoops(section[0][1])
+            circles = [edge for _, edge in gmsh.model.getBoundary(section, oriented=False)
+                       if gmsh.model.getType(1, edge) == "Circle"]
+            if len(loops) != 2 or len(circles) != 1:
+                fail(f"expected a single circular bore at z={z}")
+            x, y, plane_z = occ.getCenterOfMass(1, circles[0])
+            actual = [x, y, occ.getMass(1, circles[0])/math.pi, plane_z]
+            if any(not math.isfinite(v) or abs(v-w)>0.01 for v, w in zip(actual, spec+[z])):
+                fail(f"hole section {actual} expected {spec+[z]}")
+            print(f"PASS STEP section x,y,d,z={actual}")
     volume = sum(gmsh.model.occ.getMass(3, tag) for _, tag in volumes)
 except Exception as exc:
     fail(f"gmsh import/readback raised {type(exc).__name__}: {exc}")

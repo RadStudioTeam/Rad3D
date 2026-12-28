@@ -42,7 +42,12 @@ set(RAD3D_STORAGE_SOURCES
   core/src/storage/recovery.cpp)
 set(RAD3D_EXCHANGE_SOURCES
   core/src/exchange/threemf.cpp)
+set(RAD3D_TRANSACTION_SOURCES
+  core/src/execution/plan.cpp
+  core/src/execution/transaction.cpp
+  core/src/execution/modeling.cpp)
 set(RAD3D_CORE_SOURCES
+  ${RAD3D_TRANSACTION_SOURCES}
   ${RAD3D_API_SOURCES}
   ${RAD3D_DOCUMENT_SOURCES}
   ${RAD3D_GEOMETRY_SOURCES}

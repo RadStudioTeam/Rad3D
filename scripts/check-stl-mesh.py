@@ -73,6 +73,48 @@ def read_triangles(path):
     return tris
 
 
+def check_plate_slices(triangles, height):
+    # TX02 and TX03 in world millimetres. Reconstruct closed loops from
+    # triangle intersections, without using the STEP or document reader.
+    for fraction in (0.1, 0.5, 0.9):
+        z = height * fraction
+        graph = {}
+        for triangle in triangles:
+            points = []
+            for a, b in zip(triangle, triangle[1:] + triangle[:1]):
+                if (a[2] <= z) != (b[2] <= z):
+                    t = (z - a[2]) / (b[2] - a[2])
+                    points.append(tuple(round(a[i] + t*(b[i]-a[i]), 6) for i in (0, 1)))
+            if points and points[0] != points[1]:
+                a, b = points
+                graph.setdefault(a, set()).add(b)
+                graph.setdefault(b, set()).add(a)
+        if any(len(edges) != 2 for edges in graph.values()):
+            fail(f"open section at {z}")
+        loops = []
+        while graph:
+            todo = [next(iter(graph))]
+            loop = []
+            while todo:
+                point = todo.pop()
+                if point in graph:
+                    todo.extend(graph.pop(point))
+                    loop.append(point)
+            loops.append(loop)
+        if len(loops) != 2:
+            fail(f"expected two loops at {z}")
+        rim = min(loops, key=lambda loop: max(x for x, y in loop))
+        # Facet diagonals also intersect the plane. Measure the diameter at
+        # the outermost samples and bound chord error at every sample.
+        xs, ys = zip(*rim)
+        x, y = (max(xs)+min(xs))/2, (max(ys)+min(ys))/2
+        diameter = max(math.hypot(u-x, v-y) for u, v in rim)*2
+        if (abs(x-20)>0.01 or abs(y-15)>0.01 or abs(diameter-10)>0.01 or
+                any(abs(math.hypot(u-20, v-15)-5)>0.01 for u, v in rim)):
+            fail(f"section bore x,y,d,z={x,y,diameter,z}")
+        print(f"PASS STL section x,y,d,z={x,y,diameter,z}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stl")
@@ -81,6 +123,7 @@ def main():
     parser.add_argument("--size-tol", type=float, default=0.1)
     parser.add_argument("--volume-rel-tol", type=float, default=0.005)
     parser.add_argument("--expect-components", type=int, default=1)
+    parser.add_argument("--tx-plate", type=int, choices=(6, 8))
     args = parser.parse_args()
 
     try:
@@ -160,6 +203,8 @@ def main():
         fail(f"non-positive signed volume={volume} (inverted winding?)")
 
     size = [max_corner[i] - min_corner[i] for i in range(3)]
+    if args.tx_plate:
+        check_plate_slices(tris, args.tx_plate)
     size_err = None
     if args.expect_size:
         expected = [float(x.strip()) for x in args.expect_size.split(",")]

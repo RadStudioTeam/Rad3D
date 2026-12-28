@@ -698,6 +698,40 @@ void Document::setHistoryBudget(std::size_t maxSteps,std::size_t maxBytes) {
     trimHistory();
 }
 
+void Document::isolateOperand(int body) {
+    auto it=std::ranges::find(current,body,&Body::id);
+    if (it==current.end()) throw std::invalid_argument("Unknown operand");
+    it->solid=it->solid.isolatedOperand();
+}
+
+bool Document::reservePublication(std::size_t bytes) {
+    if (!historyMaxSteps || bytes>historyMaxBytes || rev==UINT64_MAX ||
+        bytes>std::numeric_limits<size_t>::max()-historyMemory || past.size()==past.max_size())
+        return false;
+    past.reserve(past.size()+1);
+    return true;
+}
+
+// After reservePublication, the caller holds the same serial access through
+// receipt publication. Preserve the live session, persistence and diagnostics.
+void Document::publish(Document&& w,std::size_t bytes) noexcept {
+    static_assert(std::is_nothrow_move_constructible_v<Snapshot> &&
+                  std::is_nothrow_move_assignable_v<Snapshot>);
+    for (auto& item:future) historyMemory-=item.bytes;
+    future.clear();
+    past.push_back({std::move(current),std::move(drawings),std::move(features),bytes});
+    historyMemory+=bytes;
+    trimHistory();
+    current=std::move(w.current);
+    drawings=std::move(w.drawings);
+    features=std::move(w.features);
+    serial=w.serial;
+    nextId=w.nextId;
+    elementWatermark=w.elementWatermark;
+    featureWatermark=w.featureWatermark;
+    ++rev;
+}
+
 void Document::trimHistory() {
     while (historySteps()>historyMaxSteps ||
            (historyMemory>historyMaxBytes && historySteps()>1)) {
@@ -2115,10 +2149,15 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
     // pre-feature shapes for unchanged face selections. A failed replay
     // cannot invalidate the snapshots captured for earlier features.
     std::map<std::size_t,FaceReferenceSnapshot> faceRefByStep;
-    const bool hasFaceTool=std::ranges::any_of(recipe,[](const Feature& f){
-        return f.kind==FeatureKind::ToolApply && isFaceIndexTool(f.tool.kind);
-    });
-    if (hasFaceTool && !features.list.empty()) {
+    // The last snapshot consumes its input shape. Neither that operation
+    // nor the suffix can contribute to any earlier pre-feature snapshot.
+    std::size_t limit=std::min(recipe.size(),features.list.size());
+    while (limit>0) {
+        const auto& step=recipe[limit-1];
+        if (step.kind==FeatureKind::ToolApply && isFaceIndexTool(step.tool.kind)) break;
+        --limit;
+    }
+    if (limit>0) {
         try {
             Document ref=restore(features.baseBodies,features.baseNextId,features.baseSketches,
                                  features.baseNextSketchId,identity,0,featureWatermark,elementWatermark);
@@ -2127,7 +2166,6 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
             // Only propagate through uninterrupted cap pushes on the same
             // extrusion. Operations on other bodies do not break this chain.
             std::map<int,RectangularCapResize> resizedBodies;
-            const std::size_t limit=std::min(recipe.size(),features.list.size());
             for (std::size_t i=0;i<limit;++i) {
                 if (!permitted(ref)) return false;
                 Feature rf=features.list[i];
@@ -2158,6 +2196,7 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
                         faceRefByStep.emplace(i,std::move(snap));
                     }
                 }
+                if (i+1==limit) break;
                 if (!continuesCap && resized!=resizedBodies.end()) resizedBodies.erase(resized);
                 if (rf.broken) break;
                 runFeature(ref,rf,nullptr,nullptr);

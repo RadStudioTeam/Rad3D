@@ -6,6 +6,8 @@ Rad3D targets iPad and Android tablets. Windows material is historical. Current 
 
 For device setup see the [iPad guide](../guides/ipad.md) or [Android guide](../../apps/android/README.md). Check the [document index](../catalog.md) and [documentation rules](../../AGENTS.md#文档组织与清理规则) before adding or retiring a page.
 
+The [P3 transaction design](../decisions/0004-modeling-transactions.md) is approved. Check the [stage report](../reports/arch-p3-transactions.md) before using any new capability. Complete P3, P4 and P5 in order before reconsidering the iPad Beta.
+
 Review the [P2 persistent reference design](../decisions/0003-persistent-references.md) before changing model identity or storage. Breaking updates may reject older project formats. Preserve unsupported files and verify round trips between matching app versions.
 
 ## Run the shared tests first

@@ -8,7 +8,7 @@
 
 | 范围 | 已有依据 | 未签收或边界 |
 |---|---|---|
-| 主机内核 | [迁移后重建](../reports/arch-p0.1-baseline.md)，[特征测试](../../tests/core/features.cpp)、[文件往返](../../tests/core/features_io.cpp) | 本轮 42 项覆盖特定夹具。持久引用、批事务、全部制造场景仍待验证 |
+| 主机内核 | [迁移后重建](../reports/arch-p0.1-baseline.md)，[特征测试](../../tests/core/features.cpp)、[文件往返](../../tests/core/features_io.cpp) | 本轮 42 项覆盖特定夹具。持久引用范围见 P2.8。批事务与更广制造场景待验 |
 | 共享交互 M0–M4 | [拖动](../reports/m0-m1-interaction.md)、[选择与运动](../reports/m3-shared-interaction.md)、[三维拾取及互读](../reports/m4-shared-picking-interop.md) | 原生探针与自动文件互读不能替代两端实际界面 |
 | iPad 编辑 | [编辑专题](../reports/editing-milestones.md)、[通用 A](../reports/ipad-general-modeling-a.md)、[STEP B](../reports/ipad-step-import-b.md)、[恢复 C](../reports/ipad-general-modeling-c.md) | 样条、放样、扫掠及直接编辑按具体样例看证据，继续补人工回归 |
 | 文件、恢复、交付 | [工程管理](../reports/ipad-project-management.md)、[跨进程恢复](../reports/ipad-crash-resume.md)、[STEP](../reports/ipad-independent-step.md)、[STL](../reports/ipad-independent-readback.md) | 补系统文件提供者、真实故障和关键尺寸反例，未证明所有下游工艺 |
@@ -34,18 +34,18 @@ E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0�
 | ARCH-E4 Android | 验收通过（验收人提供）；[交接记录](#arch-e4-交接记录) | Android 维护者迁入标准 JNI 目录，核对包边界 | APK 加载、受限编辑、只读与互读复验 |
 | ARCH-E5 测试 | 验收通过（验收人提供）；[交接记录](#arch-e5-交接记录) | QA 分组测试、隔离夹具，维护脚本入口 | 测试集合无丢失，连续运行不修改源树 |
 | ARCH-E6 约束 | 验收通过（独立验收人 Codex；CI 52122359444 第 3 轮六项全过）；[交接记录](#arch-e6-交接记录) | 工程维护者接入边界检查和 CI | 正例通过，违规样例被拒，同修订 CI 可追溯 |
-| ARCH-E7 收口 | 工程实施及 QA 已完成（2026-12-28 Codex 独立验收通过），项目负责人已接受工程交付并合入 main；[报告](../reports/arch-e7-closeout.md) | 维护者与独立评审人核对文件、规则及证据 | 活动旧路径清零，交接和回退可复核，签收后解除候选锁定限制 |
+| ARCH-E7 收口 | 工程实施及 QA 已完成（2026-12-28 Codex 独立验收通过），项目负责人已接受工程交付并合入 main；[报告](../reports/arch-e7-closeout.md) | 维护者与独立评审人核对文件、规则及证据 | 活动旧路径清零，交接和回退可复核，工程收口完成，Beta 排期仍受 P3–P5 验收约束 |
 
 ### 与 ARCH-P 和 Beta 的先后关系
 
 1. **E0 → E1 → E2 → E3 → E4 → E5 → E6 → E7** 已完成工程交付。P0 贯穿各批，E1 前冻结同工作区基线，E7 后按新路径重新建立基线。影响数据安全、阻断构建或回归的 P1/P2 缺陷可单独修复并更新基线，禁止混入路径提交。
-2. **E7 和相应 P0 证据完成 → P1 与 P2 并行收口 → P3 → P4**。P3 实施前须通过 P1 交付防线与 P2.8 集成验收，P4 从拉伸开始。已有 P2.1 只读查询不能代替持久引用验收。
-3. **P4 → P5** 迁移交互。**P3 与 P4 → P6** 试点 Agent，可与 P5 并行。**P7** 按实例或大模型需求启动，依赖相应用例的 P2 引用和 P3 事务证据，涉及移动工具时复用 P4。
-4. **E7 → BETA-1 正式锁定 → BETA-2 正式签收**。此前测试保留为预检。P1/P2 中影响当前交付的错误必须关闭，P3–P7 未纳入本版的新增能力不因排期成为发布条件。已纳入候选的变更必须复验。
+2. **P1 与 P2.8 已验收 → P3 → P4 → P5**。依次实施 [P3 共享建模事务](../decisions/0004-modeling-transactions.md)。P3 通过后，P4 从 iPad 会话和拉伸开始。P4 通过后，P5 再迁移输入、渲染和跨端交互。
+3. **P5 工程验收通过 → 重新评估 Beta → BETA-1 锁定候选 → BETA-2 人工与交付签收**。本次排期取代 E7 后即可锁定的旧安排。此前预检只作对照，不沿用原发布时间估算。P5 通过不自动授权上传或发布。
+4. **P6、P7** 保留为独立后续能力。P6 技术上依赖 P3、P4，本轮不并行启动 Agent。P7 按实例或大模型需求另审。两者不列为本次 Beta 的默认前置条件。
 
 ## 既有工作与后续队列
 
-**当前主线** · 已从 `6150029` 重建 [P0 基线](../reports/arch-p0.1-baseline.md)。P1.1、P1.2 和 [ADR 0003](../decisions/0003-persistent-references.md) 的 P2.1–P2.8 已在 develop 完成工程验收，见[同候选证据和风险](../reports/arch-p2-references.md)。下一阶段为 P3 事务，尚未实施。后续性能复测需保留长历史编辑组耗时和吞吐量对照。
+**当前主线** · 已从 `6150029` 重建 [P0 基线](../reports/arch-p0.1-baseline.md)。P1.1、P1.2 和 [ADR 0003](../decisions/0003-persistent-references.md) 的 P2.1–P2.8 已在 develop 完成工程验收，见[同候选证据和风险](../reports/arch-p2-references.md)。已批准 [ADR 0004](../decisions/0004-modeling-transactions.md)，按[阶段记录](../reports/arch-p3-transactions.md)逐项验收。后续性能复测需保留长历史编辑组耗时和吞吐量对照。
 
 **编号对照** · 原 P2.1 [只读图](../reports/arch-p2.1-dependency-graph.md)归入新 P2.1。原 P2.2 矩形端面修复归入 P2.4 和 P2.7 的对照样件。原 P2.3 版本化引用拆入 P2.2 和 P2.6。历史报告沿用当时编号，不据此签收新范围。破坏性更新按[格式决策](../decisions/0001-modeling.md)无需兼容旧文件。
 
@@ -66,7 +66,10 @@ E 编号管理工程布局和依赖，P 编号管理产品架构与行为。E0�
 | [ARCH-P2.6 当前版工程格式](../decisions/0003-persistent-references.md#p2-6) | [已验收](../reports/arch-p2-references.md)，schema 23、引用版本 1 | 存储和双端切换当前格式及样件，不建设旧格式迁移器 | 同版互读、可编辑重开、恢复及故障注入通过。拒绝不支持版本且原件不变 |
 | [ARCH-P2.7 特征重建与传播](../decisions/0003-persistent-references.md#p2-7) | [已验收](../reports/arch-p2-references.md) | 内核统一全量重放、影响集合、候选提交与失败恢复 | 独立从头构造对照通过，受影响分支准确，禁止部分提交。局部重放仅实验 |
 | [ARCH-P2.8 集成验收](../decisions/0003-persistent-references.md#p2-8) | [已验收](../reports/arch-p2-references.md)，候选 `ee0db96` | QA 与各模块维护者复验复杂件、互读、交付、长稳及性能 | 同一候选通过 A–D、CI 与独立复核，提交回退演练和风险清单后再进入 P3 |
-| BETA-1 锁定候选 | 预检中，无签名设备包通过，工程收口已完成，仍需产品阻塞项复验 | 维护者核对工作区变更、版本、依赖、CI 运行链接、签名构建来源 | 每份结果绑定相同候选，差异明确复测，无私密材料入库 |
+| [ARCH-P3 共享建模事务](../decisions/0004-modeling-transactions.md) | [P3.1–P3.7 已复核](../reports/arch-p3-transactions.md)，P3.8 集成验收中 | 内核按 P3.1–P3.8 依次完成基线、计划、预演、采纳、批操作、并发、适配与集成 | TX01–TX12、性能对照、回退、同候选 CI 和独立复核通过 |
+| ARCH-P4 iPad 应用层 | 未开始，依赖 P3 | iPad 提取工程切换、会话、候选生命周期及拉伸工具，再逐项迁移旋转、草图和历史 | T1、T5–T8 及文件、样式、恢复回归通过，交付剩余入口清单 |
+| ARCH-P5 交互与跨端 | 未开始，依赖 P4 | 分离输入、渲染和选择，核对共享规则、跨端语义与文件互读 | T3、T6–T8 通过，区别原生探针、可见 UI 及人工验收，独立复核后再评估 Beta |
+| BETA-1 锁定候选 | 暂缓，待 P3–P5 通过并重新评估 | 维护者核对工作区变更、版本、依赖、CI 运行链接、签名构建来源 | 每份结果绑定相同候选，差异明确复测，无私密材料入库 |
 | BETA-2 人机与交付 | 待签收，正式签收依赖 BETA-1 | iPad 与 QA 按[人工清单](../guides/ipad-manual-acceptance.md)完成 A/B/C、文件、离线、读屏、长稳及独立用户测试 | [发布条件](review.md)逐项有证据。失败回到缺陷与新候选 |
 | AND-1 Android 安全增量 | 进行中，[多草图切换](../reports/android-sketch-switch.md) | Android 从混合工程选择、只读原因和保留数据开始，扩大编辑前补往返测试；新增「切换草图」按钮、只读状态与 `ui-cycle` 探针 | 默认样件可编辑→只读→可编辑切换通过；不支持对象无损，完整 UI、真机与实体触笔待验 |
 | DESIGN-1 图标接入 | 待核对 | 对照 A2 清单逐组接入，保留语义、命中和可访问性 | [样式矩阵](style.md)截图及真实尺寸通过 |
