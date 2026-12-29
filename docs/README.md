@@ -6,7 +6,7 @@
 
 工程重构 E1–E6 已验收，项目负责人已确认 E0 范围、接受 E7 工程交付，已合入 `main`（`6150029`）：见 [ARCH-E7 收口交接报告](reports/arch-e7-closeout.md)、[执行计划](engineering/plan.md)、[E0 工程结构](engineering/e0.md) 与[文件迁移清单](engineering/e0-files.md)。Beta 未锁定、未发布，发布候选长稳、MPL 与人工验收等阻塞保留。
 
-[P3 共享建模事务](decisions/0004-modeling-transactions.md) 已通过[内核与适配验收](reports/arch-p3-transactions.md)。按 P4 → P5 逐阶段验收后再评估 Beta。实施基线见 [P2.8 集成验收与风险](reports/arch-p2-references.md)。历史对照见 [ARCH-P0 基线](reports/arch-p0.1-baseline.md)。参阅 [P2 持久引用、拓扑演化与重建设计](decisions/0003-persistent-references.md)，各子项前置与进度见[执行顺序](engineering/plan.md#既有工作与后续队列)。
+[P3 共享建模事务](decisions/0004-modeling-transactions.md) 已通过[内核与适配验收](reports/arch-p3-transactions.md)。[P4 应用层](reports/arch-p4-ipad.md)与 [P5 交互及跨端](reports/arch-p5-interaction.md)工程验收已完成，Beta 另行评估。实施基线见 [P2.8 集成验收与风险](reports/arch-p2-references.md)。历史对照见 [ARCH-P0 基线](reports/arch-p0.1-baseline.md)。参阅 [P2 持久引用、拓扑演化与重建设计](decisions/0003-persistent-references.md)，各子项前置与进度见[执行顺序](engineering/plan.md#既有工作与后续队列)。
 
 ## 根据问题选择入口
 

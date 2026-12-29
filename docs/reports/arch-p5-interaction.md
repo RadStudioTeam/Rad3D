@@ -73,3 +73,9 @@ M4 长历史操作组仍可能超过 15 秒。生命周期通知为模拟，未�
 执行 `RAD3D_TX_HOST="$PWD/build/arch-p-host" IPAD_SIMULATOR=<专用模拟器> ./scripts/test-interop.sh`，双向板件通过，修订 3 体积 23482.407105 mm³。扫掠经 Android 回存再由 iPad 重建至 282.743339 mm³。TX12 整体与区域拉伸分别经两端回存，修订 2 体积 24000 mm³，回主机改厚 8 mm 成功。限原生文件往返，未验证 Android 完整编辑 UI。
 
 P5.5 本地独立只读复核通过，确认工程指纹、主机与双端测试、真机长稳、跨端互读及提交边界。远程 CI 独立核对。
+
+### 远程验收
+
+develop 候选 `6118f271f2e6bede1eb000a5029f4250dbf02dbc` 提交后指纹仍为 `1c4dbff43036213c894d79a82d28e4a53748db30a951e32b4d4dc0201f3411f6`。[GitHub Actions 52578675585](https://github.com/RadStudioTeam/Rad3D/actions/runs/52578675585) 首轮共享交互与防护、Android 结构、网站构建、iPad 模拟器通过。前两轮核心和 Release、第三轮 Release 因托管 macOS ARM64 容量不足未取得执行器。逐轮核对检查注释，使用 `gh run rerun 52578675585 --failed --repo RadStudioTeam/Rad3D` 重试同一修订。第三轮核心通过，第四轮未签名 Release 通过，最终六项 success。未改工作流或阈值。保留网站工作区及 main，未签名分发，未启动 Beta。
+
+独立只读终审核对了工程指纹、六项远程结果和此前五条容量取消记录，P5.1–P5.5 工程验收通过。
