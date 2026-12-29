@@ -444,7 +444,7 @@ struct ContentView: View {
                 SketchPad(draft: binding, selectedRegion: $selectedRegion, shortcut: shortcut, onStroke: persistStroke,
                           onDimensionTap: dimensionTapped, preview:profileEdit != nil ? profilePreview : dimensionPreview, moving:$movingSketch,
                           onMove:{ editActiveSketch($0,hint:AppText.text("Geometry updated"),clearPicks:false) },
-                          editing:dimensionPrompt,revision:committed.revision,
+                          editing:dimensionPrompt,revision:committed.revision,document:ObjectIdentifier(session),
                           onToolTap: { pick, point in
                               if profileEdit?.tool == .rotate || profileEdit?.tool == .circularPattern {
                                   profileEdit?.u = String(format:"%.6f", locale:Locale(identifier:"en_US_POSIX"), point.u)
@@ -491,7 +491,7 @@ struct ContentView: View {
             } else {
                 let mesh = viewportState.mesh ?? worldMesh
                 let handles = moveAxes(mesh)
-                Viewport(mesh: mesh, identity: viewportState.id, grid: grid, surfaceStyle: surfaceStyle,
+                Viewport(mesh: mesh, identity: viewportState.id, inputSnapshot: committed.id, grid: grid, surfaceStyle: surfaceStyle,
                          visibleEdges: visibleEdges, hiddenEdges: hiddenEdges, selection: $selection,
                          camera: $camera,
                          onShortcut: shortcut,

@@ -167,7 +167,7 @@ for ((attempt = 0; attempt < 120; ++attempt)); do
 done
 printf '%s\n' "$ui_report" > "$out/ui-report.txt"
 cat "$out/ui-report.txt"
-if [[ "$ui_report" != 'PASS ui stylus=1'* ]]; then
+if [[ "$ui_report" != 'PASS ui stylus=1 history=1 cancel=1 pointer=1 transform=1'* ]]; then
     "$adb" -s "$serial" logcat -d -s AndroidRuntime:E Rad3D:E | tail -120 >&2 || true
     exit 1
 fi

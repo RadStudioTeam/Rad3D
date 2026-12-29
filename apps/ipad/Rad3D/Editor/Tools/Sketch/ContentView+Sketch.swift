@@ -768,7 +768,7 @@ extension ContentView {
         let snapshots = sketch3DSnapshots(for: active)
         let mesh = viewportState.mesh ?? PlateState.computeWorldMesh(from: snapshots)
         ZStack {
-            Viewport(mesh: mesh, identity: viewportState.id, grid: grid, surfaceStyle: surfaceStyle,
+            Viewport(mesh: mesh, identity: viewportState.id, inputSnapshot: committed.id, grid: grid, surfaceStyle: surfaceStyle,
                      visibleEdges: visibleEdges, hiddenEdges: hiddenEdges,
                      selection: .constant(Selection()),
                      camera: $sketch3DCamera,

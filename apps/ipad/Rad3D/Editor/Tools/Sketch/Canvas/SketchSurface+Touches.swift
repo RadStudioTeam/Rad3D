@@ -395,12 +395,14 @@ extension SketchSurface {
 
 
     func scheduleHold(_ next: Draft?, label: String) {
-        guard let next else { return }
+        guard let next, let stroke else { return }
+        let pointer = ObjectIdentifier(stroke)
         let source = d
         let startRevision = revision, startMode = splineKind
         splineHold = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
-            guard let self, self.stroke != nil, self.splineMode, self.revision == startRevision,
+            guard let self, !Task.isCancelled, self.input.owns(pointer, in: self.inputContext),
+                  self.splineMode, self.revision == startRevision,
                   self.splineKind == startMode, self.d == source, !self.toolActive, !self.editing else { return }
             self.holdPreview = (next, startRevision, startMode, label)
             self.moving?.wrappedValue = next
@@ -411,11 +413,15 @@ extension SketchSurface {
     // Use the same snapped endpoints for preview and commit. Distribute
     // their offsets along the stroke instead of introducing two sharp kinks.
     func splineStrokePoints() -> [SketchUV] {
+        guard input.matches(inputContext) else { return [] }
         var points = ink.map { SketchUV(unsnappedWorld($0)) }
         guard points.count > 1 else { return points }
         let start: SketchUV
         if let target = splineExtension {
+            guard d.profiles.indices.contains(target.pick.contour) else { return [] }
             let profile = d.profiles[target.pick.contour]
+            guard profile.chain.indices.contains(target.pick.index),
+                  profile.splineMode(edge: target.pick.index) != nil else { return [] }
             start = target.atEnd ? profile.to(target.pick.index) : profile.from(target.pick.index)
         } else {
             start = d.snap ? SketchUV(world(ink.first!)) : points[0]
@@ -433,6 +439,18 @@ extension SketchSurface {
         points[0] = start
         points[points.count-1] = end
         return points
+    }
+
+    func refreshSplineFeedback() {
+        splineFeedback = nil
+        guard splineMoved, splineMode, ink.count > 1, input.matches(inputContext) else { return }
+        var next = d
+        let points = splineStrokePoints()
+        guard let pick = next.applySplineStroke(mode: splineKind, stroke: points,
+                                               target: splineExtension?.pick,
+                                               atEnd: splineExtension?.atEnd ?? true) else { return }
+        next.picks = []
+        splineFeedback = (next, pick)
     }
 
     func beginSpline(at point: CGPoint) {
@@ -459,17 +477,25 @@ extension SketchSurface {
     }
 
     func resetConstruction() {
+        constructionOwner = nil
         constructionBase = nil
         firstTap = nil
         arcPoint = nil
         constructionPreview = nil
     }
 
-    func resetConstructionIfNeeded(_ current: UInt64) {
-        if gestureRevision != current { resetConstruction() }
+    var constructionKey: SketchEditor.Construction? {
+        guard let primitive, !d.paused, !toolActive, !splineMode else { return nil }
+        return .init(document: document, revision: revision, sketch: d.id, plane: d.plane, tool: primitive)
+    }
+
+    func resetConstructionIfNeeded() {
+        if constructionOwner != constructionKey { resetConstruction() }
     }
 
     func beginPrimitive(_ tool: SketchPrimitive, at point: CGPoint) {
+        resetConstructionIfNeeded()
+        constructionOwner = constructionKey
         ink = [point]
         gestureRevision = revision
         primitiveAnchor = SketchUV(world(point))
@@ -737,12 +763,15 @@ extension SketchSurface {
     }
 
     func handleTouchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard !d.paused, let pen = touches.first(where: { $0.type == .pencil }), stroke == nil else { return }
+        guard !isOrbit3DActive, !isTwoFingerNavActive, !d.paused, let pen = touches.first(where: { $0.type == .pencil }), stroke == nil else { return }
         if pointPadHost != nil {
             cancel()
             return
         }
         cancel()
+        resetConstructionIfNeeded()
+        guard input.begin(ObjectIdentifier(pen), pencil: pen.type == .pencil, in: inputContext,
+                          orbiting: isOrbit3DActive, navigating: isTwoFingerNavActive) else { return }
         stroke = pen
         let point = pen.preciseLocation(in:self)
         if !toolActive, !splineMode, primitive == nil || primitive?.isSlot == true,
@@ -804,7 +833,7 @@ extension SketchSurface {
             // Coordinate badges beat label dragging, selection and blank clear.
             if openPointCoordinateMark(at:point) {
                 stroke = nil
-                ink.removeAll()
+                input.reset()
                 return
             }
             if let hit = mark(at:point) {
@@ -874,7 +903,7 @@ extension SketchSurface {
         if drag != nil { ink = [point] } else { collect(pen,event) }
     }
     func handleTouchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let stroke, touches.contains(stroke) else { return }
+        guard let stroke, touches.contains(stroke), validateStroke(ObjectIdentifier(stroke)) else { return }
         if labelDrag != nil {
             moveMark(stroke.preciseLocation(in:self),finish:false)
             return
@@ -900,6 +929,7 @@ extension SketchSurface {
                 if let last = ink.last, hypot(last.x-sample.x, last.y-sample.y) >= 0.5 { ink.append(sample) }
             }
             if let down = splineDownPoint, hypot(point.x - down.x, point.y - down.y) > 4 { splineMoved = true }
+            refreshSplineFeedback()
             setNeedsDisplay()
             return
         }
@@ -914,7 +944,7 @@ extension SketchSurface {
         } else { collect(stroke,event) }
     }
     func handleTouchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let stroke, touches.contains(stroke) else { return }
+        guard let stroke, touches.contains(stroke), validateStroke(ObjectIdentifier(stroke)) else { return }
         if labelDrag != nil {
             moveMark(stroke.preciseLocation(in:self),finish:true)
             cancel()
@@ -973,7 +1003,8 @@ extension SketchSurface {
             }
             let target = splineExtension
             let uv = splineStrokePoints()
-            if target != nil, uv.first!.distance(to: uv.last!) <= 1e-5 {
+            guard let first = uv.first, let last = uv.last else { return }
+            if target != nil, first.distance(to: last) <= 1e-5 {
                 var next = d
                 next.hint = AppText.text("The continuation stroke is too short. Drag a curve from an endpoint.")
                 model?.wrappedValue = next
@@ -1017,28 +1048,23 @@ extension SketchSurface {
     @discardableResult
     func completeFreehandStroke(tipPoint: CGPoint) -> Bool {
         defer { displayedCurve = nil }
-        if let first = ink.first,
-           hypot(tipPoint.x-first.x, tipPoint.y-first.y) < 4,
-           ink.allSatisfy({ hypot($0.x-first.x, $0.y-first.y) < 4 }) {
-            if pick(at:first) == nil && mark(at:first) == nil {
-                clearAtBlank(first)
-            } else {
-                selectSketch(screenPoint:first)
-            }
+        guard let result = input.lift(at: tipPoint) else { return false }
+        switch result {
+        case .tap(let point):
+            if pick(at: point) == nil && mark(at: point) == nil { clearAtBlank(point) }
+            else { selectSketch(screenPoint: point) }
             return false
-        }
-        if ink.isEmpty || hypot(tipPoint.x - ink[ink.count-1].x, tipPoint.y - ink[ink.count-1].y) >= 0.5 {
-            ink.append(tipPoint)
-        }
-        guard let first = ink.first else { return false }
-        guard let recognized = PencilStroke.recognizeDetailed(ink) else {
-            // Rejected jitter/scribble: clear selection only when starting on
-            // blank space; never emit geometry or an undo entry.
+        case .rejected(let first):
             clearAtBlank(first)
             return false
+        case let .geometry(stroke, start, end):
+            return commitRecognized(stroke, from: start, to: end)
         }
+    }
+
+    private func commitRecognized(_ stroke: PencilStroke, from rawStart: CGPoint, to rawEnd: CGPoint) -> Bool {
         var m = d
-        switch recognized.stroke {
+        switch stroke {
         case .circle(let center, let radius):
             let cg = world(center, snap:false)
             let r = Double(radius / scale)
@@ -1072,7 +1098,7 @@ extension SketchSurface {
         case .line:
             // Endpoints come from shared recognition (isolated tail outliers
             // already excluded); view-to-mm conversion happens exactly once.
-            let (a, b, automatic) = lineGeometry(recognized.start, recognized.end)
+            let (a, b, automatic) = lineGeometry(rawStart, rawEnd)
             m.picks.removeAll()
             let start = SketchUV(a), end = SketchUV(b)
             guard start.distance(to:end) > 1e-5 else {
@@ -1092,13 +1118,26 @@ extension SketchSurface {
             return true
         }
     }
-    func handleTouchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let stroke, touches.contains(stroke) {
+    func validateStroke(_ pointer: ObjectIdentifier) -> Bool {
+        guard input.owns(pointer, in: inputContext) else {
             resetConstruction()
-            if let trimStart { onHandle?(trimStart) }
-            if let drag = handleDrag, handleMoved { onHandle?(drag.original) }
             cancel()
+            return false
         }
+        return true
     }
 
+    @objc func interruptStroke() {
+        guard input.active else { return }
+        resetConstruction()
+        if let stroke, input.owns(ObjectIdentifier(stroke), in: inputContext) {
+            if let trimStart { onHandle?(trimStart) }
+            if let drag = handleDrag, handleMoved { onHandle?(drag.original) }
+        }
+        cancel()
+    }
+
+    func handleTouchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let stroke, touches.contains(stroke) { interruptStroke() }
+    }
 }

@@ -5,6 +5,7 @@ import simd
 struct Viewport: UIViewRepresentable {
     let mesh: SceneMesh
     let identity: UUID
+    var inputSnapshot: UUID? = nil
     let grid: Bool
     var surfaceStyle: SurfaceStyle = .shaded
     var visibleEdges = true
@@ -56,6 +57,7 @@ struct Viewport: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PlateView, context: Context) {
+        view.bindInput(to: inputSnapshot)
         view.setMesh(mesh, identity: identity)
         view.camera = $camera
         view.selection = $selection
@@ -173,25 +175,10 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
     weak var hoverGesture: UIGestureRecognizer?
     /// Mirrors every `require(toFail:)` installed in `prepare` as (dependent, prerequisite).
     var failureRequirements: [(from: String, to: String)] = []
-    var lastPencilTapEndTime: TimeInterval = -1000
-    var lastPencilTapEndPoint = CGPoint.zero
-    var pencilDownPoint: CGPoint?
-    var pencilTouchMoved = false
+    var viewportInput = ViewportInput()
+    var axisDragStarted = false
+    var inputSnapshot: UUID?
 
-    var isPencilModelDragActive: Bool {
-        if dragging != nil { return true }
-        if let pan = facePan, pan.state == .began || pan.state == .changed { return true }
-        if let extrude = extrudePan, extrude.state == .began || extrude.state == .changed { return true }
-        if activeKnob != nil, extrudeDrag != nil { return true }
-        return false
-    }
-
-    func isOtherModelDragActive(than recognizer: UIGestureRecognizer) -> Bool {
-        if dragging != nil { return true }
-        if let pan = facePan, pan !== recognizer, pan.state == .began || pan.state == .changed { return true }
-        if let extrude = extrudePan, extrude !== recognizer, extrude.state == .began || extrude.state == .changed { return true }
-        return false
-    }
     var activeKnob: MoveHandles.Knob?
     weak var extrudePan: UIPanGestureRecognizer?
     var extrudeDrag: FaceDrag?
@@ -223,128 +210,34 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         else { previewBuffers = nil }
     }
 
-    func require(_ gesture: UIGestureRecognizer, toFail other: UIGestureRecognizer,
-                         name: String, otherName: String) {
-        gesture.require(toFail: other)
-        failureRequirements.append((from: name, to: otherName))
-    }
-
-    /// Apple Pencil double-tap protection window: a second pen contact within
-    /// 0.35 s and 24 pt of a light (non-dragging) pen tap is a double tap, never a
-    /// fresh pull-drag start.
-    func isInDoubleTapWindow(at location: CGPoint) -> Bool {
-        let elapsed = CACurrentMediaTime() - lastPencilTapEndTime
-        guard elapsed >= 0, elapsed < 0.35 else { return false }
-        return hypot(location.x - lastPencilTapEndPoint.x, location.y - lastPencilTapEndPoint.y) < 24
-    }
-
-    func isNavigationGesture(_ gesture: UIGestureRecognizer) -> Bool {
-        gesture === cameraPan || gesture === cameraPinch || gesture === fingerTap
-    }
-
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === facePan {
-            guard allowPull, selection?.wrappedValue.kind == .face,
-                  selection?.wrappedValue.multiple == false,
-                  !isOtherModelDragActive(than: gestureRecognizer),
-                  !isInDoubleTapWindow(at: penDown) else { return false }
-            return true
-        }
-        if gestureRecognizer === extrudePan {
-            return !isOtherModelDragActive(than: gestureRecognizer)
-        }
-        if gestureRecognizer === cameraPan || gestureRecognizer === cameraPinch {
-            return !isPencilModelDragActive
-        }
-        if gestureRecognizer === blankPen {
-            // Even explicit opt-in never hijacks regions, handles or solid geometry.
-            let start = gestureRecognizer.location(in: self)
-            guard allowsBlankWorldPenSketch, moveHandles == nil,
-                  hitSketchRegion(at: start) == nil,
-                  smartPick(start).0.y == 0 else { return false }
-            return true
-        }
-        if gestureRecognizer === penTap || gestureRecognizer === doubleTap {
-            return dragging == nil
-        }
-        return true
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if inspectOnly {
-            if gestureRecognizer === cameraPan || gestureRecognizer === cameraPinch {
-                return touch.type == .direct
-            }
-            return false
-        }
-        // Touch types are separated at recognizer admission (plus allowedTouchTypes)
-        // rather than cached global state, so a prior Pencil stroke can never make
-        // a later finger contact look like a Pencil.
-        if gestureRecognizer === cameraPan || gestureRecognizer === cameraPinch ||
-            gestureRecognizer === fingerTap {
-            return touch.type == .direct
-        }
-        if gestureRecognizer === facePan {
-            guard touch.type == .pencil, allowPull,
-                  selection?.wrappedValue.kind == .face,
-                  selection?.wrappedValue.multiple == false else { return false }
-            penDown = touch.preciseLocation(in: self)
-            return true
-        }
-        if gestureRecognizer === extrudePan {
-            guard touch.type == .pencil, !isOtherModelDragActive(than: gestureRecognizer) else { return false }
-            let extrudeDragStart = touch.preciseLocation(in: self)
-            activeKnob = moveHandles?.hit(extrudeDragStart)
-            extrudeDrag = nil
-            if activeKnob != nil { return true }
-            guard extrudeDragEnabled, let normal = extrudeNormal, let camera = camera?.wrappedValue else { return false }
-            prepareExtrusion(at:extrudeDragStart,normal:normal,camera:camera)
-            return true
-        }
-        if gestureRecognizer === penTap || gestureRecognizer === doubleTap ||
-            gestureRecognizer === blankPen || gestureRecognizer === hoverGesture {
-            return touch.type == .pencil
-        }
-        return true
+        canBeginGesture(gestureRecognizer, navigating: cameraNavigating)
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
-        for touch in touches where touch.type == .pencil {
-            pencilDownPoint = touch.preciseLocation(in: self)
-            pencilTouchMoved = false
+        for touch in touches where touch.type == .pencil && !inspectOnly {
+            viewportInput.begin(ObjectIdentifier(touch), at: touch.preciseLocation(in: self), navigating: cameraNavigating)
         }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
         for touch in touches where touch.type == .pencil {
-            if let start = pencilDownPoint {
-                let p = touch.preciseLocation(in: self)
-                if hypot(p.x - start.x, p.y - start.y) > 6 { pencilTouchMoved = true }
-            }
+            viewportInput.move(ObjectIdentifier(touch), to: touch.preciseLocation(in: self))
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
         for touch in touches where touch.type == .pencil {
-            if pencilTouchMoved {
-                lastPencilTapEndTime = -1000
-            } else {
-                lastPencilTapEndTime = CACurrentMediaTime()
-                lastPencilTapEndPoint = touch.preciseLocation(in: self)
-            }
-            pencilDownPoint = nil
-            pencilTouchMoved = false
+            viewportInput.end(ObjectIdentifier(touch), at: touch.preciseLocation(in: self), time: CACurrentMediaTime())
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        lastPencilTapEndTime = -1000
-        pencilDownPoint = nil
-        pencilTouchMoved = false
+        for touch in touches where touch.type == .pencil { viewportInput.cancel(ObjectIdentifier(touch)) }
     }
 
     private func showGuide(_ d: FaceDrag, _ amount: Double, value: Double) {
@@ -392,13 +285,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     @objc private func interruptPull() {
         requiresSystemDraw = true
-        guard dragging != nil else { return }
-        dragging = nil
-        guide.isHidden = true
-        dimension.isHidden = true
-        onPull?(nil,true)
-        facePan?.isEnabled = false
-        facePan?.isEnabled = true
+        cancelViewportInput(restore: true)
         setNeedsDisplay()
     }
 
@@ -538,6 +425,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
             extrude.delegate = self
             extrude.cancelsTouchesInView = false
             extrude.resetHandler = { [weak self] in
+                self?.axisDragStarted = false
                 self?.activeKnob = nil
                 self?.extrudeDrag = nil
             }
@@ -652,6 +540,7 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         super.didMoveToWindow()
         requiresSystemDraw = true
         if window == nil {
+            cancelViewportInput(restore: false)
             hasScheduledSystemDraw = false
         } else {
             setNeedsDisplay()
@@ -826,77 +715,6 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         onBlankPen()
     }
 
-    enum PlaneTarget: Equatable {
-        case base(Int), face(PickID)
-    }
-
-    enum PlaneHitResult: Equatable {
-        case target(PlaneTarget)
-        case nonPlanarFace
-        case none
-    }
-
-    /// Resolve a 3D point during sketch-plane selection.
-    /// Solid planar faces and origin construction planes are compared along the
-    /// exact view ray (larger `viewZ` = closer to the eye), with solid planar
-    /// faces winning coplanar ties. A curved solid face occludes background
-    /// construction planes rather than silently picking them.
-    func planeHit(at point: CGPoint) -> PlaneHitResult {
-        let baseHit = hitConstructionPlaneWithDepth(at: point)
-        if !metrics.isEmpty {
-            let id = pick(point, edge: false)
-            if id != .zero {
-                if let m = metrics.first(where: { $0.kind == 0 && $0.body == id.x && $0.element == id.y }),
-                   m.nx * m.nx + m.ny * m.ny + m.nz * m.nz > 0.99 {
-                    if let baseHit, let ray = viewRay(at: point) {
-                        let normal = SIMD3<Double>(m.nx, m.ny, m.nz)
-                        let denom = simd_dot(ray.towardEye, normal)
-                        if abs(denom) > 1e-9 {
-                            let facePos = SIMD3<Double>(m.x, m.y, m.z)
-                            let faceViewZ = simd_dot(facePos - ray.origin, normal) / denom
-                            if baseHit.viewZ > faceViewZ + 1e-4 {
-                                return .target(.base(baseHit.index))
-                            }
-                        }
-                    }
-                    return .target(.face(id))
-                }
-                return .nonPlanarFace
-            }
-        }
-        if let baseHit { return .target(.base(baseHit.index)) }
-        return .none
-    }
-
-    func planeTarget(at point: CGPoint) -> PlaneTarget? {
-        if case .target(let target) = planeHit(at: point) { return target }
-        return nil
-    }
-
-    func showPlaneHover(_ target: PlaneTarget?) {
-        let index: Int?
-        let face: PickID
-        switch target {
-        case .base(let i): index = i; face = .zero
-        case .face(let id): index = nil; face = id
-        case nil: index = nil; face = .zero
-        }
-        if hoveredPlane != index {
-            hoveredPlane = index
-            onPlaneHover?(index)
-        }
-        let faceActive = face != .zero
-        if hoveredFace != faceActive {
-            hoveredFace = faceActive
-            onSketchFaceHover?(faceActive)
-        }
-        if hoverID != face || hoverKind != .face {
-            hoverID = face
-            hoverKind = .face
-            setNeedsDisplay()
-        }
-    }
-
     @objc func preselect(_ hover: UIHoverGestureRecognizer) {
         if pickSketchPlanes {
             let active = hover.state == .changed || hover.state == .began
@@ -936,38 +754,6 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         }
     }
 
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        // Model drags (face pull, extrude arrow, move knob) and Pencil taps never
-        // share recognition with camera navigation or other model gestures.
-        if isPencilModelDragActive { return false }
-        if gestureRecognizer === cameraPan && other === cameraPinch { return true }
-        if gestureRecognizer === cameraPinch && other === cameraPan { return true }
-        return false
-    }
-
-    @objc func moveCamera(_ g: UIPanGestureRecognizer) {
-        let fingers = g.numberOfTouches
-        // Rebase when a finger joins or leaves so the centroid shift never rotates the model.
-        defer {
-            dragTouches = fingers
-            g.setTranslation(.zero, in: self)
-        }
-        guard g.state == .changed, fingers == dragTouches,
-              !isPencilModelDragActive, var c = camera?.wrappedValue else { return }
-        c.drag(g.translation(in: self), fingers: fingers)
-        camera?.wrappedValue = c
-    }
-
-    @objc func magnify(_ g: UIPinchGestureRecognizer) {
-        guard !isPencilModelDragActive, g.numberOfTouches == 2, var c = camera?.wrappedValue, g.state == .changed else { g.scale = 1; return }
-        let a = g.location(in: self)
-        c.zoom(g.scale, around: CGSize(width: a.x - bounds.midX, height: a.y - bounds.midY))
-        g.scale = 1
-        camera?.wrappedValue = c
-    }
-
-
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
     var testScene: SceneMesh?
     var checked = false
@@ -983,7 +769,8 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
               let cmd = queue?.makeCommandBuffer(),
               let encoder = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
         encode(encoder, size: bounds.size, origin: CGPoint(x: bounds.midX, y: bounds.midY),
-               picking: false, edge: !pickSketchPlanes && edgeMode, vertex: !pickSketchPlanes && selection?.wrappedValue.kind == .vertex)
+               pass: .display(edges: !pickSketchPlanes && edgeMode,
+                              vertices: !pickSketchPlanes && selection?.wrappedValue.kind == .vertex))
         encoder.endEncoding()
         cmd.present(drawable)
         cmd.commit()
@@ -1000,236 +787,4 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
         }
 #endif
     }
-
-    func encode(_ encoder: MTLRenderCommandEncoder, size: CGSize, origin: CGPoint,
-                        picking: Bool, edge: Bool, vertex: Bool, viewpoint: Camera? = nil) {
-        let live = picking ? nil : previewBuffers
-        guard let c = viewpoint ?? camera?.wrappedValue, let depth else { return }
-        let fit = 0.83 * min(bounds.width, bounds.height) * c.scale
-        let transform = SIMD4<Float>(Float(fit / size.width), Float(fit / size.height),
-            Float(2 * (bounds.midX + c.offset.width - origin.x) / size.width),
-            Float(-2 * (bounds.midY + c.offset.height - origin.y) / size.height))
-        let options = SIMD4<Float>(Float(size.width), Float(size.height),
-                                   picking ? (vertex ? 2 : (edge ? 1 : 0)) : 0,
-                                   picking ? 1 : (live == nil ? 0 : -1))
-        var uniforms = (centerRadius, transform, SIMD4(cos(c.yaw), sin(c.yaw), cos(c.tilt), sin(c.tilt)), options)
-        var appearance: Int32 = SketchStyle.isLight ? 1 : 0
-        if grid && !picking, let gridPipeline {
-            var gridStep = Float(c.gridStepMM(radius: Double(centerRadius.w), viewport: bounds.size))
-            encoder.setRenderPipelineState(gridPipeline)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
-            encoder.setFragmentBytes(&appearance, length: 4, index: 2)
-            encoder.setFragmentBytes(&gridStep, length: 4, index: 3)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        }
-        guard let vertices = live?.1 ?? self.vertices, let faces = live?.2 ?? self.faces,
-              let fill = picking ? pickFaces : pipeline else { return }
-        func bindSelected(_ ids: [PickID]) {
-            let selected = [PickID(UInt32(ids.count), 0)] + ids
-            selected.withUnsafeBytes { raw in
-                if raw.count <= 4096 {
-                    encoder.setVertexBytes(raw.baseAddress!, length: raw.count, index: 3)
-                } else {
-                    encoder.setVertexBuffer(device?.makeBuffer(bytes: raw.baseAddress!, length: raw.count), offset: 0, index: 3)
-                }
-            }
-        }
-        let sel = selection?.wrappedValue
-        var faceIDs: [PickID] = []
-        var edgeIDs: [PickID] = []
-        var vertexIDs: [PickID] = []
-        if !picking && live == nil {
-            if let dragging {
-                faceIDs = [dragging.id]
-            } else if pickSketchPlanes {
-                if hoverID.y != 0 { faceIDs = [hoverID] }
-            } else {
-                if let sel {
-                    switch sel.kind {
-                    case .face, .body: faceIDs = sel.highlightIDs
-                    case .edge: edgeIDs = sel.highlightIDs
-                    case .vertex: vertexIDs = sel.highlightIDs
-                    }
-                }
-                if hoverID.y != 0 {
-                    switch hoverKind {
-                    case .face: faceIDs.append(hoverID)
-                    case .edge: edgeIDs.append(hoverID)
-                    case .vertex: vertexIDs.append(hoverID)
-                    case .body: break
-                    }
-                }
-            }
-        }
-        encoder.setRenderPipelineState(fill)
-        var style = SIMD2<Int32>(Int32(surfaceStyle.rawValue), 0)
-        if !picking {
-            encoder.setFragmentBytes(&style, length: 8, index: 0)
-            encoder.setFragmentBytes(&appearance, length: 4, index: 2)
-        }
-        encoder.setDepthStencilState(depth)
-        encoder.setVertexBuffer(vertices, offset: 0, index: 0)
-        encoder.setVertexBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
-        encoder.setVertexBuffer(faces, offset: 0, index: 2)
-        encoder.setVertexBuffer(live?.3 ?? normals, offset: 0, index: 4)
-        bindSelected(faceIDs)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.length / 12)
-        // Visual overlay passes never change the integer ID pick pass.
-        guard live == nil, let stroke = picking ? pickEdges : edgePipeline else { return }
-        encoder.setRenderPipelineState(stroke)
-        func lines(_ positions: MTLBuffer?, _ ids: MTLBuffer?, hidden: Bool = false) {
-            guard let positions, let ids else { return }
-            encoder.setDepthStencilState(hidden ? occludedDepth : depth)
-            if !picking {
-                style.y = hidden ? 1 : (!visibleEdges && uniforms.3.z == 1 ? 2 : 0)
-                encoder.setFragmentBytes(&style, length: 8, index: 0)
-            }
-            encoder.setVertexBuffer(positions, offset: 0, index: 0)
-            encoder.setVertexBuffer(ids, offset: 0, index: 2)
-            encoder.setVertexBytes(&appearance, length: 4, index: 5)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: ids.length / 8 * 6)
-        }
-        if picking {
-            if vertex { lines(points, pointIDs) }
-            else if edge { lines(segments, edges) }
-            return
-        }
-        let hasActiveEdges = !edgeIDs.isEmpty
-        if visibleEdges || hiddenEdges || edge || hasActiveEdges {
-            uniforms.3.z = (edge || hasActiveEdges) ? 1 : 0
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
-            bindSelected(edgeIDs)
-            if hiddenEdges { lines(segments, edges, hidden: true) }
-            if visibleEdges || edge || hasActiveEdges {
-                lines(segments, edges)
-            }
-        }
-        let hasActiveVertices = !vertexIDs.isEmpty
-        if vertex || hasActiveVertices {
-            uniforms.3.z = 2
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout.size(ofValue: uniforms), index: 1)
-            bindSelected(vertexIDs)
-            lines(points, pointIDs)
-        }
-    }
-
-    static let shader = """
-    #include <metal_stdlib>
-    using namespace metal;
-    struct GridOut { float4 position [[position]]; float2 clip; };
-    vertex GridOut gridVertex(uint i [[vertex_id]]) {
-        float2 p = float2(i==1 ? 3 : -1, i==2 ? 3 : -1);
-        return {float4(p, 1, 1), p};
-    }
-    fragment float4 gridColor(GridOut in [[stage_in]], constant float4 *u [[buffer(1)]],
-                             constant int &appearance [[buffer(2)]],
-                             constant float &gridStep [[buffer(3)]]) {
-        // Invert the orthographic camera on world Z=0, in millimetres.
-        float4 r=u[2];
-        float2 q=(in.clip-u[1].zw)*u[0].w/u[1].xy;
-        bool light = appearance == 1;
-        float3 base = light ? float3(.933,.941,.953) : float3(.075,.085,.10);
-        float3 side = light ? float3(.62,.66,.70) : float3(.30,.36,.44);
-        float3 grid = light ? float3(.72,.75,.78) : float3(.16,.20,.25);
-        float3 axisX = light ? float3(.72,.24,.20) : float3(.86,.37,.32);
-        float3 axisY = light ? float3(.14,.48,.32) : float3(.26,.65,.45);
-        if (abs(r.z)<.015) {
-            float axis=abs(q.y-u[0].z*r.w)/max(fwidth(q.y),.0001);
-            return float4(mix(base,side,1-smoothstep(.5,1.5,axis)),1);
-        }
-        q.y=(q.y-u[0].z*r.w)/r.z;
-        float2 xy=u[0].xy+float2(r.x*q.x+r.y*q.y,-r.y*q.x+r.x*q.y);
-        float2 pixel=max(fwidth(xy),float2(.0001));
-        float stepSize=max(gridStep,0.001);
-        float2 d=abs(xy-stepSize*round(xy/stepSize))/pixel;
-        float2 line=(1-smoothstep(.2,1.2,d))*(1-smoothstep(.12,.35,pixel/stepSize));
-        float3 color=mix(base,grid,max(line.x,line.y));
-        float2 axis=1-smoothstep(.8,2.,abs(xy)/pixel);
-        color=mix(color,axisX,axis.y);
-        color=mix(color,axisY,axis.x);
-        return float4(color,1);
-    }
-    bool containsID(constant uint2 *selected, uint2 ref) {
-        for (uint i=1; i<=selected[0].x; ++i) if (all(ref==selected[i])) return true;
-        return false;
-    }
-    // Body selections pass (body, 0): match their faces without expanding
-    // the selection into hundreds of thousands of face IDs on the CPU.
-    bool containsFaceID(constant uint2 *selected, uint2 ref) {
-        for (uint i=1; i<=selected[0].x; ++i) {
-            uint2 s=selected[i];
-            if (all(ref==s) || (s.y==0 && ref.x==s.x)) return true;
-        }
-        return false;
-    }
-    struct Out {
-        float4 position [[position]];
-        float3 color;
-        uint2 ref [[flat]];
-        float3 normal;
-        float strokeDistance;
-    };
-    float3 rotatePoint(float3 p, float4 r) {
-        float2 xy = float2(r.x*p.x-r.y*p.y, r.y*p.x+r.x*p.y);
-        return float3(xy.x, r.z*xy.y-r.w*p.z, r.w*xy.y+r.z*p.z);
-    }
-    float4 project(float3 vertexPosition, constant float4 *u) {
-        float3 p = rotatePoint((vertexPosition-u[0].xyz)/u[0].w, u[2]);
-        return float4(p.xy*u[1].xy+u[1].zw, 0.5-(u[3].w<0 ? 0.025 : 0.48)*p.z, 1);
-    }
-    vertex Out projectMesh(uint i [[vertex_id]], device const packed_float3 *v [[buffer(0)]],
-                           constant float4 *u [[buffer(1)]], device const uint2 *ids [[buffer(2)]],
-                           constant uint2 *selected [[buffer(3)]],
-                           device const packed_float3 *normals [[buffer(4)]]) {
-        float3 n = normals[i];
-        if (dot(n,n) < 0.0001) {
-            // Imported triangle meshes have no analytic surface.
-            uint base = (i/3)*3;
-            float3 a = v[base], b = v[base+1], c = v[base+2];
-            n = cross(b-a,c-a);
-        }
-        uint2 ref = u[3].z > 0 ? uint2(0) : ids[i/3];
-        float highlight = (ref.y && containsFaceID(selected,ref)) ? 1.0 : 0.0;
-        return {project(v[i],u), float3(highlight), ref, rotatePoint(n,u[2]),0};
-    }
-    vertex Out projectEdge(uint i [[vertex_id]], device const packed_float3 *v [[buffer(0)]],
-                           constant float4 *u [[buffer(1)]], device const uint2 *ids [[buffer(2)]],
-                           constant uint2 *selected [[buffer(3)]],
-                           constant int *appearance [[buffer(5)]]) {
-        uint s=i/6, k=i%6;
-        bool active=u[3].z>0 && containsID(selected,ids[s]) && u[3].w==0;
-        float3 idle = (appearance && appearance[0]==1) ? float3(.18,.22,.28) : float3(.06,.16,.26);
-        if (u[3].z==2) {
-            float4 point=project(v[s],u);
-            float2 corner=float2(k==0 || k==1 || k==3 ? -1 : 1,k==0 || k==2 || k==5 ? -1 : 1);
-            point.xy += corner*(active ? 14 : 9)/u[3].xy;
-            point.z -= .00015;
-            return {point,active ? float3(1,.47,.02) : idle,ids[s],float3(0),0};
-        }
-        float4 a=project(v[2*s],u), b=project(v[2*s+1],u);
-        float2 delta=(b.xy-a.xy)*u[3].xy;
-        float2 normal=float2(-delta.y,delta.x)/max(length(delta),0.00001);
-        float4 p=(k==0 || k==1 || k==3) ? a : b;
-        float signValue=(k==0 || k==2 || k==5) ? -1 : 1;
-        p.xy += signValue*normal*(active ? 4.5 : 1.6)/u[3].xy;
-        p.z -= 0.00015;
-        return {p,active ? float3(1,.47,.02) : idle,ids[s],float3(0), (k==0 || k==1 || k==3) ? 0.0 : length(delta)*.5};
-    }
-    fragment float4 shade(Out in [[stage_in]], constant int2 &style [[buffer(0)]],
-                          constant int &appearance [[buffer(2)]]) {
-        if (style.y==1) {
-            if (fract(in.strokeDistance/14.0) > .58) discard_fragment();
-            return appearance==1 ? float4(.42,.45,.50,1) : float4(.42,.49,.58,1);
-        }
-        if (style.y==2 && in.color.x<.9) discard_fragment();
-        if (dot(in.normal,in.normal) == 0) return float4(in.color,1);
-        float light = saturate(dot(normalize(in.normal),normalize(float3(-0.4,0.7,0.65))));
-        float3 color = mix(float3(0.09,0.23,0.38),float3(0.34,0.72,0.95),light);
-        if (style.x==1) color = mix(float3(.22,.23,.25),float3(.87,.88,.90),light);
-        if (style.x==2) color = .5+.5*normalize(in.normal);
-        if (in.color.x > 0.5) color = mix(float3(.8,.27,.03),float3(1,.72,.18),light);
-        return float4(color,1);
-    }
-    fragment uint2 identify(Out in [[stage_in]]) { return in.ref; }
-    """
 }

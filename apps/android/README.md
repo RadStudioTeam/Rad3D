@@ -2,6 +2,12 @@
 
 最小 Android 15 arm64 交互验证客户端：原生 `SketchView` 画布 + JNI 批次 + 共享 C++20 `rad3d_interaction` + 现有 `rad3d_core`/OCCT 的 C ABI。完整范围、实测和未验证项见 [M2 报告](../../docs/reports/m2-android.md)。M3 在 APK 的原生库中加入共享选择/测量/motion/edit/recognition/slot C ABI 探针并全部通过；M4 增加共享 3D 选择/面推拉探针 `PASS m4 solid3d=1`，并通过 `mode=interop` 的 C ABI 路径与 iPad 验证 `.rad3d` 新建、板件编辑、回存与互读。**Android 画布已有「切换草图」按钮，可在默认可编辑直线草图与被特征引用的只读矩形草图之间循环并显示只读原因；仍没有多草图列表、多选、弧/笔迹/数值/三维编辑**，这些 Android 验证是原生探针/文件测试而非 UI 操作，见 [M3 完成报告](../../docs/reports/m3-shared-interaction.md)、[M4 报告](../../docs/reports/m4-shared-picking-interop.md) 与 [切换草图记录](../../docs/reports/android-sketch-switch.md)。
 
+## 画布开发入口
+
+在 [Java 包](app/src/main/java/org/rad3d/android) 内，SketchView 负责视图生命周期，SketchInput 将触笔或鼠标事件及历史样本按时间送入 SketchSession，SketchProjection 在逻辑坐标和像素间转换。会话固定起始修订、草图及投影，调用 NativeEngine 完成预览与提交。SketchRenderer 仅读取显示状态。调整尺寸、后台切换、换草图、第二触点和取消均结束拖动。几何与吸附规则留在共享层。
+
+修改后从仓库根目录运行 `./scripts/build-android.sh app` 和 `./scripts/test-android.sh`。SketchProbe 经真实 View 检查历史批次、取消、换触点、变换失效、单次提交与只读切换，核对 `build/android/m2-ui.png` 和 ui-report.txt。原生文件与共享算法探针见 SelfTest。失败时保留报告，并检查脚本使用的测试设备、APK 版本和日志。
+
 ## 前置
 
 本案在 macOS arm64 上验证。需要 JDK 17。下列路径可由环境变量覆盖：

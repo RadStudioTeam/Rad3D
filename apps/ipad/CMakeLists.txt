@@ -37,6 +37,11 @@ else()
   target_sources(Rad3D PRIVATE Bridge/Rad3DCoreBridge.mm
     Viewport/ViewportTypes.swift
     Viewport/Viewport.swift
+    Viewport/ViewportInput.swift
+    Viewport/ViewportSelection.swift
+    Viewport/PlateView+Gestures.swift
+    Viewport/PlateView+Rendering.swift
+    Viewport/PlateView+Picking.swift
     Viewport/PlateView+Selection.swift
     Viewport/PlateView+Verification.swift
     Rad3D/Projects/Storage/ProjectStorage.swift
@@ -51,6 +56,8 @@ else()
     Rad3D/Editor/Tools/Modeling/ExtrusionTool.swift
     Rad3D/Editor/Tools/Modeling/RotationTool.swift
     Rad3D/Editor/Tools/Modeling/HistoryTool.swift
+    Rad3D/Editor/Tools/Sketch/SketchEditor.swift
+    Rad3D/Editor/Tools/Sketch/PencilStroke.swift
     Rad3D/Editor/Tools/Sketch/SketchEditTool.swift
     Rad3D/Editor/ContentView+Controls.swift
     Rad3D/Home/HomeView.swift
@@ -67,7 +74,10 @@ else()
     Rad3D/Verification/SketchSurface+Verification.swift
     Rad3D/Editor/Modeling.swift Rad3D/Editor/Tools/Sketch/SketchPrimitives.swift Rad3D/Editor/Tools/Sketch/SketchModel.swift
     Rad3D/DesignSystem/SketchStyle.swift Rad3D/DesignSystem/ToolIcons.swift Rad3D/Editor/WorkspaceControls.swift
-    Rad3D/Editor/Tools/Sketch/Canvas/SketchFloatingLayout.swift Rad3D/Licenses/OpenSourceLicenses.swift
+    Rad3D/Editor/Tools/Sketch/Canvas/SketchProjection.swift
+    Rad3D/Editor/Tools/Sketch/Canvas/SketchRenderer.swift
+    Rad3D/DesignSystem/DimensionPad.swift
+    Rad3D/DesignSystem/SketchFloatingLayout.swift Rad3D/Licenses/OpenSourceLicenses.swift
     Rad3D/Licenses/OpenSourceLicensesView.swift)
   set(_fixture_default OFF)
   if(CMAKE_OSX_SYSROOT STREQUAL "iphonesimulator" OR CMAKE_OSX_SYSROOT MATCHES "Simulator")

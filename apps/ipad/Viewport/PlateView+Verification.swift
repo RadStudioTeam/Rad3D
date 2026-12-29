@@ -418,8 +418,7 @@ extension PlateView {
         let savedMate = onMateFace
         let savedMovePoint = onMovePoint
         let savedCrossActive = crossBodyNoticeActive
-        let savedTapTime = lastPencilTapEndTime
-        let savedTapPoint = lastPencilTapEndPoint
+        let savedInput = viewportInput
         let savedHoverID = hoverID
 
         defer {
@@ -448,8 +447,7 @@ extension PlateView {
             onMateFace = savedMate
             onMovePoint = savedMovePoint
             crossBodyNoticeActive = savedCrossActive
-            lastPencilTapEndTime = savedTapTime
-            lastPencilTapEndPoint = savedTapPoint
+            viewportInput = savedInput
             hoverID = savedHoverID
             setNeedsDisplay()
         }
@@ -894,11 +892,15 @@ extension PlateView {
         let pullPoint = CGPoint(x: bounds.midX + 30, y: bounds.midY)
         penDown = pullPoint
         // Double-tap second contact inside 0.35s / 24pt blocks pull shouldBegin.
-        lastPencilTapEndTime = CACurrentMediaTime()
-        lastPencilTapEndPoint = CGPoint(x: pullPoint.x + 3, y: pullPoint.y - 2)
+        viewportInput = ViewportInput()
+        let pointer = ObjectIdentifier(self)
+        let near = CGPoint(x: pullPoint.x + 3, y: pullPoint.y - 2)
+        viewportInput.begin(pointer, at: near, navigating: false)
+        viewportInput.end(pointer, at: near, time: CACurrentMediaTime())
         let pullBlockedInWindow = facePan.map { !gestureRecognizerShouldBegin($0) } ?? false
         // Pause beyond 0.35s allows normal single pull.
-        lastPencilTapEndTime = CACurrentMediaTime() - 1.0
+        viewportInput.begin(pointer, at: near, navigating: false)
+        viewportInput.end(pointer, at: near, time: CACurrentMediaTime() - 1)
         let pullAllowedAfterPause = facePan.map { gestureRecognizerShouldBegin($0) } ?? false
         // Active model drag blocks camera pan/pinch begin and simultaneous.
         let savedDragging = dragging
@@ -912,15 +914,21 @@ extension PlateView {
             guard let cp = cameraPan, let cz = cameraPinch else { return false }
             return !gestureRecognizer(cp, shouldRecognizeSimultaneouslyWith: cz)
         }()
+        let lifecycleOK = verifyViewportLifecycle()
         dragging = savedDragging
-        lastPencilTapEndTime = savedTapTime
-        flags.gestureMutex = depsOK && typesOK && pullBlockedInWindow && pullAllowedAfterPause &&
+        viewportInput = savedInput
+        flags.gestureMutex = lifecycleOK && depsOK && typesOK && pullBlockedInWindow && pullAllowedAfterPause &&
             modelActive && camPanBlocked && camPinchBlocked && pullBlockedDuringOtherDrag &&
             noSimulWithCamera
         flags.debugDetail += " gmSub=\(depsOK ? 1 : 0)\(typesOK ? 1 : 0)\(pullBlockedInWindow ? 1 : 0)\(pullAllowedAfterPause ? 1 : 0)\(modelActive ? 1 : 0)\(camPanBlocked ? 1 : 0)\(camPinchBlocked ? 1 : 0)\(pullBlockedDuringOtherDrag ? 1 : 0)\(noSimulWithCamera ? 1 : 0)"
 
         // 9. Smart pick priority: pure candidates + real GPU overlapping crops.
-        let pVertex = Selection.smartPriority(vertex: PickID(0, 9), edge: PickID(0, 5), face: PickID(0, 3))
+        var lowerReads = 0
+        func lower() -> PickID {
+            lowerReads += 1
+            return PickID(0, 5)
+        }
+        let pVertex = Selection.smartPriority(vertex: PickID(0, 9), edge: lower(), face: lower())
         let pEdge = Selection.smartPriority(vertex: .zero, edge: PickID(0, 5), face: PickID(0, 3))
         let pFace = Selection.smartPriority(vertex: .zero, edge: .zero, face: PickID(0, 3))
         let pBlank = Selection.smartPriority(vertex: .zero, edge: .zero, face: .zero)
@@ -933,10 +941,58 @@ extension PlateView {
         let vc = CGPoint(x: bounds.midX - 37 * unitTop, y: bounds.midY + 25 * unitTop)
         let vertexPointHit = smartPick(vc, from: rcTop)
         let gpuPriorityOK = vertexPointHit.1 == .vertex && smartPick(scrEdge, from: rcTop).1 == .edge
-        flags.smartPriority = purePriorityOK && gpuPriorityOK
+        flags.smartPriority = lowerReads == 0 && purePriorityOK && gpuPriorityOK
 
         flags.policyV2 = flags.policyV2 && modelRevisionBefore == currentScene?.revision
         return flags
+    }
+}
+
+extension PlateView {
+    private func verifyViewportLifecycle() -> Bool {
+        guard let cameraPan, let cameraPinch, let facePan, let extrudePan, let penTap else { return false }
+        let saved = (onPull, onExtrudeCancel, axisDragStarted, activeKnob, extrudeDrag, inputSnapshot)
+        defer { (onPull, onExtrudeCancel, axisDragStarted, activeKnob, extrudeDrag, inputSnapshot) = saved }
+        var pulls = 0, axes = 0
+        onPull = { edit, final in if edit == nil && final { pulls += 1 } }
+        onExtrudeCancel = { axes += 1 }
+        activeKnob = nil
+        axisDragStarted = false
+        cancelViewportInput(restore: true)
+        cancelViewportInput(restore: true)
+        guard pulls == 1, axes == 0, dragging == nil else { return false }
+        axisDragStarted = true
+        cancelViewportInput(restore: true)
+        cancelViewportInput(restore: true)
+        let pen = ObjectIdentifier(self)
+        let away = CGPoint(x: 7, y: 0)
+        viewportInput.begin(pen, at: .zero, navigating: true)
+        guard !viewportInput.tracking, !canBeginGesture(facePan, navigating: true),
+              !canBeginGesture(extrudePan, navigating: true),
+              !canBeginGesture(penTap, navigating: true) else { return false }
+        viewportInput.begin(pen, at: .zero, navigating: false)
+        viewportInput.cancel(ObjectIdentifier(cameraPan))
+        guard viewportInput.tracking, !gestureRecognizerShouldBegin(cameraPan),
+              !gestureRecognizerShouldBegin(cameraPinch) else { return false }
+        viewportInput.end(pen, at: away, time: 1)
+        guard !viewportInput.protectsTap(at: away, time: 1) else { return false }
+        viewportInput.begin(pen, at: .zero, navigating: false)
+        viewportInput.move(pen, to: away)
+        viewportInput.end(pen, at: .zero, time: 2)
+        guard !viewportInput.protectsTap(at: .zero, time: 2) else { return false }
+        viewportInput.begin(pen, at: .zero, navigating: false)
+        viewportInput.end(pen, at: .zero, time: 3)
+        guard viewportInput.protectsTap(at: away, time: 3.3),
+              !viewportInput.protectsTap(at: CGPoint(x: 24, y: 0), time: 3),
+              !viewportInput.protectsTap(at: .zero, time: 3.4) else { return false }
+        axisDragStarted = true
+        dragTouches = 2
+        cameraPinch.scale = 1.5
+        cameraPan.setTranslation(away, in: self)
+        bindInput(to: UUID())
+        guard dragTouches == 0, cameraPinch.scale == 1, cameraPan.translation(in: self) == .zero,
+              cameraPan.isEnabled, cameraPinch.isEnabled else { return false }
+        return !viewportInput.protectsTap(at: .zero, time: 3) && !axisDragStarted && pulls == 1 && axes == 1
     }
 }
 #endif

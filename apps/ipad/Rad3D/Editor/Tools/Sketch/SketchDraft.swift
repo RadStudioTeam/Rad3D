@@ -6,16 +6,12 @@ struct Draft: Equatable {
     var labelOffsets: [DimensionKey: SketchUV] = [:]
 
     func labelVector(_ delta: CGPoint, canvas: CGSize) -> SketchUV {
-        let k = max(0.001,min(canvas.width,canvas.height)/120*scale)
-        let c = cos(rotation), s = sin(rotation)
-        return SketchUV(u:(c*delta.x+s*delta.y)/k,v:(s*delta.x-c*delta.y)/k)
+        SketchProjection(self, size: canvas).vector(delta)
     }
 
     func labelPoint(_ key: DimensionKey, from anchor: CGPoint, canvas: CGSize) -> CGPoint? {
         guard let v = labelOffsets[key] else { return nil }
-        let k = max(0.001,min(canvas.width,canvas.height)/120*scale)
-        return CGPoint(x:anchor.x+k*(v.u*cos(rotation)+v.v*sin(rotation)),
-                       y:anchor.y+k*(v.u*sin(rotation)-v.v*cos(rotation)))
+        return SketchProjection(self, size: canvas).offset(anchor, by: v)
     }
 
     // The first stroke creates the document object. Undo removes that object,
@@ -964,18 +960,14 @@ extension Draft {
 
 extension Draft {
     func canvasAnchor(_ size: CGSize, tool: ProfileEdit? = nil, point: SketchUV? = nil) -> CGPoint {
-        let k = max(0.001,min(size.width,size.height)/120*scale)
-        let pivot = CGPoint(x:size.width/2+offset.width,y:size.height/2+offset.height)
-        func local(_ p:SketchUV) -> CGPoint {
-            CGPoint(x:pivot.x+(p.u-center.x)*k,y:pivot.y-(p.v-center.y)*k)
-        }
-        let layout = tool?.handles(self,scale:k,project:local)
+        let transform = SketchProjection(self, size: size)
+        func local(_ p: SketchUV) -> CGPoint { transform.base(p.point) }
+        let layout = tool?.handles(self,scale:transform.scale,project:local)
         let hit = tool?.trimPath.last ?? tool?.hit
         if tool?.tool == .trim && hit == nil { return CGPoint(x:size.width/2,y:size.height/2) }
         // Keep the whole rotation ring clear as its angle changes.
         let arrow = tool?.tool == .offset ? layout?.knobs.first?.1 : nil
         let p = arrow ?? layout?.center ?? local(point ?? hit ?? SketchUV(u:0,v:0))
-        let x = p.x-pivot.x, y = p.y-pivot.y
-        return CGPoint(x:pivot.x+x*cos(rotation)-y*sin(rotation),y:pivot.y+x*sin(rotation)+y*cos(rotation))
+        return transform.rotate(p, by: transform.rotation)
     }
 }

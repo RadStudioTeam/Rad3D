@@ -162,7 +162,7 @@ GB/T 4457.4 的“细虚线”在机械图样中是**不可见轮廓**，不能�
 
 #### DimensionPad（`SketchStyle.Pad`）
 
-`DimensionPad` 的纯状态机在 `SketchFloatingLayout.swift`（`SketchPadModel` / `SketchPadRule`），支持标准四则优先级（先乘除后加减、同级左结合）、一次 `✓`（`OK`）求值并提交、除零/溢出中文错误恢复、正负号与目标切换缓冲重置。计算器视图固定总高 `296pt`，错误提示行预留固定 `20pt` 高度，避免错误出现/消失造成手柄旁浮窗跳动；无效输入通过 `.disabled` 和 `okBackground` 降不透明度共同禁止确认。
+`DimensionPad` 及其纯状态机分别在 `DesignSystem/DimensionPad.swift` 和 `DesignSystem/SketchFloatingLayout.swift`（`SketchPadModel` / `SketchPadRule`），支持标准四则优先级（先乘除后加减、同级左结合）、一次 `✓`（`OK`）求值并提交、除零/溢出中文错误恢复、正负号与目标切换缓冲重置。计算器视图固定总高 `296pt`，错误提示行预留固定 `20pt` 高度，避免错误出现/消失造成手柄旁浮窗跳动；无效输入通过 `.disabled` 和 `okBackground` 降不透明度共同禁止确认。
 
 | Token | 值 | 用途 |
 | --- | --- | --- |
@@ -244,7 +244,7 @@ GB/T 4457.4 的“细虚线”在机械图样中是**不可见轮廓**，不能�
 
 ## 6. 验证与未覆盖
 
-- `python3 scripts/check-sketch-style.py`：扫描 `Sketch*.swift`（含 `SketchFloatingLayout.swift`、不含 `SketchStyle.swift`）以及 `WorkspaceControls.swift` 的检查器/三维叠加/基准面翻入/`DimensionPad`/拉伸徽标与手柄参数控件/工具栏条目区间与 `Rad3DApp.swift` 的测量叠层、手柄数值、成对拾取与画布浮动控件区间（`RailLabel` 至 `ViewCube` 的左侧菜单 chrome 背景区间不扫），并扫描 `Viewport/Viewport.swift` 的 UIKit 拉伸/切除引导箭头与 `FloatingBadge` 徽标区间（复用同一 label 底框/描边/字号与画布去 `mm` 口径）。检查颜色字面量（含 `Color.black`/`Color.white` 与 `.foregroundStyle(.white)` 等颜色位置的裸 `.black`/`.white`，不匹配字体 `.weight(.black)`）、非 `SketchStyle` 线宽表达式、虚线字面量与画布 `" mm"` 后缀；注释剥离只在字符串外识别 `//`，起止标记缺失时报告明确错误而非抛异常崩溃。`scripts/test-ipad.sh` 与 `scripts/test-ipad-device.sh` 均先跑此检查（真机脚本先校验命令行参数再跑检查）。
+- `python3 scripts/check-sketch-style.py`：扫描 `Sketch*.swift`（含设计系统中的 `SketchFloatingLayout.swift` 与 `DimensionPad.swift`、不含 `SketchStyle.swift`）以及 `WorkspaceControls.swift` 的检查器/三维叠加/基准面翻入/拉伸徽标与手柄参数控件/工具栏条目区间与 `Rad3DApp.swift` 的测量叠层、手柄数值、成对拾取与画布浮动控件区间（`RailLabel` 至 `ViewCube` 的左侧菜单 chrome 背景区间不扫），并扫描 `Viewport/Viewport.swift` 的 UIKit 拉伸/切除引导箭头与 `FloatingBadge` 徽标区间（复用同一 label 底框/描边/字号与画布去 `mm` 口径）。检查颜色字面量（含 `Color.black`/`Color.white` 与 `.foregroundStyle(.white)` 等颜色位置的裸 `.black`/`.white`，不匹配字体 `.weight(.black)`）、非 `SketchStyle` 线宽表达式、虚线字面量与画布 `" mm"` 后缀；注释剥离只在字符串外识别 `//`，起止标记缺失时报告明确错误而非抛异常崩溃。`scripts/test-ipad.sh` 与 `scripts/test-ipad-device.sh` 均先跑此检查（真机脚本先校验命令行参数再跑检查）。
 - `geometry.sketch_style`（`rad3d_verify sketch_style`）：构造轮廓被区域分析/成型排除、索引保留；完全尺寸矩形 `remainingDof == 2`；C ABI JSON 保留 `construction` 并输出派生字段；`.rad3d` schema v21 保存重开保留构造位。
 - iPad 模拟器自检会继续跑既有 kernel、ui-flow 与全部建模回归；样条像素自检已从旧的 `systemBlue` 更新为按 `source.definitionState` 的颜色；`verifySketchStyleRules` 断言带尺寸约束矩形在 `remainingDof == 2` 时完全定义绿、`remainingDof == 1` 为欠定义蓝、`analysisFailed == true` 为错误红。`verifyAppearance` 核对偏好解析、明暗对比度和画布底色切换；ui-flow 在计算器输入与 R3 圆角预览中切换外观，断言相机、选择、草稿、输入值和撤销深度不变。`verifyBetaPreviewAndHistory` 同时回放 `SketchPadModel` 的优先级/左结合/正负号/退格/除零恢复/不完整算式/非法数量和结果范围，结果带 `calculatorModel=1`；`violated` 约束 ID 经 `SketchModel` 解码到 `Draft` 和求解预览，约束面板只对核心报告的冲突 ID 标红并保留删除入口。
 - 本次未做：真机 Apple Pencil 手感、Android/Windows 草图 UI 样式迁移、角度尺寸弧、φ 直径、小尺寸箭头外置、矢量约束图标、逐边构造线、固定原点/锁定约束后的 `remainingDof == 0` 完全定义口径。不要把 C++ 或模拟器验证当作这些项的产品验收。

@@ -31,7 +31,9 @@ ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁�
 - [EditorStore](../../apps/ipad/Rad3D/Editor/EditorStore.swift) 在主线程将会话与快照作为一个整体发布。正式命令先复核来源，跨 actor 返回后再次复核。模拟器与设备自检专用的工作区恢复入口只用于合成样件。
 - [PreviewCoordinator](../../apps/ipad/Rad3D/Editor/PreviewCoordinator.swift) 持有模型、配对、拖动任务及各工具票据。[建模视图](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift) 同目标拖动保留上一帧，采纳要求命令和展示快照匹配。旧票据只能释放自己的候选。普通保存成功后重新预演活动输入。
 - 确认时 `runModel` 和 `commitProfilePair` 经 `EditorStore.execute` 调 `DocumentSession.confirm`，不可用的候选拒绝采纳。可见性可直接执行。草图正式写入经 `EditorStore.sketch`，STEP 追加经 `EditorStore.appendStep`。正式编辑成功后由宿主发起检查点。
-- [拉伸](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ExtrusionTool.swift)和[旋转](../../apps/ipad/Rad3D/Editor/Tools/Modeling/RotationTool.swift)将草图或选区转成命令。[草图编辑](../../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchEditTool.swift)借用 SwiftUI 任务，尺寸与轮廓按原命令和票据调用 `confirmSketch`。笔迹输入和绘制仍在原画布。
+- [拉伸](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ExtrusionTool.swift)和[旋转](../../apps/ipad/Rad3D/Editor/Tools/Modeling/RotationTool.swift)将草图或选区转成命令。[草图编辑](../../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchEditTool.swift)借用 SwiftUI 任务，尺寸与轮廓按原命令和票据调用 `confirmSketch`。画布采集 Pencil 事件，[SketchEditor](../../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchEditor.swift) 核对触点、工具与坐标系，[PencilStroke](../../apps/ipad/Rad3D/Editor/Tools/Sketch/PencilStroke.swift) 调用共享识别。
+- [SketchProjection](../../apps/ipad/Rad3D/Editor/Tools/Sketch/Canvas/SketchProjection.swift) 统一草图点、标注向量与手柄定位。[SketchRenderer](../../apps/ipad/Rad3D/Editor/Tools/Sketch/Canvas/SketchRenderer.swift) 生成轮廓路径并绘制网格和轴，[画布](../../apps/ipad/Rad3D/Editor/Tools/Sketch/Canvas/SketchSurface+Drawing.swift) 负责叠层和临时反馈。设计系统持有 [DimensionPad](../../apps/ipad/Rad3D/DesignSystem/DimensionPad.swift) 及[计算与布局](../../apps/ipad/Rad3D/DesignSystem/SketchFloatingLayout.swift)。
+- [三维视口](../../apps/ipad/Viewport/Viewport.swift) 连接 SwiftUI 与 Metal。[输入](../../apps/ipad/Viewport/ViewportInput.swift) 记录轻点与拖动，[手势](../../apps/ipad/Viewport/PlateView+Gestures.swift) 负责导航互斥及中断。[绘制](../../apps/ipad/Viewport/PlateView+Rendering.swift) 共用显示与标识通道，[拾取](../../apps/ipad/Viewport/PlateView+Picking.swift) 读取命中，[选择](../../apps/ipad/Viewport/PlateView+Selection.swift) 经[策略适配](../../apps/ipad/Viewport/ViewportSelection.swift) 调用共享规则。
 - [历史工具](../../apps/ipad/Rad3D/Editor/Tools/Modeling/HistoryTool.swift)将撤销、重做交给 `EditorStore.history`，根据上下文恢复草图或更新相机，成功后写检查点。特征列表从绘制时的工程快照生成参数编辑命令，仍通过模型预演和确认。
 - 取消：模型 `cancelEditCommand()` 取消模型任务并 `resetModelPreviewState`，`stopProfilePair()` 清除配对预览；草图 `closeDimension()`、`closeProfileEdit()` 清除临时预览/校验状态；`PreparedOpen` 取消只清理临时副本。以上取消路径不调用非预览 `apply`/`applySketch`/`run` 或 `publishProject`，不写正式 `core`、`committed` 或项目文件。
 
@@ -40,6 +42,8 @@ ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁�
 `tests/core` 承载 31 个主机核心/几何/存储/API 测试，`tests/interaction` 承载 8 个共享交互测试，`tests/release/ipad_release_checks.py` 以 `ROOT` 指向仓库根；`tests/fixtures` 与 `docs/examples` 原位保留且字节不变。测试通过编译定义只读打开夹具；写盘与加锁测试使用临时目录、副本或构建目录，`docs/examples` 回放/STEP 输入不在源树写入。既有 `tests/fixtures/arch-p1.1-broken.rad3d.lock` 原位保留，`.gitignore` 忽略 `*.rad3d.lock`。
 
 ### ARCH-E4 Android JNI 注册与关闭顺序
+
+[画布入口](../../apps/android/README.md#画布开发入口)将事件、投影、会话、绘制与合成验证分开。Activity 在暂停时取消拖动，销毁前解除画布绑定。
 
 [NativeEngine.java](../../apps/android/app/src/main/java/org/rad3d/android/NativeEngine.java) 以 `System.loadLibrary("rad3d_android")` 加载库；[rad3d_jni.cpp](../../apps/android/app/src/main/cpp/rad3d_jni.cpp) 使用 `Java_org_rad3d_android_NativeEngine_native*` 导出符号名解析（无 `JNI_OnLoad`/`RegisterNatives`）。`nativeCreate`/`nativeOpen` 返回句柄；`NativeEngine.close()` 先清零 Java 句柄再调用 `nativeDestroy`，C++ `Engine` 析构先销毁活动 drag 再销毁 C API session；[MainActivity.java](../../apps/android/app/src/main/java/org/rad3d/android/MainActivity.java) 在 `onDestroy` 先取消活动拖动再关闭 engine，重置/重开先建立新 engine、关闭旧 engine 再替换。范围与限制见 [Android 读写范围](../reports/android-read-scope.md)、[M4 互读报告](../reports/m4-shared-picking-interop.md) 与 [多草图切换](../reports/android-sketch-switch.md)。
 

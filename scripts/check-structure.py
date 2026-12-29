@@ -1223,6 +1223,12 @@ class StructureChecker:
                 self.fail("android-boundary", f"apps/android/app/build.gradle missing {label}: {needle}")
         for rel in (
             "apps/android/app/src/main/java/org/rad3d/android/MainActivity.java",
+            "apps/android/app/src/main/java/org/rad3d/android/SketchView.java",
+            "apps/android/app/src/main/java/org/rad3d/android/SketchSession.java",
+            "apps/android/app/src/main/java/org/rad3d/android/SketchInput.java",
+            "apps/android/app/src/main/java/org/rad3d/android/SketchProjection.java",
+            "apps/android/app/src/main/java/org/rad3d/android/SketchRenderer.java",
+            "apps/android/app/src/main/java/org/rad3d/android/SketchProbe.java",
             "apps/android/app/src/main/java/org/rad3d/android/NativeEngine.java",
             "apps/android/app/src/main/java/org/rad3d/android/SelfTest.java",
         ):

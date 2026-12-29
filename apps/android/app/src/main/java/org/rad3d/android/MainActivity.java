@@ -209,7 +209,7 @@ public final class MainActivity extends Activity implements SketchView.Listener 
 
         if ("ui".equals(mode)) {
             view.post(() -> {
-                String report = view.runStylusProbe();
+                String report = SketchProbe.run(view, engine);
                 writeReport("ui-report.txt", report);
                 status.setText(report.startsWith("PASS")
                         ? "UI 探针通过 · 合成触笔历史批次 → 已提交 · revision " + engine.revision()
@@ -218,21 +218,7 @@ public final class MainActivity extends Activity implements SketchView.Listener 
         }
         if ("ui-cycle".equals(mode)) {
             view.post(() -> {
-                int start = engine.sketchId();
-                boolean startReadOnly = engine.isReadOnly();
-                boolean first = selectNextSketch();
-                int mid = engine.sketchId();
-                boolean midReadOnly = engine.isReadOnly();
-                String reason = engine.readOnlyReason();
-                boolean second = selectNextSketch();
-                int back = engine.sketchId();
-                boolean backReadOnly = engine.isReadOnly();
-                boolean pass = first && second && start != mid && back == start &&
-                        !startReadOnly && midReadOnly && !backReadOnly && !reason.isEmpty();
-                writeReport("ui-cycle-report.txt",
-                        (pass ? "PASS" : "FAIL") + " ui-sketch-cycle start=" + start +
-                        " mid=" + mid + " back=" + back + " midReadOnly=" +
-                        (midReadOnly ? 1 : 0) + " reason=" + reason + "\n");
+                writeReport("ui-cycle-report.txt", SketchProbe.cycle(view, engine, this::selectNextSketch));
             });
         }
     }
@@ -243,8 +229,14 @@ public final class MainActivity extends Activity implements SketchView.Listener 
     }
 
     @Override
-    protected void onDestroy() {
+    protected void onPause() {
         if (view != null) view.cancelActiveDrag();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (view != null) view.setEngine(null);
         if (engine != null) {
             engine.close();
             engine = null;

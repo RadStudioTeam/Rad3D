@@ -518,7 +518,7 @@ extension SketchSurface {
         guard verifyPointAndVertexDrags() else { return false }
         guard verifySolverAssistedDrag() else { return false }
         guard verifyTrimLimitations() else { return false }
-        guard verifyStrokeLiftProtection() else { return false }
+        guard verifyProjectionAndDrawing(), verifyInputOwnership(), verifyStrokeLiftProtection() else { return false }
         return true
     }
 
@@ -1369,6 +1369,136 @@ extension SketchSurface {
         let lineMid = lineView.screenPointForVertex(SketchUV(u:10, v:0).point)
         guard lineView.applyTrim(ProfileEdit(.trim), at:lineMid), lineTaps == 1, lineMoves == 0 else { return false }
         return true
+    }
+
+    static func verifyProjectionAndDrawing() -> Bool {
+        let view = SketchSurface(frame: CGRect(x: 0, y: 0, width: 720, height: 540))
+        var draft = Draft()
+        draft.center = CGPoint(x: -4, y: 10)
+        draft.offset = CGSize(width: 9, height: -6)
+        draft.snap = false
+        var writes = 0
+        view.model = Binding(get: { draft }, set: { _ in writes += 1 })
+        view.onStroke = { _ in writes += 1 }
+        view.onMove = { _ in writes += 1 }
+        let p = CGPoint(x: 6, y: 12)
+        func close(_ a: CGPoint, _ b: CGPoint) -> Bool {
+            hypot(a.x - b.x, a.y - b.y) < 1e-7
+        }
+        for angle in [CGFloat.zero, 0.52, -CGFloat.pi / 3, CGFloat.pi / 2] {
+            for zoom in [CGFloat(0.2), 1, 10] {
+                draft.rotation = angle
+                draft.scale = zoom
+                let transform = view.projection
+                let screen = view.screenPointForVertex(p)
+                if angle == .pi / 2, zoom == 1, !close(screen, CGPoint(x: 378, y: 309)) { return false }
+                let anchor = draft.canvasAnchor(view.bounds.size, point: SketchUV(p))
+                let delta = CGPoint(x: -33, y: 29)
+                guard close(screen, anchor), close(view.unsnappedWorld(screen), p),
+                      close(transform.offset(.zero, by: transform.vector(delta)), delta) else { return false }
+                let shifted = SketchProjection(draft, bounds: view.bounds.offsetBy(dx: 11, dy: -17))
+                guard close(shifted.project(p), CGPoint(x: screen.x + 11, y: screen.y - 17)) else { return false }
+            }
+        }
+        view.ink = [CGPoint(x: 140, y: 80), CGPoint(x: 210, y: 160)]
+        view.refreshStrokeFeedback()
+        guard let line = view.previewLine else { return false }
+        let points = view.ink
+        view.tip = "test"
+        for _ in 0..<2 {
+            _ = UIGraphicsImageRenderer(size: view.bounds.size).image { _ in view.draw(view.bounds) }
+        }
+        guard let repeated = view.previewLine else { return false }
+        guard writes == 0, points == view.ink, view.tip == "test",
+              close(line.0, repeated.0), close(line.1, repeated.1) else { return false }
+        view.cancel()
+        draft = Draft()
+        draft.snap = true
+        let empty = draft
+        guard let pick = draft.applySplineStroke(mode: .fit, stroke: [
+            SketchUV(u: 0, v: 40), SketchUV(u: 10, v: 48),
+            SketchUV(u: 25, v: 44), SketchUV(u: 40, v: 52)]) else { return false }
+        view.splineMode = true
+        view.document = ObjectIdentifier(view)
+        guard view.input.begin(ObjectIdentifier(view), pencil: true, in: view.inputContext,
+                               orbiting: false, navigating: false) else { return false }
+        view.splineExtension = (pick, true)
+        view.splineMoved = true
+        view.ink = [CGPoint(x: 40, y: 52), CGPoint(x: 50, y: 36),
+                    CGPoint(x: 60, y: 41), CGPoint(x: 70, y: 24)].map(view.screenPointForVertex)
+        view.refreshSplineFeedback()
+        guard view.visibleSpline != nil else { return false }
+        view.tip = "preserve"
+        let snap = view.liveSnapPoint
+        for _ in 0..<2 {
+            _ = UIGraphicsImageRenderer(size: view.bounds.size).image { _ in view.draw(view.bounds) }
+        }
+        guard view.tip == "preserve", view.liveSnapPoint == snap, writes == 0 else { return false }
+        draft = empty
+        view.document = ObjectIdentifier(view.input)
+        _ = UIGraphicsImageRenderer(size: view.bounds.size).image { _ in view.draw(view.bounds) }
+        return view.visibleSpline == nil && view.splineStrokePoints().isEmpty && writes == 0
+    }
+
+    static func verifyInputOwnership() -> Bool {
+        let view = SketchSurface(frame: CGRect(x: 0, y: 0, width: 960, height: 720))
+        var sample = Draft()
+        view.model = Binding(get: { sample }, set: { sample = $0 })
+        var writes = 0
+        view.onStroke = { _ in writes += 1 }
+        view.onMove = { _ in writes += 1 }
+        let input = view.input
+        let pen = ObjectIdentifier(view)
+        let other = ObjectIdentifier(input)
+        view.document = pen
+        let initial = view.inputContext
+        guard let pan = view.panGesture, let pinch = view.pinchGesture, let rotate = view.rotateGesture,
+              !input.begin(pen, pencil: true, in: initial, orbiting: true, navigating: false),
+              !input.begin(pen, pencil: true, in: initial, orbiting: false, navigating: true),
+              !input.begin(other, pencil: false, in: initial, orbiting: false, navigating: false),
+              input.begin(pen, pencil: true, in: initial, orbiting: false, navigating: false),
+              !input.begin(other, pencil: true, in: initial, orbiting: false, navigating: false),
+              !view.gestureRecognizerShouldBegin(pan), !view.gestureRecognizerShouldBegin(pinch),
+              !view.gestureRecognizerShouldBegin(rotate), !input.owns(other, in: initial) else { return false }
+        input.append(.zero, time: 1)
+        input.append(CGPoint(x: 0.1, y: 0), time: 2)
+        input.append(CGPoint(x: 80, y: 4), time: 1.5)
+        input.append(CGPoint(x: 25, y: 0), time: 3)
+        guard view.validateStroke(pen), input.ink.count == 2 else { return false }
+        view.document = other
+        guard !view.validateStroke(pen), !input.active, input.ink.isEmpty else { return false }
+        for change in 0..<5 {
+            guard input.begin(pen, pencil: true, in: view.inputContext, orbiting: false, navigating: false) else { return false }
+            input.append(.zero, time: 1)
+            input.append(CGPoint(x: 40, y: 20), time: 2)
+            switch change {
+            case 0: sample.rotation += 0.5
+            case 1: view.revision += 1
+            case 2: view.primitive = .circle
+            case 3: view.bounds.size.width += 12
+            default: view.interruptStroke()
+            }
+            guard !view.validateStroke(pen), !input.active, input.ink.isEmpty,
+                  !view.completeFreehandStroke(tipPoint: .zero), writes == 0 else { return false }
+        }
+        view.primitive = .slot
+        for change in 0..<3 {
+            let a = CGPoint(x: 250, y: 210)
+            view.beginPrimitive(.slot, at: a)
+            view.updatePrimitive(.slot, at: CGPoint(x: 420, y: 210), finish: true)
+            view.cancel()
+            sample.offset.width += 4
+            view.resetConstructionIfNeeded()
+            guard view.constructionBase != nil else { return false }
+            switch change {
+            case 0: view.document = pen
+            case 1: sample.id += 1
+            default: view.revision += 1
+            }
+            view.resetConstructionIfNeeded()
+            guard view.constructionBase == nil, view.firstTap == nil, view.arcPoint == nil else { return false }
+        }
+        return sample.profiles.isEmpty && writes == 0
     }
 
     static func verifyStrokeLiftProtection() -> Bool {

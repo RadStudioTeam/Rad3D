@@ -40,6 +40,7 @@ struct SketchPad: UIViewRepresentable {
     var onMove: (SketchCommand) -> Void
     var editing: Bool
     var revision: UInt64
+    let document: ObjectIdentifier
     var onToolTap: ((SketchPick?, SketchUV) -> Void)?
     var toolActive = false
     var toolInput: ProfileEdit?
@@ -60,6 +61,7 @@ struct SketchPad: UIViewRepresentable {
         view.moving = $moving
         view.onMove = onMove
         view.editing = editing
+        view.document = document
         view.revision = revision
         view.shortcut = shortcut
         view.onStroke = onStroke
@@ -70,12 +72,13 @@ struct SketchPad: UIViewRepresentable {
         view.toolActive = toolActive
         view.toolInput = toolInput
         view.onHandle = onHandle
-        view.resetConstructionIfNeeded(revision)
         view.primitive = toolActive || draft.paused ? nil : primitive
         view.projectionEdges = projectionEdges
         view.showGrid = showGrid
         view.splineMode = splineMode
         view.splineKind = splineKind
+        view.resetConstructionIfNeeded()
+        view.invalidateExpiredFeedback()
         view.onSplineStroke = onSplineStroke
         view.onSolverMovePreview = onSolverMovePreview
         view.allowsOrbit3D = allowsOrbit3D
@@ -197,38 +200,44 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     var pendingMove: SketchCommand?
     weak var stroke: UITouch?
-    var ink: [CGPoint] = []
+    var document: ObjectIdentifier?
+    let input = SketchEditor()
+    var ink: [CGPoint] {
+        get { input.ink }
+        set { input.ink = newValue }
+        _modify { yield &input.ink }
+    }
+    var inputContext: SketchEditor.Context {
+        let draft = d
+        return .init(document: document, revision: revision, sketch: draft.id, plane: draft.plane,
+                     bounds: bounds, center: draft.center, offset: draft.offset,
+                     scale: draft.scale, rotation: draft.rotation, primitive: primitive,
+                     tool: toolInput?.tool, spline: splineMode ? splineKind : nil,
+                     editing: editing, paused: draft.paused, toolActive: toolActive)
+    }
     var splineDownPoint: CGPoint?
     var splineMoved = false
+    var splineFeedback: (draft: Draft, pick: SketchPick)?
+    var visibleSpline: (draft: Draft, pick: SketchPick)? {
+        guard splineMode, splineMoved, input.matches(inputContext) else { return nil }
+        return splineFeedback
+    }
     var splineExtension: (pick: SketchPick, atEnd: Bool)?
     var splineDrag: SplineDrag?
-    var tracker = PencilArcTracker()
+    var tracker: PencilArcTracker { input.tracker }
     var displayedCurve: PencilStroke?
-    var arcStart: CGPoint?
+    var previewLine: (CGPoint, CGPoint)?
     var tip = ""
     var d: Draft { model?.wrappedValue ?? Draft() }
-    var scale: CGFloat { max(0.001, min(bounds.width, bounds.height) / 120 * d.scale) }
-    var pivot: CGPoint { CGPoint(x: bounds.midX + d.offset.width, y: bounds.midY + d.offset.height) }
-
-    // Base (unrotated) screen point used while the drawing context is rotated.
-    func screen(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: bounds.midX + d.offset.width + (p.x - d.center.x) * scale,
-                y: bounds.midY + d.offset.height - (p.y - d.center.y) * scale)
-    }
+    var projection: SketchProjection { SketchProjection(d, bounds: bounds) }
+    var scale: CGFloat { projection.scale }
+    var pivot: CGPoint { projection.pivot }
+    func screen(_ p: CGPoint) -> CGPoint { projection.base(p) }
     func screen(_ p: SketchUV) -> CGPoint { screen(p.point) }
-
-    // View (touch) point of a base screen point under the sketch rotation.
-    func viewPoint(_ base: CGPoint, rotation: CGFloat) -> CGPoint {
-        let dx = base.x - pivot.x, dy = base.y - pivot.y
-        let c = cos(rotation), s = sin(rotation)
-        return CGPoint(x: pivot.x + dx * c - dy * s, y: pivot.y + dx * s + dy * c)
-    }
-
-    // Inverse of both the y flip and the canvas rotation.
-    func localPoint(_ p: CGPoint) -> CGPoint {
-        let dx = p.x - pivot.x, dy = p.y - pivot.y
-        let c = CGFloat(cos(-d.rotation)), s = CGFloat(sin(-d.rotation))
-        return CGPoint(x: pivot.x + dx * c - dy * s, y: pivot.y + dx * s + dy * c)
+    func viewPoint(_ base: CGPoint, rotation: CGFloat) -> CGPoint { projection.rotate(base, by: rotation) }
+    func localPoint(_ p: CGPoint) -> CGPoint { projection.rotate(p, by: -d.rotation) }
+    func displaySamples(_ profile: SketchProfile, _ edge: Int) -> [SketchUV] {
+        SketchRenderer(projection: projection).displaySamples(profile, edge)
     }
     // Keep the visible grid and both ends of a new line on one 1–2–5 scale.
     var gridStep: CGFloat { Draft.gridInterval(scale) }
@@ -359,12 +368,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         if dy == 0 { return (a,CGPoint(x:b.x,y:a.y),.horizontal) }
         return (a,b,nil)
     }
-    func unsnappedWorld(_ p: CGPoint) -> CGPoint {
-        let local = localPoint(p)
-        let ox = bounds.midX + d.offset.width, oy = bounds.midY + d.offset.height
-        return CGPoint(x: d.center.x + (local.x - ox) / scale,
-                       y: d.center.y - (local.y - oy) / scale)
-    }
+    func unsnappedWorld(_ p: CGPoint) -> CGPoint { projection.world(p) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -377,6 +381,8 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         backgroundColor = SketchStyle.Surface.canvas
         NotificationCenter.default.addObserver(self, selector: #selector(appearanceDidChange),
                                                name: .rad3dAppearanceDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(interruptStroke),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
         let pen = UIPencilInteraction()
         pen.delegate = self
         addInteraction(pen)
@@ -423,6 +429,21 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         dismissPointCoordinateEdit()
     }
 
+    func invalidateExpiredFeedback() {
+        guard input.active, !input.matches(inputContext) else { return }
+        // Do not publish a binding change during SwiftUI's updateUIView.
+        Task { @MainActor [weak self] in
+            guard let self, self.input.active, !self.input.matches(self.inputContext) else { return }
+            self.resetConstruction()
+            self.cancel()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { interruptStroke() }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         validatePointCoordinatePad()
@@ -455,7 +476,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         }
     }
     var isPencilInteractionActive: Bool {
-        stroke != nil || drag != nil || handleDrag != nil || splineDrag != nil ||
+        input.active || stroke != nil || drag != nil || handleDrag != nil || splineDrag != nil ||
             movingPoint != nil || labelDrag != nil || trimStart != nil
     }
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -481,6 +502,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         dismissPointCoordinateEdit()
         labelDrag = nil
         primitivePreview = nil
+        if movingPoint != nil { moving?.wrappedValue = nil }
         movingPoint = nil
         ellipseAxis = nil
         if rectangleHandle != nil || slotHandle != nil || polygonHandle != nil, moving?.wrappedValue != nil { moving?.wrappedValue = nil }
@@ -505,15 +527,15 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         splineDrag = nil
         splineDownPoint = nil
         splineMoved = false
+        splineFeedback = nil
         splineExtension = nil
         if drag != nil { moving?.wrappedValue = nil; drag = nil }
         dragSnap = nil
         pendingMove = nil
         stroke = nil
-        tracker = PencilArcTracker()
+        input.reset()
+        previewLine = nil
         displayedCurve = nil
-        arcStart = nil
-        ink.removeAll(keepingCapacity:true)
         tip = ""
         liveSnapPoint = nil
         liveSnapGuide = nil
@@ -879,7 +901,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
 
     @objc func panCanvas(_ g: UIPanGestureRecognizer) {
-        guard pointPadHost == nil, drag == nil, stroke?.type != .pencil, !isOrbit3DActive else {
+        guard pointPadHost == nil, !isPencilInteractionActive, !isOrbit3DActive else {
             g.setTranslation(.zero, in: self); return
         }
         cancel()
@@ -890,7 +912,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         model?.wrappedValue = m
     }
     @objc func zoom(_ g: UIPinchGestureRecognizer) {
-        guard pointPadHost == nil, drag == nil, stroke?.type != .pencil, !isOrbit3DActive else {
+        guard pointPadHost == nil, !isPencilInteractionActive, !isOrbit3DActive else {
             g.scale = 1; return
         }
         cancel()
@@ -899,7 +921,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     }
     @objc func rotateCanvas(_ g: UIRotationGestureRecognizer) {
         defer { g.rotation = 0 }
-        guard pointPadHost == nil, drag == nil, stroke == nil || stroke?.type != .pencil, !isOrbit3DActive else { return }
+        guard pointPadHost == nil, !isPencilInteractionActive, !isOrbit3DActive else { return }
         var m = d
         m.rotation += g.rotation
         model?.wrappedValue = m
@@ -1273,29 +1295,32 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
         return screenPointForVertex(vertex)
     }
 
-    func screenPointForVertex(_ vertex: CGPoint) -> CGPoint {
-        let v = screen(vertex)
-        let x = v.x-pivot.x, y = v.y-pivot.y
-        return CGPoint(x:pivot.x+x*cos(d.rotation)-y*sin(d.rotation),
-                       y:pivot.y+x*sin(d.rotation)+y*cos(d.rotation))
-    }
+    func screenPointForVertex(_ vertex: CGPoint) -> CGPoint { projection.project(vertex) }
 
     func collect(_ pen: UITouch, _ event: UIEvent?) {
         for touch in event?.coalescedTouches(for: pen) ?? [pen] {
             let p = touch.preciseLocation(in: self)
-            // Keep ink in view coordinates; world(_:) inverts the canvas
-            // rotation, while draw() maps it into the rotated sketch context.
-            if let last = ink.last, hypot(last.x - p.x, last.y - p.y) < 0.5 { continue }
-            ink.append(p)
+            input.append(p, time: touch.timestamp)
         }
-        if let first = ink.first, let last = ink.last {
-            if arcStart == nil { arcStart = anchor(first) }
-            let start = arcStart ?? first
-            var end = anchor(last)
-            if end == start { end = last }
-            tracker.update(ink,start:start,tip:end)
-        }
+        input.track(anchor: anchor)
+        refreshStrokeFeedback()
         setNeedsDisplay()
+    }
+
+    func refreshStrokeFeedback() {
+        displayedCurve = tracker.result
+        previewLine = nil
+        switch displayedCurve {
+        case .arc, .circle:
+            tip = ""
+            liveSnapPoint = nil
+            liveSnapGuide = nil
+        default:
+            if ink.count > 1, let first = ink.first, let last = ink.last {
+                let (a, b, _) = lineGeometry(first, last)
+                previewLine = (a, b)
+            }
+        }
     }
 
     // Selected splines expose editable structure: fit knots with in/out
@@ -1364,6 +1389,7 @@ final class SketchSurface: UIView, UIPencilInteractionDelegate, UIGestureRecogni
     var movingPoint: Int?
     var primitiveBadge: (String, CGPoint)?
     var primitivePreview: Draft?
+    var constructionOwner: SketchEditor.Construction?
     var constructionBase: (SketchUV, SketchUV)?
     var firstTap: SketchUV?
     var arcPoint: SketchUV?

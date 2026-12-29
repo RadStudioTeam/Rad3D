@@ -109,11 +109,12 @@ else:
             continue
         scan(relative)
 scan("Verification/SketchSurface+Verification.swift")
-scan("Editor/WorkspaceControls.swift", "struct SketchInspector:", "struct DimensionPad:")
+scan("Editor/WorkspaceControls.swift", "struct SketchInspector:", "// MARK: - Compact workspace chrome")
 scan("Editor/WorkspaceControls.swift", "struct SketchOverlay:", "// MARK: - Plane-turn sketch entry")
 # Left rail chrome between RailLabel and ViewCube keeps neutral chrome backgrounds
 # outside canvas tokens; tool controls inside it use SketchStyle.Chrome tokens.
-scan("Editor/WorkspaceControls.swift", "struct DimensionPad:", "// MARK: - Compact workspace chrome")
+scan("DesignSystem/DimensionPad.swift")
+scan("DesignSystem/SketchFloatingLayout.swift")
 scan("Editor/WorkspaceControls.swift", "// MARK: - Plane-turn sketch entry", "struct ExtrusionDimension:")
 scan("Editor/WorkspaceControls.swift", "struct ExtrusionDimension:", "private enum RailHeightKey:")
 scan("Editor/WorkspaceControls.swift", "struct ToolRailItem:", "struct ShapeInspector:")
