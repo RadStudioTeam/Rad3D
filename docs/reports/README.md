@@ -43,7 +43,7 @@
 - [ARCH-P0.3 补充：拓扑与尺寸夹具复现](arch-p0.3-topology-readback.md)
 - [ARCH-P2.1 模型身份、依赖图与工程副本验收](arch-p2.1-dependency-graph.md)
 - [ARCH-P2 持久引用、工程格式、重建与集成验收](arch-p2-references.md)
-- [ARCH-P3 共享建模事务验收](arch-p3-transactions.md)
+- [ARCH-P3 共享建模事务验收](arch-p3-transactions.md) · `db5263d`，含 TX01–TX12、双端长稳与 CI
 - [ARCH-P1.1 移动端失败特征修复流程](arch-p1.1-broken-repair.md)
 - [Android 多草图切换与只读提示（AND-1 增量）](android-sketch-switch.md)
 

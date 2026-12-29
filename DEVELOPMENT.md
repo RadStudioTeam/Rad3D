@@ -4,7 +4,7 @@
 
 从仓库根目录执行。当前长期开发分支为 `develop`。第一次贡献推荐先跑不依赖移动 SDK 的共享交互测试。产品支持范围与发布状态见 [STATUS](STATUS.md)；工程重构各批验收、E7 交接与未解除阻塞以[执行计划](docs/engineering/plan.md)为准。CMake 版本号及历史 Windows 版本不代表移动产品版本。
 
-涉及建模事务时，先核对[现有工程入口](docs/engineering/structure.md)和 [P3 事务设计](docs/decisions/0004-modeling-transactions.md)。拟议的命令、目录与测试只有在[执行计划](docs/engineering/plan.md)记录实施后才可作为开发依赖。
+涉及建模事务时，先核对[现有工程入口](docs/engineering/structure.md)和 [P3 事务设计](docs/decisions/0004-modeling-transactions.md)。按[执行计划](docs/engineering/plan.md)核对范围。主机构建后执行 `ctest --test-dir build/docs-host -R "^geometry.transactions$" --no-tests=error --output-on-failure`，再执行 `bash scripts/test-transaction-delivery.sh build/docs-host`，后一步需要 Gmsh 和前一步的导出物。接入客户端前先读[分流例外和会话生命周期](docs/reports/arch-p3-transactions.md#p37-适配与-p4-接手)。
 
 ## 1. 最小可运行路径
 
