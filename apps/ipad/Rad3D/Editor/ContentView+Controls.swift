@@ -24,6 +24,7 @@ extension ContentView {
     }
 
     func closeProfileEdit() {
+        cancelSketchPreview(.profile)
         profileEdit = nil
         validatedEdit = nil
         profilePreview = nil
@@ -32,20 +33,25 @@ extension ContentView {
 
     func profilePanel(_ input: ProfileEdit, _ active: Draft) -> some View {
         ProfileHandleControls(input: Binding(get:{ profileEdit ?? input }, set:{ profileEdit = $0 }),
-                         draft:active, message:profileError, ready:validatedEdit == input && !busy,
+                         draft:active, message:profileError, ready:validatedEdit == input && sketchTool?.kind == .profile && sketchTool?.current(in: editor) == true && !busy,
                          detach: {
                              guard let p = input.pattern, !busy else { return }
                              closeProfileEdit()
                              editActiveSketch(SketchCommand(action:"unlinkPattern",id:active.id,patternId:p.id),
                                               hint:AppText.text("Detached and kept all instances"))
                          }, cancel:closeProfileEdit) {
-            guard validatedEdit == input, let command = input.command(active) else { return }
+            guard !busy, profileEdit == input, validatedEdit == input, let command = input.command(active),
+                  let tool = sketchTool, tool.kind == .profile, tool.take(in: editor) else { return }
             closeProfileEdit()
-            editActiveSketch(command, hint:AppText.format("%@ done", input.tool.title), clearPicks:input.tool != .translate || input.copyOriginal)
+            editActiveSketch(command, hint:AppText.format("%@ done", input.tool.title), clearPicks:input.tool != .translate || input.copyOriginal, proposal:tool)
         }
         .onChange(of:committed.revision) { _ in closeProfileEdit() }
+        .id(sketchBaseline)
         .task(id:input) {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, profileEdit == input else { return }
+            let tool = SketchEditTool(.profile, in: editor)
+            sketchTool = tool
+            profilePreview = nil
             validatedEdit = nil
             profileError = nil
             guard let command = input.command(active) else {
@@ -55,13 +61,12 @@ extension ContentView {
                 return
             }
             do {
-                let baseRevision = committed.revision
-                let result = try await session.applySketch(command, previewOnly:true, baseRevision:baseRevision)
-                guard !Task.isCancelled, profileEdit == input, committed.revision == baseRevision,
+                let result = try await tool.preview(command, in: editor)
+                guard !Task.isCancelled, profileEdit == input, tool.current(in: editor),
                       let preview = result.sketches.first(where:{ $0.id == active.id }) else { return }
                 profilePreview = preview
                 validatedEdit = input
-            } catch { if !Task.isCancelled && profileEdit == input { profilePreview = nil; profileError = localizedCoreMessage(error) } }
+            } catch { if !Task.isCancelled && tool.current(in: editor) && profileEdit == input { profilePreview = nil; profileError = localizedCoreMessage(error) } }
         }
     }
 
@@ -304,17 +309,16 @@ extension ContentView {
             ForEach([false,true], id:\.self) { redo in
                 let available = redo ? committed.canRedo : committed.canUndo
                 let allowed = active.map { d in
-                    !sketchOverlayOpen && (redo ? d.id != 0 || d.firstStrokeRedoID != nil : d.id != 0 && !d.profiles.isEmpty)
+                    !sketchOverlayOpen && HistoryTool.sketchID(d, redo: redo) != nil
                 } ?? true
                 Button {
-                    if active != nil { undoSketch(redo:redo) }
-                    else { runModel(ModelEdit(op:redo ? .redo : .undo)) }
+                    stepHistory(redo: redo, active: active)
                 } label: {
                     ToolRailItem(title: redo ? AppText.text("Redo") : AppText.text("Undo"),
                                  systemImage: redo ? "arrow.uturn.forward.circle" : "arrow.uturn.backward.circle")
                 }
                 .accessibilityLabel(redo ? AppText.text("Redo") : AppText.text("Undo"))
-                .disabled(busy || !available || !allowed)
+                .disabled(busy || saving || !available || !allowed)
             }
         }
     }
@@ -926,7 +930,7 @@ extension ContentView {
     }
 
     func modelConfirmEnabled(_ cmd: ModelEdit) -> Bool {
-        guard !busy, !saving, failure == nil, preview != nil, previewedEdit == cmd, edit == cmd else { return false }
+        guard !busy, !saving, failure == nil, RotationTool.valid(cmd), preview != nil, previewedEdit == cmd, edit == cmd else { return false }
         if cmd.capFeature != 0 && (cmd.amount <= 0 || cmd.faceDisplacement == 0) { return false }
         if cmd.op.directSolid { return validatedSolid == cmd }
         if cmd.op == .move && (pointMove || cmd.vector == .zero) { return false }
@@ -1478,6 +1482,7 @@ extension ContentView {
     }
 
     var objectTooltip: some View {
+        let historySource = editor.origin
         let features = committed.items.filter { $0.feature != 0 }
         let maxScrollHeight = min(480, max(200, canvasSize.height - SketchStyle.Chrome.topBarClearance - 110))
         let panelWidth = min(360, max(280, canvasSize.width - 24))
@@ -1673,9 +1678,9 @@ extension ContentView {
                 }
                 ForEach(features) { item in
                     if let op = item.operation {
-                        let editable = [Operation.extrude,.join,.cut,.chamfer,.fillet,.width,.height,.diameter,.pushPull].contains(op)
+                        let editable = HistoryTool.feature(item) != nil
                         Button {
-                            editFeature(item)
+                            editFeature(item, from: historySource)
                         } label: {
                             HStack {
                                 Text("\(item.feature)  \(op.label)")

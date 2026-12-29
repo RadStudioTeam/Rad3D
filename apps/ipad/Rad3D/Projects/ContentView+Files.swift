@@ -22,7 +22,10 @@ extension ContentView {
         Task { @MainActor in
             defer {
                 busy = false
-                if savingOperation { saving = false }
+                if savingOperation {
+                    saving = false
+                    if !lastSaveFailed { refreshSavedPreview() }
+                }
             }
             do { try await work() }
             catch {
@@ -38,12 +41,18 @@ extension ContentView {
     }
 
     func checkpoint(force: Bool = false) async {
-        do {
-            let list = try await session.checkpoint(title, force: force)
-            recoveries = list
-            recoveryRevision = await session.recoverySnapshotRevision()
+        let owner = ProjectCoordinator(session: session, state: committed)
+        receiveCheckpoint(await owner.checkpoint(title, force: force))
+    }
+
+    func receiveCheckpoint(_ reply: ProjectCoordinator.CheckpointReply) {
+        guard reply.owner.matches(session, committed) else { return }
+        switch reply.result {
+        case .success(let saved):
+            recoveries = saved.urls
+            recoveryRevision = saved.revision
             recoveryFailed = false
-        } catch {
+        case .failure:
             recoveryFailed = true
             message = ""
         }
@@ -58,6 +67,26 @@ extension ContentView {
         performFile(allowPreview: true, savingOperation: true) {
             try await saveCurrent(filename, updating: updating, independent: independent)
         }
+    }
+
+    // A successful save changes the core baseline. Never confirm a snapshot
+    // from before the write, even when the visible revision did not change.
+    func refreshSavedPreview() {
+        let active = edit
+        let pair = pairMode
+        let pull = pulling ? dragCommand : nil
+        editor.previews.cancelAll()
+        sketchTool = nil
+        sketchBaseline = UUID()
+        preview = nil
+        previewedEdit = nil
+        validatedSolid = nil
+        pairPreview = nil
+        pairBusy = false
+        dragState = nil
+        if pair { updatePairPreview() }
+        else if let active { updateModelPreview(active) }
+        else if let pull { pullFace(pull, finished: false) }
     }
 
     func saveCurrent(_ filename: String, updating: Bool, independent: Bool = false) async throws {
@@ -111,21 +140,17 @@ extension ContentView {
                 try await Task.sleep(nanoseconds: 20_000_000)
             }
         }
-        let state: PlateState
-        let values: [[String]]
-        if let url {
-            (state, values) = try await session.load(url)
-        } else {
-            session = PlateSession()
-            state = PlateState()
-            values = [["80","50","6"],["40","25","10"],["3"]]
-        }
-        adoptProject(state, values: values, url: url, enterWorkspace: enterWorkspace)
+        guard !strokeDrainerRunning else { throw FileIssue.message(.busy) }
+        let owner = ProjectCoordinator(session: session, state: committed)
+        let opened = try await owner.prepare(url)
+        try Task.checkCancellation()
+        try owner.validate(session, committed)
+        editor.install(opened.session, state: opened.state)
+        adoptProject(opened.state, values: opened.values, url: url, enterWorkspace: enterWorkspace)
     }
 
     func adoptProject(_ state: PlateState, values: [[String]], url: URL?, enterWorkspace: Bool = true) {
         lastSystemProject = nil
-        committed = state
         resetTransientEditingState()
         draft = nil
         lastStableDraft = nil
@@ -201,6 +226,7 @@ extension ContentView {
             message = FileText.finishEdit.text
             return
         }
+        let owner = ProjectCoordinator(session: session, state: committed)
         openingSource = source
         performFile {
             defer { if incoming == nil { openingSource = nil } }
@@ -217,6 +243,7 @@ extension ContentView {
             }
             defer { if incoming == nil { staged.removeCopy() } }
             guard !hasActiveFileEdit else { throw FileIssue.message(.finishEdit) }
+            try owner.validate(session, committed)
             // A second system delivery can arrive after the first import
             // completed. Compare the two private files, never a provider URL.
             if picker == nil, staged.mode == .project, hasEnteredWorkspace, !dirty,
@@ -239,21 +266,10 @@ extension ContentView {
                 try await appendStep(staged.url)
                 return
             }
-            let candidate = PlateSession()
-            let state: PlateState
-            let values: [[String]]
-            do {
-                switch staged.mode {
-                case .project:
-                    (state, values) = try await candidate.load(staged.url)
-                case .step:
-                    state = try await candidate.importStep(from: staged.url)
-                    values = [["80","50","6"],["40","25","10"],["3"]]
-                }
-            } catch { throw FileIssue.diagnostic(.invalidData, error) }
+            let prepared = try await owner.prepare(staged, systemSource: picker == nil ? source : nil)
+            try Task.checkCancellation()
+            try owner.validate(session, committed)
             guard !hasActiveFileEdit else { throw FileIssue.message(.finishEdit) }
-            let prepared = PreparedOpen(systemSource: picker == nil ? source : nil,
-                                        document: staged, session: candidate, state: state, values: values)
             if dirty {
                 incoming = prepared
                 name = title
@@ -286,6 +302,7 @@ extension ContentView {
                 openingSource = nil
             }
             guard !hasActiveFileEdit else { throw FileIssue.message(.finishEdit) }
+            try prepared.owner.validate(session, committed)
             if saveFirst {
                 try await saveCurrent(file == nil ? name : title, updating: file != nil)
                 guard !dirty else { throw FileIssue.message(.changed) }
@@ -295,16 +312,14 @@ extension ContentView {
     }
 
     func installDocument(_ prepared: PreparedOpen) async throws {
-        // The staged bytes have already produced a complete snapshot. No throwing
-        // load or directory refresh is left after publishing the private copy.
-        let local: URL?
-        if prepared.document.mode == .project {
-            local = try await prepared.session.publishProject(prepared.document)
-        } else {
-            local = nil
-        }
-        session = prepared.session
-        adoptProject(prepared.state, values: prepared.values, url: local)
+        // A successful move transfers ownership to the library. If the workspace
+        // changed during publication, retain the imported file but do not adopt it.
+        try Task.checkCancellation()
+        try prepared.owner.validate(session, committed)
+        let local = try await prepared.publish()
+        try prepared.owner.validate(session, committed)
+        editor.install(prepared.opened.session, state: prepared.opened.state)
+        adoptProject(prepared.opened.state, values: prepared.opened.values, url: local)
         if let local {
             if let source = prepared.systemSource { lastSystemProject = (source, committed.id) }
             projects.insert(local, at: 0)
@@ -319,10 +334,9 @@ extension ContentView {
     func appendStep(_ url: URL) async throws {
         let before = committed.bodies.count
         let state: PlateState
-        do { state = try await session.importStep(from: url) }
+        do { state = try await editor.appendStep(url) }
         catch { throw FileIssue.diagnostic(.invalidData, error) }
         lastSystemProject = nil
-        committed = state
         resetTransientEditingState()
         draft = nil
         lastStableDraft = nil
@@ -750,11 +764,11 @@ extension ContentView {
                 return true
             }
             if ext == "step" {
-                let state = try await PlateSession().importStep(from: url)
+                let state = try await DocumentSession().importStep(from: url)
                 return !state.bodies.isEmpty && state.volume > 0
             }
             if ext == "stl" {
-                let state = try await PlateSession().importSTL(from: url)
+                let state = try await DocumentSession().importSTL(from: url)
                 return !state.bodies.isEmpty
             }
             return false
@@ -883,10 +897,11 @@ extension ContentView {
             guard !sameBody.isEmpty, sameBody.count == sel.ids.count else { return }
             updated.data = sameBody.map { Double($0.y) }.sorted()
             if cmd.op == .offsetFaces { updated.face = Int32(sameBody[0].y) }
-        } else if cmd.op == .rotateEdge && sel.kind == .edge && sel.ids.count == 1 {
-            guard let edge = sel.ids.first else { return }
-            updated.body = Int32(edge.x)
-            updated.data = [Double(edge.y)]
+        } else if cmd.op == .rotateEdge {
+            if !RotationTool.selectAxis(sel, for: &updated) {
+                updated.data = []
+                resetModelPreviewState(clearPair: false)
+            }
         } else {
             return
         }
@@ -896,7 +911,7 @@ extension ContentView {
     /// A preview command that is safe to run. Moving a zero vector and an
     /// unanchored align cannot preview; a zero inline distance is also invalid.
     func previewable(_ command: ModelEdit?) -> ModelEdit? {
-        guard let command, !busy, !saving,
+        guard let command, !busy, !saving, ExtrusionTool.validExtent(command), RotationTool.valid(command),
               command.repairInput == nil || command.repairChoice != nil,
               !(command.op == .align && command.data.isEmpty),
               !(command.op == .move && command.vector == .zero) else { return nil }

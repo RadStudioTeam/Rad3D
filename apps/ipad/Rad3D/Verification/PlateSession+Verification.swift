@@ -4,7 +4,7 @@ import UIKit
 
 #if !UI_PREVIEW
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
-extension PlateSession {
+extension DocumentSession {
     // Save a real independent project, then exercise a guarded overwrite
     // against its own baseline. Never change the editing session's receipt.
     func writeSoakSlot(_ url: URL) throws -> (String, UInt64) {
@@ -46,6 +46,48 @@ extension PlateSession {
         return restored
     }
 
+    @MainActor
+    private static func verifySketchReview(_ command: SketchCommand, original: DocumentSession,
+                                            base: PlateState, draft: Draft) async throws -> Bool {
+        let store = EditorStore()
+        store.install(original, state: base)
+        let expired = SketchEditTool(.profile, in: store)
+        _ = try await expired.preview(command, in: store)
+        let other = DocumentSession()
+        var fresh = draft
+        fresh.id = 0
+        let opened = try await other.applySketch(.put(fresh))
+        store.install(other, state: opened)
+        guard opened.revision == base.revision, !expired.take(in: store) else { return false }
+        let source = store.origin
+        do {
+            _ = try await store.sketch(command, from: source, proposal: expired)
+            return false
+        } catch is CancellationError {}
+        let steps = await other.historyStats().steps
+        let stale = SketchEditTool(.profile, in: store)
+        _ = try await stale.preview(command, in: store)
+        let invalid = SketchEditTool(.profile, in: store)
+        _ = try await invalid.preview(command, in: store)
+        guard !stale.take(in: store), invalid.take(in: store) else { return false }
+        do {
+            _ = try await store.sketch(.put(fresh), from: source, proposal: invalid)
+            return false
+        } catch is CancellationError {}
+        let valid = SketchEditTool(.profile, in: store)
+        let shown = try await valid.preview(command, in: store)
+        guard await other.historyStats().steps == steps, valid.take(in: store), !valid.take(in: store) else { return false }
+        let saved = try await store.sketch(command, from: source, proposal: valid)
+        guard shown.sketches.first?.profiles.first?.start.u == -7,
+              saved.sketches.first?.profiles.first?.start.u == -7,
+              await other.historyStats().steps == steps + 1 else { return false }
+        do {
+            _ = try await other.confirmSketch(command, revision: opened.revision, ticket: valid.ticket.id)
+            return false
+        } catch is CancellationError {}
+        return await original.historyStats().steps == steps
+    }
+
     func verifyProfileTools() async throws -> Bool {
         var d = Draft()
         let size = CGSize(width:800,height:600)
@@ -68,7 +110,7 @@ extension PlateSession {
             guard (256...544).contains(pad.x), (148...452).contains(pad.y),
                   abs(point.x-pad.x)>148 || abs(point.y-pad.y)>148 else { return false }
         }
-        let cells = PlateSession()
+        let cells = DocumentSession()
         var circles = Draft()
         circles.name = "同心圆选区"
         circles.addCircle(center:SketchUV(u:0,v:0),radius:5)
@@ -84,7 +126,7 @@ extension PlateSession {
         d.name = "轮廓工具"
         d.addSegment(from:SketchUV(u:-10,v:0), to:SketchUV(u:10,v:0), through:nil)
         d.addCircle(center:SketchUV(u:0,v:0), radius:5)
-        let trial = PlateSession()
+        let trial = DocumentSession()
         let base = try await trial.applySketch(.put(d))
         guard let snapshot = base.sketches.first else { return false }
         d.apply(snapshot)
@@ -109,7 +151,8 @@ extension PlateSession {
             guard let cmd = input.command(d) else { return false }
             let preview = try await trial.applySketch(cmd, previewOnly:true, baseRevision:base.revision)
             if tool == .translate {
-                guard preview.sketches.first?.profiles.first?.start.u == -7 else { return false }
+                guard preview.sketches.first?.profiles.first?.start.u == -7,
+                      try await Self.verifySketchReview(cmd, original: trial, base: base, draft: d) else { return false }
                 continue
             }
             if tool == .rotate {
@@ -155,7 +198,7 @@ extension PlateSession {
         guard let cut = sweep.command(d) else { return false }
         let swept = try await trial.applySketch(cut,previewOnly:true,baseRevision:base.revision)
         guard swept.sketches.first?.profiles.count == 3 else { return false }
-        let other = PlateSession()
+        let other = DocumentSession()
         var array = ProfileEdit(.linearPattern)
         array.selectDirection(true)
         array.count = 3
@@ -172,7 +215,7 @@ extension PlateSession {
         guard made.sketches.first?.profiles.count == 13 else { return false }
         let path = try await other.exportProjectCopy(named:"阵列回读")
         defer { try? FileManager.default.removeItem(at:path.deletingLastPathComponent()) }
-        let reopened = PlateSession()
+        let reopened = DocumentSession()
         let (loaded,_) = try await reopened.load(path)
         guard let persisted = loaded.sketches.first, let record = persisted.patterns?.first,
               record.count2 == 3, record.u2 == 3 else { return false }
@@ -204,7 +247,7 @@ extension PlateSession {
     /// keeping the contour unformable. This is a state-level check, not a
     /// screenshot/colour comparison.
     func verifySketchStyleRules() async throws -> Bool {
-        let probe = PlateSession()
+        let probe = DocumentSession()
         var rect = Draft()
         rect.name = "样式规则验证"
         let points = [SketchUV(u: 0, v: 0), SketchUV(u: 30, v: 0),
@@ -300,7 +343,7 @@ extension PlateSession {
     }
 
     func verifySketchSupportPlane() async throws -> Bool {
-        let session = PlateSession()
+        let session = DocumentSession()
         var base = Draft()
         base.name = "支撑面底座"
         let corners = [SketchUV(u:0,v:0),SketchUV(u:40,v:0),SketchUV(u:40,v:30),SketchUV(u:0,v:30)]
@@ -355,7 +398,7 @@ extension PlateSession {
               abs((redone.sketches.first(where:{ $0.id == holeSnapshot.id })?.plane.origin[2] ?? 0)-20)<1e-5
         else { return false }
         let url = try await session.save("支撑面验证", diskRevision:nil)
-        let reopened = PlateSession()
+        let reopened = DocumentSession()
         let (loaded,_) = try await reopened.load(url)
         guard abs(loaded.volume-moved)<1e-4,
               let loadedSketch = loaded.sketches.first(where:{ $0.id == holeSnapshot.id }),
@@ -371,7 +414,7 @@ extension PlateSession {
     }
 
     func verifyAdvancedSolids() async throws -> Bool {
-        let session = PlateSession()
+        let session = DocumentSession()
         func apply(_ cmd: ModelEdit,revision: UInt64,preview: Bool = false) async throws -> PlateState {
             do { return try await session.apply(cmd,revision:revision,preview:preview) }
             catch { throw NSError(domain:"Rad3D",code:1,userInfo:[NSLocalizedDescriptionKey:cmd.op.label + " " + error.localizedDescription]) }
@@ -402,12 +445,12 @@ extension PlateSession {
         guard abs(result.volume-cylinder.volume-110*Double.pi)<0.01 else { return false }
         let url = try await session.exportProjectCopy(named:"斜切贴合回读")
         defer { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
-        let (loaded,_) = try await PlateSession().load(url)
+        let (loaded,_) = try await DocumentSession().load(url)
         return loaded.bodies.count == 3 && abs(loaded.volume-result.volume)<0.01
     }
 
     func verifyDirectSolids() async throws -> Bool {
-        let session = PlateSession()
+        let session = DocumentSession()
         let box = try await session.apply(ModelEdit(op:.extrude,data:[0,0,80,50]),revision:0)
         guard let a = box.bodies.first?.body else { return false }
         let split = ModelEdit(op:.split,body:a,amount:0)
@@ -424,13 +467,13 @@ extension PlateSession {
         let aligned = try await session.apply(ModelEdit(op:.align,body:b,axis:0,amount:0,data:[Double(a)]),revision:scaled.revision)
         let url = try await session.exportProjectCopy(named:"分割回读")
         defer { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
-        let (loaded,_) = try await PlateSession().load(url)
+        let (loaded,_) = try await DocumentSession().load(url)
         return loaded.bodies.count == 2 && loaded.items.filter { $0.operation?.directSolid == true }.count == 4 &&
             abs(loaded.volume-aligned.volume)<1e-4 && enlarged.volume > parts.volume && scaled.volume > enlarged.volume
     }
 
     func verifySweep() async throws -> Bool {
-        let session = PlateSession()
+        let session = DocumentSession()
         var section = Draft()
         section.name = "截面"
         section.addCircle(center:SketchUV(u:0,v:0),radius:2)
@@ -446,7 +489,7 @@ extension PlateSession {
         guard abs(preview.volume-40*Double.pi)<1e-4, made.items.contains(where:{$0.operation == .sweep}) else { return false }
         let url = try await session.exportProjectCopy(named:"扫掠回读")
         defer { try? FileManager.default.removeItem(at:url.deletingLastPathComponent()) }
-        let reopened = PlateSession()
+        let reopened = DocumentSession()
         let (loaded,_) = try await reopened.load(url)
         guard loaded.items.contains(where:{$0.operation == .sweep}) else { return false }
         var extended = Draft(snapshot:last)
@@ -471,7 +514,7 @@ extension PlateSession {
             }
             return d
         }
-        let session = PlateSession()
+        let session = DocumentSession()
         let storedA = try await session.applySketch(.put(squareDraft("放样截面 A", width: 10)))
         guard let sa = storedA.sketches.first else { return "guard 1" }
         let storedB = try await session.applySketch(.put(squareDraft("放样截面 B", width: 10, z: 10)))
@@ -494,7 +537,7 @@ extension PlateSession {
         let undone = try await session.apply(ModelEdit(op: .undo), revision: widened.revision)
         guard abs(undone.volume - 1000) < 1e-4 else { return "guard 6" }
         let url = try await session.save("放样验证", diskRevision: nil)
-        let reopened = PlateSession()
+        let reopened = DocumentSession()
         let (loaded, _) = try await reopened.load(url)
         guard abs(loaded.volume - 1000) < 1e-4,
               loaded.items.contains(where: { $0.operation == .loft }),
@@ -534,7 +577,7 @@ extension PlateSession {
               draft.profiles[0].splineSamples(edge: 0, steps: 12).count > 20 else {
             return "spline draft"
         }
-        let session = PlateSession()
+        let session = DocumentSession()
         let stored = try await session.applySketch(.put(draft))
         guard let snapshot = stored.sketches.first, snapshot.id != 0,
               abs(stored.volume) < 1e-9 else { return "spline store" }
@@ -553,7 +596,7 @@ extension PlateSession {
         let redone = try await session.apply(ModelEdit(op: .redo), revision: undone.revision)
         guard abs(redone.volume - formed.volume) < 1e-4 else { return "spline redo" }
         let url = try await session.save("样条验证", diskRevision: nil)
-        let reopened = PlateSession()
+        let reopened = DocumentSession()
         let (loaded, _) = try await reopened.load(url)
         guard abs(loaded.volume - formed.volume) < 1e-4,
               loaded.sketches.contains(where: { $0.profiles.first?.chain.first?.spline?.count == 7 }) else {
@@ -562,7 +605,7 @@ extension PlateSession {
 
         // Deleting a selected line and circle leaves the spline chain intact,
         // in the same snapshot/undo/redo transaction.
-        let eraseSession = PlateSession()
+        let eraseSession = DocumentSession()
         var shapes = Draft()
         shapes.name = "删除验证"
         shapes.addSegment(from: SketchUV(u: 0, v: 20), to: SketchUV(u: 20, v: 20), through: nil)
@@ -590,7 +633,7 @@ extension PlateSession {
         let redoneErase = try await eraseSession.apply(ModelEdit(op: .redo), revision: restored.revision)
         guard redoneErase.sketches == erased.sketches else { return "erase redo" }
         let eraseURL = try await eraseSession.save("删除验证", diskRevision: nil)
-        let (eraseLoaded, _) = try await PlateSession().load(eraseURL)
+        let (eraseLoaded, _) = try await DocumentSession().load(eraseURL)
         guard eraseLoaded.sketches == erased.sketches else { return "erase reopen" }
         do {
             _ = try await eraseSession.applySketch(
@@ -607,7 +650,7 @@ extension PlateSession {
         sketch.addSegment(from:SketchUV(u:15,v:9),to:SketchUV(u:45,v:9),through:SketchUV(u:30,v:39))
         sketch.addSegment(from:SketchUV(u:50,v:3),to:SketchUV(u:65,v:8),through:nil)
         sketch.addCircle(center:SketchUV(u:80,v:40),radius:6)
-        let trial = PlateSession()
+        let trial = DocumentSession()
         let initial = try await trial.applySketch(.put(sketch))
         guard let snapshot = initial.sketches.first else { return false }
         sketch.apply(snapshot)
@@ -658,7 +701,7 @@ extension PlateSession {
         }
         group.addSegment(from:SketchUV(u:40,v:0),to:SketchUV(u:60,v:0),through:SketchUV(u:50,v:10))
         group.addCircle(center:SketchUV(u:85,v:20),radius:7)
-        let session = PlateSession()
+        let session = DocumentSession()
         let before = try await session.applySketch(.put(group))
         guard let original = before.sketches.first else { return false }
         group.apply(original)
@@ -691,7 +734,7 @@ extension PlateSession {
         sketch.addSegment(from:joint,to:SketchUV(u:20,v:-15),through:nil)
         sketch.constraints.append(SketchConstraint(id:sketch.nextConstraintID,kind:.coincident,
                                                   contour:0,vertex:1,contourB:2,vertexB:0))
-        let trial = PlateSession()
+        let trial = DocumentSession()
         let initial = try await trial.applySketch(.put(sketch))
         guard let saved = initial.sketches.first else { return false }
         sketch.apply(saved)
@@ -751,7 +794,7 @@ extension PlateSession {
         if let issue = await DragReplay.verifyAdapter(revision: fixture.initial.revision) {
             return "adapter \(issue)"
         }
-        let trial = PlateSession()
+        let trial = DocumentSession()
         // Project persistence requires a body. Keep it independent of the replay sketch.
         let body = try await trial.apply(ModelEdit(op:.extrude,data:[0,0,80,50]),revision:0)
         let bodySketchIds = Set(body.sketches.map(\.id))
@@ -775,7 +818,7 @@ extension PlateSession {
             else { return trace.name+" commit" }
             if trace.name == "shared-endpoint" {
                 let url = try await trial.save("M1-replay",diskRevision:nil)
-                let (loaded,_) = try await PlateSession().load(url)
+                let (loaded,_) = try await DocumentSession().load(url)
                 guard loaded.sketches == state.sketches else { return "reopen" }
             }
             let undo = try await trial.apply(ModelEdit(op:.undo),revision:state.revision)
@@ -814,7 +857,7 @@ extension PlateSession {
                 return "FAIL redo"
             }
         }
-        let trial = PlateSession()
+        let trial = DocumentSession()
         let blank = PlateCommand(action: 1, revision: 0, values: [80,50,6])
         _ = try await trial.run(blank, preview: true)
         await trial.discard()
@@ -829,7 +872,7 @@ extension PlateSession {
               redone.stage == 3, abs(redone.volume-expected)<1e-5,
               core.stage == 3, abs(try core.volume().doubleValue-expected)<1e-5 else { return "FAIL modeling" }
         let project = try await trial.save("安装板验证", diskRevision: nil)
-        let reopened = PlateSession()
+        let reopened = DocumentSession()
         let (state, _) = try await reopened.load(project)
         guard state.stage == 3, abs(state.volume-expected)<1e-5 else { return "FAIL reopen" }
         let freePlacement = await MainActor.run {
@@ -950,7 +993,7 @@ extension PlateSession {
             previews.append(arc)
             strokes.addSegment(from:SketchUV(arc.start),to:SketchUV(arc.end),through:SketchUV(arc.through))
         }
-        let measureSession = PlateSession()
+        let measureSession = DocumentSession()
         let roundTrip = try await measureSession.applySketch(.put(strokes))
         guard let saved = roundTrip.sketches.first, saved.profiles.count == turns.count else {
             return "FAIL arc count after lift"
@@ -986,7 +1029,7 @@ extension PlateSession {
         var segment = Draft()
         segment.name = "直线参数"
         segment.addSegment(from:SketchUV(u:1,v:2),to:SketchUV(u:15,v:6),through:nil)
-        let lineSession = PlateSession()
+        let lineSession = DocumentSession()
         let initialLine = try await lineSession.applySketch(.put(segment))
         guard let lineSnapshot = initialLine.sketches.first else { return "FAIL inspector line" }
         segment.apply(lineSnapshot)
@@ -1007,13 +1050,13 @@ extension PlateSession {
         guard !chain.ready else { return "FAIL open arc" }
         chain.addSegment(from: SketchUV(u:10,v:0), to: SketchUV(u:0,v:0), through: nil)
         guard chain.ready, chain.profiles.first != nil else { return "FAIL arc profile" }
-        let arcSession = PlateSession()
+        let arcSession = DocumentSession()
         let storedArc = try await arcSession.applySketch(SketchCommand.put(chain))
         guard let storedArcID = storedArc.sketches.last?.id else { return "FAIL arc storage" }
         let mixed = try await arcSession.apply(
             ModelEdit(op:.extrude,sketchId:storedArcID,amount:2), revision: storedArc.revision)
         guard abs(mixed.volume-25*Double.pi)<1e-5 else { return "FAIL arc profile" }
-        let constraintSession = PlateSession()
+        let constraintSession = DocumentSession()
         var constrained = Draft()
         constrained.name = "约束验证"
         let rect = [SketchUV(u:0,v:0), SketchUV(u:80,v:0), SketchUV(u:80,v:50),
@@ -1044,7 +1087,7 @@ extension PlateSession {
         let resizedUndo = try await constraintSession.apply(
             ModelEdit(op:.undo), revision: resized.revision)
         guard abs(resizedUndo.volume - 100*50*2) < 1e-4 else { return "FAIL sketch undo" }
-        let model = PlateSession()
+        let model = DocumentSession()
         let original = try await model.sample()
         let ring = ModelEdit(op:.circular, body:1, axis:2, copies:4, amount:90, vector:SIMD3(-10,0,0))
         let pattern = try await model.apply(ring,revision:original.revision,preview:true)
@@ -1072,13 +1115,53 @@ extension PlateSession {
     /// Automated file-delivery and failure-injection checks that do not need
     /// the system document picker UI. They exercise the same temp-copy /
     /// readback / import-copy / overwrite / stale-write code the picker uses.
+    private func verifySessionOwnership(in folder: URL) async throws {
+        let doc = DocumentSession()
+        let block = ModelEdit(op: .extrude, amount: 6, data: [0,0,80,50])
+        let recipe = PlateCommand(action: 1, revision: 0, values: [80,50,6])
+        func reject(_ id: UUID, revision: UInt64) async throws {
+            do {
+                _ = try await doc.confirm(block, revision: revision, snapshotID: id)
+                throw CocoaError(.coderInvalidValue)
+            } catch is CancellationError {}
+        }
+        let old = try await doc.apply(block, revision: 0, preview: true)
+        let firstPlate = try await doc.run(recipe, preview: true)
+        try await reject(old.id, revision: 0)
+        let second = try await doc.apply(block, revision: 0, preview: true)
+        let secondPlate = try await doc.run(recipe, preview: true)
+        guard firstPlate.id != secondPlate.id, old.id != second.id,
+              await doc.currentRevision() == 0, await doc.historyStats().steps == 0 else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        let current = try await doc.apply(block, revision: 0, preview: true)
+        try await reject(second.id, revision: 0)
+        let committed = try await doc.confirm(block, revision: 0, snapshotID: current.id)
+        try await reject(current.id, revision: 0)
+        guard committed.id == current.id, committed.revision == 1,
+              await doc.historyStats().steps == 1 else { throw CocoaError(.coderInvalidValue) }
+        let pending = try await doc.apply(block, revision: 1, preview: true)
+        let file = folder.appendingPathComponent("ownership.rad3d")
+        _ = try await doc.save(to: file, diskRevision: nil)
+        try await reject(pending.id, revision: 1)
+        let undone = try await doc.apply(ModelEdit(op: .undo), revision: 1)
+        let cancelled = try await doc.apply(block, revision: undone.revision, preview: true)
+        await doc.discard()
+        try await reject(cancelled.id, revision: undone.revision)
+        guard await doc.canRedoNow(), await doc.currentRevision() == undone.revision,
+              try await DocumentSession().load(file).0.bodies.count == 1 else {
+            throw CocoaError(.coderInvalidValue)
+        }
+    }
+
     func verifyFileDelivery() async throws -> String {
         let expected = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi)
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent("rad3d-delivery-" + UUID().uuidString)
         try fm.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: temp) }
-        let trial = PlateSession()
+        try await verifySessionOwnership(in: temp)
+        let trial = DocumentSession()
         _ = try await trial.run(PlateCommand(action: 1, revision: 0, values: [80, 50, 6]), preview: false)
         _ = try await trial.run(PlateCommand(action: 2, revision: 1, values: [40, 25, 10]), preview: false)
         let done = try await trial.run(PlateCommand(action: 3, revision: 2, values: [3]), preview: false)
@@ -1119,7 +1202,7 @@ extension PlateSession {
               try await trial.projects().count == beforeImports + 2 else {
             return "FAIL delivery import collision"
         }
-        let (importedState, _) = try await PlateSession().load(imported)
+        let (importedState, _) = try await DocumentSession().load(imported)
         guard importedState.stage == 3, abs(importedState.volume - expected) < 1e-5 else {
             return "FAIL delivery import readback"
         }
@@ -1222,12 +1305,12 @@ extension PlateSession {
         // A recovery copy is independently readable and matches the committed model.
         let snapshots = try await trial.checkpoint("交付恢复")
         guard let recovery = snapshots.first else { return "FAIL delivery recovery checkpoint" }
-        let (recovered, _) = try await PlateSession().load(recovery)
+        let (recovered, _) = try await DocumentSession().load(recovery)
         guard recovered.stage == 3, abs(recovered.volume - expected) < 1e-5 else {
             return "FAIL delivery recovery readback"
         }
 
-        let restoredFork = PlateSession()
+        let restoredFork = DocumentSession()
         _ = try await restoredFork.load(recovery)
         let localBytes = try Data(contentsOf: local)
         guard await restoredFork.documentID() == sourceID else { return "FAIL recovery identity" }
@@ -1259,7 +1342,7 @@ extension PlateSession {
         guard try Data(contentsOf:recovery) == previousBytes else { return "FAIL delivery lost recovery" }
         let retriedList = try await trial.checkpoint("交付恢复")
         guard let retriedURL = retriedList.first else { return "FAIL delivery retry snapshot missing" }
-        let (retried, _) = try await PlateSession().load(retriedURL)
+        let (retried, _) = try await DocumentSession().load(retriedURL)
         guard retried.stage == afterUndo.stage, abs(retried.volume-afterUndo.volume) < 1e-5 else {
             return "FAIL delivery retry"
         }
@@ -1281,11 +1364,11 @@ extension PlateSession {
         } catch {
             return "FAIL fileDelivery betaSave/Projects100: " + error.localizedDescription
         }
-        return "PASS fileDelivery export=1 readback=1 import=1 collision=1 copy=1 rename=1 trash=1 restore=1 deleteTrash=1 emptyTrash=1 invalid=1 overwrite=1 stale=1 readonly=1 fullDiskRetry=1 recovery=1 step=1 stl=1 " + betaSuffix
+        return "PASS fileDelivery sessionOwnership=1 export=1 readback=1 import=1 collision=1 copy=1 rename=1 trash=1 restore=1 deleteTrash=1 emptyTrash=1 invalid=1 overwrite=1 stale=1 readonly=1 fullDiskRetry=1 recovery=1 step=1 stl=1 " + betaSuffix
     }
 
     /// Session-level integration checks for IPAD-005/006/014. Uses independent
-    /// PlateSession instances and only touches this run's isolated `.tests/<id>`.
+    /// DocumentSession instances and only touches this run's isolated `.tests/<id>`.
     func verifyBetaSaveAndProjects() async throws -> String {
         func fail(_ message: String) -> NSError {
             NSError(domain: "Rad3D.BetaSave", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
@@ -1332,11 +1415,11 @@ extension PlateSession {
         sketch.addCircle(center: SketchUV(u: 60, v: 10), radius: 6)
         guard sketch.profiles.count == 2 else { throw fail("sketch fixture profile count") }
         sketch.profiles[1].construction = true
-        let sketchSession = PlateSession()
+        let sketchSession = DocumentSession()
         let storedSketch = try await sketchSession.applySketch(.put(sketch))
         let sketchFile = try await sketchSession.save("beta-仅草图-\(UUID().uuidString.prefix(6))", diskRevision: nil)
         trackedFiles.append(sketchFile)
-        let (loadedSketch, _) = try await PlateSession().load(sketchFile)
+        let (loadedSketch, _) = try await DocumentSession().load(sketchFile)
         guard loadedSketch.bodies.isEmpty, loadedSketch.sketches.count == storedSketch.sketches.count,
               loadedSketch.sketches.count == 1,
               let aProfiles = loadedSketch.sketches.first?.profiles, aProfiles.count == 2,
@@ -1350,7 +1433,7 @@ extension PlateSession {
             guard abs(p0.u - p1.u) < 1e-6, abs(p0.v - p1.v) < 1e-6 else { throw fail("sketch vertex drift") }
         }
         guard let loadedID = loadedSketch.sketches.first?.id else { throw fail("loaded sketch id") }
-        let editSession = PlateSession()
+        let editSession = DocumentSession()
         let (editBase, _) = try await editSession.load(sketchFile)
         let continued = try await editSession.apply(
             ModelEdit(op: .extrude, sketchId: loadedID, contour: 0, amount: 5),
@@ -1363,7 +1446,7 @@ extension PlateSession {
         failDirs.append(failDir)
         let pFile = failDir.appendingPathComponent("P.rad3d")
         trackedFiles.append(pFile)
-        let sa = PlateSession()
+        let sa = DocumentSession()
         let stateA = try await sa.apply(ModelEdit(op: .extrude, amount: 5, data: [0, 0, 20, 20]), revision: 0)
         _ = try await sa.save(to: pFile, diskRevision: nil)
         let bytesA = try Data(contentsOf: pFile)
@@ -1381,14 +1464,14 @@ extension PlateSession {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: failDir.path)
         guard writeFailed else { throw fail("read-only directory save unexpectedly succeeded") }
         guard try Data(contentsOf: pFile) == bytesA else { throw fail("failed save modified old file bytes") }
-        let (stillA, _) = try await PlateSession().load(pFile)
+        let (stillA, _) = try await DocumentSession().load(pFile)
         guard abs(stillA.volume - vA) < 1e-5 else { throw fail("old file geometry changed after failed save") }
         _ = try await sa.save(to: pFile, diskRevision: stateA.revision)
         let bytesB = try Data(contentsOf: pFile)
-        let (loadedB, _) = try await PlateSession().load(pFile)
+        let (loadedB, _) = try await DocumentSession().load(pFile)
         guard abs(loadedB.volume - vB) < 1e-5 else { throw fail("retry save did not persist vB") }
         // Fresh session (not reopened) for further edits so undo stack stays meaningful.
-        let live = PlateSession()
+        let live = DocumentSession()
         let live0 = try await live.apply(ModelEdit(op: .extrude, amount: 5, data: [0, 0, 20, 20]), revision: 0)
         guard let liveFeature = live0.items.first(where: { $0.operation == .extrude })?.feature else {
             throw fail("live feature missing")
@@ -1410,7 +1493,7 @@ extension PlateSession {
         guard try Data(contentsOf: cp0URL) == beforeFailedCP else { throw fail("failed checkpoint altered previous copy") }
         guard let retryList = try? await live.checkpoint("beta-cp", force: true),
               let retryURL = retryList.first else { throw fail("checkpoint retry failed") }
-        let (fromRetry, _) = try await PlateSession().load(retryURL)
+        let (fromRetry, _) = try await DocumentSession().load(retryURL)
         guard abs(fromRetry.volume - cursor.volume) < 1e-5 else { throw fail("checkpoint retry volume mismatch") }
         guard let forceList = try? await live.checkpoint("beta-cp", force: true),
               let forceURL = forceList.first, forceURL.path != retryURL.path else {
@@ -1451,7 +1534,7 @@ extension PlateSession {
             guard try ProjectStorage.Checkpoint(url).intact() else { throw fail("invalid retained pair") }
         }
 
-        let se = PlateSession()
+        let se = DocumentSession()
         var oneSketch = Draft()
         oneSketch.name = "空文档保留测试"
         oneSketch.addCircle(center: SketchUV(u: 0, v: 0), radius: 7)
@@ -1463,11 +1546,11 @@ extension PlateSession {
         guard undoneToEmpty.sketches.isEmpty, undoneToEmpty.bodies.isEmpty else { throw fail("se not empty after undo") }
         _ = try await se.checkpoint("beta-se-empty")
         guard fm.fileExists(atPath: seURL.path) else { throw fail("empty checkpoint deleted last good recovery") }
-        let (seLoaded, _) = try await PlateSession().load(seURL)
+        let (seLoaded, _) = try await DocumentSession().load(seURL)
         guard seLoaded.sketches == seState.sketches else { throw fail("retained non-empty recovery changed") }
 
         // 5. Undo boundaries: failed operation & preview add 0 steps, valid commit adds exactly 1.
-        let sh = PlateSession()
+        let sh = DocumentSession()
         let h0 = try await sh.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 30, 30]), revision: 0)
         let steps0 = await sh.historyStats().steps
         guard let edgeMetric = h0.mesh?.metrics.first(where: { $0.kind == 1 && $0.body == UInt32(h0.bodies.first?.body ?? 1) }) else {
@@ -1494,11 +1577,11 @@ extension PlateSession {
         guard stepsAfterGood == steps0 + 1, committedGood.volume > h0.volume else { throw fail("valid commit undo step != 1") }
 
         // 6. 100 projects management: list, metadata, copy/rename collision, trash/restore, permanent delete guard.
-        let beforeProjects = try await PlateSession().projects()
+        let beforeProjects = try await DocumentSession().projects()
         let beforeProjectPaths = Set(beforeProjects.map { $0.standardizedFileURL.resolvingSymlinksInPath().path })
         let trashBefore = try await live.trashedProjects()
         guard trashBefore.isEmpty else { throw fail("trash not empty before 100-project test") }
-        let maker = PlateSession()
+        let maker = DocumentSession()
         _ = try await maker.apply(ModelEdit(op: .extrude, data: [0, 0, 8, 8]), revision: 0)
         let longChinese = String(repeating: "长名称工程", count: 12)
         var created: [URL] = []

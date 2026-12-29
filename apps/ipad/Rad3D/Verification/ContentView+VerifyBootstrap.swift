@@ -47,7 +47,7 @@ extension ContentView {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".rad3d")
         defer { try? FileManager.default.removeItem(at: file) }
         _ = try await session.save(to: file, diskRevision: nil)
-        let (opened, _) = try await PlateSession().load(file)
+        let (opened, _) = try await DocumentSession().load(file)
         guard abs(opened.volume - committed.volume) < 0.001 else { throw fail("reopen") }
         runModel(ModelEdit(op: .undo))
         guard await waitForIdle(), abs(committed.volume - base.volume) < 0.001,
@@ -609,9 +609,9 @@ extension ContentView {
                     guard let url = SelfTestFixture.url(named: "arch-p1.1-broken", ext: "rad3d") else {
                         throw CocoaError(.fileNoSuchFile)
                     }
-                    let source = PlateSession()
+                    let source = DocumentSession()
                     let (state, values) = try await source.load(url)
-                    session = source
+                    editor.install(source, state: state)
                     adoptProject(state, values: values, url: nil)
                     showLibrary = true
                     for _ in 0..<100 {
@@ -643,7 +643,7 @@ extension ContentView {
                 let result = FileManager.default.temporaryDirectory.appendingPathComponent("reopen-\(run.uuidString).txt")
                 do {
                     guard let sample = projects.first(where: { $0.lastPathComponent == "自由建模验证.rad3d" }) else { throw CocoaError(.fileNoSuchFile) }
-                    let model = PlateSession()
+                    let model = DocumentSession()
                     guard let copy = recoveries.first else { throw CocoaError(.fileNoSuchFile) }
                     let (recovered,_) = try await model.load(copy)
                     guard abs(recovered.volume-23482.407105255374)<1e-5 else { throw CocoaError(.fileReadCorruptFile) }

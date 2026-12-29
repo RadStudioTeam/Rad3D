@@ -3,7 +3,7 @@ import Foundation
 #if !UI_PREVIEW
 /// Handles project directory listing, trash management, recovery cleanup, and
 /// file-level mutations on its own actor so disk I/O never serializes behind
-/// OCCT geometry operations on `PlateSession`.
+/// OCCT geometry operations on `DocumentSession`.
 actor ProjectStorage {
     static let shared = ProjectStorage()
 

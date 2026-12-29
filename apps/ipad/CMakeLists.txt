@@ -41,9 +41,17 @@ else()
     Viewport/PlateView+Verification.swift
     Rad3D/Projects/Storage/ProjectStorage.swift
     Rad3D/Editor/Session/PlateSession.swift
+    Rad3D/Editor/Session/DocumentSession.swift
+    Rad3D/Editor/EditorStore.swift
+    Rad3D/Editor/PreviewCoordinator.swift
+    Rad3D/Projects/ProjectCoordinator.swift
     Rad3D/Projects/ContentView+Files.swift
     Rad3D/Editor/Tools/Sketch/ContentView+Sketch.swift
     Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift
+    Rad3D/Editor/Tools/Modeling/ExtrusionTool.swift
+    Rad3D/Editor/Tools/Modeling/RotationTool.swift
+    Rad3D/Editor/Tools/Modeling/HistoryTool.swift
+    Rad3D/Editor/Tools/Sketch/SketchEditTool.swift
     Rad3D/Editor/ContentView+Controls.swift
     Rad3D/Home/HomeView.swift
     Rad3D/Editor/Tools/Sketch/SketchTypes.swift

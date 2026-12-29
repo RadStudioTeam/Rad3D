@@ -16,9 +16,7 @@ extension ContentView {
     func updateModelPreview(_ command: ModelEdit?) {
         validatedSolid = nil
         guard let command = previewable(command) else {
-            previewTask?.cancel()
-            previewTask = nil
-            previewGeneration &+= 1
+            editor.previews.cancel(.model)
             preview = nil
             previewedEdit = nil
             return
@@ -32,23 +30,24 @@ extension ContentView {
         }
         // The running loop samples `edit` after its current kernel job, so it
         // will converge to this newest command without losing the job in flight.
-        if previewTask != nil { return }
+        if editor.previews.model != nil { return }
         // A failed edge drag can leave the previous mesh visible. Revalidate
         // it when the handle snaps back to that exact value.
         if previewedEdit == command, preview != nil, failure == nil { return }
-        previewGeneration &+= 1
-        let generation = previewGeneration
+        let ticket = editor.previews.begin(.model, in: session)
+        let generation = editor.previews.generation
+        let origin = editor.origin
         let baseRevision = committed.revision
-        previewTask = Task { @MainActor in
-            defer { if generation == previewGeneration { previewTask = nil } }
+        editor.previews.model = Task { @MainActor in
+            defer { if generation == editor.previews.generation { editor.previews.model = nil } }
             var next = command
-            while !Task.isCancelled, generation == previewGeneration,
-                  !busy, !saving, committed.revision == baseRevision {
+            while !Task.isCancelled, generation == editor.previews.generation,
+                  !busy, !saving, origin.matches(session, committed), committed.revision == baseRevision {
                 do {
-                    let result = try await session.apply(next, revision: baseRevision, preview: true)
-                    let formalRevision = await session.currentRevision()
-                    guard !Task.isCancelled, generation == previewGeneration, !busy, !saving,
-                          committed.revision == baseRevision, formalRevision == baseRevision else { return }
+                    let result = try await origin.source.apply(next, revision: baseRevision, preview: true, ticket: ticket.id)
+                    let formalRevision = await origin.source.currentRevision()
+                    guard !Task.isCancelled, generation == editor.previews.generation, !busy, !saving,
+                          origin.matches(session, committed), committed.revision == baseRevision, formalRevision == baseRevision else { return }
                     guard let current = edit, previewable(current) != nil else {
                         preview = nil
                         previewedEdit = nil
@@ -73,8 +72,8 @@ extension ContentView {
                 } catch is CancellationError {
                     return
                 } catch {
-                    guard !Task.isCancelled, generation == previewGeneration, !busy, !saving,
-                          committed.revision == baseRevision, let current = edit else { return }
+                    guard !Task.isCancelled, generation == editor.previews.generation, !busy, !saving,
+                          origin.matches(session, committed), committed.revision == baseRevision, let current = edit else { return }
                     guard previewable(current) != nil else {
                         preview = nil
                         previewedEdit = nil
@@ -129,7 +128,6 @@ extension ContentView {
         selection.ids = []
         if edit?.repairInput != nil { message = "" }
         edit = nil
-        Task { await session.discard() }
     }
 
     func clearSelectionAndResidualModes(clearEdgeTool: Bool = true) {
@@ -181,16 +179,23 @@ extension ContentView {
         closeProfileEdit()
     }
 
+    func releaseModelPreviews() {
+        closeDimension()
+        closeProfileEdit()
+        editor.previews.cancelAll()
+        dragCommand = nil
+        dragState = nil
+        pulling = false
+        resetModelPreviewState()
+    }
+
     func resetModelPreviewState(clearPair: Bool = true) {
-        previewTask?.cancel()
-        previewTask = nil
-        previewGeneration &+= 1
+        editor.previews.cancel(.model)
         preview = nil
         previewedEdit = nil
         validatedSolid = nil
         if clearPair {
-            pairTask?.cancel()
-            pairTask = nil
+            editor.previews.cancel(.pair)
             pairPreview = nil
             pairTool = nil
             pairPicks = []
@@ -208,8 +213,7 @@ extension ContentView {
         Self.dimCloseStack = Thread.callStackSymbols.prefix(7).joined(separator: " < ")
 #endif
         resetModelPreviewState(clearPair: true)
-        dragTask?.cancel()
-        dragTask = nil
+        editor.previews.cancel(.drag)
         dragState = nil
         dragCommand = nil
         pulling = false
@@ -222,6 +226,8 @@ extension ContentView {
         solidBounds = nil
         solidDragBase = nil
         axisBase = .zero
+        editor.previews.cancel(.sketch)
+        sketchTool = nil
         dimensionPrompt = false
         pendingDimension = nil
         dimensionText = ""
@@ -265,9 +271,11 @@ extension ContentView {
 
     func runModel(_ command: ModelEdit) {
         guard !busy, !saving else { return }
-        // Undo/redo/visibility are immediate history/object commands; all other
-        // model edits must confirm a matching valid preview of this command.
-        let directCommand = command.op == .undo || command.op == .redo || command.op == .visibility
+        if command.op == .undo || command.op == .redo {
+            stepHistory(redo: command.op == .redo, active: nil)
+            return
+        }
+        let directCommand = command.op == .visibility
         if !directCommand {
             guard edit == command, modelConfirmEnabled(command) else {
                 if failure == nil { failure = AppText.text("The preview is not ready or the parameter is invalid. Adjust it and confirm again.") }
@@ -275,19 +283,18 @@ extension ContentView {
             }
         }
         if pairMode { stopProfilePair(clearFailure: false) }
-        let revision = committed.revision
-        previewTask?.cancel()
-        previewTask = nil
-        previewGeneration &+= 1
+        let origin = editor.origin
+        let acceptedID = directCommand ? nil : preview?.id
+        let previousMesh = committed.mesh ?? worldMesh
+        editor.previews.cancel(.model, accepting: !directCommand)
         busy = true; failure = nil; message = ""
         Task { @MainActor in
             defer { busy = false }
             do {
-                let state = try await session.apply(command, revision: revision)
+                let state = try await editor.execute(command, from: origin, previewID: acceptedID)
                 if draft == nil, let next = state.mesh {
-                    camera.reframe(from: committed.mesh ?? worldMesh, to: next, viewport: canvasSize)
+                    camera.reframe(from: previousMesh, to: next, viewport: canvasSize)
                 }
-                committed = state
                 if command.op == .extrude || command.op == .revolve || command.op == .join {
                     target = state.bodies.last?.body ?? 0
                 }
@@ -340,45 +347,6 @@ extension ContentView {
         persistStroke(d)
     }
 
-    func beginRegion(_ op: Operation, sketch explicitSketch: SketchSnapshot? = nil,
-                             profile explicitProfile: Int? = nil, point: SketchUV? = nil) {
-        guard !busy else { return }
-        if pairMode { stopProfilePair(clearFailure: false) }
-        guard let sketch = explicitSketch ?? regionSketch else {
-            failure = AppText.text("Select a closed sketch region first")
-            return
-        }
-        let profile = explicitProfile ?? regionProfile
-        guard sketch.profiles.indices.contains(profile), sketch.profiles[profile].closed,
-              !sketch.profiles[profile].isConstruction else {
-            failure = AppText.text("This region is not closed and cannot be formed")
-            return
-        }
-        if [.join, .cut, .through].contains(op) && currentBody <= 0 {
-            failure = AppText.text("There is no body to cut or fuse. Extrude a body first.")
-            return
-        }
-        failure = nil
-        pendingEdgeTool = nil
-        sketchPlaneMode = false
-        regionSketch = sketch
-        regionProfile = profile
-        selection.multiple = false
-        selection.ids = []
-        resetModelPreviewState(clearPair: false)
-        if explicitSketch != nil { regionPoint = point }
-        var cmd = ModelEdit(op: op, body: currentBody)
-        cmd.sketchId = sketch.id
-        cmd.contour = profile
-        if op == .revolve { cmd.amount = 360 }
-        if op == .extrude, regionSketchID == sketch.id, regionSupport.x != 0 {
-            cmd.body = Int32(regionSupport.x)
-            cmd.face = Int32(regionSupport.y)
-            cmd.op = .join
-        }
-        edit = cmd
-    }
-
     // MARK: Ordered sketch picks for loft and sweep
 
     var sweepAvailable: Bool {
@@ -419,8 +387,7 @@ extension ContentView {
     }
 
     func stopProfilePair(clearFailure: Bool = true) {
-        pairTask?.cancel()
-        pairTask = nil
+        editor.previews.cancel(.pair)
         pairTool = nil
         pairPicks.removeAll()
         pairPreview = nil
@@ -429,8 +396,7 @@ extension ContentView {
     }
 
     func clearProfilePairPicks() {
-        pairTask?.cancel()
-        pairTask = nil
+        editor.previews.cancel(.pair)
         pairPicks.removeAll()
         pairPreview = nil
         pairBusy = false
@@ -482,30 +448,31 @@ extension ContentView {
     }
 
     func updatePairPreview() {
-        pairTask?.cancel()
-        pairTask = nil
+        editor.previews.cancel(.pair)
         pairPreview = nil
         pairBusy = false
         failure = nil
         guard pairMode, pairPicks.count == 2, let command = pairCommand else { return }
         let picks = pairPicks
+        let origin = editor.origin
         let revision = committed.revision
         pairBusy = true
-        pairTask = Task { @MainActor in
+        let ticket = editor.previews.begin(.pair, in: session)
+        editor.previews.pair = Task { @MainActor in
             defer {
                 if !Task.isCancelled {
                     pairBusy = false
-                    pairTask = nil
+                    editor.previews.pair = nil
                 }
             }
             do {
-                let state = try await session.apply(command, revision: revision, preview: true)
-                guard !Task.isCancelled, pairMode, pairPicks == picks, pairCommand == command,
+                let state = try await origin.source.apply(command, revision: revision, preview: true, ticket: ticket.id)
+                guard !Task.isCancelled, editor.previews.accepts(ticket), origin.matches(session, committed), pairMode, pairPicks == picks, pairCommand == command,
                       committed.revision == revision else { return }
                 pairPreview = state
                 failure = nil
             } catch {
-                guard !Task.isCancelled, pairMode, pairPicks == picks,
+                guard !Task.isCancelled, editor.previews.accepts(ticket), origin.matches(session, committed), pairMode, pairPicks == picks,
                       committed.revision == revision else { return }
                 pairPreview = nil
                 failure = localizedCoreMessage(error)
@@ -514,14 +481,15 @@ extension ContentView {
     }
 
     func commitProfilePair() {
-        guard pairMode, let command = pairCommand, pairPreview != nil, !busy else { return }
+        guard pairMode, let command = pairCommand, let acceptedID = pairPreview?.id, !busy, !saving else { return }
+        let origin = editor.origin
+        editor.previews.cancel(.pair, accepting: true)
         busy = true
         failure = nil
         Task { @MainActor in
             defer { busy = false }
             do {
-                let state = try await session.apply(command, revision: committed.revision)
-                committed = state
+                _ = try await editor.execute(command, from: origin, previewID: acceptedID)
                 stopProfilePair()
                 selection.multiple = false
                 selection.ids = []
@@ -708,19 +676,6 @@ extension ContentView {
         }
     }
 
-    func changeDistance(_ distance: Double) {
-        guard var cmd = edit, inlineDistance, distance.isFinite, !busy, !saving else { return }
-        // Face-anchored extrusion/join/cut arrows follow the signed direction:
-        // outward along the face normal adds material (.join), inward cuts into
-        // the body (.cut, IPAD-003). Explicit region .cut/.through/.pushPull keep
-        // the user's chosen op; core validates direction and refuses air cuts.
-        if cmd.face != 0, cmd.op == .join || cmd.op == .cut || cmd.op == .extrude {
-            cmd.op = distance < 0 ? .cut : .join
-        }
-        cmd.amount = distance
-        edit = cmd
-    }
-
     func distanceAnchor(_ cmd: ModelEdit, mesh: SceneMesh) -> CGPoint {
         if let origin = regionArrowOrigin, let sketch = regionSketch, cmd.sketchId == sketch.id {
             return camera.project(origin + sketch.plane.normalSIMD * cmd.amount, mesh: mesh, viewport: canvasSize)
@@ -731,18 +686,6 @@ extension ContentView {
             return camera.project(origin + normal * cmd.faceDisplacement, mesh: mesh, viewport: canvasSize)
         }
         return CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
-    }
-
-    func setRegionOp(_ op: Operation) {
-        guard var cmd = edit, cmd.sketchId != 0 else { return }
-        if [.join, .cut, .through].contains(op) && currentBody <= 0 {
-            failure = AppText.text("There is no body to cut or fuse. Extrude a body first.")
-            return
-        }
-        cmd.op = op
-        if op == .revolve { cmd.amount = 360 }
-        failure = nil
-        edit = cmd
     }
 
     func startEdgeTool(_ op: Operation) {
@@ -831,32 +774,12 @@ extension ContentView {
         failure = nil
         var cmd = ModelEdit(op: op, body: currentBody)
         if let d = draft {
-            guard d.id != 0 else { failure = AppText.text("Draw a sketch with Apple Pencil first"); return }
-            guard d.ready else { failure = AppText.text("Close all sketch profiles first"); return }
-            let formable = d.profiles.indices.filter {
-                d.profiles[$0].closed && !d.profiles[$0].isConstruction
-            }
-            if d.paused {
-                guard let region = selectedRegion, formable.contains(region) else {
-                    failure = AppText.text("Select a closed region first, then choose Extrude/Cut")
-                    return
-                }
-                cmd.contour = region
-            } else if formable.isEmpty {
-                failure = AppText.text("There is no normal closed profile to form")
-                return
-            } else if formable.count > 1 {
-                failure = AppText.text("Exit the sketch, then select the region to form")
-                return
-            } else { cmd.contour = formable[0] }
-            cmd.sketchId = d.id
-            if d.planeIndex == 3, d.support.x != 0 {
-                cmd.body = Int32(d.support.x)
-                cmd.face = Int32(d.support.y)
-            }
-            if op == .revolve { cmd.amount = 360 }
+            do { cmd = try ExtrusionTool.fromDraft(d, operation: op, region: selectedRegion, body: currentBody) }
+            catch let error as ExtrusionTool.InvalidInput { failure = error.message; return }
+            catch { failure = localizedCoreMessage(error); return }
         } else {
-            cmd.amount = [.rotate,.rotateEdge].contains(op) ? 45 : 1
+            cmd.amount = 1
+            RotationTool.initialize(&cmd)
             if op.directSolid { solidBounds = committed.mesh?.bodyBounds(cmd.body) }
             if op == .split { cmd.amount = 0 }
             if op == .scale { cmd.amount = 1.2 }
@@ -876,11 +799,9 @@ extension ContentView {
                 cmd.data = selection.ids.map { Double($0.y) }.sorted()
                 cmd.face = Int32(selection.ids.first!.y)
             }
-            if op == .rotateEdge {
-                guard selection.kind == .edge, selection.ids.count == 1,
-                      let edge = selection.ids.first else { failure = AppText.text("Select a straight edge first"); return }
-                cmd.body = Int32(edge.x)
-                cmd.data = [Double(edge.y)]
+            if op == .rotateEdge, !RotationTool.selectAxis(selection, for: &cmd) {
+                failure = AppText.text("Select a straight edge first")
+                return
             }
             if op == .circular { cmd.amount = 90; cmd.copies = 4 }
             if [.copy,.array].contains(op) { cmd.vector.x = 20 }
@@ -917,8 +838,7 @@ extension ContentView {
         let command = input.map(faceCommand)
         guard free, !busy, edit == nil else { return }
         if finished {
-            dragTask?.cancel()
-            dragTask = nil
+            editor.previews.cancel(.drag)
             dragState = nil
             dragCommand = nil
             pulling = false
@@ -928,24 +848,26 @@ extension ContentView {
                 selection.ids = []
                 target = command.body
                 edit = command
-            } else { Task { await session.discard() } }
+            }
             return
         }
         if !pulling { failure = nil }
         pulling = true
         if command?.amount.sign != dragCommand?.amount.sign { dragState = nil }
         dragCommand = command
-        guard dragTask == nil else { return }
+        guard editor.previews.drag == nil else { return }
         // One OCCT job at a time: skip intermediate distances, keep the newest.
+        let origin = editor.origin
         let baseRevision = committed.revision
-        dragTask = Task { @MainActor in
+        let ticket = editor.previews.begin(.drag, in: session)
+        editor.previews.drag = Task { @MainActor in
             var previous: ModelEdit?
-            while !Task.isCancelled && pulling && committed.revision == baseRevision {
+            while !Task.isCancelled && pulling && origin.matches(session, committed) && committed.revision == baseRevision {
                 let latest = dragCommand
                 if let latest, latest != previous {
                     do {
-                        let result = try await session.apply(latest, revision: baseRevision, preview: true)
-                        guard !Task.isCancelled, pulling, committed.revision == baseRevision else { return }
+                        let result = try await origin.source.apply(latest, revision: baseRevision, preview: true, ticket: ticket.id)
+                        guard !Task.isCancelled, editor.previews.accepts(ticket), pulling, origin.matches(session, committed), committed.revision == baseRevision else { return }
                         if dragCommand == latest { dragState = result }
                     } catch {
                         if !Task.isCancelled, dragCommand == latest { dragState = nil }
@@ -999,14 +921,6 @@ extension ContentView {
         }
     }
 
-    func editFeature(_ item: ModelItem) {
-        guard let op = item.operation, !busy, !saving,
-              [Operation.extrude,.join,.cut,.chamfer,.fillet,.width,.height,.diameter,.pushPull].contains(op) else { return }
-        resetModelPreviewState(clearPair: true)
-        showLibrary = false
-        edit = ModelEdit(op: [.width,.height,.diameter].contains(op) ? op : .update,
-                         face: item.feature, amount: item.amount)
-    }
 
 }
 #endif

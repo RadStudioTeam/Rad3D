@@ -2,7 +2,7 @@
 
 [按任务阅读](README.md) · [证据索引](reports/README.md) · [组织与清理规则](../AGENTS.md#文档组织与清理规则)
 
-共 **94 份**。按实际存在的已跟踪和未忽略新增文件统计，包含本页、许可和网站文档。历史修订通过 Git 查阅。
+共 **95 份**。按实际存在的已跟踪和未忽略新增文件统计，包含本页、许可和网站文档。历史修订通过 Git 查阅。
 
 ## 仓库根目录（8）
 
@@ -63,7 +63,7 @@
 
 - [docs/references/a2-144/README.md](references/a2-144/README.md) · Rad3D A2 · 144 枚按钮图标定稿
 
-## docs/reports（50）
+## docs/reports（51）
 
 - [docs/reports/README.md](reports/README.md) · 验证报告索引
 - [docs/reports/android-read-scope.md](reports/android-read-scope.md) · Android 首个编辑范围：任意名称的无约束直线草图
@@ -76,6 +76,7 @@
 - [docs/reports/arch-p1.1-broken-repair.md](reports/arch-p1.1-broken-repair.md) · ARCH-P1.1 移动端失败特征修复流程
 - [docs/reports/arch-p2-references.md](reports/arch-p2-references.md) · ARCH-P2 持久引用与拓扑演化验收
 - [docs/reports/arch-p3-transactions.md](reports/arch-p3-transactions.md) · ARCH-P3 共享建模事务验收
+- [docs/reports/arch-p4-ipad.md](reports/arch-p4-ipad.md) · ARCH-P4 iPad 应用层验收
 - [docs/reports/arch-p2.1-dependency-graph.md](reports/arch-p2.1-dependency-graph.md) · ARCH-P2.1 模型身份与依赖图
 - [docs/reports/editing-milestones.md](reports/editing-milestones.md) · 编辑工具阶段验收记录
 - [docs/reports/engineering-baseline.md](reports/engineering-baseline.md) · 工程文档重整 · 主机基线

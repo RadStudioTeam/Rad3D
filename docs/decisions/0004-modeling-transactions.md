@@ -24,7 +24,7 @@
 | [引用解析](../../core/src/document/references.cpp)、[修复预演](../../core/src/document/repair.cpp) 和 [依赖图](../../core/src/document/dependencies.cpp) | 角色与证据、唯一性检查、诊断代次、重建影响集合 | 修复有专用采纳条件，普通计划不能据此取得修复权限。试算失败不污染正式诊断 |
 | [PreviewJob](../../core/include/rad3d/execution.hpp) 与 [任务实现](../../core/src/execution/preview_job.cpp) | 取消、序号、合并待执行请求、丢弃迟到结果 | 只解决调度。Android 当前不编译该任务，事务正确性必须可在同步路径独立成立 |
 | [C ABI](../../core/include/rad3d/c_api.h) 与 [转换层](../../core/src/api/c_api.cpp) | 单次编辑、草图、成型返回独立会话，引用修复另有专用确认 | 独立会话的替换权、候选有效性和多步撤销尚无统一协议 |
-| [PlateSession](../../apps/ipad/Rad3D/Editor/Session/PlateSession.swift) 与 [建模工具](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift) | 串行访问、预览代次、参数匹配、取消和工程切换 | 界面可决定展示哪个结果，最终是否能写入还需核心验证并发与身份 |
+| [DocumentSession](../../apps/ipad/Rad3D/Editor/Session/DocumentSession.swift) 与 [建模工具](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift) | 串行访问、预览代次、参数匹配、取消和工程切换 | 界面可决定展示哪个结果，最终是否能写入还需核心验证并发与身份 |
 | [插件入口](../../core/include/rad3d/plugins.hpp) 与 [存储实现](../../core/src/storage/files.cpp) | 既有插件和正式保存行为保留 | 插件暂存不保证整组一次撤销。模型事务不能隐含保存、导出或外部调用 |
 
 当前最小反例是用户预览“在板上打孔”，第一步创建圆草图，第二步发现目标面失效。正式工程中不得残留圆、隐藏草图变化、占用的 ID、错误历史、清空的重做栈或自动保存记录。另一个反例是两个窗口打开同一工程且修订相同，甲窗口的确认不得写入乙窗口。

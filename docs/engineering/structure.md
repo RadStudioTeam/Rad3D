@@ -24,12 +24,16 @@ ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁�
 
 ### ARCH-E3 打开/预览/确认/取消调用链与写入点
 
-会话实现未修改；以下为迁移后代码路径与写入边界，供验收核对。
+以下记录 iPad 应用层的实际入口。
 
-- 打开：`ContentView.receiveDocument(_:picker:)`（[ContentView+Files.swift](../../apps/ipad/Rad3D/Projects/ContentView+Files.swift)）经 `StagedDocument.read`（[FileIntake.swift](../../apps/ipad/Rad3D/Projects/FileIntake.swift)）生成私有临时副本；普通工程由新 `PlateSession.load(url)`（[PlateSession.swift](../../apps/ipad/Rad3D/Editor/Session/PlateSession.swift)）打开候选并生成 `PreparedOpen`。有未保存修改时只保留 `incoming` 与放弃确认；`cancelIncoming()` 清理临时副本、清空 `incoming/openingSource`，不调用 `publishProject`、不改 `session`。确认经 `installDocument(_:)` 调 `PlateSession.publishProject` → `ProjectStorage.publishProject`（[ProjectStorage.swift](../../apps/ipad/Rad3D/Projects/Storage/ProjectStorage.swift)）将副本移入 Projects，再 `session = prepared.session` 与 `adoptProject(...)` 发布正式状态；`loadProject(_:enterWorkspace:)` / 空工程也经 `adoptProject`。
-- 预览：`ContentView.updateModelPreview(_:)`（[ContentView+Modeling.swift](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift)）保持单个 `previewTask`/`previewGeneration`，调用 `PlateSession.apply(..., preview: true)`；`updatePairPreview()` 同样走 `apply(preview: true)`；`ContentView.profilePanel`（[ContentView+Controls.swift](../../apps/ipad/Rad3D/Editor/ContentView+Controls.swift)）与 `previewMeasure()`（[ContentView+Sketch.swift](../../apps/ipad/Rad3D/Editor/Tools/Sketch/ContentView+Sketch.swift)）调用 `PlateSession.applySketch(..., previewOnly: true, baseRevision:)`。`PlateSession.apply` 预览时只生成/复用 `candidate` 并返回快照，`applySketch` 预览时直接返回，均不写正式 `core`；UI 以 generation、revision、`previewedEdit == command` / `validatedEdit == input` / `dimensionPreviewedKey` 校验后才允许确认。
-- 确认：`runModel(_:)` 在 `edit == command && modelConfirmEnabled(command)` 通过后取消 `previewTask`，调用 `PlateSession.apply(command, revision:)`（默认 `preview: false`）；`commitProfilePair()` 同样以非预览方式提交。草图 `commitStroke`、`commitSplineProposal`、`editActiveSketch`、`applyDimension` 调用非预览 `applySketch`。正式 `core` 写入集中在 `PlateSession.apply` / `applySketch` / `run` 的非预览分支（置 `core`、清 `pending/candidate`）与 `PlateSession.load`；UI 在提交成功后写 `committed` 并经 `checkpoint(force: true)` 持久化，磁盘写入集中在 `ProjectStorage.publishProject` 与 `PlateSession.save`/`checkpoint`。
-- 取消：模型 `cancelEditCommand()` 取消 `previewTask` 并 `resetModelPreviewState`，`stopProfilePair()` 清除配对预览；草图 `closeDimension()`、`closeProfileEdit()` 清除临时预览/校验状态；`PreparedOpen` 取消只清理临时副本。以上取消路径不调用非预览 `apply`/`applySketch`/`run` 或 `publishProject`，不写正式 `core`、`committed` 或项目文件。
+- 会话由 [DocumentSession](../../apps/ipad/Rad3D/Editor/Session/DocumentSession.swift) 串行持有核心。板件参数与命令转换见 [PlateRecipe](../../apps/ipad/Rad3D/Editor/Session/PlateSession.swift)。板件、通用体和交互草图共享一个候选位置。正式保存、替换核心或丢弃候选后，旧快照不能通过 `confirm`。
+- 打开：`ContentView.receiveDocument(_:picker:)`（[ContentView+Files.swift](../../apps/ipad/Rad3D/Projects/ContentView+Files.swift)）经 `StagedDocument.read`（[FileIntake.swift](../../apps/ipad/Rad3D/Projects/FileIntake.swift)）生成私有临时副本；[ProjectCoordinator](../../apps/ipad/Rad3D/Projects/ProjectCoordinator.swift) 捕获发起时的会话与正式快照标识。普通工程由新实例调用 `DocumentSession.load(url)`（[DocumentSession.swift](../../apps/ipad/Rad3D/Editor/Session/DocumentSession.swift)）打开候选并生成 `PreparedOpen`。有未保存修改时只保留 `incoming` 与放弃确认；`cancelIncoming()` 清理临时副本、清空 `incoming/openingSource`，不调用 `publishProject`、不改 `session`。确认经 `installDocument(_:)` 调 `PreparedOpen.publish` → `DocumentSession.publishProject` → `ProjectStorage.publishProject`（[ProjectStorage.swift](../../apps/ipad/Rad3D/Projects/Storage/ProjectStorage.swift)）将副本移入 Projects，再由 `editor.install(_:state:)` 与 `adoptProject(...)` 发布正式状态；项目库打开、恢复和空工程同样先准备新实例，通过发起会话和快照校验后再调用 `adoptProject`。检查点返回时同样校验，过期结果不改当前工程状态。
+- [EditorStore](../../apps/ipad/Rad3D/Editor/EditorStore.swift) 在主线程将会话与快照作为一个整体发布。正式命令先复核来源，跨 actor 返回后再次复核。模拟器与设备自检专用的工作区恢复入口只用于合成样件。
+- [PreviewCoordinator](../../apps/ipad/Rad3D/Editor/PreviewCoordinator.swift) 持有模型、配对、拖动任务及各工具票据。[建模视图](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift) 同目标拖动保留上一帧，采纳要求命令和展示快照匹配。旧票据只能释放自己的候选。普通保存成功后重新预演活动输入。
+- 确认时 `runModel` 和 `commitProfilePair` 经 `EditorStore.execute` 调 `DocumentSession.confirm`，不可用的候选拒绝采纳。可见性可直接执行。草图正式写入经 `EditorStore.sketch`，STEP 追加经 `EditorStore.appendStep`。正式编辑成功后由宿主发起检查点。
+- [拉伸](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ExtrusionTool.swift)和[旋转](../../apps/ipad/Rad3D/Editor/Tools/Modeling/RotationTool.swift)将草图或选区转成命令。[草图编辑](../../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchEditTool.swift)借用 SwiftUI 任务，尺寸与轮廓按原命令和票据调用 `confirmSketch`。笔迹输入和绘制仍在原画布。
+- [历史工具](../../apps/ipad/Rad3D/Editor/Tools/Modeling/HistoryTool.swift)将撤销、重做交给 `EditorStore.history`，根据上下文恢复草图或更新相机，成功后写检查点。特征列表从绘制时的工程快照生成参数编辑命令，仍通过模型预演和确认。
+- 取消：模型 `cancelEditCommand()` 取消模型任务并 `resetModelPreviewState`，`stopProfilePair()` 清除配对预览；草图 `closeDimension()`、`closeProfileEdit()` 清除临时预览/校验状态；`PreparedOpen` 取消只清理临时副本。以上取消路径不调用非预览 `apply`/`applySketch`/`run` 或 `publishProject`，不写正式 `core`、`committed` 或项目文件。
 
 ### ARCH-E5 测试布局与夹具隔离
 
@@ -77,7 +81,7 @@ ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁�
 ## 从行为定位实现
 
 - 草图拖动从 [SketchSurface+Touches](../../apps/ipad/Rad3D/Editor/Tools/Sketch/Canvas/SketchSurface+Touches.swift) 与 [SketchModel](../../apps/ipad/Rad3D/Editor/Tools/Sketch/SketchModel.swift) 追踪到 SharedDrag、SharedMotion 和共享 motion.cpp，再看草稿与确认。不要在 Kotlin 和 Swift 同步复制修复。
-- 实体编辑从 [ContentView+Modeling](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift) 到 [PlateSession](../../apps/ipad/Rad3D/Editor/Session/PlateSession.swift)、[Bridge](../../apps/ipad/Bridge/Rad3DCoreBridge.mm)、C ABI、Document 和 Solid。先找正式采纳位置，再查预览缓存。
+- 实体编辑从 [ContentView+Modeling](../../apps/ipad/Rad3D/Editor/Tools/Modeling/ContentView+Modeling.swift) 到 [DocumentSession](../../apps/ipad/Rad3D/Editor/Session/DocumentSession.swift)、[Bridge](../../apps/ipad/Bridge/Rad3DCoreBridge.mm)、C ABI、Document 和 Solid。先找正式采纳位置，再查预览缓存。
 - 文件从 [ContentView+Files](../../apps/ipad/Rad3D/Projects/ContentView+Files.swift) 到 FileIntake、PreparedOpen、ProjectStorage 与 `core/src/storage`。区分当前会话 revision、磁盘版本和恢复副本。
 - Android 先核对 [JNI](../../apps/android/app/src/main/cpp/rad3d_jni.cpp) 与[读写范围](../reports/android-read-scope.md)。允许查询并不自动授予编辑能力。
 

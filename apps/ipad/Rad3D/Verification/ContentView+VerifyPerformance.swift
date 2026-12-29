@@ -21,7 +21,7 @@ extension ContentView {
             edit = nil
             preview = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             busy = false
             failure = nil
             target = 0
@@ -75,7 +75,7 @@ extension ContentView {
             edit = nil
             preview = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             busy = false
             failure = nil
             target = 0
@@ -188,7 +188,7 @@ extension ContentView {
             edit = nil
             preview = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             busy = false
             failure = nil
             draft = nil
@@ -306,7 +306,7 @@ extension ContentView {
             busy = false
             failure = nil
             selection = Selection()
-            session = PlateSession()
+            session = DocumentSession()
             let basePlate = ModelEdit(op: .extrude, amount: 6, data: [0, 0, 80, 50])
             let baseState = try await session.apply(basePlate, revision: 0)
             guard abs(baseState.volume - 24000) < 0.05 else {
@@ -467,7 +467,7 @@ extension ContentView {
                     }
                     let checkVol = (try? await session.currentVolume()) ?? Double.nan
                     if !checkVol.isFinite || abs(checkVol - baseVolume) > 1e-4 {
-                        let fresh = PlateSession()
+                        let fresh = DocumentSession()
                         if let freshBase = try? await fresh.apply(basePlate, revision: 0) {
                             session = fresh
                             committed = freshBase
@@ -553,7 +553,7 @@ extension ContentView {
             edit = nil
             preview = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             busy = false
             failure = nil
             target = 0
@@ -564,7 +564,7 @@ extension ContentView {
             guard let project = projects.first(where: { $0.lastPathComponent.hasPrefix("通用建模A-") }) ?? projects.first else {
                 throw fail("no saved general project for startup probe")
             }
-            let probe = PlateSession()
+            let probe = DocumentSession()
             let openStart = Date()
             let (state, _) = try await probe.load(project)
             let openSeconds = Date().timeIntervalSince(openStart)
@@ -618,7 +618,7 @@ extension ContentView {
             edit = nil
             preview = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             busy = false
             failure = nil
             target = 0
@@ -704,7 +704,7 @@ extension ContentView {
             preview = nil
             previewedEdit = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             let workSession = session
             busy = false
             failure = nil
@@ -800,7 +800,7 @@ extension ContentView {
                     checkpoints += 1
                     // Periodic independent readback of the on-disk recovery copy.
                     if checkpoints % 50 == 0 {
-                        let rs = PlateSession()
+                        let rs = DocumentSession()
                         let (recovered, _) = try await rs.load(newest)
                         guard abs(recovered.volume - lastSavedVolume) < 0.05,
                               recovered.bodies.count == lastSavedBodies else {
@@ -828,7 +828,7 @@ extension ContentView {
                 if remaining > 0 { try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
             }
             if let lastURL = lastSavedURL {
-                let rs = PlateSession()
+                let rs = DocumentSession()
                 let (recovered, _) = try await rs.load(lastURL)
                 guard abs(recovered.volume - lastSavedVolume) < 0.05,
                       recovered.bodies.count == lastSavedBodies else {
@@ -919,11 +919,11 @@ extension ContentView {
         func topFace(_ state: PlateState, _ bodyID: Int32) -> Rad3DMetric? {
             state.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 && $0.body == UInt32(bodyID) })
         }
-        func commitEdit(_ s: PlateSession, _ cmd: ModelEdit) async throws -> PlateState {
+        func commitEdit(_ s: DocumentSession, _ cmd: ModelEdit) async throws -> PlateState {
             let rev = await s.currentRevision()
             return try await s.apply(cmd, revision: rev)
         }
-        func undoBack(_ s: PlateSession, _ targetVolume: Double, _ targetBodies: Int) async throws -> PlateState {
+        func undoBack(_ s: DocumentSession, _ targetVolume: Double, _ targetBodies: Int) async throws -> PlateState {
             var cursor: PlateState? = nil
             for _ in 0..<10 {
                 let r = await s.currentRevision()
@@ -941,7 +941,7 @@ extension ContentView {
             let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
             return (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
         }
-        func exportRoundTrip(_ s: PlateSession, _ expectedVolume: Double, _ expectedBodies: Int) async throws -> Bool {
+        func exportRoundTrip(_ s: DocumentSession, _ expectedVolume: Double, _ expectedBodies: Int) async throws -> Bool {
             let fm = FileManager.default
             var dirs: [URL] = []
             defer { for d in dirs { try? fm.removeItem(at: d) } }
@@ -952,7 +952,7 @@ extension ContentView {
             guard fileSize(stepURL) > 1000, fileSize(stlURL) > 1000 else {
                 throw fail("exported STEP/STL file empty")
             }
-            let importer = PlateSession()
+            let importer = DocumentSession()
             let imported = try await importer.importStep(from: stepURL)
             guard imported.bodies.count == expectedBodies,
                   abs(imported.volume - expectedVolume) < max(0.5, expectedVolume * 1e-4) else {
@@ -986,7 +986,7 @@ extension ContentView {
             preview = nil
             previewedEdit = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             let workSession = session
             busy = false
             failure = nil
@@ -1388,7 +1388,7 @@ extension ContentView {
                     guard snaps.count <= 20, snaps.contains(where: { $0.path == savedURL.path }) else {
                         throw fail("recovery snapshots missing or unbounded: \(snaps.count)")
                     }
-                    let rs = PlateSession()
+                    let rs = DocumentSession()
                     let (recovered, _) = try await rs.load(savedURL)
                     guard abs(recovered.volume - lastSavedVolume) < 0.05,
                           recovered.bodies.count == lastSavedBodies else {
@@ -1408,7 +1408,7 @@ extension ContentView {
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
                     let slotURL = folder.appendingPathComponent("mixed-slot-\(slotIndex).rad3d")
                     let (expectedID, expectedRevision) = try await workSession.writeSoakSlot(slotURL)
-                    let rs = PlateSession()
+                    let rs = DocumentSession()
                     let (reopened, _) = try await rs.load(slotURL)
                     let undoEmpty = await rs.canUndoNow() == false
                     guard await rs.documentID() == expectedID, await rs.currentRevision() == expectedRevision else {
@@ -1570,7 +1570,7 @@ extension ContentView {
                 throw fail("final checkpoint failed or unbounded")
             }
             let lastCommitToSave = maxCommitToSaveStartSeconds
-            let fs = PlateSession()
+            let fs = DocumentSession()
             let (finalRecovered, _) = try await fs.load(finalSnap)
             guard abs(finalRecovered.volume - cursor.volume) < 0.05,
                   finalRecovered.bodies.count == cursor.bodies.count else {

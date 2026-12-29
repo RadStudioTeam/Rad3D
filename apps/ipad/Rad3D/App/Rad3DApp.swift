@@ -114,8 +114,21 @@ struct DimensionPrompt: Equatable {
 
 struct ContentView: View {
     init() {}
-    @State var session = PlateSession()
-    @State var committed = PlateState()
+    @StateObject var editor = EditorStore()
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+    // The verification harness saves and restores synthetic workspaces.
+    var session: DocumentSession {
+        get { editor.session }
+        nonmutating set { editor.install(newValue, state: editor.state) }
+    }
+    var committed: PlateState {
+        get { editor.state }
+        nonmutating set { editor.install(editor.session, state: newValue) }
+    }
+#else
+    var session: DocumentSession { editor.session }
+    var committed: PlateState { editor.state }
+#endif
     @State var preview: PlateState?
     @State var selection = Selection()
     @State var digits = 3
@@ -143,8 +156,6 @@ struct ContentView: View {
     @State var recipes = [["80","50","6"], ["40","25","10"], ["3"]]
     @State var busy = false
     @State var saving = false
-    @State var previewTask: Task<Void, Never>?
-    @State var previewGeneration: UInt64 = 0
     @State var previewedEdit: ModelEdit?
     @FocusState var field: Int?
     @State var file: URL?
@@ -206,7 +217,6 @@ struct ContentView: View {
     var pairMode: Bool { pairTool != nil }
     @State var pairPicks: [ProfilePairPick] = []
     @State var pairPreview: PlateState?
-    @State var pairTask: Task<Void,Never>?
     @State var pairBusy = false
     @State var pendingEdgeTool: Operation?
     @State var sketchPlaneMode = false
@@ -238,6 +248,8 @@ struct ContentView: View {
     @State var splineTool = false
     @AppStorage("splineMode") var splineModeRaw = SketchSplineMode.fit.rawValue
     @State var profilePreview: SketchSnapshot?
+    @State var sketchTool: SketchEditTool?
+    @State var sketchBaseline = UUID()
     @State var validatedEdit: ProfileEdit?
     @State var profileError: String?
     @State var numericCircle = false
@@ -257,7 +269,6 @@ struct ContentView: View {
     @State var pulling = false
     @State var dragCommand: ModelEdit?
     @State var dragState: PlateState?
-    @State var dragTask: Task<Void,Never>?
     @State var target: Int32 = 0
     @State var palette = false
     @State var showLibrary = false
@@ -854,6 +865,9 @@ struct ContentView: View {
         .onChange(of: edit) { updateModelPreview($0) }
         .onChange(of: selection.kind) { kind in
             if kind != .edge { pendingEdgeTool = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            releaseModelPreviews()
         }
         .onOpenURL { receiveDocument($0) }
         .onChange(of: busy) { _ in drainDocument() }

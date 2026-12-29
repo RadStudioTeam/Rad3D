@@ -46,7 +46,7 @@ extension ContentView {
             throw fail("core error localization")
         }
 
-        let sourceSession = PlateSession()
+        let sourceSession = DocumentSession()
         let sample = try await sourceSession.apply(
             ModelEdit(op: .extrude, amount: 12.5, data: [100, 100, 10, 8]), revision: 0)
         let project = root.appendingPathComponent("中文 Part.RAD3D")
@@ -136,7 +136,7 @@ extension ContentView {
         continueIncoming(saveFirst: true)
         guard await waitForIdle(), failure == nil, file == nil, dirty, committed.bodies.count == 1,
               abs(committed.volume - 50.8 * 25.4 * 6.35) < 0.05,
-              abs(try await PlateSession().load(local).0.volume - box.volume) < 0.01 else {
+              abs(try await DocumentSession().load(local).0.volume - box.volume) < 0.01 else {
             throw fail("STEP new project " + (failure ?? "state"))
         }
 
@@ -145,8 +145,13 @@ extension ContentView {
         name = local.deletingPathExtension().lastPathComponent
         discardWarning = false
         continueIncoming(saveFirst: true)
-        guard await waitForIdle(), failure == FileText.duplicateName.text, file == nil, dirty,
-              try await session.projects().count == count + 1 else { throw fail("save failure switched project") }
+        guard await waitForIdle() else { throw fail("save failure still busy") }
+        guard failure == FileText.duplicateName.text else {
+            throw fail("duplicate save response " + (failure ?? "nil"))
+        }
+        guard file == nil, dirty, try await session.projects().count == count + 1 else {
+            throw fail("save failure switched project")
+        }
         receiveDocument(project)
         guard await waitForIdle(), discardWarning else { throw fail("retry prompt") }
         discardWarning = false
@@ -175,7 +180,45 @@ extension ContentView {
         failure = "unrelated"
         await checkpoint(force: true)
         guard !recoveryFailed, failure == "unrelated" else { throw fail("retry erased unrelated error") }
-        return "PASS documentRouting language=\(language) cold=1 dedup=1 readOnly=1 cancel=1 saveFirst=1 saveFailure=1 appendUndo=1 sourceUnchanged=1 recovery=1 lateDuplicate=1 changedSource=1 explicitCopy=1"
+        // Reopen the same revision. An in-flight task may still hold the previous actor.
+        let previous = session
+        let oldState = committed
+        let pendingOwner = ProjectCoordinator(session: session, state: committed)
+        try pendingOwner.validate(session, committed)
+        let revision = committed.revision
+        // Hold real callbacks until an independently opened instance is active.
+        let saved = await pendingOwner.checkpoint(title, force: true)
+        await previous.failNextCheckpoint()
+        let failed = await pendingOwner.checkpoint(title, force: true)
+        guard case .success(let checkpoint) = saved.result, checkpoint.revision == revision,
+              case .failure(let diskError) = failed.result,
+              (diskError as? CocoaError)?.code == .fileWriteOutOfSpace else { throw fail("checkpoint setup") }
+        try await loadProject(local)
+        guard session !== previous, committed.revision == revision else { throw fail("open instance reused") }
+        guard !pendingOwner.matches(session, committed),
+              !pendingOwner.matches(session, oldState),
+              !pendingOwner.matches(previous, committed) else { throw fail("stale checkpoint accepted") }
+        let currentList = recoveries
+        receiveCheckpoint(failed)
+        guard !recoveryFailed else { throw fail("stale checkpoint failure") }
+        receiveCheckpoint(saved)
+        guard recoveryRevision == nil, recoveries == currentList else { throw fail("stale checkpoint success") }
+        let live = session
+        let stateID = committed.id
+        let damaged = root.appendingPathComponent("invalid.rad3d")
+        let bytes = Data("invalid".utf8)
+        try bytes.write(to: damaged)
+        do {
+            try await loadProject(damaged)
+            throw fail("accepted corrupt project")
+        } catch where (error as NSError).domain != "Rad3D.DocumentRouting" {}
+        guard live === session, committed.id == stateID, file == local,
+              try Data(contentsOf: damaged) == bytes else { throw fail("open failure changed workspace") }
+        try await loadProject(nil)
+        guard live !== session, file == nil, committed.revision == 0, committed.bodies.isEmpty else {
+            throw fail("new project retained previous instance")
+        }
+        return "PASS documentRouting language=\(language) cold=1 dedup=1 readOnly=1 cancel=1 saveFirst=1 saveFailure=1 appendUndo=1 sourceUnchanged=1 recovery=1 lateDuplicate=1 changedSource=1 explicitCopy=1 isolatedOpen=1 lateCheckpoint=1"
     }
 
     func writeUIFlowReport(_ text: String, run: UUID) {
@@ -249,7 +292,7 @@ extension ContentView {
     // dimension, form a solid, manage another sketch object, and edit the
     // referenced sketch back through the parametric rebuild.
     func verifySlotHistory(_ base: Draft) async throws -> Bool {
-        let probe = PlateSession()
+        let probe = DocumentSession()
         var sample = base
         let a = SketchUV(u:-30,v:0), b = SketchUV(u:30,v:0)
         guard let line = SketchPrimitive.slot.profile(from:SketchUV(u:0,v:-90),to:SketchUV(u:50,v:-90),width:12),
@@ -270,7 +313,7 @@ extension ContentView {
         guard undo.sketches.first?.profiles == snapshot.profiles,
               redo.sketches.first?.profiles == changed.sketches.first?.profiles else { return false }
         let url = try await probe.save("槽编辑验证",diskRevision:nil)
-        let restored = try await PlateSession().load(url).0
+        let restored = try await DocumentSession().load(url).0
         guard let profiles = restored.sketches.first?.profiles, profiles.count == 2,
               let s = SlotGuide(profiles[0]), let c = SlotGuide(profiles[1]) else { return false }
         return abs(s.length-65) < 1e-6 && abs(s.width-16) < 1e-6 && abs(s.degrees-15) < 1e-6 &&
@@ -279,7 +322,7 @@ extension ContentView {
     }
 
     func verifyRectangleHistory(_ base: Draft) async throws -> Bool {
-        let probe = PlateSession()
+        let probe = DocumentSession()
         guard var sample = Self.numericShape(base,isCircle:false,x:80,y:50) else { return false }
         let before = try await probe.applySketch(.put(sample))
         guard let snapshot = before.sketches.first, let p = snapshot.profiles.first,
@@ -300,7 +343,7 @@ extension ContentView {
     }
 
     func verifyPolygonHistory(_ base: Draft) async throws -> Bool {
-        let probe = PlateSession()
+        let probe = DocumentSession()
         var sample = base
         let origin = SketchUV(u:0,v:0), rim = SketchUV(u:10,v:0)
         guard let poly = SketchPrimitive.polygon(6,incircle:true).profile(from:origin,to:rim) else { return false }
@@ -334,7 +377,7 @@ extension ContentView {
         let savedPairTool = pairTool
         let savedPairPicks = pairPicks
         let savedPairPreview = pairPreview
-        let savedPairTask = pairTask
+        let savedPairTask = editor.previews.pair
         let savedPairBusy = pairBusy
         let savedPreview = preview
         let savedFailure = failure
@@ -350,7 +393,7 @@ extension ContentView {
             pairTool = savedPairTool
             pairPicks = savedPairPicks
             pairPreview = savedPairPreview
-            pairTask = savedPairTask
+            editor.previews.pair = savedPairTask
             pairBusy = savedPairBusy
             preview = savedPreview
             failure = savedFailure
@@ -431,7 +474,7 @@ extension ContentView {
             return true
         }
 
-        session = PlateSession()
+        session = DocumentSession()
         committed = PlateState()
         draft = nil
         lastStableDraft = nil
@@ -553,11 +596,11 @@ extension ContentView {
     func waitForModelPreview(_ command: ModelEdit, timeout: TimeInterval = 8) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if let task = previewTask { await task.value }
-            if edit == command, failure == nil, preview != nil, previewedEdit == command, previewTask == nil {
+            if let task = editor.previews.model { await task.value }
+            if edit == command, failure == nil, preview != nil, previewedEdit == command, editor.previews.model == nil {
                 return true
             }
-            if edit == command, failure != nil, preview == nil, previewedEdit == nil, previewTask == nil {
+            if edit == command, failure != nil, preview == nil, previewedEdit == nil, editor.previews.model == nil {
                 return false
             }
             try? await Task.sleep(nanoseconds: 20_000_000)
@@ -631,6 +674,133 @@ extension ContentView {
     /// temporary sessions/state and restores original session, state and disk
     /// recovery/project directories before returning so subsequent Bambu/Gmsh
     /// independent readback and crash-resume see the original sample unchanged.
+    private func verifyEditorPublication() async throws {
+        let store = EditorStore()
+        let command = ModelEdit(op: .extrude, amount: 6, data: [0,0,80,50])
+        let source = store.origin
+        let candidate = try await source.source.apply(command, revision: 0, preview: true)
+        store.install(DocumentSession(), state: PlateState())
+        let current = store.origin
+        do {
+            _ = try await store.execute(command, from: source, previewID: candidate.id)
+            throw CocoaError(.coderInvalidValue)
+        } catch is CancellationError {}
+        guard await source.source.currentRevision() == 0, await store.session.currentRevision() == 0 else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        let old = store.previews.begin(.model, in: store.session)
+        let delayed = try await store.session.apply(command, revision: 0, preview: true, ticket: old.id)
+        let fresh = store.previews.begin(.model, in: store.session)
+        let next = try await store.session.apply(command, revision: 0, preview: true, ticket: fresh.id)
+        await store.session.discard(ticket: old.id)
+        guard !store.previews.accepts(old), store.previews.accepts(fresh), delayed.id != next.id else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        let accepted = try await store.execute(command, from: current, previewID: next.id)
+        do {
+            _ = try await store.execute(command, from: current, previewID: next.id)
+            throw CocoaError(.coderInvalidValue)
+        } catch is CancellationError {}
+        guard accepted.id == next.id, store.state.id == accepted.id,
+              await store.session.historyStats().steps == 1 else { throw CocoaError(.coderInvalidValue) }
+    }
+
+    private func verifyExtrusionRoundTrip(_ rectangle: Draft) async throws {
+        let store = EditorStore()
+        var input = rectangle
+        input.id = 0
+        let start = try await store.sketch(.put(input), from: store.origin)
+        guard let sketch = start.sketches.first else { throw CocoaError(.coderInvalidValue) }
+        let cmd = try ExtrusionTool.fromDraft(Draft(snapshot: sketch), operation: .extrude, region: nil, body: 0)
+        let preview = try await store.session.apply(cmd, revision: start.revision, preview: true)
+        let made = try await store.execute(cmd, from: store.origin, previewID: preview.id)
+        guard let feature = made.items.first(where: { $0.operation == .extrude }),
+              var update = HistoryTool.feature(feature) else { throw CocoaError(.coderInvalidValue) }
+        update.amount = 9
+        let old = store.origin
+        let ticket = store.previews.begin(.model, in: store.session)
+        let shown = try await store.session.apply(update, revision: made.revision, preview: true, ticket: ticket.id)
+        let undone = try await store.history(redo: false, from: store.origin)
+        let redone = try await store.history(redo: true, from: store.origin)
+        guard !store.previews.accepts(ticket) else { throw CocoaError(.coderInvalidValue) }
+        do {
+            _ = try await store.execute(update, from: old, previewID: shown.id)
+            throw CocoaError(.coderInvalidValue)
+        } catch is CancellationError {}
+        do {
+            _ = try await store.execute(update, from: store.origin, previewID: shown.id)
+            throw CocoaError(.coderInvalidValue)
+        } catch is CancellationError {}
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".rad3d")
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try await store.session.save(to: url, diskRevision: nil)
+        let reopened = try await DocumentSession().load(url).0
+        guard made.id == preview.id, undone.bodies.isEmpty, undone.canRedo,
+              abs(redone.volume - 24000) < 0.05, abs(reopened.volume - redone.volume) < 0.05,
+              reopened.items.contains(where: { $0.operation == .extrude }) else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        let changed = try await store.session.apply(update, revision: redone.revision, preview: true)
+        let edited = try await store.execute(update, from: store.origin, previewID: changed.id)
+        let previous = try await store.history(redo: false, from: store.origin)
+        update.amount = 8
+        let fork = try await store.session.apply(update, revision: previous.revision, preview: true)
+        let branched = try await store.execute(update, from: store.origin, previewID: fork.id)
+        guard abs(edited.volume - 36000) < 0.05, previous.canRedo, abs(previous.volume - 24000) < 0.05,
+              !branched.canRedo, abs(branched.volume - 32000) < 0.05 else { throw CocoaError(.coderInvalidValue) }
+        do {
+            _ = try await store.history(redo: true, from: store.origin)
+            throw CocoaError(.coderInvalidValue)
+        } catch is CancellationError {}
+        let branchURL = url.deletingPathExtension().appendingPathExtension("branch.rad3d")
+        defer { try? FileManager.default.removeItem(at: branchURL) }
+        _ = try await store.session.save(to: branchURL, diskRevision: nil)
+        let loaded = try await DocumentSession().load(branchURL).0
+        guard store.state.id == branched.id, abs(loaded.volume - 32000) < 0.05,
+              loaded.items.contains(where: { $0.feature == feature.feature && $0.amount == 8 }) else {
+            throw CocoaError(.coderInvalidValue)
+        }
+    }
+
+    private func verifyRotationTools(_ rectangle: Draft) async throws {
+        let store = EditorStore()
+        let sketch = try await store.sketch(.put(rectangle), from: store.origin)
+        guard let profile = sketch.sketches.first else { throw CocoaError(.coderInvalidValue) }
+        var cmd = try ExtrusionTool.fromDraft(Draft(snapshot: profile), operation: .revolve, region: nil, body: 0)
+        guard cmd.amount == 360, previewable(cmd) != nil else { throw CocoaError(.coderInvalidValue) }
+        for value in [0.0, 361, -361, Double.nan] {
+            cmd.amount = value
+            guard previewable(cmd) == nil else { throw CocoaError(.coderInvalidValue) }
+        }
+        cmd.amount = 180
+        let half = try await store.session.apply(cmd, revision: sketch.revision, preview: true)
+        let made = try await store.execute(cmd, from: store.origin, previewID: half.id)
+        let expected = 80.0 * 50 * 50 * Double.pi / 2
+        guard abs(made.volume - expected) < 0.05, let item = made.bodies.first else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        var turn = ModelEdit(op: .rotate, body: item.body, axis: 3, amount: -90)
+        guard previewable(turn) == nil else { throw CocoaError(.coderInvalidValue) }
+        turn.axis = 2
+        let moved = try await store.session.apply(turn, revision: made.revision, preview: true)
+        let accepted = try await store.execute(turn, from: store.origin, previewID: moved.id)
+        let undone = try await store.history(redo: false, from: store.origin)
+        let initial = try await store.history(redo: false, from: store.origin)
+        let redone = try await store.history(redo: true, from: store.origin)
+        guard let before = made.mesh?.bodyBounds(item.body),
+              let after = accepted.mesh?.bodyBounds(item.body),
+              let back = undone.mesh?.bodyBounds(item.body),
+              let restored = redone.mesh?.bodyBounds(item.body),
+              abs(before.center.x - 40) < 0.01,
+              abs(after.center.y + 40) < 0.01, abs(after.center.x) < 0.01,
+              abs(after.half.y - before.half.x) < 0.01, abs(after.half.x - before.half.y) < 0.01,
+              simd_distance(back.center, before.center) < 0.01,
+              simd_distance(restored.center, before.center) < 0.01,
+              accepted.id == moved.id, abs(accepted.volume - expected) < 0.05,
+              abs(undone.volume - expected) < 0.05, initial.bodies.isEmpty,
+              abs(redone.volume - expected) < 0.05 else { throw CocoaError(.coderInvalidValue) }
+    }
+
     func verifyBetaPreviewAndHistory() async throws -> String {
         func fail(_ message: String) -> NSError {
             NSError(domain: "Rad3D.BetaPreview", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
@@ -676,12 +846,12 @@ extension ContentView {
         }
 
         func restore() async {
-            previewTask?.cancel()
-            previewTask = nil
-            pairTask?.cancel()
-            pairTask = nil
-            dragTask?.cancel()
-            dragTask = nil
+            editor.previews.model?.cancel()
+            editor.previews.model = nil
+            editor.previews.pair?.cancel()
+            editor.previews.pair = nil
+            editor.previews.drag?.cancel()
+            editor.previews.drag = nil
             let active = session
             await active.discard()
             pendingStroke = nil
@@ -710,7 +880,7 @@ extension ContentView {
 
         do {
             // A. Save status machine, manual save failure retention, recovery retry, undo-clean dirty.
-            session = PlateSession()
+            session = DocumentSession()
             committed = PlateState()
             file = nil; diskRevision = nil; savedBaseline = nil
             recoveryRevision = nil; recoveryFailed = false; lastSaveFailed = false
@@ -762,7 +932,7 @@ extension ContentView {
                   savedBaseline?.sketches == baselineBeforeFail?.sketches else {
                 throw fail("failed manual save overwrote file/status")
             }
-            let (onDiskAfterFail, _) = try await PlateSession().load(savedURL)
+            let (onDiskAfterFail, _) = try await DocumentSession().load(savedURL)
             guard abs(onDiskAfterFail.volume - committed.volume) < 1e-5 else {
                 throw fail("failed manual save altered on-disk file")
             }
@@ -771,8 +941,10 @@ extension ContentView {
             lastSaveFailed = false
             guard !dirty, saveStatus == FileText.saved.text else { throw fail("restore clean diskRevision failed") }
 
+            try await verifyEditorPublication()
+
             // B. 50 rapid parameter changes settle on last input; cancel writes nothing.
-            session = PlateSession()
+            session = DocumentSession()
             committed = try await session.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 40, 30]), revision: 0)
             file = nil; savedBaseline = nil; draft = nil; lastStableDraft = nil
             edit = nil; preview = nil; previewedEdit = nil; failure = nil
@@ -790,13 +962,19 @@ extension ContentView {
             updateModelPreview(seedCmd)
             guard await waitForModelPreview(seedCmd), preview != nil,
                   previewedEdit == seedCmd else { throw fail("seed drag preview missing") }
+            let originalID = committed.id
+            releaseModelPreviews()
+            guard preview == nil, editor.previews.model == nil, committed.id == originalID,
+                  !modelConfirmEnabled(seedCmd) else { throw fail("memory warning retained preview") }
+            updateModelPreview(seedCmd)
+            guard await waitForModelPreview(seedCmd) else { throw fail("memory warning retry") }
             let seedPreviewID = preview?.id
             var inFlightCmd = seedCmd
             inFlightCmd.amount = 0.75
             edit = inFlightCmd
             updateModelPreview(inFlightCmd)
-            let dragGeneration = previewGeneration
-            guard previewTask != nil, preview?.id == seedPreviewID,
+            let dragGeneration = editor.previews.generation
+            guard editor.previews.model != nil, preview?.id == seedPreviewID,
                   previewedEdit == seedCmd else {
                 throw fail("same-target drag cleared the visible preview")
             }
@@ -804,7 +982,7 @@ extension ContentView {
             newerCmd.amount = 1.0
             edit = newerCmd
             updateModelPreview(newerCmd)
-            guard previewTask != nil, previewGeneration == dragGeneration,
+            guard editor.previews.model != nil, editor.previews.generation == dragGeneration,
                   preview?.id == seedPreviewID, previewedEdit == seedCmd else {
                 throw fail("same-target drag restarted the in-flight preview job")
             }
@@ -815,7 +993,7 @@ extension ContentView {
                 updateModelPreview(c)
             }
             guard let lastCmd = edit else { throw fail("last rapid command missing") }
-            let ref = PlateSession()
+            let ref = DocumentSession()
             let refBase = try await ref.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 40, 30]), revision: 0)
             let expectedLast = try await ref.apply(lastCmd, revision: refBase.revision, preview: true)
             guard await waitForModelPreview(lastCmd), let p50 = preview,
@@ -836,7 +1014,8 @@ extension ContentView {
             // C. In-flight cancel and tool switch cannot resurrect old previews.
             edit = baseCmd
             updateModelPreview(baseCmd)
-            let stale1 = previewTask
+            let stale1 = editor.previews.model
+            releaseModelPreviews()
             cancelEditCommand()
             if let stale1 { _ = await stale1.value }
             try await Task.sleep(nanoseconds: 250_000_000)
@@ -845,7 +1024,7 @@ extension ContentView {
             }
             edit = baseCmd
             updateModelPreview(baseCmd)
-            let stale2 = previewTask
+            let stale2 = editor.previews.model
             begin(.rotate)
             guard let rotateCmd = edit, rotateCmd.op == .rotate else { throw fail("tool switch to rotate failed") }
             updateModelPreview(rotateCmd)
@@ -955,7 +1134,7 @@ extension ContentView {
             cancelEditCommand()
 
             // F. Independent session: redo branch invalidation and 30 mixed undo/redo.
-            let h = PlateSession()
+            let h = DocumentSession()
             let hBase = try await h.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 20, 20]), revision: 0)
             guard let hFeature = hBase.items.first(where: { $0.operation == .extrude })?.feature else { throw fail("h feature") }
             let hA = try await h.apply(ModelEdit(op: .update, face: hFeature, amount: 8), revision: hBase.revision)
@@ -973,7 +1152,7 @@ extension ContentView {
                 throw fail("redo after branch cleared changed C geometry")
             }
 
-            let m = PlateSession()
+            let m = DocumentSession()
             let mStartSteps = await m.historyStats().steps
             var volumes: [Double] = [0]
             var mLast = PlateState()
@@ -1035,7 +1214,7 @@ extension ContentView {
             guard abs(cursor.volume - volumes[30]) < 0.01 else { throw fail("final redo volume mismatch") }
 
             // G. Preview is never written to manual save or recovery; lifecycle notifications do not commit.
-            let ps = PlateSession()
+            let ps = DocumentSession()
             let psBase = try await ps.apply(ModelEdit(op: .extrude, amount: 6, data: [0, 0, 25, 20]), revision: 0)
             guard let psTop = psBase.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) else { throw fail("ps top") }
             let psPreviewCmd = ModelEdit(op: .pushPull, body: Int32(psTop.body), face: Int32(psTop.element), amount: 5)
@@ -1043,17 +1222,29 @@ extension ContentView {
             guard psPreviewState.volume > psBase.volume + 100 else { throw fail("ps preview not larger") }
             let psSaveFile = projDir.appendingPathComponent("beta-preview-not-saved-\(UUID().uuidString.prefix(8)).rad3d")
             _ = try await ps.save(to: psSaveFile, diskRevision: nil)
-            let (psReopened, _) = try await PlateSession().load(psSaveFile)
+            let (psReopened, _) = try await DocumentSession().load(psSaveFile)
             guard abs(psReopened.volume - psBase.volume) < 1e-5 else { throw fail("preview leaked into manual save") }
             let psSnaps = try await ps.checkpoint("beta-preview-not-recovery", force: true)
             guard let psSnap = psSnaps.first else { throw fail("ps checkpoint missing") }
-            let (psRecovered, _) = try await PlateSession().load(psSnap)
+            let (psRecovered, _) = try await DocumentSession().load(psSnap)
             guard abs(psRecovered.volume - psBase.volume) < 1e-5 else { throw fail("preview leaked into recovery snapshot") }
             session = ps
             committed = psBase
             edit = psPreviewCmd
             updateModelPreview(psPreviewCmd)
             guard await waitForModelPreview(psPreviewCmd) else { throw fail("UI preview for lifecycle check missing") }
+            let oldPreviewID = preview?.id
+            file = nil
+            recoveringProject = false
+            save(psSaveFile.deletingPathExtension().lastPathComponent, updating: false)
+            guard await waitForIdle(), failure == FileText.duplicateName.text, preview?.id == oldPreviewID else {
+                throw fail("failed save discarded preview")
+            }
+            save("preview-refresh-" + UUID().uuidString, updating: false)
+            guard await waitForIdle(), failure == nil, await waitForModelPreview(psPreviewCmd),
+                  preview?.id != oldPreviewID, committed.id == psBase.id else {
+                throw fail("saved model preview not refreshed")
+            }
             let psSteps = await ps.historyStats().steps
             NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
             NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -1068,7 +1259,7 @@ extension ContentView {
             cancelEditCommand()
 
             // H. Loading another project clears every transient residual and undo stack.
-            let targetSaver = PlateSession()
+            let targetSaver = DocumentSession()
             let targetBuilt = try await targetSaver.apply(ModelEdit(op: .extrude, amount: 4, data: [0, 0, 12, 10]), revision: 0)
             let targetURL = projDir.appendingPathComponent("beta-switch-target-\(UUID().uuidString.prefix(8)).rad3d")
             _ = try await targetSaver.save(to: targetURL, diskRevision: nil)
@@ -1188,7 +1379,7 @@ extension ContentView {
             failure = nil
             clearSelectionAndResidualModes(clearEdgeTool: true)
 
-            let cs = PlateSession()
+            let cs = DocumentSession()
             var rect = Draft()
             rect.name = "约束删除集成"
             let rp = [SketchUV(u: 0, v: 0), SketchUV(u: 40, v: 0), SketchUV(u: 40, v: 20), SketchUV(u: 0, v: 20), SketchUV(u: 0, v: 0)]
@@ -1268,13 +1459,13 @@ extension ContentView {
         // Verify the original C recovery snapshot is still first and loadable.
         let afterRecoveries = try await savedSession.snapshots()
         guard let first = afterRecoveries.first else { throw fail("original recovery missing after restore") }
-        let (checkOriginal, _) = try await PlateSession().load(first)
+        let (checkOriginal, _) = try await DocumentSession().load(first)
         let expectedOriginal = 6 * (4000 - (4 - Double.pi) * 9 - 25 * Double.pi) * 7 / 6
         guard abs(checkOriginal.volume - expectedOriginal) < 0.05 else {
             throw fail("original C recovery changed: \(checkOriginal.volume)")
         }
 
-        return "betaPreview50=1 previewCancel=1 toolSwitchPreview=1 confirmGuard=1 throughZero=1 modelPadStaysOpen=1 calculatorModel=1 redoBranch=1 undo30Mixed=1 previewNotSaved=1 backgroundSafe=1 switchClean=1 undoStackReset=1 cameraStable=1 blankKeepsSketch=1 edgeGuard=1 cutStaysCut=1 saveStatusMachine=1 manualSaveFailKeep=1 undoCleanDirty=1 recoveryRetryUI=1 constraintRemove=1 constraintFailureKeep=1 constraintNote=1 titlesShort=1 versionText=1"
+        return "betaPreview50=1 editorPublication=1 memoryRetry=1 saveRefresh=1 ticketRetry=1 previewCancel=1 toolSwitchPreview=1 confirmGuard=1 throughZero=1 modelPadStaysOpen=1 calculatorModel=1 redoBranch=1 undo30Mixed=1 previewNotSaved=1 backgroundSafe=1 switchClean=1 undoStackReset=1 cameraStable=1 blankKeepsSketch=1 edgeGuard=1 cutStaysCut=1 saveStatusMachine=1 manualSaveFailKeep=1 undoCleanDirty=1 recoveryRetryUI=1 constraintRemove=1 constraintFailureKeep=1 constraintNote=1 titlesShort=1 versionText=1"
     }
 
     /// T4 delivery guard: a referenced-sketch edit that has not been rebuilt
@@ -1447,7 +1638,7 @@ extension ContentView {
 
             // UI entry: a real Pencil-style stroke commit on a referenced
             // sketch stages needsRebuild while the old body stays visible.
-            session = PlateSession()
+            session = DocumentSession()
             committed = PlateState()
             file = nil; savedBaseline = nil; diskRevision = nil
             draft = nil; lastStableDraft = nil; pendingStroke = nil
@@ -1519,7 +1710,7 @@ extension ContentView {
             guard let feature = committed.items.first(where: { $0.operation == .extrude && $0.feature > 0 }) else {
                 throw fail("ui extrude feature missing for rebuild recovery")
             }
-            editFeature(feature)
+            editFeature(feature, from: editor.origin)
             guard edit != nil else { throw fail("ui editFeature did not prepare update") }
             edit?.amount = 10
             guard let recoveryCommand = edit else { throw fail("ui recovery command missing") }
@@ -1542,8 +1733,8 @@ extension ContentView {
                 try? fm.removeItem(at: recoveredStep.deletingLastPathComponent())
                 try? fm.removeItem(at: recoveredStl.deletingLastPathComponent())
             }
-            let recoveredStepState = try await PlateSession().importStep(from: recoveredStep)
-            let recoveredStlState = try await PlateSession().importSTL(from: recoveredStl)
+            let recoveredStepState = try await DocumentSession().importStep(from: recoveredStep)
+            let recoveredStlState = try await DocumentSession().importSTL(from: recoveredStl)
             guard abs(recoveredStepState.volume - 18000) < 0.05,
                   abs(recoveredStlState.volume - 18000) < 1.0 else {
                 throw fail("ui recovered export readback mismatch")
@@ -1556,7 +1747,7 @@ extension ContentView {
             guard let brokenFixture = SelfTestFixture.url(named: "arch-p1.1-broken", ext: "rad3d") else {
                 throw fail("P1.1 broken diagnostic fixture missing")
             }
-            let brokenSession = PlateSession()
+            let brokenSession = DocumentSession()
             let (brokenState, _) = try await brokenSession.load(brokenFixture)
             session = brokenSession
             committed = brokenState
@@ -1578,7 +1769,7 @@ extension ContentView {
                 throw fail("P1.1 broken export was not refused with feature number: \(failure ?? "nil")")
             }
             failure = nil
-            editFeature(brokenFeature)
+            editFeature(brokenFeature, from: editor.origin)
             guard edit != nil else { throw fail("P1.1 broken feature edit did not prepare an update") }
             edit?.amount = 2
             guard let repairCommand = edit else { throw fail("P1.1 repair command missing") }
@@ -1593,7 +1784,7 @@ extension ContentView {
                 throw fail("P1.1 broken feature repair did not restore the last valid model: \(failure ?? "\(committed.volume)")")
             }
             let repairedStep = try await session.export("broken-repaired", format: "step")
-            let repairedReadback = try await PlateSession().importStep(from: repairedStep)
+            let repairedReadback = try await DocumentSession().importStep(from: repairedStep)
             try? fm.removeItem(at: repairedStep.deletingLastPathComponent())
             guard abs(repairedReadback.volume - brokenVolume) < 0.05 else {
                 throw fail("P1.1 repaired export readback mismatch")
@@ -1618,7 +1809,7 @@ extension ContentView {
             edit = nil
             preview = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             busy = false
             failure = nil
             target = 0
@@ -1638,7 +1829,7 @@ extension ContentView {
                     throw fail("numeric first shape or recovery missing")
                 }
                 let nonEmptySketches = committed.sketches
-                let (restored,_) = try await PlateSession().load(url)
+                let (restored,_) = try await DocumentSession().load(url)
                 guard restored.bodies.isEmpty, restored.sketches == nonEmptySketches else {
                     throw fail("sketch-only recovery changed the sketch")
                 }
@@ -1648,7 +1839,7 @@ extension ContentView {
                       FileManager.default.fileExists(atPath:url.path) else {
                     throw fail("empty undo deleted last non-empty recovery")
                 }
-                let (keptRecovery, _) = try await PlateSession().load(url)
+                let (keptRecovery, _) = try await DocumentSession().load(url)
                 guard keptRecovery.sketches == nonEmptySketches else {
                     throw fail("retained non-empty recovery content changed")
                 }
@@ -1657,7 +1848,7 @@ extension ContentView {
                     throw fail("checkpoint on empty after undo failed")
                 }
             }
-            session = PlateSession()
+            session = DocumentSession()
             committed = PlateState()
             numericCircle = false
             var rectangle = makeDraft(plane: 0)
@@ -2015,7 +2206,7 @@ extension ContentView {
             extensionTest.name = "共享延伸自检"
             extensionTest.addSegment(from:zero,to:SketchUV(u:5,v:0),through:nil)
             extensionTest.addSegment(from:SketchUV(u:20,v:-10),to:far,through:nil)
-            let extSession = PlateSession()
+            let extSession = DocumentSession()
             let extPut = try await extSession.applySketch(.put(extensionTest))
             guard let extSnap = extPut.sketches.first(where: { $0.name == extensionTest.name }),
                   let extCmd = Draft(snapshot: extSnap).extendCommand(
@@ -2091,6 +2282,16 @@ extension ContentView {
             guard let loftCandidate = pairPreview, loftCandidate.volume > 0,
                   committed.bodies.count == bodiesBeforeLoft else {
                 throw fail("loft preview failed: \(failure ?? "missing preview")")
+            }
+            let pairFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".rad3d")
+            defer { try? FileManager.default.removeItem(at: pairFile) }
+            _ = try await session.save(to: pairFile, diskRevision: nil)
+            refreshSavedPreview()
+            guard pairPreview == nil else { throw fail("old loft still confirmable") }
+            await editor.previews.pair?.value
+            guard let refreshed = pairPreview, refreshed.id != loftCandidate.id,
+                  abs(refreshed.volume - loftCandidate.volume) < 1e-5 else {
+                throw fail("loft save preview refresh")
             }
             commitProfilePair()
             for _ in 0..<400 {
@@ -2357,7 +2558,7 @@ extension ContentView {
                 }
             }
             splineTool = false
-            let previewSession = PlateSession()
+            let previewSession = DocumentSession()
             let solidBase = try await previewSession.sample()
             var rectDraft = Draft()
             rectDraft.name = "轻量预览验证"
@@ -2444,7 +2645,7 @@ extension ContentView {
             edit = nil
             preview = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             busy = false
             failure = nil
             target = 0
@@ -2481,10 +2682,37 @@ extension ContentView {
             }
             regionSketch = pickedRectangle
             regionProfile = pickedRectProfile
+            try await verifyRotationTools(rectangle)
+            let beforeTurn = committed.id
+            beginRegion(.revolve)
+            guard let fullTurn = edit, fullTurn.amount == 360,
+                  await waitForModelPreview(fullTurn), let cylinder = preview,
+                  abs(cylinder.volume - 200000 * Double.pi) < 0.05 else { throw fail("revolve cylinder") }
+            cancelEditCommand()
+            guard committed.id == beforeTurn, preview == nil else { throw fail("revolve cancellation") }
             beginRegion(.extrude)
             guard let extrude = edit else { throw fail("extrude command was not prepared from region") }
             let frozenRevision = committed.revision
             let before = camera.project(.zero, mesh: worldMesh, viewport: canvasSize)
+            let initialSteps = await session.historyStats().steps
+            var invalidExtent = extrude
+            invalidExtent.amount = .infinity
+            guard previewable(invalidExtent) == nil else { throw fail("infinite extrusion") }
+            invalidExtent.amount = 0
+            edit = invalidExtent
+            updateModelPreview(invalidExtent)
+            guard preview == nil, !modelConfirmEnabled(invalidExtent) else { throw fail("zero extrusion") }
+            changeDistance(-6)
+            guard let reversed = edit, reversed.amount == -6, reversed.op == .extrude else {
+                throw fail("negative distance input")
+            }
+            updateModelPreview(reversed)
+            guard await waitForModelPreview(reversed), let negative = preview,
+                  abs(negative.volume - 24000) < 0.05,
+                  negative.mesh?.metrics.contains(where: { $0.kind == 0 && $0.nz < -0.99 && abs($0.z + 6) < 0.01 }) == true,
+                  committed.revision == frozenRevision, await session.historyStats().steps == initialSteps else {
+                throw fail("negative extrusion preview")
+            }
             edit?.amount = 0
             await Task.yield()
             edit?.amount = 8
@@ -2504,6 +2732,8 @@ extension ContentView {
             }
             updateModelPreview(commitExtrude)
             guard await waitForModelPreview(commitExtrude) else { throw fail("extrude preview before commit missing") }
+            let shownID = preview?.id
+            runModel(commitExtrude)
             runModel(commitExtrude)
             cancelEditCommand()
             guard busy, edit != nil else { throw fail("cancel unlocked a model commit") }
@@ -2511,6 +2741,12 @@ extension ContentView {
                   abs(committed.volume - 80 * 50 * 6) < 0.05 else {
                 throw fail("blank sketch extrude failed: \(failure ?? "\(committed.volume)")")
             }
+
+            guard committed.id == shownID, committed.revision == frozenRevision + 1,
+                  await session.historyStats().steps == initialSteps + 1 else {
+                throw fail("extrusion did not consume its exact preview once")
+            }
+            try await verifyExtrusionRoundTrip(rectangle)
 
             if let mesh = committed.mesh {
                 let after = camera.project(.zero, mesh: mesh, viewport: canvasSize)
@@ -2684,10 +2920,18 @@ extension ContentView {
             begin(.rotateEdge)
             guard var turn = edit, turn.op == .rotateEdge else { throw fail("edge rotation selection") }
             turn.amount = 90
-            let turned = try await session.apply(turn,revision:committed.revision,preview:true)
-            guard abs(turned.volume-expectedHole) < 0.05,
+            edit = turn
+            updateModelPreview(turn)
+            guard await waitForModelPreview(turn), let turned = preview,
+                  abs(turned.volume-expectedHole) < 0.05,
                   turned.items.contains(where: { $0.operation == .rotateEdge && abs($0.amount-90)<1e-6 })
             else { throw fail("edge rotation preview") }
+            var missing = selection
+            missing.ids = []
+            syncSelectionToEdit(missing)
+            guard preview == nil, !modelConfirmEnabled(turn), edit?.data.isEmpty == true else {
+                throw fail("edge rotation lost axis")
+            }
             cancelEditCommand()
             startEdgeTool(.fillet)
             for edge in edgeIDs.sorted() { selection.canvasTap((PickID(body, edge), .edge), pencil:true) }
@@ -2709,7 +2953,7 @@ extension ContentView {
                 oversized.amount = 100
                 edit = oversized
                 updateModelPreview(oversized)
-                await previewTask?.value
+                await editor.previews.model?.value
                 guard failure != nil, previewedEdit == valid, preview != nil else {
                     throw fail("invalid drag did not retain last valid edge preview")
                 }
@@ -2789,7 +3033,7 @@ extension ContentView {
 
             // 8. Save/reopen and verify the same geometry survives.
             let saved = try await session.save("通用建模A-\(run.uuidString.prefix(8))", diskRevision: nil)
-            let (reopened, _) = try await PlateSession().load(saved)
+            let (reopened, _) = try await DocumentSession().load(saved)
             guard reopened.bodies.count == 1, abs(reopened.volume - expected) < 0.05 else {
                 throw fail("general project reopen failed: \(reopened.volume)")
             }
@@ -2857,7 +3101,7 @@ extension ContentView {
             }
             let snapshots = try await session.snapshots()
             guard let recovery = snapshots.first else { throw fail("C recovery snapshot missing") }
-            let recoverySession = PlateSession()
+            let recoverySession = DocumentSession()
             let (recovered, _) = try await recoverySession.load(recovery)
             guard recovered.bodies.count == 1, abs(recovered.volume - raisedExpected) < 0.05 else {
                 throw fail("C recovery readback failed: \(recovered.volume)")
@@ -2876,7 +3120,7 @@ extension ContentView {
                 return
             }
             writeGeneralModelingReport(
-                "PASS generalModeling freeBlank=1 extrude=1 liveExtrude=1 signedExtrude=1 pointMove=1 axisMove=1 rotateEdge=1 cancelPreview=1 fixedCamera=1 faceSketch=1 through=1 fillet=1 " +
+                "PASS generalModeling freeBlank=1 extrude=1 liveExtrude=1 signedExtrude=1 exactExtrude=1 extrusionRoundTrip=1 historyBranch=1 pointMove=1 axisMove=1 rotateEdge=1 revolveHistory=1 axisClear=1 cancelPreview=1 fixedCamera=1 faceSketch=1 through=1 fillet=1 " +
                 "measureThickness=1 measureDiameter=1 undoRedo=1 saveReopen=1 step=1 stl=1 " +
                 "invalidFillet=1 historyUnchanged=1 autoSave=1 recovered=1 cExport=1 " +
                 "autoSaveSeconds=\(String(format: "%.3f", autoSaveSeconds)) volume=\(expected) " + betaModelSuffix, run: run)
@@ -2900,7 +3144,7 @@ extension ContentView {
             edit = nil
             preview = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             busy = false
             failure = nil
             target = 0
@@ -2989,7 +3233,7 @@ extension ContentView {
             let qaB = FileManager.default.temporaryDirectory.appendingPathComponent("step-import-B.step")
             try? FileManager.default.removeItem(at: qaB)
             try FileManager.default.copyItem(at: exported, to: qaB)
-            let check = PlateSession()
+            let check = DocumentSession()
             let checkState = try await check.importStep(from: exported)
             guard checkState.bodies.count == 1,
                   abs(checkState.volume - (plate - slotVolume)) < 0.05 else {
@@ -3005,7 +3249,7 @@ extension ContentView {
                 throw fail("bundled inch-pair.step missing")
             }
             let pairBefore = try Data(contentsOf: pairFixture)
-            let pairSession = PlateSession()
+            let pairSession = DocumentSession()
             let pairState = try await pairSession.importStep(from: pairFixture)
             let secondPart = 25.4 * 12.7 * 6.35
             let pairVolume = plate + secondPart
@@ -3035,7 +3279,7 @@ extension ContentView {
         }
         do {
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             file = nil
             diskRevision = nil
             free = true
@@ -3056,7 +3300,7 @@ extension ContentView {
                 throw fail("recovery load mismatch: \(committed.volume), bodies=\(committed.bodies.count)")
             }
             let exported = try await session.export("强退恢复-通用建模", format: "step")
-            let check = try await PlateSession().importStep(from: exported)
+            let check = try await DocumentSession().importStep(from: exported)
             guard check.bodies.count == 1, abs(check.volume - expected) < 0.05 else {
                 throw fail("recovery export readback failed: \(check.volume)")
             }
@@ -3082,7 +3326,7 @@ extension ContentView {
             edit = nil
             preview = nil
             committed = PlateState()
-            session = PlateSession()
+            session = DocumentSession()
             busy = false
             failure = nil
             target = 0

@@ -228,8 +228,7 @@ extension ContentView {
 
     func commitStroke(_ proposed: Draft) async {
         do {
-            let state = try await session.applySketch(SketchCommand.put(proposed))
-            committed = state
+            let state = try await editor.sketch(SketchCommand.put(proposed), from: editor.origin)
             preview = nil
             let snapshot: SketchSnapshot?
             if proposed.id != 0 {
@@ -268,16 +267,15 @@ extension ContentView {
     }
 
     func editActiveSketch(_ command: SketchCommand, hint: String? = nil,
-                                  clearPicks: Bool = true) {
+                                  clearPicks: Bool = true, proposal: SketchEditTool? = nil) {
         guard !busy, let before = draft, before.id != 0 else { return }
-        let revision = committed.revision
+        let source = editor.origin
         busy = true
         failure = nil
         Task { @MainActor in
             defer { busy = false }
             do {
-                let state = try await session.applySketch(command,baseRevision:revision)
-                committed = state
+                let state = try await editor.sketch(command, from: source, proposal: proposal)
                 preview = nil
                 if var updated = draft, let snapshot = state.sketches.first(where: { $0.id == before.id }) {
                     updated.apply(snapshot)
@@ -288,6 +286,7 @@ extension ContentView {
                 }
                 await checkpoint()
             } catch {
+                guard source.matches(session, committed) else { return }
                 failure = localizedCoreMessage(error)
                 if clearPicks, let stable = lastStableDraft { draft = stable }
             }
@@ -411,7 +410,7 @@ extension ContentView {
 
     func commitSplineProposal(_ proposed: Draft) {
         guard !busy, draft != nil else { return }
-        let revision = committed.revision
+        let source = editor.origin
         busy = true
         failure = nil
         Task { @MainActor in
@@ -419,8 +418,7 @@ extension ContentView {
             do {
                 var command = SketchCommand.put(proposed)
                 if proposed.id != 0 { command.action = "reshape" }
-                let state = try await session.applySketch(command, baseRevision: revision)
-                committed = state
+                let state = try await editor.sketch(command, from: source)
                 preview = nil
                 let snapshot: SketchSnapshot?
                 if proposed.id != 0 {
@@ -497,6 +495,7 @@ extension ContentView {
     }
 
     func closeDimension() {
+        cancelSketchPreview(.dimension)
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         Self.dimCloseStack = Thread.callStackSymbols.prefix(7).joined(separator: " < ")
 #endif
@@ -525,13 +524,15 @@ extension ContentView {
 
     var measureCanAccept: Bool {
         dimensionError == nil && dimensionPreview != nil && dimensionPreviewedKey == measurePreviewKey()
-            && measureCommand() != nil
+            && sketchTool?.kind == .dimension && sketchTool?.current(in: editor) == true && measureCommand() != nil
     }
 
     func previewMeasure() async {
         let text = dimensionText
         let key = measurePreviewKey(text)
-        let revision = committed.revision
+        guard !Task.isCancelled, dimensionPrompt, pendingDimension != nil else { return }
+        let tool = SketchEditTool(.dimension, in: editor)
+        sketchTool = tool
         dimensionPreview = nil; dimensionPreviewedKey = nil; dimensionError = nil
         guard let d = draft, let command = measureCommand() else {
             dimensionError = AppText.text("Enter a valid number"); return
@@ -539,16 +540,16 @@ extension ContentView {
         do {
             try await Task.sleep(nanoseconds:90_000_000)
             try Task.checkCancellation()
-            let state = try await session.applySketch(command,previewOnly:true,baseRevision:revision)
+            let state = try await tool.preview(command, in: editor)
             try Task.checkCancellation()
             guard !Task.isCancelled, dimensionText == text, measurePreviewKey(text) == key,
-                  committed.revision == revision, pendingDimension != nil else { return }
+                  tool.current(in: editor), pendingDimension != nil else { return }
             let nextPreview = state.sketches.first { $0.id == d.id }
             dimensionPreview = nextPreview
             dimensionPreviewedKey = nextPreview == nil ? nil : key
             if nextPreview == nil { dimensionError = AppText.text("Could not create the dimension preview") }
         } catch {
-            if !Task.isCancelled, dimensionText == text {
+            if !Task.isCancelled, tool.current(in: editor), measurePreviewKey() == key {
                 dimensionPreview = nil
                 dimensionPreviewedKey = nil
                 dimensionError = localizedCoreMessage(error)
@@ -562,8 +563,9 @@ extension ContentView {
             closeDimension(); return
         }
         guard let command = measureCommand() else { dimensionError = AppText.text("Check the input range"); return }
+        guard let tool = sketchTool, tool.take(in: editor) else { return }
         closeDimension()
-        editActiveSketch(command,hint:AppText.text("Parameters updated"),clearPicks:false)
+        editActiveSketch(command,hint:AppText.text("Parameters updated"),clearPicks:false,proposal:tool)
     }
 
     func saveLabel(_ key:DimensionKey, _ vector:SketchUV) {
@@ -605,7 +607,8 @@ extension ContentView {
                              canAccept:measureCanAccept,rule:measurePadRule(for:t.field))
                     .id(t.field)
                     .position(keypad)
-                    .task(id:dimensionText) { await previewMeasure() }
+                    .id(sketchBaseline)
+                    .task(id:measurePreviewKey()) { await previewMeasure() }
             } else if active.picks.count == 1, let edge = EdgeMeasurements(active), !active.paused {
                 SketchInspector(draft:active,edge:edge,scaled:dimensionFont,save:saveLabel,open:openMeasure).id(edge.pick)
             }
@@ -632,13 +635,13 @@ extension ContentView {
 
     func modifySketchObject(_ command: SketchCommand) {
         guard !busy else { return }
+        let source = editor.origin
         busy = true
         failure = nil
         Task { @MainActor in
             defer { busy = false }
             do {
-                let state = try await session.applySketch(command)
-                committed = state
+                let state = try await editor.sketch(command, from: source)
                 preview = nil
                 if command.action == "delete", regionSketchID == command.id || regionSketch?.id == command.id {
                     regionSketch = nil
@@ -692,32 +695,8 @@ extension ContentView {
     }
 
     func undoSketch(redo: Bool = false) {
-        guard !busy, let active = draft else { return }
-        let sketchID = redo ? (active.firstStrokeRedoID ?? active.id) : active.id
-        guard sketchID != 0, redo ? committed.canRedo : (committed.canUndo && !active.profiles.isEmpty) else { return }
-        busy = true
-        failure = nil
-        Task { @MainActor in
-            defer { busy = false }
-            do {
-                let state = try await session.apply(ModelEdit(op: redo ? .redo : .undo), revision: committed.revision)
-                committed = state
-                preview = nil
-                var updated = active
-                if let snapshot = state.sketches.first(where: { $0.id == sketchID }) {
-                    updated.apply(snapshot)
-                    updated.picks.removeAll()
-                } else if !redo {
-                    updated.clearFirstStroke()
-                }
-                draft = updated
-                lastStableDraft = updated
-                selectedRegion = nil
-                selection.multiple = false
-                selection.ids = []
-                await checkpoint()
-            } catch { failure = localizedCoreMessage(error) }
-        }
+        guard let draft else { return }
+        stepHistory(redo: redo, active: draft)
     }
 
     func exitSketch() {
