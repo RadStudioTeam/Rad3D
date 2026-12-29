@@ -115,3 +115,7 @@ M4 对照 P3 同机脚本，小模型帧 P95 从 16.8 到 16.9 ms，打开 16 �
 `RAD3D_TX_HOST="$PWD/build/arch-p-host" IPAD_SIMULATOR=<专用模拟器> ./scripts/test-interop.sh`。首轮缺 cell-ios 回执，第二轮缺 ipad-create 回执，之后在模拟器内找到成功的创建记录。两轮均未计为通过。完成两端长稳后，原脚本从头复测返回 0，见 interop3.log。标准板件修订 3，体积 23482.407105 mm³。扫掠经 Android 回存后 iPad 重建至 282.743339 mm³。TX12 整体与区域两种拉伸各经 iPad 和 Android 回存，再由 iPad 验证修订 2、体积 24000 mm³，回主机改厚 8 mm 均通过。限原生文件互读。
 
 独立只读复核通过本地集成门槛。核对 250 个输入、主机、独立回读、Android、iPad、双端三轮性能和长稳、互读及 TX12。远程 CI 按相同候选另验。
+
+### 远程验收
+
+develop 候选 `7197889f6c7a364d4e0f9037a48aaca7ddd138d2` 提交后指纹与本地集成一致。[GitHub Actions 52486197580](https://github.com/RadStudioTeam/Rad3D/actions/runs/52486197580) 首次三个 iPad 作业被取消，三条注释均为托管 macOS ARM64 容量不足，未取得执行器。用 `gh run rerun 52486197580 --failed --repo RadStudioTeam/Rad3D` 重试同一提交，复查最终状态 success。共享交互及防护、Android 结构、网站构建、iPad 核心、Release、模拟器共六项成功。原有网站改动未纳入提交。P4.1–P4.8 工程验收通过，未启动 P5 或合并 main。
