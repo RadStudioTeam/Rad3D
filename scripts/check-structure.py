@@ -51,9 +51,9 @@ EXPECTED_TARGETS = {
     "rad3d_interaction_bench", "rad3d_verify", "rad3d_step_import_test",
     "rad3d_topology_readback_test", "rad3d_dependencies_test", "rad3d_transactions_test",
     "rad3d_beta_geometry_test", "rad3d_beta_storage_test", "rad3d_beta_sketch_test",
-    "rad3d_beta_c_api_test",
+    "rad3d_beta_c_api_test", "rad3d_beta_delivery_test",
 }
-BETA_SUITES = ("beta_geometry", "beta_storage", "beta_sketch", "beta_c_api")
+BETA_SUITES = ("beta_geometry", "beta_storage", "beta_sketch", "beta_c_api", "beta_delivery")
 TEST_TARGETS = {
     "rad3d_replay", "rad3d_selection_test", "rad3d_motion_test", "rad3d_edit_test",
     "rad3d_recognition_test", "rad3d_slot_test", "rad3d_solid_test",

@@ -6,6 +6,7 @@
 
 ## iPad 发布准备
 
+- [BETA-3 建模与下游交付验证](beta-3-delivery.md) · 参数化重建、交换与切片回读
 - [BETA-2 工程写入与恢复验证](beta-2-storage.md) · 中断、同名竞争、恢复与编辑隔离
 - [BETA-1 发布基线与包验证](beta-1-baseline.md) · 许可、功能边界、构建来源与发布负例
 

@@ -1027,7 +1027,9 @@ void Solid::exportStl(std::ostream& out,const std::vector<Solid>& parts,bool fin
         } else {
             // Export tessellation must not change the displayed or undoable shape.
             auto copy=BRepBuilderAPI_Copy(part.data_->shape,true,false).Shape();
-            BRepMesh_IncrementalMesh mesh(copy,fine ? 0.03 : 0.1,false,fine ? 0.2 : 0.5);
+            // Two opposite chords contribute to a measured diameter. Keep the
+            // fine STL chord error within half the 0.01 mm slicer check.
+            BRepMesh_IncrementalMesh mesh(copy,fine ? 0.005 : 0.1,false,fine ? 0.1 : 0.5);
             if (!mesh.IsDone()) throw std::runtime_error("Tessellation failed");
             builder.Add(group,copy);
         }

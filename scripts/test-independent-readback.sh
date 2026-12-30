@@ -5,7 +5,7 @@
 # https://mozilla.org/MPL/2.0/.
 # Independent slicer readback of a Rad3D STL export with Bambu Studio.
 # Usage: test-independent-readback.sh STL_PATH [LABEL]
-# Env: BAMBU_STUDIO_BIN, EXPECT_X, EXPECT_Y, EXPECT_Z, EXPECT_VOLUME
+# Env: BAMBU_STUDIO_BIN, EXPECT_X, EXPECT_Y, EXPECT_Z, EXPECT_VOLUME, EXPECT_PARTS
 set -euo pipefail
 cd "$(dirname "$0")/.."
 stl=${1:-}
@@ -27,6 +27,7 @@ case "$work" in
 esac
 rm -rf "$work"
 mkdir -p "$work/slice" "$work/datadir"
+export EXPECT_PARTS=${EXPECT_PARTS:-1}
 export EXPECT_X=${EXPECT_X:-80}
 export EXPECT_Y=${EXPECT_Y:-50}
 export EXPECT_Z=${EXPECT_Z:-6}
@@ -39,7 +40,7 @@ abs_stl="$(cd "$(dirname "$stl")" && pwd)/$(basename "$stl")"
     exit 1
 }
 info_json=$(python3 - "$work/info.log" <<'PY'
-import json, os, re, sys
+import json, math, os, re, sys
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 values = {}
 for line in text.splitlines():
@@ -55,13 +56,13 @@ facets = int(number("number_of_facets"))
 parts = int(number("number_of_parts"))
 if values.get("manifold", "").lower() != "yes":
     raise SystemExit("not manifold")
-if parts != 1 or facets <= 0:
+if parts != int(os.environ["EXPECT_PARTS"]) or parts <= 0 or facets <= 0:
     raise SystemExit(f"parts={parts} facets={facets}")
 for k in ("X", "Y", "Z"):
-    if abs(size[k] - expected[k]) > 0.01:
+    if not math.isfinite(size[k] - expected[k]) or abs(size[k] - expected[k]) > 0.01:
         raise SystemExit(f"size_{k.lower()}={size[k]} expected {expected[k]}")
 want_volume = float(os.environ["EXPECT_VOLUME"])
-if abs(volume - want_volume) / want_volume > 0.002:
+if not math.isfinite(volume - want_volume) or want_volume <= 0 or abs(volume - want_volume) / want_volume > 0.002:
     raise SystemExit(f"volume={volume} expected {want_volume}")
 print(json.dumps({"size": size, "volume": volume, "facets": facets,
                   "parts": parts, "manifold": True}))
@@ -100,4 +101,4 @@ stem=$(basename "$stl")
 echo "Independent slicer ($("$bambu" --version 2>/dev/null | head -1 || echo BambuStudio)):"
 echo "  info: $info_json"
 echo "  slice: $slice_json"
-echo "PASS independentReadback slicer=BambuStudio manifold=1 parts=1 size=${EXPECT_X}x${EXPECT_Y}x${EXPECT_Z} slice=ok workload=$label stem=$stem"
+echo "PASS independentReadback slicer=BambuStudio manifold=1 parts=$EXPECT_PARTS size=${EXPECT_X}x${EXPECT_Y}x${EXPECT_Z} slice=ok workload=$label stem=$stem"

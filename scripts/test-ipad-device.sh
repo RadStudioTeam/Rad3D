@@ -113,6 +113,10 @@ launch_test step-import
 read_report step-import 'PASS stepImport '
 xcrun devicectl device copy from --device "$device" \
     --domain-type appDataContainer --domain-identifier "$bundle" \
+    --source "tmp/step-import-B.stl" --destination "$out/step-import-B.stl" \
+    >"$out/step-import-B-stl.log" 2>&1
+xcrun devicectl device copy from --device "$device" \
+    --domain-type appDataContainer --domain-identifier "$bundle" \
     --source "tmp/step-import-B.step" --destination "$out/step-import-B.step" \
     >"$out/step-import-B.log" 2>&1 || {
         echo "Missing step-import-B.step on device" >&2
@@ -138,6 +142,9 @@ fi
 if [[ -x "${BAMBU_STUDIO_BIN:-/Applications/BambuStudio.app/Contents/MacOS/BambuStudio}" ]]; then
     RAD3D_INDEPENDENT_DIR="build/ipad-independent/$run/readback" \
         ./scripts/test-independent-readback.sh "$out/general-modeling-A.stl" "$run"
+    EXPECT_X=50.8 EXPECT_Y=25.4 EXPECT_Z=6.35 EXPECT_VOLUME=7558.532 \
+    RAD3D_INDEPENDENT_DIR="build/ipad-independent/$run/readback-B" \
+        ./scripts/test-independent-readback.sh "$out/step-import-B.stl" "$run-B"
 elif [[ "${RAD3D_REQUIRE_READBACK:-0}" == 1 ]]; then
     echo "Missing Bambu Studio required for independent STL readback" >&2
     exit 1

@@ -2,7 +2,7 @@
 
 [按任务阅读](README.md) · [证据索引](reports/README.md) · [组织与清理规则](../AGENTS.md#文档组织与清理规则)
 
-共 **98 份**。按实际存在的已跟踪和未忽略新增文件统计，包含本页、许可和网站文档。历史修订通过 Git 查阅。
+共 **99 份**。按实际存在的已跟踪和未忽略新增文件统计，包含本页、许可和网站文档。历史修订通过 Git 查阅。
 
 ## 仓库根目录（8）
 
@@ -63,7 +63,7 @@
 
 - [docs/references/a2-144/README.md](references/a2-144/README.md) · Rad3D A2 · 144 枚按钮图标定稿
 
-## docs/reports（54）
+## docs/reports（55）
 
 - [docs/reports/README.md](reports/README.md) · 验证报告索引
 - [docs/reports/android-read-scope.md](reports/android-read-scope.md) · Android 首个编辑范围：任意名称的无约束直线草图
@@ -79,6 +79,7 @@
 - [docs/reports/arch-p4-ipad.md](reports/arch-p4-ipad.md) · ARCH-P4 iPad 应用层验收
 - [docs/reports/beta-1-baseline.md](reports/beta-1-baseline.md) · BETA-1 发布基线与包验证
 - [docs/reports/beta-2-storage.md](reports/beta-2-storage.md) · BETA-2 工程写入与恢复验证
+- [docs/reports/beta-3-delivery.md](reports/beta-3-delivery.md) · BETA-3 建模与下游交付验证
 - [docs/reports/arch-p5-interaction.md](reports/arch-p5-interaction.md) · ARCH-P5 交互与跨端验收
 - [docs/reports/arch-p2.1-dependency-graph.md](reports/arch-p2.1-dependency-graph.md) · ARCH-P2.1 模型身份与依赖图
 - [docs/reports/editing-milestones.md](reports/editing-milestones.md) · 编辑工具阶段验收记录

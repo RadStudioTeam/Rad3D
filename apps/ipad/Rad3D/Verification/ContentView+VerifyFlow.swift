@@ -3037,14 +3037,21 @@ extension ContentView {
 
             // 8. Save/reopen and verify the same geometry survives.
             let saved = try await session.save("通用建模A-\(run.uuidString.prefix(8))", diskRevision: nil)
-            let (reopened, _) = try await DocumentSession().load(saved)
+            let deliveryA = DocumentSession()
+            let (reopened, _) = try await deliveryA.load(saved)
             guard reopened.bodies.count == 1, abs(reopened.volume - expected) < 0.05 else {
                 throw fail("general project reopen failed: \(reopened.volume)")
             }
 
             // 9. Export STEP and STL from the general project.
-            let step = try await session.export("通用建模A", format: "step")
-            let stl = try await session.export("通用建模A", format: "stl")
+            let step = try await deliveryA.export("通用建模A", format: "step")
+            let stl = try await deliveryA.export("通用建模A", format: "stl")
+            let roundStep = try await DocumentSession().importStep(from: step)
+            let roundMesh = try await DocumentSession().importSTL(from: stl)
+            guard roundStep.bodies.count == 1, abs(roundStep.volume - expected) < 0.05,
+                  roundMesh.bodies.count == 1, abs(roundMesh.volume - expected) < expected * 0.002 else {
+                throw fail("A delivery readback")
+            }
             let fm = FileManager.default
             guard fm.fileExists(atPath: step.path), fm.fileExists(atPath: stl.path),
                   ((try? Data(contentsOf: step))?.count ?? 0) > 0,
@@ -3233,7 +3240,22 @@ extension ContentView {
                   abs((committed.bodies.first(where: { $0.body == 1 })?.amount ?? 1)) < 0.5 else {
                 throw fail("original body was not hidden")
             }
-            let exported = try await session.export("B-新实体", format: "step")
+            let savedB = try await session.save("B-" + run.uuidString, diskRevision: nil)
+            let deliveryB = DocumentSession()
+            let (reopenedB, _) = try await deliveryB.load(savedB)
+            guard reopenedB.bodies.count == 2, abs(reopenedB.volume - (2 * plate - slotVolume)) < 0.05,
+                  abs((reopenedB.bodies.first(where: { $0.body == 1 })?.amount ?? 1)) < 0.5 else {
+                throw fail("B round-trip visibility or volume")
+            }
+            let exported = try await deliveryB.export("B-新实体", format: "step")
+            let meshB = try await deliveryB.export("B-新实体", format: "stl")
+            let roundMesh = try await DocumentSession().importSTL(from: meshB)
+            guard roundMesh.bodies.count == 1, abs(roundMesh.volume - (plate - slotVolume)) < 0.05 else {
+                throw fail("B mesh readback")
+            }
+            let qaMesh = FileManager.default.temporaryDirectory.appendingPathComponent("step-import-B.stl")
+            try? FileManager.default.removeItem(at: qaMesh)
+            try FileManager.default.copyItem(at: meshB, to: qaMesh)
             let qaB = FileManager.default.temporaryDirectory.appendingPathComponent("step-import-B.step")
             try? FileManager.default.removeItem(at: qaB)
             try FileManager.default.copyItem(at: exported, to: qaB)
@@ -3265,7 +3287,7 @@ extension ContentView {
                 throw fail("two-solid STEP import failed: \(pairState.bodies.count), \(pairState.volume)")
             }
             writeStepImportReport(
-                "PASS stepImport unitMM=1 bounds=1 sourceUnchanged=1 copy=1 slot=1 hidden=1 " +
+                "PASS stepImport roundTrip=1 stl=1 unitMM=1 bounds=1 sourceUnchanged=1 copy=1 slot=1 hidden=1 " +
                 "onlyNewExport=1 exportBodies=1 multiImport=1 multiBodies=2 multiVolume=\(pairVolume) " +
                 "volume=\(plate) newBody=\(plate - slotVolume)", run: run)
         } catch {

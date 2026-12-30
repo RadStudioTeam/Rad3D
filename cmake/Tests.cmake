@@ -89,7 +89,7 @@ function(rad3d_add_tests)
   target_include_directories(rad3d_transactions_test PRIVATE core/src/document core/src/geometry core/src/storage core/src/execution)
   target_compile_definitions(rad3d_transactions_test PRIVATE RAD3D_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
   add_test(NAME geometry.transactions COMMAND rad3d_transactions_test)
-  foreach(beta_suite IN ITEMS beta_geometry beta_storage beta_sketch beta_c_api)
+  foreach(beta_suite IN ITEMS beta_geometry beta_storage beta_sketch beta_c_api beta_delivery)
     add_executable(rad3d_${beta_suite}_test tests/core/${beta_suite}.cpp)
     target_link_libraries(rad3d_${beta_suite}_test PRIVATE Rad3D::Core rad3d_interaction)
     target_include_directories(rad3d_${beta_suite}_test SYSTEM PRIVATE

@@ -419,7 +419,10 @@ jobs:
           python3 -B scripts/check-stl-mesh.py "$stl_a" \
             --expect-size 80,50,6 --expect-volume 23482.407105 \
             --size-tol 0.01 --volume-rel-tol 0.001
-
+          stl_b="$(dirname "$stl_a")/step-import-B.stl"
+          python3 -B scripts/check-stl-mesh.py "$stl_b" \
+            --expect-size 50.8,25.4,6.35 --expect-volume 7558.532 \
+            --size-tol 0.01 --volume-rel-tol 0.001
 
   android-structure:
     runs-on: ubuntu-latest

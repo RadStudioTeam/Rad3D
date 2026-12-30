@@ -213,6 +213,7 @@ for ((attempt=0; attempt<120; ++attempt)); do
                 stepResult=$(<"$step_import")
                 echo "$stepResult"
                 [[ "$stepResult" == "PASS stepImport "* ]] || exit 1
+                cp "$container/tmp/step-import-B.stl" "$independent_dir/"
                 cp "$container/tmp/step-import-B.step" "$independent_dir/" 2>/dev/null || true
                 SIMCTL_CHILD_RAD3D_RUN_ID="$run_id" xcrun simctl launch --terminate-running-process \
                     "$device" "$bundle" --verify-ui-flow
@@ -271,6 +272,9 @@ for ((attempt=0; attempt<120; ++attempt)); do
                     }
                     RAD3D_INDEPENDENT_DIR="$independent_dir/readback" \
                         ./scripts/test-independent-readback.sh "$independent_dir/general-modeling-A.stl" "$run_id"
+                    EXPECT_X=50.8 EXPECT_Y=25.4 EXPECT_Z=6.35 EXPECT_VOLUME=7558.532 \
+                    RAD3D_INDEPENDENT_DIR="$independent_dir/readback-B" \
+                        ./scripts/test-independent-readback.sh "$independent_dir/step-import-B.stl" "$run_id-B"
                 elif [[ "${RAD3D_REQUIRE_READBACK:-0}" == 1 ]]; then
                     echo "Missing Bambu Studio required for independent STL readback" >&2
                     exit 1

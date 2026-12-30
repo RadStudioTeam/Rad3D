@@ -49,7 +49,7 @@ ARCH-E1 构建配置验收通过（Windows 实机未测）；ARCH-E2 核心迁�
 
 ### ARCH-E6 结构边界检查与 CI
 
-- [scripts/check-structure.py](../../scripts/check-structure.py) 在干净检出执行静态边界检查：CMake 源清单存在/重复/大小写、动态 beta suite、正式 iPad 43 个 Swift 与预览 2 个 Swift 逐目标缺失/重复、公开/私有头与 include 解析、内核反向依赖、目标链接图无环与 `rad3d_interaction` 独立链接、Android/网站结构、遗留路径、Markdown 本地目标与 CI 接入。
+- [scripts/check-structure.py](../../scripts/check-structure.py) 在干净检出执行静态边界检查：CMake 源清单存在/重复/大小写、动态 beta suite、正式 iPad 61 个 Swift 与预览 2 个 Swift 逐目标缺失/重复、公开/私有头与 include 解析、内核反向依赖、目标链接图无环与 `rad3d_interaction` 独立链接、Android/网站结构、遗留路径、Markdown 本地目标与 CI 接入。
 - 已知依赖例外精确到文件/头对，输出 source、target、reason、owner、configs、ptask、review；当前为 12 项依赖例外与 1 项公开头冻结注释例外，无目录豁免。历史报告 `ipad-beta-recheck-2026-12-25.md` 的 10 个 `build/` 日志链接改为行内代码路径并保留结论；本地链接校验不豁免 `build/`、`.deps/`。
 - [CI](../../.github/workflows/ci.yml) 在 interaction-and-guards、ipad-core、ipad-release、ipad-simulator 与新增 android-structure 任务调用检查；website-build 按锁文件执行 `npm ci`、`npm run build` 并核对 `assets/js/site.js`。CI 运行结果由验收人复验。
 

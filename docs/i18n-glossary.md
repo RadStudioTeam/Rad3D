@@ -297,7 +297,7 @@
 | 三角网格 | Triangle mesh | |
 | 网格化 | Tessellate | 动词；视口网格用 Grid |
 | 三角剖分 | Tessellation | 名词 |
-| 线性偏差 | Linear deflection | 标准 0.1 mm、精细 0.03 mm |
+| 线性偏差 | Linear deflection | 标准 0.1 mm、精细 STL 导出 0.005 mm；meshTriangles 精细档 0.03 mm |
 | 标准 | Standard | 网格模式 |
 | 精细 | Fine | 网格模式；不写 Detailed |
 | 切片器 | Slicer | 第三方切片器未实测，文案不得声称已验证 |

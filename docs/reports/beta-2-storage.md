@@ -49,6 +49,12 @@ bash scripts/test-transaction-delivery.sh build/arch-p-host
 
 三轮路径见本地 `build/beta2/third-runs`，各轮 `model-launch.json` 与 `model-termination.json` 进程号相同，终止请求均返回成功且信号为 SIGKILL。设备尽力报告的退出状态前两次为 0，第三次为信号 9，不据此推断退出码。三次均从恢复入口重开并导出回读，体积 27396.141623 mm³，另存后新身份可续编，原快照及旁车字节不变。每轮 6 次列表 URL 均存在别名，路径与内容校验全部通过。未做真人 Pencil、系统内存耗尽或掉电测试。
 
-另记基线文档提交 `26d75ef` 的[CI](https://github.com/RadStudioTeam/Rad3D/actions/runs/52687993764) 首次系统打开期望 Sample，实际为 Sample-2。已请求重跑。该问题未在本机三套模拟器回归复现，不能将其归因于上述 M4 路径别名。当前阶段远程候选需另验。
+另记基线文档提交 `26d75ef` 的[CI](https://github.com/RadStudioTeam/Rad3D/actions/runs/52687993764) 首次系统打开期望 Sample，实际为 Sample-2。原修订重跑后六项成功。该问题未在本机三套模拟器回归复现，不能将其归因于上述 M4 路径别名。保留为间歇性问题跟踪。
 
 独立只读复核 p4audit 已核对最终工作区指纹、主机与模拟器回归、三组真机原始回执和 URL 返工，结论为本地通过，可提交 develop 验证同候选 CI。
+
+### 远程复验
+
+`develop` 提交 `261c47c` 的[六项 CI](https://github.com/RadStudioTeam/Rad3D/actions/runs/52690973226)在第二轮全部成功。第一轮主机内核与模拟器两项未分配到 GitHub 托管 macOS ARM64 执行器，检查注释均为容量不足，仅重试失败项，未修改输入或阈值。此结果只适用于上述提交。
+
+独立只读终审 p4audit 已复核本地和远端修订、指纹、CI 任务与取消原因，确认 BETA-2 工程验收通过。

@@ -119,7 +119,7 @@ C 边界采用固定宽度类型、ABI 版本和结构长度。捕获 Standard_F
 | 约束 | 先在草图副本上增量求解，欠约束保留可移动自由度，矛盾或不收敛返回相关约束并保留最近可行解 |
 | 拉伸与旋转 | 轮廓转 wire/face，调用 BRepPrimAPI_MakePrism 或 MakeRevol。贯穿长度依据目标沿方向的投影范围与容差余量计算 |
 | 布尔与修饰 | BRepAlgoAPI、BRepFilletAPI、BRepOffsetAPI；检查 BRepCheck_Analyzer、空结果及无效壳。禁止静默扩大容差或删除失败边 |
-| 文件交换 | STEPCAFControl 导入、STEPControl 或 XCAF 导出，记录单位转换和部分失败；STL 单独网格化，精细模式初始线性偏差 0.03 mm、角偏差 0.2 rad，以 A 实测校准 |
+| 文件交换 | STEPCAFControl 导入、STEPControl 或 XCAF 导出，记录单位转换和部分失败；STL 单独网格化，精细导出线性偏差 0.005 mm、角偏差 0.1 rad，标准导出 0.1 mm、0.5 rad。3MF 通过精细 STL 网格路径生成，画布网格独立 |
 
 ### 线程、渲染和内存
 
