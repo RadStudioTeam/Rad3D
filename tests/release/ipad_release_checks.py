@@ -6,6 +6,7 @@
 from pathlib import Path
 import json
 import re
+import runpy
 import plistlib
 import subprocess
 import sys
@@ -29,6 +30,19 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         if expected:
             self.assertIn("FAIL", result.stderr)
+
+    def test_source_notices(self):
+        check = runpy.run_path(str(ROOT / "scripts/check-licenses.py"))["header_ok"]
+        for name in ("scripts/check-licenses.py", "CMakeLists.txt", "website/index.html",
+                     "website/assets/css/site.css", "apps/ipad/Resources/Info.plist.in",
+                     "apps/ipad/Rad3D/Licenses/OpenSourceLicenses.swift"):
+            with self.subTest(name=name):
+                path = ROOT / name
+                text = path.read_text()
+                self.assertTrue(check(path, text))
+                self.assertFalse(check(path, text.replace("SPDX-License-Identifier:", "", 1)))
+                self.assertFalse(check(path, text.replace("https://mozilla.org/MPL/2.0/.", "", 1)))
+                self.assertFalse(check(path, 'let marker = """\n' + text + '\n"""'))
 
     def test_latency(self):
         valid = "PASS inputLatency " + " ".join(

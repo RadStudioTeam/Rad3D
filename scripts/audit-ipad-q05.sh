@@ -33,6 +33,9 @@ for path in Path("apps/ipad").rglob("*"):
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         api = re.search(r"URLSession|URLRequest|NWConnection|CFSocket|WebSocket|NSURLConnection|NWListener|WKWebView", line)
         url = re.search(r"https?://", line)
+        # The only permitted source-comment URL is the Exhibit A line.
+        if n == 4 and line == "// https://mozilla.org/MPL/2.0/.":
+            url = None
         # Standard XML plist DOCTYPE is an identifier string, not a network request.
         if line.strip() == '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">':
             url = None

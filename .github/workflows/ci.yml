@@ -20,6 +20,9 @@ jobs:
         shell: bash
         run: python3 -B scripts/check-structure.py
 
+      - name: Check source notices and bundled licenses
+        run: python3 -B scripts/check-licenses.py
+
       - name: Install build dependencies
         shell: bash
         run: |

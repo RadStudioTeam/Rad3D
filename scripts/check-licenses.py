@@ -6,18 +6,22 @@
 """Verify Rad3D license files, third-party notices, and MPL-2.0 source headers."""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MPL_MARKERS = (
+MPL_HEADER = (
     "SPDX-License-Identifier: MPL-2.0",
-    "Mozilla Public License",
+    "This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.",
+    "If a copy of the MPL was not distributed with this file, You can obtain one at",
+    "https://mozilla.org/MPL/2.0/.",
 )
 SKIP_DIR_NAMES = {
     ".git",
     ".deps",
     ".cxx",
+    ".gradle",
     "build",
     "node_modules",
     "licenses",
@@ -44,7 +48,7 @@ SOURCE_SUFFIXES = {
     ".gradle",
     ".cmake",
 }
-SOURCE_NAMES = {"CMakeLists.txt"}
+SOURCE_NAMES = {"CMakeLists.txt", "Info.plist.in", "rad3d.rc.in"}
 REQUIRED_ROOT = ("LICENSE", "NOTICE", "CONTRIBUTING.md", "THIRD_PARTY_NOTICES.md")
 REQUIRED_LICENSES = (
     "THIRD_PARTY_NOTICES.md",
@@ -82,9 +86,29 @@ def is_source(path: Path) -> bool:
     return path.suffix in SOURCE_SUFFIXES or path.name in SOURCE_NAMES
 
 
-def header_ok(text: str) -> bool:
-    head = "\n".join(text.splitlines()[:16])
-    return all(marker in head for marker in MPL_MARKERS)
+def header_ok(path: Path, text: str) -> bool:
+    # Inspect actual notices, never a marker embedded in a string or test.
+    lines = text.splitlines()[:16]
+    if lines and lines[0].startswith("#!"):
+        lines.pop(0)
+    if path.suffix == ".html" or path.name == "Info.plist.in":
+        while lines and lines[0].startswith(("<?xml ", "<!DOCTYPE ")):
+            lines.pop(0)
+        expected = ["<!--", *MPL_HEADER, "-->"]
+    elif path.suffix == ".css":
+        expected = ["/*", *MPL_HEADER, "*/"]
+    else:
+        prefix = "# " if path.suffix in {".sh", ".py", ".cmake", ".txt"} else "// "
+        expected = [prefix + line for line in MPL_HEADER]
+    return lines[:len(expected)] == expected
+
+
+def project_files():
+    # Prune dependency and output trees before walking them, even in local builds.
+    for root, dirs, files in os.walk(ROOT):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIR_NAMES)
+        for name in sorted(files):
+            yield Path(root, name)
 
 
 def main() -> int:
@@ -129,12 +153,12 @@ def main() -> int:
 
     missing_headers = []
     checked = 0
-    for path in sorted(ROOT.rglob("*")):
+    for path in project_files():
         if not path.is_file() or is_skipped(path) or not is_source(path):
             continue
         checked += 1
         text = path.read_text(encoding="utf-8")
-        if not header_ok(text):
+        if not header_ok(path, text):
             missing_headers.append(path.relative_to(ROOT).as_posix())
     if missing_headers:
         for rel in missing_headers:
