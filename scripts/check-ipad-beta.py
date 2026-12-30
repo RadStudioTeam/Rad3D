@@ -13,6 +13,7 @@ and rejects development/ad-hoc provisioning (get-task-allow=true or
 ProvisionedDevices in embedded.mobileprovision, or codesign get-task-allow=true).
 """
 import argparse
+import os
 import json
 from pathlib import Path
 import plistlib
@@ -87,6 +88,8 @@ def parse_args(argv=None):
     parser.add_argument("app", nargs="?",
                         default="build/iphoneos/apps/ipad/Release-iphoneos/Rad3D.app",
                         help="Path to Rad3D.app")
+    parser.add_argument("--expected-build", default=os.environ.get("RAD3D_IPAD_BUILD_NUMBER"),
+                        help="Expected positive integer build (otherwise use apps/ipad/release.json)")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--allow-development-signing", action="store_true",
                        help="Allow get-task-allow=true or ProvisionedDevices profiles")
@@ -192,8 +195,31 @@ def check_documents(app, info, check):
                       f"missing or stale {key} in {path.name} ({language})")
 
 
+def release_identity(build=None):
+    root = Path(__file__).resolve().parents[1]
+    config = json.loads((root / "apps/ipad/release.json").read_text(encoding="utf-8"))
+    version = config["version"]
+    if build is None:
+        build = config["build"]
+    if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:[.](?:0|[1-9][0-9]*)){2}", version):
+        raise ValueError("invalid iPad product version")
+    if not isinstance(build, str) or not re.fullmatch(r"[1-9][0-9]{0,3}", build):
+        raise ValueError("invalid iPad build number")
+    if not (root / ".git").exists():
+        raise ValueError("release verification requires a Git checkout")
+    revision = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=root,
+                                       text=True).strip()
+    return {"CFBundleShortVersionString": version, "CFBundleVersion": build,
+            "Rad3DSourceRevision": revision}
+
+
 def main(argv=None):
     args = parse_args(argv)
+    try:
+        identity = release_identity(args.expected_build)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as exc:
+        print(f"FAIL release identity: {exc}", file=sys.stderr)
+        return 1
     app = Path(args.app)
     errors = []
 
@@ -216,8 +242,7 @@ def main(argv=None):
         check_documents(app, info, check)
         for key, expected in {
             "CFBundleIdentifier": "org.rad3d.ipad",
-            "CFBundleShortVersionString": "0.0.1",
-            "CFBundleVersion": "1",
+            **identity,
             "MinimumOSVersion": "16.0",
             "CFBundleSupportedPlatforms": ["iPhoneOS"],
             "UIDeviceFamily": [2],
@@ -400,7 +425,8 @@ def main(argv=None):
 
     short_version = info["CFBundleShortVersionString"] if info else "?"
     build_version = info["CFBundleVersion"] if info else "?"
-    print(f"PASS iPad Release {short_version} build {build_version} iPadOnly=1 minimumOS=16.0 "
+    print(f"PASS iPad Release {short_version} build {build_version} revision={identity['Rad3DSourceRevision']} "
+          f"iPadOnly=1 minimumOS=16.0 "
           f"privacy=1 licenses=1 testFlagsAbsent=1 fixturesAbsent=1 documents=1 languages=2 signing={signing_label}")
     return 0
 

@@ -2,7 +2,36 @@
 # This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 # If a copy of the MPL was not distributed with this file, You can obtain one at
 # https://mozilla.org/MPL/2.0/.
-set(ipad_version "0.0.1")
+# Product identity is independent of the host project version and file schema.
+set(metadata "${CMAKE_CURRENT_SOURCE_DIR}/release.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${metadata}")
+file(READ "${metadata}" release_json)
+foreach(field IN ITEMS version build)
+  string(JSON field_type TYPE "${release_json}" "${field}")
+  if(NOT field_type STREQUAL "STRING")
+    message(FATAL_ERROR "Expected a string for iPad ${field}")
+  endif()
+  string(JSON ipad_${field} GET "${release_json}" "${field}")
+endforeach()
+if(DEFINED ENV{RAD3D_IPAD_BUILD_NUMBER})
+  set(ipad_build "$ENV{RAD3D_IPAD_BUILD_NUMBER}")
+endif()
+if(NOT ipad_version MATCHES "^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$"
+   OR NOT ipad_build MATCHES "^[1-9][0-9]?[0-9]?[0-9]?$")
+  message(FATAL_ERROR "Invalid iPad version or build number: ${ipad_version} (${ipad_build})")
+endif()
+
+# Fresh release configurations come from a Git checkout. Source archives can
+# still build locally but cannot pass a release provenance check.
+set(ipad_revision "unversioned")
+if(EXISTS "${PROJECT_SOURCE_DIR}/.git")
+  execute_process(COMMAND git rev-parse --verify HEAD WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    OUTPUT_VARIABLE revision OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE git_result)
+  if(git_result EQUAL 0)
+    set(ipad_revision "${revision}")
+  endif()
+endif()
+message(STATUS "Rad3D iPad ${ipad_version} (${ipad_build}) at ${ipad_revision}")
 add_executable(Rad3D MACOSX_BUNDLE Rad3D/App/Rad3DApp.swift)
 set(assets "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Assets.xcassets")
 set(privacy "${CMAKE_CURRENT_SOURCE_DIR}/Resources/PrivacyInfo.xcprivacy")
@@ -19,11 +48,12 @@ set_target_properties(Rad3D PROPERTIES
   XCODE_ATTRIBUTE_GENERATE_INFOPLIST_FILE YES
   XCODE_ATTRIBUTE_INFOPLIST_KEY_CFBundleDisplayName "Rad3D"
   XCODE_ATTRIBUTE_MARKETING_VERSION "${ipad_version}"
-  XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "1"
+  XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "${ipad_build}"
+  XCODE_ATTRIBUTE_RAD3D_SOURCE_REVISION "${ipad_revision}"
   XCODE_ATTRIBUTE_INFOPLIST_KEY_UISupportedInterfaceOrientations "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
   XCODE_ATTRIBUTE_INFOPLIST_KEY_UILaunchScreen_Generation YES
   XCODE_ATTRIBUTE_INFOPLIST_KEY_UIApplicationSceneManifest_Generation YES
-  MACOSX_BUNDLE_BUNDLE_VERSION 1
+  MACOSX_BUNDLE_BUNDLE_VERSION "${ipad_build}"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${ipad_version}")
 if(RAD3D_UI_PREVIEW)
   set_target_properties(Rad3D PROPERTIES

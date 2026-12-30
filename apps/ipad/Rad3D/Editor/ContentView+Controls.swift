@@ -1348,8 +1348,8 @@ extension ContentView {
 
     var versionDisplay: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "0.0.1"
-        let build = info?["CFBundleVersion"] as? String ?? "1"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "—"
+        let build = info?["CFBundleVersion"] as? String ?? "—"
         return "Rad3D Beta \(short) (\(build))"
     }
 

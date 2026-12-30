@@ -98,6 +98,42 @@ class ReleaseChecks(unittest.TestCase):
                     formats.append(re.findall(r"%[@a-zA-Z]", unit["value"]))
                 self.assertEqual(*formats, key)
 
+    def test_release_identity(self):
+        identity = runpy.run_path(str(ROOT / "scripts/check-ipad-beta.py"))["release_identity"]
+        default = identity()
+        config = json.loads((ROOT / "apps/ipad/release.json").read_text())
+        self.assertEqual(default["CFBundleShortVersionString"], config["version"])
+        self.assertEqual(default["CFBundleVersion"], config["build"])
+        self.assertEqual(default["Rad3DSourceRevision"], subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
+        for number in ("1", "2", "9999"):
+            self.assertEqual(identity(number)["CFBundleVersion"], number)
+        for bad in ("0", "001", "1.1", "-1", "10000", "", "1 ", "１"):
+            with self.subTest(build=bad), self.assertRaises(ValueError):
+                identity(bad)
+
+    def test_metadata_and_fixtures(self):
+        checker = ROOT / "scripts/check-ipad-beta.py"
+        info = runpy.run_path(str(checker))["release_identity"]("2")
+        def failures():
+            (self.root / "Info.plist").write_bytes(plistlib.dumps(info))
+            result = subprocess.run([sys.executable, checker, self.root, "--expected-build", "2"],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)  # No real executable in this fixture.
+            return result.stderr
+        for key in tuple(info):
+            with self.subTest(key=key):
+                self.assertNotIn(key + " =", failures())
+                original = info[key]
+                info[key] = "stale"
+                self.assertIn(key + " =", failures())
+                info[key] = original
+        folder = self.root / "nested"
+        folder.mkdir()
+        for name in ("inch-plate.step", "inch-pair.step", "sketch-drag-v1.json", "user.rad3d"):
+            (folder / name).touch()
+            self.assertIn("nested/" + name, failures())
+
     def test_bundle(self):
         (self.root / "Info.plist").write_bytes(plistlib.dumps({}))
         (self.root / "sample.rad3d").mkdir()
