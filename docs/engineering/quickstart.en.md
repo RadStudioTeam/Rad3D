@@ -28,6 +28,8 @@ Expect seven tests at this baseline. Trace [selection tests](../../tests/interac
 - Android requires JDK 17 and the [documented SDK, NDK and emulator](../../apps/android/README.md). Run the Android build script with interaction, occt and app in order, then `./scripts/test-android.sh`. Use `./scripts/test-interop.sh` for file exchange with the iPad simulator. Native probes do not establish Android UI or physical stylus support.
 - Pencil handles drawing and selection. Fingers navigate. Blank taps clear selection. Keep numerical input attached to the object using DimensionPad. A preview cannot change the document. A successful edit has one undo step. Failure or cancellation adds none.
 
+For iPad releases, use a clean checkout and follow the [rebuild guide](../guides/ipad.md#release-复建与校验). Set RAD3D_IPAD_BUILD_NUMBER before configuring and checking the app. Record the revision, build number, input fingerprint and signing status. The [BETA-1 baseline](../reports/beta-1-baseline.md) lists the supported scope and negative tests.
+
 ## Submit evidence
 
 Read [AGENTS](../../AGENTS.md) and [contribution terms](../../CONTRIBUTING.md). Identify the user scenario, affected platforms, expected behavior, reproduction, compatibility and rollback. Report exact commands, results and gaps separately for host, simulator, physical device automation and manual use. For documentation alone verify links, privacy and the Markdown diff. Keep private designs, device identifiers, signing details and raw strokes out of public reports. Contributions follow [MPL 2.0](../../LICENSE) unless otherwise agreed in writing.

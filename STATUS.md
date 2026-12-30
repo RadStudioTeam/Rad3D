@@ -29,7 +29,9 @@
 
 [P5 交互与跨端](docs/reports/arch-p5-interaction.md)已在 develop 验收，候选 `6118f27` 的[远程 CI](https://github.com/RadStudioTeam/Rad3D/actions/runs/52578675585) 六项通过。M4 长稳 1806.19 秒，最长操作组 15.282 秒。真人触笔、真实系统强杀和 Android 完整编辑界面未验。首批 Beta 计划面向 iPad，Android 保持技术预览。见[八阶段交付计划](docs/engineering/plan.md#beta-交付计划)。Beta 尚未锁定或发布。后续破坏性更新无需兼容旧工程，详见[格式决策](docs/decisions/0001-modeling.md)。
 
-[后续 T4/P2 报告](docs/reports/ipad-t4-p2.md)记录了双语、外观、文件路由、错误提示与许可页的模拟器和 M4 真机自动检查。报告覆盖未提交工作区，不能转签为最终发布包。仍需锁定最终候选及最终候选远程 CI、签名归档和 TestFlight、发布候选真机长稳和大模型性能、MPL 逐文件声明补齐、Pencil 与系统文件提供者人工验收、VoiceOver、离线及独立用户测试；Android 完整交互 UI/实体触笔/真机、Windows 实机与旧 Air 模拟器性能仍未验或未解除。
+[BETA-1 发布基线](docs/reports/beta-1-baseline.md)已验证 250 份许可声明和两个无签名设备 Release 构建号。正式候选尚未冻结。
+
+[后续 T4/P2 报告](docs/reports/ipad-t4-p2.md)记录了双语、外观、文件路由、错误提示与许可页的模拟器和 M4 真机自动检查。报告覆盖未提交工作区，不能转签为最终发布包。仍需锁定最终候选及最终候选远程 CI、签名归档和 TestFlight、发布候选真机长稳和大模型性能、最终包许可及源码交付核对、Pencil 与系统文件提供者人工验收、VoiceOver、离线及独立用户测试；Android 完整交互 UI/实体触笔/真机、Windows 实机与旧 Air 模拟器性能仍未验或未解除。
 
 [生产建模架构](docs/10-production-architecture.md)方向已批准。更多客户端工具接入共享事务、完整持久引用和 Agent 建模仍属路线图。见[执行计划与证据](docs/engineering/plan.md)及[文档中心](docs/README.md)。
 
