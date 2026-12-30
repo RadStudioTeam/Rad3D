@@ -6,7 +6,7 @@ Rad3D targets iPad and Android tablets. Windows material is historical. Current 
 
 For device setup see the [iPad guide](../guides/ipad.md) or [Android guide](../../apps/android/README.md). Check the [document index](../catalog.md) and [documentation rules](../../AGENTS.md#文档组织与清理规则) before adding or retiring a page.
 
-The [P3 transaction design](../decisions/0004-modeling-transactions.md) has passed core acceptance. The C adapter routes a limited set of rectangular extrusions through the engine. The two-step hole plan remains internal. Read the [stage report](../reports/arch-p3-transactions.md) for ownership and fallback rules. Complete P4 and P5 in order before reconsidering the iPad Beta.
+The [P3 transaction design](../decisions/0004-modeling-transactions.md) has passed core acceptance. The C adapter routes a limited set of rectangular extrusions through the engine. The two-step hole plan remains internal. Read the [stage report](../reports/arch-p3-transactions.md) for ownership and fallback rules. P4 and P5 have passed engineering review. Use the [eight-stage iPad Beta plan](plan.md#beta-交付计划) and [review rules](review.md#beta-阶段审查) for release preparation. Android remains a technical preview. Validate the actual distribution build separately from instrumented device tests.
 
 Review the [P2 persistent reference design](../decisions/0003-persistent-references.md) before changing model identity or storage. Breaking updates may reject older project formats. Preserve unsupported files and verify round trips between matching app versions.
 
