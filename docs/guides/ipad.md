@@ -50,7 +50,7 @@ unset RAD3D_IPAD_BUILD_NUMBER
 
 ## 真机调试
 
-保存当前工作后再运行。先用 `./scripts/build-ipad.sh iphoneos` 生成设备工程，Xcode 登录开发账号，连接、配对并解锁启用开发者模式的 iPad。运行 `./scripts/test-ipad-device.sh <设备UDID> <开发团队ID>`。脚本允许 Xcode 注册设备并自动签名，安装 Debug 版，重启应用执行内核、Metal 拾取、工程重开与 UI-flow 三组测试。首次如需信任，在 iPad 设置中核对自己的开发者身份后再运行。
+保存当前工作后再运行。先用 `./scripts/build-ipad.sh iphoneos` 生成设备工程，Xcode 登录开发账号，连接、配对并解锁启用开发者模式的 iPad。运行 `./scripts/test-ipad-device.sh <设备UDID> <开发团队ID>`。脚本允许 Xcode 注册设备并自动签名，安装 Debug 版，多次重启应用执行内核、Metal 拾取、工程重开、恢复、UI 和性能等测试。任务 C 会读取本轮隔离建模进程的启动回执，在收到自动保存成功报告并取回导出样件后，按该 PID 强制终止测试进程。重启后检查恢复、另存、重开、继续编辑、六次同名切换及各 30 次撤销和重做。若启动或终止回执缺失，应停止并核对设备状态，不按进程名猜测目标。首次如需信任，在 iPad 设置中核对自己的开发者身份后再运行。
 
 测试由 RAD3D_DEVICE_TEST 编译开关启用。每次运行使用独立的 Projects/.tests 子目录，报告复制到 build/ipad-device 下。成功后应用回到正常启动状态。测试覆盖 OCCT、Metal 拾取、恢复、工程重开、导出回读，以及独立草图的约束/尺寸/复制/重命名/显隐/删除/重建撤销。物理笔触、掌触、文件选择器和交付取消需要单独操作。
 

@@ -6,6 +6,7 @@
 #include <charconv>
 #include <rad3d/constraints.hpp>
 #include "archive.hpp"
+#include "publication.hpp"
 #include "../sketch/pattern_json.hpp"
 #include "../sketch/edit_tools.hpp"
 #include <rapidjson/document.h>
@@ -30,6 +31,7 @@
 #endif
 #include <windows.h>
 #else
+#include <stdio.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -38,6 +40,12 @@
 #endif
 
 namespace rad3d::files {
+#ifdef RAD3D_STORAGE_TEST
+thread_local std::function<void(const Path&,publication::Phase)> publication::observe;
+#define RAD3D_OBSERVE(path, point) do { if (publication::observe) publication::observe(path,publication::Phase::point); } while (false)
+#else
+#define RAD3D_OBSERVE(path, point) ((void)0)
+#endif
 struct Persistence {
     static void bind(const Document& doc,const std::string& id) {
         doc.savedId=id;
@@ -102,6 +110,7 @@ void syncParentDirectory(const Path& parent) noexcept {
 #endif
 
 void syncFileAndRename(const Path& staged,const Path& target) {
+    RAD3D_OBSERVE(target,start);
     auto parent=target.parent_path();
     if (parent.empty()) parent=Path(".");
     if (target.filename().empty() || target.filename()=="." || target.filename()=="..")
@@ -130,8 +139,11 @@ void syncFileAndRename(const Path& staged,const Path& target) {
     (void)::close(fd);
     if (synced!=0)
         throw std::runtime_error("临时文件 fsync 失败: "+std::string(std::strerror(syncErr)));
+    RAD3D_OBSERVE(target,staged);
+    RAD3D_OBSERVE(target,committing);
     if (::rename(staged.c_str(),target.c_str())!=0)
         throw std::runtime_error("原子替换目标文件失败: "+std::string(std::strerror(errno)));
+    RAD3D_OBSERVE(target,published);
     syncParentDirectory(parent);
 #endif
 }
@@ -174,7 +186,9 @@ Path createExclusiveStagingFile(const Path& parent,const char* prefix) {
 // Stage on the same volume/directory. Never truncate an existing destination in place.
 // The temporary file is uniquely created with exclusive access, fully written and
 // flushed/fsynced before atomic rename; any failure removes only our own temp file.
-void replace(const Path& path,const std::string& bytes,const std::function<void(const Path&)>& verify={}) {
+void replace(const Path& path,const std::string& bytes,const std::function<void(const Path&)>& verify={},
+             bool createOnly=false,const std::function<void()>& beforePublish={}) {
+    RAD3D_OBSERVE(path,start);
     check(!bytes.empty() && bytes.size()<=archive::limit,"payload size");
     auto parent=path.parent_path();
     if (parent.empty()) parent=Path(".");
@@ -209,7 +223,8 @@ void replace(const Path& path,const std::string& bytes,const std::function<void(
         if (!CloseHandle(f)) ok=false;
         f=INVALID_HANDLE_VALUE;
         if (ok && verify) verify(temp);
-        if (!ok || !MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
+        if (ok && beforePublish) beforePublish();
+        if (!ok || !MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_WRITE_THROUGH|(createOnly?0:MOVEFILE_REPLACE_EXISTING))) {
             DeleteFileW(temp.c_str());
             throw std::runtime_error("Cannot commit file");
         }
@@ -255,9 +270,25 @@ void replace(const Path& path,const std::string& bytes,const std::function<void(
             throw std::runtime_error("关闭临时文件失败: "+std::string(std::strerror(errno)));
         }
         closed=true;
+        RAD3D_OBSERVE(path,staged);
         if (verify) verify(temp);
-        if (::rename(temp.c_str(),path.c_str())!=0)
+        RAD3D_OBSERVE(path,committing);
+        if (beforePublish) beforePublish();
+        if (createOnly) {
+            // Atomic no-clobber publication. Never fall back to overwriting an
+            // unknown destination on a filesystem that lacks this operation.
+#ifdef __APPLE__
+            if (::renamex_np(temp.c_str(),path.c_str(),RENAME_EXCL)!=0)
+                throw std::runtime_error("Cannot create destination: "+std::string(std::strerror(errno)));
+#else
+            if (::link(temp.c_str(),path.c_str())!=0)
+                throw std::runtime_error("Cannot create destination: "+std::string(std::strerror(errno)));
+            (void)::unlink(temp.c_str());
+#endif
+        } else if (::rename(temp.c_str(),path.c_str())!=0) {
             throw std::runtime_error("原子替换目标文件失败: "+std::string(std::strerror(errno)));
+        }
+        RAD3D_OBSERVE(path,published);
         syncParentDirectory(parent);
     } catch (...) {
         if (!closed) (void)::close(fd);
@@ -281,7 +312,7 @@ public:
                            OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
         if (handle==INVALID_HANDLE_VALUE)
             throw std::runtime_error("Another save is in progress or lock failed");
-#elif defined(__APPLE__)
+#else
         // Keep the inode stable across writers. Closing the descriptor releases
         // the advisory lock even if iPadOS terminates the application.
         fd=::open(lock.c_str(),O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
@@ -289,20 +320,13 @@ public:
             if (fd>=0) ::close(fd);
             throw std::runtime_error("Another save is in progress or lock failed");
         }
-#else
-        lockPath=lock;
-        if (std::filesystem::exists(lockPath)) throw std::runtime_error("Another save is in progress");
-        std::ofstream(lockPath)<<"lock";
 #endif
     }
     ~SaveLock() {
 #ifdef _WIN32
         if (handle!=INVALID_HANDLE_VALUE) CloseHandle(handle);
-#elif defined(__APPLE__)
-        ::close(fd);
 #else
-        std::error_code ec;
-        std::filesystem::remove(lockPath,ec);
+        ::close(fd);
 #endif
     }
     SaveLock(const SaveLock&)=delete;
@@ -310,10 +334,8 @@ public:
 private:
 #ifdef _WIN32
     HANDLE handle=INVALID_HANDLE_VALUE;
-#elif defined(__APPLE__)
-    int fd=-1;
 #else
-    Path lockPath;
+    int fd=-1;
 #endif
 };
 std::string entry(int id,bool mesh) {
@@ -1891,18 +1913,26 @@ SaveReceipt saveImpl(const Document& doc,const Path& path,const SaveOptions& opt
     replace(path,bytes,[&](const Path& staged) {
         auto verified=files::open(staged);
         check(baseline(verified)==Baseline{doc.documentId(),doc.revision(),saveId},"staging verification");
-        verifyTarget();
         if (exists && options.backup) {
             auto backup=backupPath(path);
-            if (std::filesystem::is_symlink(backup) ||
-                (std::filesystem::exists(backup) && files::open(backup).documentId()!=doc.documentId()))
+            const bool backupExists=std::filesystem::exists(backup);
+            if (std::filesystem::is_symlink(backup))
+                throw std::runtime_error("Cannot replace unrelated backup");
+            const auto oldBackup=backupExists?baseline(files::open(backup)):std::nullopt;
+            if (backupExists && (!oldBackup || oldBackup->documentId!=doc.documentId()))
                 throw std::runtime_error("Cannot replace unrelated backup");
             auto previous=read(path);
-            replace(backupPath(path),previous);
-            backupWritten=true;
             verifyTarget();
+            replace(backup,previous,{},!backupExists,[&] {
+                if (backupExists && (std::filesystem::is_symlink(backup) ||
+                    baseline(files::open(backup))!=oldBackup))
+                    throw std::runtime_error("Stale save: backup changed");
+                if (std::filesystem::is_symlink(path) || read(path)!=previous)
+                    throw std::runtime_error("Stale save: destination changed");
+            });
+            backupWritten=true;
         }
-    });
+    },!exists,[&] { if (exists) verifyTarget(); });
     if (!options.checkpoint) Persistence::bind(doc,saveId);
     return {doc.revision(),doc.documentId(),backupWritten,saveId};
 }
@@ -2019,6 +2049,14 @@ SaveReceipt save(const Document& doc,const Path& path,const SaveOptions& options
     } catch (...) {
         throw std::runtime_error("保存 .rad3d 工程失败: 未知序列化或写盘异常");
     }
+}
+
+void publication::create(const Path& path,const std::string& bytes) {
+    replace(path,bytes,{},true);
+}
+
+void publication::update(const Path& path,const std::string& bytes,const std::function<void()>& validate) {
+    replace(path,bytes,{},false,validate);
 }
 
 void writeAtomic(const Path& path,const std::string& bytes) {

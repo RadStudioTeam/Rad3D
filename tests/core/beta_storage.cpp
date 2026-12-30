@@ -9,6 +9,7 @@
 #include <rad3d/constraints.hpp>
 #include <rad3d/solid.hpp>
 #include "archive.hpp"
+#include "publication.hpp"
 
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -284,6 +285,98 @@ ChildOutcome runChildWithLimit(rlim_t softLimit,const std::function<void()>& act
 bool isEfbigMessage(const std::string& text) {
     return contains(text,"File too large") || contains(text,"file too large") ||
            contains(text,"Too large") || contains(text,"EFBIG");
+}
+#endif
+
+#ifdef RAD3D_STORAGE_TEST
+namespace pub=rad3d::files::publication;
+using Phase=pub::Phase;
+
+void runInterruptions(const files::Path& base) {
+    struct rlimit limit{};
+    check(::getrlimit(RLIMIT_FSIZE,&limit)==0,"read file limit");
+    for (auto phase : {Phase::start,Phase::staged,Phase::committing,Phase::published}) {
+        auto dir=base/("interrupt-"+std::to_string(static_cast<int>(phase)));
+        fs::create_directories(dir);
+        auto target=dir/"part.rad3d";
+        auto doc=boxDoc(50,40,30);
+        files::save(doc,target);
+        auto before=readBytes(target);
+        auto saved=files::baseline(doc);
+        doc.add(L"tool",Solid::sphere(3,{80,0,0}));
+        auto interrupt=[&](const files::Path& dest,auto action) {
+            auto result=runChildWithLimit(limit.rlim_cur,[&] {
+                pub::observe=[&](const files::Path& path,Phase point) {
+                    if (path==dest && point==phase) ::kill(::getpid(),SIGKILL);
+                };
+                action();
+            });
+            check(!result.timedOut && result.termSignal==SIGKILL,"child killed at requested boundary");
+        };
+        bool published=phase==Phase::published;
+        interrupt(target,[&]{ files::save(doc,target); });
+        auto disk=files::open(target);
+        check(disk.documentId()==doc.documentId(),"identity preserved");
+        if (published) {
+            check(disk.revision()==doc.revision() && disk.bodies().size()==2 &&
+                  readBytes(projects::backupFor(target))==before,"new project and old backup");
+        } else {
+            check(readBytes(target)==before && files::baseline(disk)==saved,"old project intact");
+        }
+        files::save(disk,target);
+        check(files::open(target).revision()==disk.revision(),"lock released after crash");
+
+        auto output=dir/"part.step",stage=dir/"staged.step";
+        files::exportFile(doc,stage);
+        auto payload=readBytes(stage);
+        writeBytes(output,"previous");
+        interrupt(output,[&]{ files::commitStagedFile(stage,output); });
+        check(readBytes(output)==(published?payload:"previous"),"export never partial");
+
+        auto good=dir/"good.rad3d",next=dir/"next.rad3d";
+        recovery::saveCheckpoint(doc,good);
+        auto snapshot=readBytes(good),metadata=readBytes(dir/"good.json");
+        interrupt(dir/"next.json",[&]{ recovery::saveCheckpoint(doc,next); });
+        check(readBytes(good)==snapshot && readBytes(dir/"good.json")==metadata &&
+              fs::exists(dir/"next.json")==published,"checkpoint pair publication");
+        if (published) {
+            auto restored=recovery::openCheckpoint(next,{},false);
+            check(restored.documentId()==doc.documentId() && restored.revision()==doc.revision() &&
+                  restored.bodies().size()==2 && std::abs(volumeOf(next)-volumeOf(good))<0.001,
+                  "reopen published checkpoint");
+        } else
+            expectThrows([&]{ recovery::openCheckpoint(next,{},false); },"","incomplete checkpoint rejected");
+
+        auto race=[&](const files::Path& path,Phase point,auto action) {
+            pub::observe=[&](const files::Path& dest,Phase step) {
+                if (dest==path && step==point) writeBytes(path,"external");
+            };
+            expectThrows(action,"","competing writer rejected");
+            pub::observe={};
+            check(readBytes(path)=="external" && files::baseline(doc)==saved && doc.canUndo() &&
+                  doc.bodies().size()==2,"competitor and edits preserved");
+        };
+        race(dir/"new.rad3d",Phase::committing,[&]{ files::save(doc,dir/"new.rad3d"); });
+        race(dir/"copy.rad3d",Phase::committing,[&]{ files::saveDiagnosticCopy(files::open(files::Path(RAD3D_FIXTURES)/"arch-p1.1-broken.rad3d"),dir/"copy.rad3d"); });
+        race(dir/"race.json",Phase::committing,[&]{ recovery::saveCheckpoint(doc,dir/"race.rad3d"); });
+        expectThrows([&]{ recovery::openCheckpoint(dir/"race.rad3d",{},false); },"","foreign metadata rejected");
+        for (bool existing : {false,true}) {
+            auto folder=dir/(existing?"store-update":"store-new");
+            recovery::Store store(folder);
+            if (existing) store.save(doc,target,L"first");
+            race(folder/(doc.documentId()+".json"),Phase::committing,[&]{ store.save(doc,target,L"next"); });
+        }
+        writeBytes(target,before);
+        auto backup=projects::backupFor(target);
+        writeBytes(backup,before);
+        race(backup,Phase::committing,[&]{ files::save(doc,target); });
+        check(readBytes(target)==before,"backup collision keeps original");
+        writeBytes(backup,before);
+        race(target,Phase::committing,[&]{ files::save(doc,target); });
+        check(readBytes(backup)==before,"late conflict keeps verified backup");
+        writeBytes(target,before);
+        race(target,Phase::staged,[&]{ files::save(doc,target); });
+    }
 }
 #endif
 
@@ -683,6 +776,7 @@ void runGroupB(const files::Path& base) {
         std::string message=expectThrows([&]{ (void)files::open(path); },needle,label);
         auto info=files::inspect(path); // inspect() is header/ZIP-level and must never throw
         if (!info.valid) check(!info.error.empty(),"inspect fills error when header/ZIP invalid for "+label);
+        check(readBytes(path)==bytes,"rejection preserved source bytes: "+label);
         ++g_corruptRejected;
         return message;
     };
@@ -725,6 +819,7 @@ void runGroupB(const files::Path& base) {
             writeBytes(path,mutated);
             bool threw=false;
             try { (void)files::open(path); } catch (const std::exception&) { threw=true; }
+            check(readBytes(path)==mutated,"byte flip rejection preserved source");
             if (threw) ++rejected;
         }
         check(rejected==flips,"B2 200/200 random single-byte flips rejected (rejected="+std::to_string(rejected)+")");
@@ -740,7 +835,7 @@ void runGroupB(const files::Path& base) {
         auto m1=entries; m1.erase("manifest.json");
         expectEntriesRejected("missing manifest.json",m1);
 
-        for (const std::string bad : {"0","-1","999","\"22\"","true","null"}) {
+        for (const std::string bad : {"0","-1","22","999","\"22\"","true","null"}) {
             auto entriesCopy=entries;
             auto j=parseJsonOrFail(entries.at("manifest.json"));
             if (bad.front()=='"' || bad=="true" || bad=="null") {
@@ -1334,6 +1429,9 @@ int main() {
     try {
         TempRoot tempRoot;
         std::cout<<"beta_storage temp root: "<<tempRoot.path.string()<<std::endl;
+#ifdef RAD3D_STORAGE_TEST
+        runInterruptions(tempRoot.path);
+#endif
         runGroupA(tempRoot.path);
         runGroupB(tempRoot.path);
         runGroupC(tempRoot.path);

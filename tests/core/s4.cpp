@@ -14,7 +14,7 @@
 #include <system_error>
 #ifdef _WIN32
 #include <windows.h>
-#elif defined(__APPLE__)
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -133,7 +133,6 @@ void verifyS4() {
           files::inspect(blockedBackup).valid,"S4 failed backup write leaves destination untouched");
     std::filesystem::remove_all(backup(blockedBackup));
 
-#if defined(_WIN32) || defined(__APPLE__)
     auto lockedPath=dir/L"locked.rad3d";
     files::save(newest,lockedPath);
 #ifdef _WIN32
@@ -142,7 +141,7 @@ void verifyS4() {
     check(held!=INVALID_HANDLE_VALUE,"S4 acquire save lock for contention test");
 #else
     int held=::open((lockedPath.string()+".lock").c_str(),O_RDWR);
-    check(held>=0 && ::flock(held,LOCK_EX|LOCK_NB)==0,"S4 acquire Apple save lock");
+    check(held>=0 && ::flock(held,LOCK_EX|LOCK_NB)==0,"S4 acquire POSIX save lock");
 #endif
     auto beforeLocked=bytes(lockedPath);
     check(rejected([&]{files::save(newest,lockedPath);}) && bytes(lockedPath)==beforeLocked,
@@ -153,7 +152,6 @@ void verifyS4() {
     ::close(held);
 #endif
     files::save(newest,lockedPath);
-#endif
 
     auto corrupt=dir/L"corrupt.rad3d";
     files::save(newest,corrupt);

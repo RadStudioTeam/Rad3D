@@ -300,10 +300,9 @@ actor DocumentSession {
     /// only after a successful save; failed writes leave previous copies intact.
     @discardableResult
     func checkpoint(_ title: String, force: Bool = false) async throws -> [URL] {
-        let fm = FileManager.default
         let folder = try ProjectStorage.recoveryDirectory()
-        if let previous = recovery, !fm.fileExists(atPath: previous.url.path) { recovery = nil }
-        if !force, let previous = recovery, previous.revision == core.revision() {
+        if !force, let previous = recovery, previous.revision == core.revision(),
+           let cached = recentCheckpoints.last, cached.url == previous.url, cached.intact() {
             return try await storage.snapshots()
         }
         // A body already proves the document is nonempty. Avoid serializing
@@ -328,8 +327,8 @@ actor DocumentSession {
         // New unique path: `files::save` atomically renames a complete temp file
         // into place. Until it returns, `recovery` and all older copies stay valid.
         try core.saveCheckpoint(url.path)
-        recovery = (url, core.revision())
         let current = try ProjectStorage.Checkpoint(url)
+        recovery = (url, core.revision())
         if let last = recentCheckpoints.last, !current.continues(last) {
             recentCheckpoints.removeAll()
         }
@@ -366,7 +365,7 @@ actor DocumentSession {
         }
         try core.saveProject(url.path, create: diskRevision == nil, revision: diskRevision ?? 0)
         discard()
-        recentCheckpoints.removeAll()
+        recovery = nil
         return url
     }
 

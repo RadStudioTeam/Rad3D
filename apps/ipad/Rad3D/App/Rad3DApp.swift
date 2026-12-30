@@ -769,23 +769,7 @@ struct ContentView: View {
             let lifecycleTest = args.contains("--verify-document-host")
             guard !isAutomatedRun || lifecycleTest else { return }
 #endif
-            switch phase {
-            case .background:
-                returnedFromBackground = true
-            case .active:
-                if returnedFromBackground {
-                    returnedFromBackground = false
-                    if !importingFile && exporting == nil && incoming == nil && queuedDocument == nil {
-                        showHome = true
-#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
-                        publishDocumentHostState()
-#endif
-                        Task { try? await refreshProjectLists() }
-                    }
-                }
-            default:
-                break
-            }
+            handleDocumentPhase(phase)
         }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -1061,6 +1045,26 @@ struct ContentView: View {
 
 
     // MARK: Startup and self-check entry points
+
+    func handleDocumentPhase(_ phase: ScenePhase) {
+        switch phase {
+        case .background:
+            returnedFromBackground = true
+        case .active:
+            if returnedFromBackground {
+                returnedFromBackground = false
+                if !importingFile && exporting == nil && incoming == nil && queuedDocument == nil {
+                    showHome = true
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+                    publishDocumentHostState()
+#endif
+                    Task { try? await refreshProjectLists() }
+                }
+            }
+        default:
+            break
+        }
+    }
 
     func startupTasks() async {
         do {

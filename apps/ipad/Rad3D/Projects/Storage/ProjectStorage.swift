@@ -161,9 +161,14 @@ actor ProjectStorage {
             at: Self.recoveryDirectory(),
             includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey, .isSymbolicLinkKey]
         )
+        // Keep orphaned snapshots available for rescue, behind complete pairs.
+        let sidecars = Set(files.filter { $0.pathExtension == "json" && Self.isPlainFile($0) }
+            .map { $0.deletingPathExtension().lastPathComponent })
         return files.filter { url in
             url.pathExtension == "rad3d" && Self.isPlainFile(url)
         }.sorted {
+            let paired = sidecars.contains($0.deletingPathExtension().lastPathComponent)
+            if paired != sidecars.contains($1.deletingPathExtension().lastPathComponent) { return paired }
             let a = try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             let b = try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             if (a ?? .distantPast) != (b ?? .distantPast) { return (a ?? .distantPast) > (b ?? .distantPast) }

@@ -4,6 +4,7 @@
 // https://mozilla.org/MPL/2.0/.
 #include <rad3d/recovery.hpp>
 #include "archive.hpp"
+#include "publication.hpp"
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
@@ -228,7 +229,7 @@ void saveCheckpoint(const Document& doc,const files::Path& path,const std::vecto
     options.mustNotExist=true;
     options.plate=plate;
     auto receipt=files::save(doc,path,options);
-    files::writeAtomic(sidecar,encodeSidecar(doc,receipt,{},{},nowUnix()));
+    files::publication::create(sidecar,encodeSidecar(doc,receipt,{},{},nowUnix()));
 }
 
 Document openCheckpoint(const files::Path& path,const files::Path& original,bool independent,
@@ -326,7 +327,15 @@ Record Store::save(const Document& document, const files::Path& originalPath, co
         const std::wstring effectiveTitle = title.empty() ? std::wstring(fallbackTitle) : title;
         auto savedUnix = nowUnix();
         auto bytes = encodeSidecar(document, receipt, originalPath, effectiveTitle, savedUnix);
-        files::writeAtomic(sidecar, bytes);
+        if (options.mustNotExist) {
+            files::publication::create(sidecar,bytes);
+        } else {
+            files::publication::update(sidecar,bytes,[&] {
+                const auto current=readSidecar(sidecar);
+                if (current.snapshot!=options.expectedBaseline || current.baseline!=files::baseline(document))
+                    throw std::runtime_error("Stale recovery metadata");
+            });
+        }
 
         Record record;
         record.documentId = id;

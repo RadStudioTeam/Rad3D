@@ -960,6 +960,7 @@ class StructureChecker:
             "core/src/sketch/edit_tools.hpp",
             "core/src/sketch/pattern_json.hpp",
             "core/src/storage/archive.hpp",
+            "core/src/storage/publication.hpp",
         }
         if difference := expected_private.symmetric_difference(private_headers):
             self.fail("private-headers", f"private header inventory mismatch: {sorted(difference)}")

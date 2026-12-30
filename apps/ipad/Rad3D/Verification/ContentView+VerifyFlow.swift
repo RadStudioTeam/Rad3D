@@ -3308,8 +3308,84 @@ extension ContentView {
             guard check.bodies.count == 1, abs(check.volume - expected) < 0.05 else {
                 throw fail("recovery export readback failed: \(check.volume)")
             }
+            let root = try ProjectStorage.directory()
+            guard root.lastPathComponent == run.uuidString,
+                  root.deletingLastPathComponent().lastPathComponent == ".tests" else { throw fail("test isolation") }
+            let pair = try ProjectStorage.Checkpoint(recovery)
+            let original = try Data(contentsOf: recovery)
+            let metadata = try Data(contentsOf: pair.sidecar)
+            let source = await session.documentID()
+            let restored = try await session.saveAs("Recovered-" + UUID().uuidString,
+                                                    sourceID: source, revision: committed.revision)
+            let trial = DocumentSession()
+            let (opened, _) = try await trial.load(restored)
+            let identity = await trial.documentID()
+            guard identity != source, identity == (await session.documentID()),
+                  abs(opened.volume - expected) < 0.05 else { throw fail("independent save") }
+
+            let other = DocumentSession()
+            let sample = try await other.apply(ModelEdit(op: .extrude, amount: 12.5,
+                                                        data: [100, 100, 10, 8]), revision: 0)
+            let folder = root.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let twin = folder.appendingPathComponent(restored.lastPathComponent)
+            _ = try await other.save(to: twin, diskRevision: nil)
+            let otherID = await other.documentID()
+            guard otherID != identity else { throw fail("duplicate identity") }
+            var aliasMatches = 0
+            for _ in 0..<3 {
+                for (url, id, volume) in [(restored, identity, expected), (twin, otherID, sample.volume)] {
+                    let baseline = try Data(contentsOf: url)
+                    try await loadProject(url)
+                    let loaded = committed
+                    guard file == url, await session.documentID() == id, abs(loaded.volume - volume) < 0.05,
+                          let top = loaded.mesh?.metrics.first(where: { $0.kind == 0 && $0.nz > 0.99 }) else {
+                        throw fail("switch identity or geometry")
+                    }
+                    let push = ModelEdit(op: .pushPull, body: Int32(top.body), face: Int32(top.element), amount: 1)
+                    let changed = try await session.apply(push, revision: loaded.revision)
+                    committed = changed
+                    guard abs(changed.volume - volume) > 0.05 else { throw fail("resume edit") }
+                    await checkpoint()
+                    guard !recoveryFailed, recoveryRevision == changed.revision,
+                          let first = await session.recoverySnapshotURL() else { throw fail("missing checkpoint") }
+                    let checkpoint = try ProjectStorage.Checkpoint(first)
+                    guard checkpoint.metadata.documentId == id, checkpoint.intact() else { throw fail("pair identity") }
+                    try FileManager.default.removeItem(at: checkpoint.sidecar)
+                    await self.checkpoint()
+                    guard !recoveryFailed, let second = await session.recoverySnapshotURL(), second != first,
+                          try ProjectStorage.Checkpoint(second).intact(),
+                          FileManager.default.fileExists(atPath: first.path) else { throw fail("stale cache") }
+                    preview = changed
+                    NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+                    await Task.yield()
+                    guard preview == nil, committed.id == changed.id else { throw fail("memory warning") }
+                    handleDocumentPhase(.background)
+                    guard returnedFromBackground else { throw fail("background") }
+                    handleDocumentPhase(.active)
+                    guard showHome, !returnedFromBackground else { throw fail("resume lifecycle") }
+                    guard file == url else { throw fail("resume project URL") }
+                    guard await session.documentID() == id else { throw fail("resume identity") }
+                    guard recoveryRevision == changed.revision else { throw fail("resume revision") }
+                    guard let listed = recoveries.first(where: { sameFilePath($0, second) }) else {
+                        throw fail("resume missing from list of \(recoveries.count)")
+                    }
+                    let listedPair = try ProjectStorage.Checkpoint(listed)
+                    guard listedPair.metadata.documentId == id,
+                          UInt64(listedPair.metadata.revision) == changed.revision,
+                          listedPair.intact() else { throw fail("resume checkpoint mismatch") }
+                    if listed != second { aliasMatches += 1 }
+                    let undone = try await session.apply(ModelEdit(op: .undo), revision: changed.revision)
+                    committed = undone
+                    guard abs(undone.volume - volume) < 0.05, await session.canRedoNow(),
+                          try Data(contentsOf: url) == baseline else { throw fail("switch undo or baseline") }
+                }
+            }
+            guard try Data(contentsOf: recovery) == original, try Data(contentsOf: pair.sidecar) == metadata else {
+                throw fail("recovery source changed")
+            }
             writeCrashResumeReport(
-                "PASS crashResume recovered=1 volume=\(expected) export=1", run: run)
+                "PASS crashResume recovered=1 volume=\(expected) export=1 saveAs=1 reopen=1 edit=1 switches=6 aliases=\(aliasMatches)", run: run)
         } catch {
             writeCrashResumeReport("FAIL crashResume \(error.localizedDescription)", run: run)
         }

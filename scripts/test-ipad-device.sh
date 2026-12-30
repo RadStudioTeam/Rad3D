@@ -71,7 +71,10 @@ launch_test pending-rebuild
 read_report pending-rebuild 'PASS pendingRebuild '
 launch_test reference-diagnostic --verify-rebind
 read_report reference-diagnostic 'PASS rebind cancel=1 ambiguous=1 confirm=1 reopen=1 undo=1 redo=1'
-launch_test general-modeling
+# Capture only this synthetic session's launch receipt, never a name-based PID.
+xcrun devicectl device process launch --device "$device" --terminate-existing \
+    --environment-variables "{\"RAD3D_RUN_ID\":\"$run\"}" --json-output "$out/model-launch.json" \
+    "$bundle" --verify-general-modeling
 read_report general-modeling 'PASS generalModeling '
 if xcrun devicectl device copy from --device "$device" \
     --domain-type appDataContainer --domain-identifier "$bundle" \
@@ -88,8 +91,13 @@ else
     echo "Missing host-side general-modeling-A.stl copy" >&2
     exit 1
 fi
+pid=$(plutil -extract result.process.processIdentifier raw "$out/model-launch.json")
+[[ "$pid" =~ ^[1-9][0-9]+$ ]] && (( pid > 1 )) || exit 1
+xcrun devicectl device process terminate --device "$device" --pid "$pid" --kill --wait \
+    --json-output "$out/model-termination.json"
 launch_test crash-resume
 read_report crash-resume 'PASS crashResume '
+grep -Fq 'saveAs=1 reopen=1 edit=1 switches=6' "$out/crash-resume.txt"
 launch_test undo-depth
 read_report undo-depth 'PASS undoDepth '
 launch_test frame-rate
