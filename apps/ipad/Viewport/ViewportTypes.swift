@@ -9,6 +9,10 @@ import MetalKit
 /// Test-only probe: timestamps of real MTKView draw calls while a harness
 /// drives camera changes. It never affects the production pipeline.
 enum ViewportFrameProbe {
+    static var uploadMs = 0.0
+    static var feedbackAt: Double?
+    static var feedbackFrame: Double?
+    static var trackFeedback = false
     static var active = false
     static var stamps: [TimeInterval] = []
     /// Test-only monotonic draw sequence (reset by begin()). Zero effect when inactive.

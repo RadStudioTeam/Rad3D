@@ -9,6 +9,40 @@ import UIKit
 
 #if !UI_PREVIEW
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+// The second tick after mounting bounds a refresh opportunity.
+@MainActor
+final class ProgressDisplayProbe: NSObject {
+    private var first = true
+    static func start() {
+        let link = CADisplayLink(target: ProgressDisplayProbe(), selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+    }
+    @objc private func tick(_ link: CADisplayLink) {
+        if first { first = false; return }
+        link.invalidate()
+        if ViewportFrameProbe.trackFeedback {
+            ViewportFrameProbe.feedbackFrame = ProcessInfo.processInfo.systemUptime
+        }
+    }
+}
+
+@MainActor
+private final class MainLoopProbe {
+    private var last = ProcessInfo.processInfo.systemUptime
+    private(set) var maxGap = 0.0
+    func sample() {
+        let now = ProcessInfo.processInfo.systemUptime
+        maxGap = max(maxGap, now - last)
+        last = now
+    }
+    func run() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 16_000_000)
+            sample()
+        }
+    }
+}
+
 extension ContentView {
     /// Q01-first probe: drive real SwiftUI camera updates on the 3D viewport
     /// and sample timestamps from actual MTKView draw calls. Uses the small
@@ -482,6 +516,43 @@ extension ContentView {
             }
             preview = nil
             edit = nil
+            // Prepare offscreen. Time the editor's confirmation and undo through
+            // the first draw of the matching published mesh, without retries.
+            let hole = ModelEdit(op: .through, body: Int32(cutTop.body), face: Int32(cutTop.element),
+                                 plane: 3, profile: 1, data: [40, 25, 10])
+            var confirmations = [Double]()
+            var undos = [Double]()
+            for _ in 0..<targetN {
+                let source = editor.origin
+                let candidate = try await session.apply(hole, revision: committed.revision, preview: true)
+                let seq = ViewportFrameProbe.drawCount
+                let start = Date().timeIntervalSinceReferenceDate
+                let cut = try await editor.execute(hole, from: source, previewID: candidate.id)
+                guard cut.id == candidate.id, committed.id == cut.id,
+                      abs(cut.volume - baseVolume + 150 * Double.pi) < 0.001,
+                      let drawn = await waitDraw(after: seq, meshID: cut.id), drawn >= start else {
+                    throw fail("confirmation geometry or draw mismatch")
+                }
+                confirmations.append((drawn - start) * 1000)
+                let undoSource = editor.origin
+                let undoSeq = ViewportFrameProbe.drawCount
+                let undoStart = Date().timeIntervalSinceReferenceDate
+                let restored = try await editor.history(redo: false, from: undoSource)
+                guard restored.id == committed.id, abs(restored.volume - baseVolume) < 0.001,
+                      let shown = await waitDraw(after: undoSeq, meshID: restored.id), shown >= undoStart else {
+                    throw fail("undo geometry or draw mismatch")
+                }
+                undos.append((shown - undoStart) * 1000)
+            }
+            func distribution(_ name: String, _ values: [Double]) -> String {
+                "\(name)N=\(values.count) \(name)P50Ms=\(f3(nearestRank(values, 0.50))) " +
+                "\(name)P95Ms=\(f3(nearestRank(values, 0.95))) \(name)MaxMs=\(f3(values.max() ?? 0)) "
+            }
+            let extra = distribution("editVisible", confirmations) + distribution("undoVisible", undos)
+            guard confirmations.count >= 100, undos.count >= 100,
+                  nearestRank(confirmations, 0.95) <= 300, nearestRank(undos, 0.95) <= 500 else {
+                throw fail(extra)
+            }
             ViewportFrameProbe.active = false
             guard cutSamples.count >= targetN else {
                 throw fail("cutVisible collected only \(cutSamples.count) samples (last issue: \(lastCutIssue))")
@@ -505,7 +576,7 @@ extension ContentView {
                 return
             }
             writeInputLatencyReport(
-                prefixBody + " " +
+                prefixBody + " " + extra + "editP95Ok=1 undoP95Ok=1 " +
                 "inputFrameN=\(inputSamples.count) inputFrameP50Ms=\(f3(inputP50)) " +
                 "inputFrameP95Ms=\(f3(inputP95)) inputFrameMaxMs=\(f3(inputSamples.max() ?? 0)) " +
                 "dragPreviewN=\(dragSamples.count) dragPreviewP50Ms=\(f3(dragP50)) " +
@@ -1010,6 +1081,21 @@ extension ContentView {
                 throw fail("mixed base plate build failed")
             }
             let mainBodyID = mainBody
+            let arrayStart = ProcessInfo.processInfo.systemUptime
+            let arrayHistory = await workSession.historyStats()
+            do {
+                let pattern = ModelEdit(op: .array, body: mainBodyID, copies: 100, vector: SIMD3(90, 0, 0))
+                let proposal = try await workSession.apply(pattern, revision: committedState.revision, preview: true)
+                guard proposal.bodies.count == 100, abs(proposal.volume - 2_400_000) < 0.05,
+                      proposal.mesh != nil else { throw fail("array preview invalid") }
+                await workSession.discard()
+            }
+            let arrayMs = (ProcessInfo.processInfo.systemUptime - arrayStart) * 1000
+            guard await workSession.historyStats() == arrayHistory,
+                  await workSession.currentRevision() == committedState.revision,
+                  abs(try await workSession.currentVolume() - 24000) < 0.05 else {
+                throw fail("discarded pattern modified document")
+            }
             var paramDraft = Draft(plane: 0)
             paramDraft.name = "soak-param-rect"
             let rectPts = [SketchUV(u: 300, v: 300), SketchUV(u: 320, v: 300), SketchUV(u: 320, v: 314),
@@ -1086,6 +1172,13 @@ extension ContentView {
 
             // Save each verified result before the next independent command.
             // In particular, a history rebuild must not delay a constraint save.
+            var peakSteps = historyBaseline.steps
+            var peakBytes = historyBaseline.bytes
+            func sampleHistory() async {
+                let history = await workSession.historyStats()
+                peakSteps = max(peakSteps, history.steps)
+                peakBytes = max(peakBytes, history.bytes)
+            }
             func saveCommitted() async throws {
                 let commitDone = ProcessInfo.processInfo.systemUptime
                 let (start, end, snaps) = try await workSession.timedCheckpoint()
@@ -1100,13 +1193,25 @@ extension ContentView {
                 lastSavedVolume = committed.volume
                 lastSavedBodies = committed.bodies.count
                 lastSavedURL = newest
+                await sampleHistory()
                 checkpoints += 1
             }
 
+            let probe = MainLoopProbe()
+            let heartbeat = Task { @MainActor in await probe.run() }
+            defer { heartbeat.cancel(); busy = false }
+            ViewportFrameProbe.uploadMs = 0
+            var thermal = ProcessInfo.processInfo.thermalState.rawValue
+            var recoveryMs = 0.0
+            var slotPeaks = Array(repeating: 0.0, count: 12)
+            var feedbackMs = 0.0
+            var feedbackCount = 0
             var maxEditGroupSeconds = 0.0
             while ProcessInfo.processInfo.systemUptime - started < duration {
                 let groupStart = ProcessInfo.processInfo.systemUptime
                 let poolSlot = cycles % 12
+                ViewportFrameProbe.feedbackAt = nil
+                busy = true
                 switch poolSlot {
                 case 0, 10:
                     guard let top = topFace(committed, mainBodyID) else { throw fail("main top face missing") }
@@ -1385,7 +1490,17 @@ extension ContentView {
                 cycles += 1
 
                 let now = ProcessInfo.processInfo.systemUptime
-                maxEditGroupSeconds = max(maxEditGroupSeconds, ProcessInfo.processInfo.systemUptime - groupStart)
+                busy = false
+                let elapsedGroup = now - groupStart
+                if let appeared = ViewportFrameProbe.feedbackAt, appeared >= groupStart {
+                    feedbackMs = max(feedbackMs, (appeared - groupStart) * 1000)
+                    feedbackCount += 1
+                } else if elapsedGroup >= 0.2 {
+                    throw fail("missing progress slot=\(poolSlot) seconds=\(elapsedGroup)")
+                }
+                thermal = max(thermal, ProcessInfo.processInfo.thermalState.rawValue)
+                slotPeaks[poolSlot] = max(slotPeaks[poolSlot], elapsedGroup)
+                maxEditGroupSeconds = max(maxEditGroupSeconds, elapsedGroup)
                 // Recovery spot check against the exact last checkpoint state.
                 if now - lastRecoveryCheck >= 8, let savedURL = lastSavedURL {
                     let snaps = try await workSession.snapshots()
@@ -1398,6 +1513,7 @@ extension ContentView {
                           recovered.bodies.count == lastSavedBodies else {
                         throw fail("mixed recovery readback mismatch: \(recovered.volume) vs \(lastSavedVolume)")
                     }
+                    recoveryMs = max(recoveryMs, (ProcessInfo.processInfo.systemUptime - now) * 1000)
                     recoveryChecks += 1
                     lastRecoveryCheck = now
                 }
@@ -1534,6 +1650,27 @@ extension ContentView {
                 throw fail("end-of-loop body set or visibility drifted: \(committed.bodies.count) vs \(baseBodiesCount)")
             }
 
+            // Exercise the actual command handler, including publication and checkpoint.
+            let prior = committed
+            ViewportFrameProbe.feedbackFrame = nil
+            ViewportFrameProbe.trackFeedback = true
+            defer { ViewportFrameProbe.trackFeedback = false }
+            let requestTime = ProcessInfo.processInfo.systemUptime
+            modifySketchObject(.rebuild(paramSketchID))
+            while busy {
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            ViewportFrameProbe.trackFeedback = false
+            let actualMs = (ProcessInfo.processInfo.systemUptime - requestTime) * 1000
+            guard failure == nil, !recoveryFailed, committed.revision > prior.revision,
+                  abs(committed.volume - prior.volume) < 0.05,
+                  let frame = ViewportFrameProbe.feedbackFrame, frame >= requestTime else {
+                throw fail("editor rebuild or progress missing duration=\(actualMs) error=\(failure ?? "-")")
+            }
+            let responseMs = (frame - requestTime) * 1000
+            guard responseMs <= 200 else { throw fail("editor feedback ms=\(responseMs)") }
+            await sampleHistory()
+
             // Final 30-step pushPull ladder + exact 30 undo / 30 redo verification.
             var cursor = committed
             var ladder: [Double] = [cursor.volume]
@@ -1543,6 +1680,7 @@ extension ContentView {
                     ModelEdit(op: .pushPull, body: mainBodyID, face: Int32(top.element), amount: 1),
                     revision: cursor.revision)
                 committed = cursor
+                await sampleHistory()
                 ladder.append(cursor.volume)
                 guard abs(ladder[step] - ladder[step - 1] - top.size) < max(0.1, top.size * 0.01) else {
                     throw fail("ladder step \(step) delta mismatch")
@@ -1553,6 +1691,7 @@ extension ContentView {
             for step in 1...30 {
                 cursor = try await workSession.apply(ModelEdit(op: .undo), revision: cursor.revision)
                 committed = cursor
+                await sampleHistory()
                 guard abs(cursor.volume - ladder[30 - step]) < 0.05 else {
                     throw fail("mixed undo \(step) volume mismatch: \(cursor.volume) vs \(ladder[30 - step])")
                 }
@@ -1562,6 +1701,7 @@ extension ContentView {
             for step in 1...30 {
                 cursor = try await workSession.apply(ModelEdit(op: .redo), revision: cursor.revision)
                 committed = cursor
+                await sampleHistory()
                 guard abs(cursor.volume - ladder[step]) < 0.05 else {
                     throw fail("mixed redo \(step) volume mismatch: \(cursor.volume) vs \(ladder[step])")
                 }
@@ -1614,12 +1754,21 @@ extension ContentView {
                 throw fail("final gates not met: maxWait=\(f3(maxCommitToSaveStartSeconds)) maxWrite=\(f3(maxAutoSaveWriteSeconds)) maxTotal=\(f3(maxAutoSaveSeconds)) autoSave=\(autoSaveUnder5) undo30=\(undo30) redo30=\(redo30) footprintPlateau=\(footprintPlateauOk) elapsed=\(f2(elapsed))/\(f2(duration)) reopens=\(reopens) exports=\(exportReadbacks) rejects=\(expectedRejects) lifecycle=\(lifecycleNotifications) recoveryChecks=\(recoveryChecks)")
             }
 
+            probe.sample()
+            let stages = await workSession.peakStageTimes()
+            let peaks = slotPeaks.map(f3).joined(separator: ",")
+            let timing = "arrayMs=\(f3(arrayMs)) editorMs=\(f3(actualMs)) editorFeedbackMs=\(f3(responseMs)) "
+            let diagnostics = timing + "\(stages) uploadMs=\(f3(ViewportFrameProbe.uploadMs)) slotSeconds=\(peaks) " +
+                "maxMainGapMs=\(f3(probe.maxGap * 1000)) feedbackMs=\(f3(feedbackMs)) feedbackN=\(feedbackCount) " +
+                "thermalPeak=\(thermal) recoveryMs=\(f3(recoveryMs)) peakSteps=\(peakSteps) peakBytes=\(peakBytes) "
+            guard probe.maxGap <= 1, feedbackCount > 0, feedbackMs <= 200,
+                  peakSteps <= 50, peakBytes <= 128 * 1024 * 1024 else { throw fail(diagnostics) }
             writeMixedReport(
-                "PASS mixedSoak seconds=\(f2(elapsed)) clock=uptime edits=\(edits) cycles=\(cycles) maxGroup=\(f3(maxEditGroupSeconds)) " +
+                "PASS mixedSoak seconds=\(f2(elapsed)) clock=uptime edits=\(edits) cycles=\(cycles) maxGroup=\(f3(maxEditGroupSeconds)) " + diagnostics +
                 "autoSaveUnder5=\(autoSaveUnder5) undo30=\(undo30) redo30=\(redo30) " +
                 "residentBaselineMB=\(f2(baseline)) residentPeakMB=\(f2(residentPeak)) residentEndMB=\(f2(endMemory)) " +
                 "physFootprintBaselineMB=\(f2(footprintBaseline)) physFootprintPeakMB=\(f2(footprintPeak)) physFootprintEndMB=\(f2(endFootprint)) " +
-                "historyBaselineSteps=\(historyBaseline.steps) historyEndSteps=\(historyEnd.steps) historyEndBytes=\(historyEnd.bytes) " +
+                "historyBaselineSteps=\(historyBaseline.steps) historyBaselineBytes=\(historyBaseline.bytes) historyEndSteps=\(historyEnd.steps) historyEndBytes=\(historyEnd.bytes) " +
                 "maxAutoSaveSeconds=\(f3(maxAutoSaveSeconds)) maxAutoSaveWriteSeconds=\(f3(maxAutoSaveWriteSeconds)) maxCommitToSaveStartSeconds=\(f3(lastCommitToSave)) " +
                 "expectedRejects=\(expectedRejects) reopens=\(reopens) exportReadbacks=\(exportReadbacks) " +
                 "lifecycleNotifications=\(lifecycleNotifications) lifecycle=simulated-notifications " +

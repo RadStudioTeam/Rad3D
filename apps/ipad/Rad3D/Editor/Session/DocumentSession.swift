@@ -138,7 +138,23 @@ actor DocumentSession {
         return decoded
     }
 
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+    private var commandMs = 0.0
+    private var rebuildMs = 0.0
+    private var snapshotMs = 0.0
+    private var sceneMs = 0.0
+    func peakStageTimes() -> String {
+        String(format: "commandMs=%.3f rebuildMs=%.3f snapshotMs=%.3f sceneMs=%.3f",
+               commandMs, rebuildMs, snapshotMs, sceneMs)
+    }
+#endif
+
     func snapshot(_ next: Rad3DCoreBridge, lightweight: Bool = false) throws -> PlateState {
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        let start = ProcessInfo.processInfo.systemUptime
+        var sceneTime = 0.0
+        defer { snapshotMs = max(snapshotMs, (ProcessInfo.processInfo.systemUptime - start - sceneTime) * 1000) }
+#endif
         let sketches = try sketchSnapshots(next)
         if lightweight {
             return PlateState(revision: next.revision(), canRedo: next.canRedo, canUndo: next.canUndo,
@@ -146,8 +162,16 @@ actor DocumentSession {
         }
         let items = try next.items().map(ModelItem.init)
         let visible = items.contains { $0.feature == 0 && $0.amount != 0 }
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        let sceneStart = ProcessInfo.processInfo.systemUptime
+#endif
+        let scene = visible ? SceneMesh(revision: next.revision(), buffers: try next.scene()) : nil
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        sceneTime = ProcessInfo.processInfo.systemUptime - sceneStart
+        sceneMs = max(sceneMs, sceneTime * 1000)
+#endif
         return PlateState(revision: next.revision(), canRedo: next.canRedo, canUndo: next.canUndo,
-                          mesh: visible ? SceneMesh(revision: next.revision(), buffers: try next.scene()) : nil,
+                          mesh: scene,
                           volume: try next.volume().doubleValue,
                           dimensions: AppText.format("%ld bodies", next.bodyCount()),
                           items: items, sketches: sketches)
@@ -159,6 +183,9 @@ actor DocumentSession {
         let request = Request.model(edit, revision)
         if candidate?.request != request || candidate?.ticket != ticket {
             discard()
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+            let commandStart = ProcessInfo.processInfo.systemUptime
+#endif
             let next: Rad3DCoreBridge
             if let input = edit.repairInput {
                 guard preview, let choice = edit.repairChoice, input.eligible.contains(choice) else {
@@ -200,6 +227,9 @@ actor DocumentSession {
             } else {
                 next = try core.edit(edit.native, revision: revision, values: edit.data.map { NSNumber(value: $0) })
             }
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+            commandMs = max(commandMs, (ProcessInfo.processInfo.systemUptime - commandStart) * 1000)
+#endif
             candidate = Candidate(request: request, ticket: ticket, bridge: next, state: try snapshot(next))
         }
         return try finish(request, preview: preview)
@@ -218,7 +248,15 @@ actor DocumentSession {
         if !previewOnly || ticket != nil { discard() }
         let data = try sketchEncoder.encode(command)
         guard let json = String(data: data, encoding: .utf8) else { throw CocoaError(.coderInvalidValue) }
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        let start = ProcessInfo.processInfo.systemUptime
+#endif
         let next = try core.sketchCommand(json, revision: revision)
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        commandMs = max(commandMs, ms)
+        if command.action == "rebuild" { rebuildMs = max(rebuildMs, ms) }
+#endif
         try Task.checkCancellation()
         let state = try snapshot(next, lightweight: previewOnly)
         try Task.checkCancellation()

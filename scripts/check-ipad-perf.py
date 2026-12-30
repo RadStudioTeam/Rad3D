@@ -17,6 +17,8 @@ import sys
 METRICS = (
     ("inputFrame", "inputFrameP95Ms", "inputP95Ok"),
     ("dragPreview", "dragPreviewP95Ms", "dragP95Ok"),
+    ("editVisible", "editVisibleP95Ms", "editP95Ok"),
+    ("undoVisible", "undoVisibleP95Ms", "undoP95Ok"),
     ("cutVisible", "cutVisibleP95Ms", "cutP95Ok"),
 )
 REQUIRED_SUFFIXES = ("N", "P50Ms", "P95Ms", "MaxMs")
@@ -100,6 +102,8 @@ def main(argv=None):
     limits = {
         "inputFrame": args.max_input_p95,
         "dragPreview": args.max_drag_p95,
+        "editVisible": 300,
+        "undoVisible": 500,
         "cutVisible": args.max_cut_p95,
     }
     for prefix, _, ok_key in METRICS:

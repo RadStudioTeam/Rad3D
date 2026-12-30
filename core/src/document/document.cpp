@@ -2158,7 +2158,11 @@ bool Document::rebuildFeatureRecipe(std::vector<Feature> recipe,bool storeBroken
     std::size_t limit=std::min(recipe.size(),features.list.size());
     while (limit>0) {
         const auto& step=recipe[limit-1];
-        if (step.kind==FeatureKind::ToolApply && isFaceIndexTool(step.tool.kind)) break;
+        // Bound selections resolve against the new prefix. They consume no
+        // old-face snapshot except during strict recovery, which must also
+        // prove the original face existed before accepting a repair.
+        if (step.kind==FeatureKind::ToolApply && isFaceIndexTool(step.tool.kind) &&
+            (strictInputs || step.selection.empty())) break;
         --limit;
     }
     if (limit>0) {

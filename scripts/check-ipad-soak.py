@@ -49,7 +49,10 @@ if prefix == "PASS mixedSoak ":
     if fields.get("clock") != "uptime":
         sys.exit("FAIL mixedSoak requires an uptime-based report")
     numeric_nonnegative = (
-        "maxGroup",
+        "historyBaselineSteps", "historyBaselineBytes", "historyEndSteps", "historyEndBytes",
+        "arrayMs", "editorFeedbackMs", "editorMs",
+        "maxGroup", "commandMs", "rebuildMs", "snapshotMs", "sceneMs", "uploadMs",
+        "maxMainGapMs", "feedbackMs", "feedbackN", "thermalPeak", "recoveryMs", "peakSteps", "peakBytes",
         "residentBaselineMB", "residentPeakMB", "residentEndMB",
         "physFootprintBaselineMB", "physFootprintPeakMB", "physFootprintEndMB",
         "maxAutoSaveSeconds", "maxAutoSaveWriteSeconds", "maxCommitToSaveStartSeconds",
@@ -63,10 +66,39 @@ if prefix == "PASS mixedSoak ":
             sys.exit(f"FAIL mixedSoak non-numeric {key}: {fields[key]!r}")
         if not math.isfinite(value) or value < 0:
             sys.exit(f"FAIL mixedSoak {key} must be finite and non-negative, got {fields[key]!r}")
+    for unit in ("Steps", "Bytes"):
+        for sample in ("Baseline", "End"):
+            value = float(fields["history" + sample + unit])
+            if not value.is_integer() or value > float(fields["peak" + unit]):
+                sys.exit(f"FAIL mixedSoak invalid history {sample}{unit}")
+    if (not 0 < float(fields["editorFeedbackMs"]) <= min(200, float(fields["editorMs"]))
+            or float(fields["arrayMs"]) <= 0):
+        sys.exit("FAIL mixedSoak editor feedback or array timing")
+    for key, limit in (("maxMainGapMs", 1000), ("feedbackMs", 200),
+                       ("peakSteps", 50), ("peakBytes", 128 * 1024 * 1024)):
+        if float(fields[key]) > limit:
+            sys.exit(f"FAIL mixedSoak {key} exceeds {limit}")
+    for key in ("feedbackN", "peakSteps", "peakBytes", "thermalPeak"):
+        if not float(fields[key]).is_integer():
+            sys.exit(f"FAIL mixedSoak non-integral {key}")
+    try:
+        peaks = [float(s) for s in fields.get("slotSeconds", "").split(",")]
+    except ValueError:
+        sys.exit("FAIL mixedSoak invalid slotSeconds")
+    if (len(peaks) != 12 or any(not math.isfinite(v) or v < 0 for v in peaks)
+            or max(peaks) != float(fields["maxGroup"])):
+        sys.exit("FAIL mixedSoak inconsistent slotSeconds")
+    if requested >= 1800:
+        if min(peaks) <= 0:
+            sys.exit("FAIL mixedSoak missing workload")
+        for key in ("commandMs", "rebuildMs", "snapshotMs", "sceneMs", "uploadMs",
+                    "recoveryMs", "peakSteps", "peakBytes", "maxMainGapMs", "feedbackMs"):
+            if float(fields[key]) <= 0:
+                sys.exit(f"FAIL mixedSoak missing measurement {key}")
     for key in ("maxAutoSaveSeconds", "maxAutoSaveWriteSeconds", "maxCommitToSaveStartSeconds"):
         if float(fields[key]) >= 5:
             sys.exit(f"FAIL mixedSoak {key}={fields[key]} must be < 5 seconds")
-    for key, minimum in (("expectedRejects", 3), ("lifecycleNotifications", 4),
+    for key, minimum in (("feedbackN", 1), ("expectedRejects", 3), ("lifecycleNotifications", 4),
                          ("reopens", 1), ("exportReadbacks", 1),
                          ("checkpoints", 1), ("recoveryChecks", 1), ("edits", 1)):
         try:

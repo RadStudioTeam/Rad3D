@@ -644,6 +644,13 @@ final class PlateView: MTKView, UIGestureRecognizerDelegate, UIPencilInteraction
 
     func loadMesh(_ scene: SceneMesh, identity: UUID, scheduleRedraw: Bool = true) throws {
 #if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+        let uploadStart = ProcessInfo.processInfo.systemUptime
+        defer {
+            let elapsed = ProcessInfo.processInfo.systemUptime - uploadStart
+            ViewportFrameProbe.uploadMs = max(ViewportFrameProbe.uploadMs, elapsed * 1000)
+        }
+#endif
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
         if ProcessInfo.processInfo.arguments.contains("--verify-kernel"),
            let vertices = scene.buffers["vertices"], !vertices.isEmpty { testScene = scene }
 #endif

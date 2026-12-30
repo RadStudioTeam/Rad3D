@@ -1376,10 +1376,6 @@ extension ContentView {
 
     var entitySummaryBar: some View {
         HStack(spacing: 10) {
-            if busy {
-                ProgressView()
-                    .controlSize(.mini)
-            }
             Text(headerDetail)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Color(uiColor: SketchStyle.Chrome.railDetailForeground))

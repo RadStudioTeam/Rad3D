@@ -37,6 +37,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace rad3d::files {
@@ -279,6 +282,12 @@ void replace(const Path& path,const std::string& bytes,const std::function<void(
             // unknown destination on a filesystem that lacks this operation.
 #ifdef __APPLE__
             if (::renamex_np(temp.c_str(),path.c_str(),RENAME_EXCL)!=0)
+                throw std::runtime_error("Cannot create destination: "+std::string(std::strerror(errno)));
+#elif defined(__ANDROID__)
+            // Android app data may forbid hard links. The libc renameat2
+            // wrapper requires API 30, while our arm64 target starts at 26.
+            if (::syscall(SYS_renameat2, AT_FDCWD, temp.c_str(), AT_FDCWD,
+                          path.c_str(), RENAME_NOREPLACE)!=0)
                 throw std::runtime_error("Cannot create destination: "+std::string(std::strerror(errno)));
 #else
             if (::link(temp.c_str(),path.c_str())!=0)

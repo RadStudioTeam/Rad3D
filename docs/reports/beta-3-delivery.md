@@ -65,3 +65,9 @@ build/beta3/cad/bin/python -B scripts/check-beta-delivery.py --parts "$NEW_PARTS
 主机最终复验见 `build/beta3/` 下的 `ctest.log`、`interaction.log`、`repeat.log`、`parts-final.log`、`down-review.log`。step_import、topology_readback、transactions、beta_geometry、beta_delivery、threemf 各连续三次通过。沉孔、薄壁、旋转、阵列、多实体与管件均通过独立参考实体比较和切片，等体积偏心反例被拒绝。主机额外运行 `scripts/test-step-hole.sh` 与 `scripts/test-transaction-delivery.sh` 均通过。
 
 独立只读复核 p4audit 已核对工作区输入、返工断言、主机、模拟器和 M4 原始回执，确认本地通过，可提交 develop 送验。
+
+## 远程回执
+
+[GitHub Actions 52699093674](https://github.com/RadStudioTeam/Rad3D/actions/runs/52699093674) 对 develop 的 `8dcb8f3` 完成六项检查。首轮主机内核和 iPad Release、第二轮 iPad Release 未获得 GitHub 托管 macOS ARM64 执行器，三份取消注释均为容量不足。重跑仅涉及失败项，第三轮全部成功，模拟器含 A/B 两件的 STL 检查。未签名 Release 构建不构成分发授权。
+
+独立只读终审 p4audit 已核对提交、输入指纹和三轮 CI，确认 BETA-3 工程验收通过。

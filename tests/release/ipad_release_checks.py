@@ -47,11 +47,18 @@ class ReleaseChecks(unittest.TestCase):
     def test_latency(self):
         valid = "PASS inputLatency " + " ".join(
             f"{metric}N=100 {metric}P50Ms=10 {metric}P95Ms=20 {metric}MaxMs=50"
-            for metric in ("inputFrame", "dragPreview", "cutVisible"))
+            for metric in ("inputFrame", "dragPreview", "cutVisible", "editVisible", "undoVisible"))
         self.check_report("check-ipad-perf.py", valid, 0)
         for bad in (valid + " inputFrameN=100", valid + "\nFAIL inputLatency timeout",
                     valid + "\n" + valid, valid.replace("N=100", "N=100.5"),
                     valid.replace("Ms=10", "Ms=-1"), valid.replace("Ms=50", "Ms=15"),
+                    valid.replace("undoVisibleN=100", "undoVisibleN=99"),
+                    valid.replace("editVisibleN=100", ""), valid + " editVisibleN=100",
+                    valid.replace("undoVisibleP95Ms=20", "undoVisibleP95Ms=nan"),
+                    valid.replace("editVisibleP95Ms=20 editVisibleMaxMs=50",
+                                  "editVisibleP95Ms=301 editVisibleMaxMs=400"),
+                    valid.replace("undoVisibleP95Ms=20 undoVisibleMaxMs=50",
+                                  "undoVisibleP95Ms=501 undoVisibleMaxMs=510"),
                     valid.replace("Ms=20", "Ms=31")):
             with self.subTest(report=bad):
                 self.check_report("check-ipad-perf.py", bad, 1)
@@ -65,6 +72,10 @@ class ReleaseChecks(unittest.TestCase):
     def test_mixed_soak(self):
         valid = (
             "PASS mixedSoak seconds=1800 clock=uptime maxGroup=7 autoSaveUnder5=1 "
+            "commandMs=10 rebuildMs=5 snapshotMs=1 sceneMs=1 uploadMs=2 arrayMs=80 "
+            "editorMs=350 editorFeedbackMs=100 feedbackMs=45 feedbackN=10 maxMainGapMs=35 "
+            "historyBaselineSteps=2 historyBaselineBytes=80 historyEndSteps=50 historyEndBytes=200 "
+            "peakSteps=50 peakBytes=220 thermalPeak=1 recoveryMs=170 slotSeconds=1,1,1,1,1,1,1,7,1,1,1,1 "
             "undo30=1 redo30=1 footprintPlateauOk=1 residentBaselineMB=100 "
             "residentPeakMB=120 residentEndMB=110 physFootprintBaselineMB=30 "
             "physFootprintPeakMB=50 physFootprintEndMB=40 maxAutoSaveSeconds=4.9 "
@@ -73,6 +84,15 @@ class ReleaseChecks(unittest.TestCase):
         for report, expected in ((valid, 0), (valid.replace("clock=uptime", ""), 1),
                                  (valid.replace("1800", "1799"), 1),
                                  (valid.replace("4.9", "5.121"), 1),
+                                 (valid.replace("peakBytes=220", "peakBytes=134217729"), 1),
+                                 (valid.replace("peakBytes=220", "peakBytes=199"), 1),
+                                 (valid.replace("peakSteps=50", "peakSteps=51"), 1),
+                                 (valid.replace("historyEndSteps=50", "historyEndSteps=51"), 1),
+                                 (valid.replace("feedbackMs=45", "feedbackMs=201"), 1),
+                                 (valid.replace("editorFeedbackMs=100", "editorFeedbackMs=201"), 1),
+                                 (valid.replace("maxMainGapMs=35", "maxMainGapMs=1001"), 1),
+                                 (valid.replace("rebuildMs=5", "rebuildMs=nan"), 1),
+                                 (valid.replace("maxGroup=7", "maxGroup=6"), 1),
                                  (valid.replace("undo30=1", "undo30=0"), 1)):
             with self.subTest(report=report):
                 self.check_report("check-ipad-soak.py", report, expected, "PASS mixedSoak ", "1800")

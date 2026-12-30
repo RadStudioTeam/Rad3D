@@ -416,6 +416,20 @@ struct ContentView: View {
     var canvas: some View {
         canvasRoot
         .overlay {
+            if busy {
+                ProgressView()
+                    .padding(12)
+                    .background(.regularMaterial, in: Circle())
+                    .allowsHitTesting(false)
+#if targetEnvironment(simulator) || RAD3D_DEVICE_TEST
+                    .onAppear {
+                        ViewportFrameProbe.feedbackAt = ProcessInfo.processInfo.systemUptime
+                        if ViewportFrameProbe.trackFeedback { ProgressDisplayProbe.start() }
+                    }
+#endif
+            }
+        }
+        .overlay {
             if let entry = planeEntry {
                 SketchPlaneEntryOverlay(entry: entry, size: canvasSize)
                     .frame(width: canvasSize.width, height: canvasSize.height)

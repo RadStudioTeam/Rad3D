@@ -58,3 +58,7 @@ bash scripts/test-transaction-delivery.sh build/arch-p-host
 `develop` 提交 `261c47c` 的[六项 CI](https://github.com/RadStudioTeam/Rad3D/actions/runs/52690973226)在第二轮全部成功。第一轮主机内核与模拟器两项未分配到 GitHub 托管 macOS ARM64 执行器，检查注释均为容量不足，仅重试失败项，未修改输入或阈值。此结果只适用于上述提交。
 
 独立只读终审 p4audit 已复核本地和远端修订、指纹、CI 任务与取消原因，确认 BETA-2 工程验收通过。
+
+## 后续回归
+
+BETA-4 补测在 Android API 35 应用私有目录复现新建失败。上面的签收只对应当时已测范围。Android 专用发布分支改为同目录、禁止替换的原子重命名。修复、冲突与往返证据见 [BETA-4 补验](beta-4-performance.md#android-新建回归)。原有同名保护继续生效。

@@ -303,6 +303,49 @@ void compareAssembly(const Document& d,int count,double offset,double shift) {
 }
 
 #if defined(__APPLE__) || defined(__linux__)
+// Unlike the mixed fixture below, every step depends on its predecessor.
+void faceBenchmark(int count) {
+    if (count!=32) throw std::invalid_argument("Use 32 dependent steps");
+    Document d;
+    SketchFeatureRequest base;
+    base.name=L"Plate";
+    base.sketch=rectSketch(0,{0,0},{20,14});
+    base.extent=4;
+    int plate=d.applySketchFeature(base);
+    for (int i=1;i<count;++i) {
+        ToolParams push;
+        push.kind=ToolKind::PushPull;
+        push.value=.1;
+        push.vector={0,0,1};
+        for (auto face:d.get(plate).solid.planarFaceFingerprints())
+            if (near(face.normal.z,1)) push.elements.push_back(face.index);
+        d.applyToolFeature(plate,push);
+        check(d.feature(i+1).selection.size()==1,"missing semantic cap selection");
+    }
+    for (int round=1;round<=3;++round) {
+        std::array<double,20> samples{};
+        double resolve=0,geometry=0;
+        for (int i=0;i<20;++i) {
+            auto edit=d.feature(1);
+            edit.extent=i%2?4:5;
+            refs::Replay probe;
+            std::string reason;
+            auto start=std::chrono::steady_clock::now();
+            if (!probe.update(d,edit,reason)) throw std::runtime_error(reason);
+            samples[i]=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+            resolve+=probe.resolveMs;
+            geometry+=probe.geometryMs;
+            check(probe.affected.size()==size_t(count) &&
+                  near(d.get(plate).solid.metrics().volume_mm3,280*(edit.extent+.1*(count-1))),
+                  "dependent face rebuild");
+        }
+        std::ranges::sort(samples);
+        std::cout<<"faces="<<count<<" round="<<round<<" n=20 p50="<<samples[9]
+                 <<" p95="<<samples[18]<<" max="<<samples.back()
+                 <<" meanResolve="<<resolve/20<<" meanGeometry="<<geometry/20<<std::endl;
+    }
+}
+
 void historyBenchmark(int count) {
     if (count!=32 && count!=128) throw std::invalid_argument("Use 32 or 128 features");
     using Clock=std::chrono::steady_clock;
@@ -1336,6 +1379,10 @@ void generateCurrentFixtures(const files::Path& root) {
 int main(int argc,char** argv) {
     try {
 #if defined(__APPLE__) || defined(__linux__)
+        if (argc==3 && std::string_view(argv[1])=="--faces-benchmark") {
+            faceBenchmark(std::stoi(argv[2]));
+            return 0;
+        }
         if (argc==3 && std::string_view(argv[1])=="--history-benchmark") {
             historyBenchmark(std::stoi(argv[2]));
             return 0;

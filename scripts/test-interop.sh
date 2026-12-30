@@ -121,7 +121,11 @@ android_get() {
 android_run() {
     local action="$1" input="$2" output="$3" name="$4"
     "$adb" -s "$serial" shell am force-stop org.rad3d.android
-    "$adb" -s "$serial" shell run-as org.rad3d.android rm -f files/interop-report.txt ${output:+"files/$output"}
+    if [[ "${5:-}" == collision ]]; then
+        "$adb" -s "$serial" shell run-as org.rad3d.android rm -f files/interop-report.txt
+    else
+        "$adb" -s "$serial" shell run-as org.rad3d.android rm -f files/interop-report.txt ${output:+"files/$output"}
+    fi
     local args=(--es mode interop --ei action "$action")
     [[ -n "$input" ]] && args+=(--es input "$input")
     [[ -n "$output" ]] && args+=(--es output "$output")
@@ -135,7 +139,12 @@ android_run() {
     printf '%s\n' "$report" | tee "$out/$name" >/dev/null
     cat "$out/$name"
     echo
-    [[ "$report" == PASS* ]] || { echo "Android interop failed ($name)" >&2; exit 1; }
+    if [[ "${5:-}" == collision ]]; then
+        [[ "$report" == "FAIL Project name already exists" ]] || { echo "Expected Android name conflict" >&2; exit 1; }
+        echo "PASS Android duplicate creation rejected"
+    else
+        [[ "$report" == PASS* ]] || { echo "Android interop failed ($name)" >&2; exit 1; }
+    fi
 }
 
 # 1. iPad creates the blank stage-1 plate.
@@ -160,6 +169,9 @@ ipad_run verify "$ios_dir/D-android.rad3d" "" ipad-verify-D.txt
 # 6. Android creates a new baseline E; iPad opens it.
 android_run 0 "" E-android.rad3d android-create.txt
 android_get E-android.rad3d "$out/E-android.rad3d"
+android_run 0 "" E-android.rad3d android-collision.txt collision
+android_get E-android.rad3d "$out/E-after-conflict.rad3d"
+cmp "$out/E-android.rad3d" "$out/E-after-conflict.rad3d"
 cp "$out/E-android.rad3d" "$ios_dir/E-android.rad3d"
 ipad_run verify "$ios_dir/E-android.rad3d" "" ipad-verify-E.txt
 
