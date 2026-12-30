@@ -1,4 +1,8 @@
 #!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at
+# https://mozilla.org/MPL/2.0/.
 # Runtime Q05 evidence on one simulator: sample network sockets of the app via
 # lsof, and capture left/right-hand, light/dark and pad screenshots.
 # Env: SIMULATOR_UDID (defaults to booted), RAD3D_Q05_OUT (output directory).

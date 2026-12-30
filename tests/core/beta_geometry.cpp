@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at
+// https://mozilla.org/MPL/2.0/.
 // IPAD-008 geometry failure atomicity and IPAD-011 core modeling tool matrix tests.
 // Self-contained C++20 test executable (not registered in CMakeLists in this wave).
 // Uses only public rad3d APIs and removes all temporary files via RAII.

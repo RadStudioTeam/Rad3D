@@ -1,4 +1,8 @@
 #!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at
+# https://mozilla.org/MPL/2.0/.
 # 30-minute edit soak on one physical iPad. Keeps the device awake while the
 # app soaks; restores the idle-timer setting at the end.
 # Usage: test-ipad-soak.sh DEVICE_UDID DEVELOPMENT_TEAM [SECONDS]

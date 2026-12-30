@@ -1,4 +1,8 @@
 #!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at
+# https://mozilla.org/MPL/2.0/.
 # M4 cross-platform .rad3d round trip. Requires a booted iPad simulator and
 # an Android device/emulator (or boots the rad3d-m2-api35 AVD). Each platform
 # uses only the shared core/C ABI to create, edit, save and reopen the other

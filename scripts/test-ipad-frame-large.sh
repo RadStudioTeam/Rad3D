@@ -1,4 +1,8 @@
 #!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at
+# https://mozilla.org/MPL/2.0/.
 # Q01-first 100k-triangle / 60-second synthetic-camera viewport probe on one
 # physical iPad. The app generates a closed UV-sphere STL in its temp dir,
 # imports it as a mesh body, and samples actual MTKView draw timestamps.

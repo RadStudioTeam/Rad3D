@@ -1,4 +1,8 @@
 #!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at
+# https://mozilla.org/MPL/2.0/.
 # Static Q05 audit for the iPad app: network APIs/frameworks, forced theme,
 # left-hand/pencil-only toggles, privacy manifest and accessibility labels.
 # Uses only bash, python3 (stdlib) and POSIX grep, so it also runs on Linux CI.

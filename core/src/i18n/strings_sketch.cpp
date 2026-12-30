@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at
+// https://mozilla.org/MPL/2.0/.
 #include <rad3d/i18n.hpp>
 // Rad3D R21 UI translations for the sketch and modeling-tool pages.
 // Group: sketch/tools. Keys are the exact Chinese UI source strings passed

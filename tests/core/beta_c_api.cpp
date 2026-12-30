@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at
+// https://mozilla.org/MPL/2.0/.
 // Wave 1.5 C ABI and shared interaction convergence tests (IPAD-003/005/006/007/008/010/011).
 // All verified behavior is exercised through the public C ABI in <rad3d/c_api.h>.
 

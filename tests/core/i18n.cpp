@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at
+// https://mozilla.org/MPL/2.0/.
 // Core tests for the Rad3D UI localization infrastructure (R21).
 //
 // verifyI18n() is self-contained: it registers its own test entries, points

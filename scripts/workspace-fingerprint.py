@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at
+# https://mozilla.org/MPL/2.0/.
 """Compute the local workspace input fingerprint used by P0.1/BETA-1 handoffs.
 
 Scope: Git-tracked and untracked-but-not-ignored files below CMakeLists.txt,

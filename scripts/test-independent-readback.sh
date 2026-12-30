@@ -1,4 +1,8 @@
 #!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at
+# https://mozilla.org/MPL/2.0/.
 # Independent slicer readback of a Rad3D STL export with Bambu Studio.
 # Usage: test-independent-readback.sh STL_PATH [LABEL]
 # Env: BAMBU_STUDIO_BIN, EXPECT_X, EXPECT_Y, EXPECT_Z, EXPECT_VOLUME

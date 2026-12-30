@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at
+# https://mozilla.org/MPL/2.0/.
 function(rad3d_find_core_dependencies)
   find_package(OpenCASCADE 8.0.2 EXACT CONFIG REQUIRED)
   message(STATUS "OCCT ${OpenCASCADE_VERSION} at ${OpenCASCADE_DIR}")

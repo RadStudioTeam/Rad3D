@@ -1,4 +1,8 @@
 #!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at
+# https://mozilla.org/MPL/2.0/.
 # Simulator 30-minute edit soak with resident/footprint/history diagnostics.
 # Does not need the iPad to stay unlocked; device soak evidence remains the
 # primary Q04 result. Usage: test-ipad-simulator-soak.sh [SECONDS] [DEVICE_UDID]

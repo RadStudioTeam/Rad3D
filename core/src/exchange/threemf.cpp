@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at
+// https://mozilla.org/MPL/2.0/.
 // R20: 3MF (3D Manufacturing Format Core 1.2.0, OPC / ZIP) export and
 // independent read-back validation.
 //

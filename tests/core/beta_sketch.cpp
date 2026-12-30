@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at
+// https://mozilla.org/MPL/2.0/.
 // Beta acceptance probes for IPAD-003 (region / exit-sketch forming),
 // IPAD-009 (sketch editing and 12-primitive matrix) and IPAD-010 (constraints,
 // conflict localization and DOF semantics).
