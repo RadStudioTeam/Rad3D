@@ -57,6 +57,9 @@ def main() -> int:
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args()
     paths = tracked_paths()
+    dirty = subprocess.check_output(
+        ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=normal", "--", *SCOPES],
+    )
     digest = hashlib.sha256()
     for raw in paths:
         digest.update(raw)
@@ -68,6 +71,7 @@ def main() -> int:
         "scope": list(SCOPES),
         "algorithm": "sorted(scope paths: utf8 path + NUL + sha256(file bytes raw digest)) -> sha256",
         "candidate": False,
+        "inputState": "modified" if dirty else "clean",
     }
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

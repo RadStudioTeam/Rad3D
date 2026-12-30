@@ -77,6 +77,7 @@ FORBIDDEN_BINARY_MARKERS = (
 )
 
 REQUIRED_LICENSE_BINARY_MARKERS = (
+    b"github.com/RadStudioTeam/Rad3D",
     b"Open CASCADE Technology",
     b"GNU LESSER GENERAL PUBLIC LICENSE",
     b"THL A29 Limited",
@@ -90,6 +91,8 @@ def parse_args(argv=None):
                         help="Path to Rad3D.app")
     parser.add_argument("--expected-build", default=os.environ.get("RAD3D_IPAD_BUILD_NUMBER"),
                         help="Expected positive integer build (otherwise use apps/ipad/release.json)")
+    parser.add_argument("--require-clean-source", action="store_true",
+                        help="Require an unchanged checkout at configure and validation time")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--allow-development-signing", action="store_true",
                        help="Allow get-task-allow=true or ProvisionedDevices profiles")
@@ -209,7 +212,10 @@ def release_identity(build=None):
         raise ValueError("release verification requires a Git checkout")
     revision = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=root,
                                        text=True).strip()
+    inputs = json.loads(subprocess.check_output(
+        [sys.executable, "-B", root / "scripts/workspace-fingerprint.py", "--json"], cwd=root))
     return {"CFBundleShortVersionString": version, "CFBundleVersion": build,
+            "Rad3DInputFingerprint": inputs["sha256"], "Rad3DInputState": inputs["inputState"],
             "Rad3DSourceRevision": revision}
 
 
@@ -227,6 +233,12 @@ def main(argv=None):
         if not condition:
             errors.append(message)
 
+    if args.require_clean_source or args.require_release_signature:
+        root = Path(__file__).resolve().parents[1]
+        status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=normal"],
+                                cwd=root, capture_output=True)
+        check(identity["Rad3DInputState"] == "clean" and not status.returncode and not status.stdout,
+              "release verification requires a clean checkout")
     check(app.is_dir(), f".app bundle directory missing: {app}")
     info_path = app / "Info.plist"
     info = None
@@ -331,11 +343,29 @@ def main(argv=None):
     check(root_license.is_file() and root_license.stat().st_size > 0,
           f"missing or empty repository MPL license source {root_license}")
 
+    if info is not None:
+        for key in info:
+            check(not re.search(r"udid|deviceidentifier|deviceserial|provisioneddevices", key, re.I),
+                  "unexpected device identity field in Info.plist")
+
     # Bundle payload hygiene: no test fixtures, .tests directories, or user projects.
+    allowed_dirs = {"en.lproj", "zh-Hans.lproj", "_CodeSignature"}
+    allowed_files = {"Info.plist", "PrivacyInfo.xcprivacy", "LICENSE", "Assets.car",
+                     "PkgInfo", "Rad3D", "embedded.mobileprovision", "_CodeSignature/CodeResources"}
     forbidden_fixture_names = set(FIXTURE_FILES)
     if app.is_dir():
         for entry in sorted(app.rglob("*")):
             rel = entry.relative_to(app)
+            name = rel.as_posix()
+            if entry.is_symlink():
+                errors.append("unexpected symbolic link in Release")
+            elif entry.is_dir():
+                check(name in allowed_dirs, "unexpected directory in Release")
+            else:
+                check(name in allowed_files or
+                      re.fullmatch(r"(en|zh-Hans)[.]lproj/(Files|UI|InfoPlist)[.]strings", name) or
+                      re.fullmatch(r"AppIcon[0-9]+x[0-9]+@[23]x(~ipad)?[.]png", name),
+                      "unexpected file in Release")
             if ".tests" in rel.parts:
                 errors.append(f"bundled .tests path is forbidden: {rel}")
                 continue
@@ -426,6 +456,7 @@ def main(argv=None):
     short_version = info["CFBundleShortVersionString"] if info else "?"
     build_version = info["CFBundleVersion"] if info else "?"
     print(f"PASS iPad Release {short_version} build {build_version} revision={identity['Rad3DSourceRevision']} "
+          f"inputs={identity['Rad3DInputFingerprint']} state={identity['Rad3DInputState']} "
           f"iPadOnly=1 minimumOS=16.0 "
           f"privacy=1 licenses=1 testFlagsAbsent=1 fixturesAbsent=1 documents=1 languages=2 signing={signing_label}")
     return 0

@@ -45,6 +45,7 @@ SOURCE_SUFFIXES = {
     ".css",
     ".html",
     ".sh",
+    ".ps1",
     ".gradle",
     ".cmake",
 }
@@ -98,7 +99,7 @@ def header_ok(path: Path, text: str) -> bool:
     elif path.suffix == ".css":
         expected = ["/*", *MPL_HEADER, "*/"]
     else:
-        prefix = "# " if path.suffix in {".sh", ".py", ".cmake", ".txt"} else "// "
+        prefix = "# " if path.suffix in {".sh", ".ps1", ".py", ".cmake", ".txt"} else "// "
         expected = [prefix + line for line in MPL_HEADER]
     return lines[:len(expected)] == expected
 

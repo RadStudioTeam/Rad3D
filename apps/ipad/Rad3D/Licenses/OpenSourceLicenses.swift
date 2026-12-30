@@ -49,6 +49,9 @@ enum OpenSourceLicenses {
 
 除另有声明外，Rad3D 自有源代码采用 Mozilla Public License Version 2.0（MPL-2.0）发布；完整许可证原文见发布包根目录 `LICENSE` 文件（仓库根目录同名文件）。
 项目版权：© 2026 RadStudioTeam。
+Rad3D source and rebuild instructions / 源码与重建说明
+https://github.com/RadStudioTeam/Rad3D
+See docs/guides/ipad.md at the build revision. / 在构建对应修订中查阅 docs/guides/ipad.md。
 """
 
     static let lgplBody = """

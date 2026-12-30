@@ -27,7 +27,7 @@ extension OpenSourceLicenses {
     static let entries: [Entry] = [
         Entry(id: "notices", title: AppText.text("Third-party notices and source code access"),
               subtitle: AppText.text("OCCT 8.0.2 · RapidJSON 1.1.0 · Copyright and source notes"),
-              body: noticeBody),
+              body: noticeBody + "\n" + (Bundle.main.object(forInfoDictionaryKey: "Rad3DSourceRevision") as? String ?? "—")),
         Entry(id: "mpl", title: "Rad3D · Mozilla Public License 2.0",
               subtitle: AppText.text("MPL-2.0 full license text (bundled LICENSE)"), body: mplBody),
         Entry(id: "occt-lgpl", title: "OCCT · GNU LGPL 2.1",

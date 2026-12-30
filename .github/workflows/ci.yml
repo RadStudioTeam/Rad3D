@@ -247,7 +247,7 @@ jobs:
 
       - name: Check Release bundle contents, privacy, licenses and signing policy
         shell: bash
-        run: python3 scripts/check-ipad-beta.py
+        run: python3 -B scripts/check-ipad-beta.py --require-clean-source
 
       - name: Run static iPad Q05 offline/privacy audit
         shell: bash

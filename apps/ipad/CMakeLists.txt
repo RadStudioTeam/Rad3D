@@ -24,11 +24,17 @@ endif()
 # Fresh release configurations come from a Git checkout. Source archives can
 # still build locally but cannot pass a release provenance check.
 set(ipad_revision "unversioned")
+set(ipad_fingerprint "unversioned")
+set(ipad_input_state "unversioned")
 if(EXISTS "${PROJECT_SOURCE_DIR}/.git")
   execute_process(COMMAND git rev-parse --verify HEAD WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     OUTPUT_VARIABLE revision OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE git_result)
   if(git_result EQUAL 0)
     set(ipad_revision "${revision}")
+    execute_process(COMMAND python3 -B "${PROJECT_SOURCE_DIR}/scripts/workspace-fingerprint.py" --json
+      OUTPUT_VARIABLE inputs COMMAND_ERROR_IS_FATAL ANY)
+    string(JSON ipad_fingerprint GET "${inputs}" sha256)
+    string(JSON ipad_input_state GET "${inputs}" inputState)
   endif()
 endif()
 message(STATUS "Rad3D iPad ${ipad_version} (${ipad_build}) at ${ipad_revision}")
@@ -49,6 +55,8 @@ set_target_properties(Rad3D PROPERTIES
   XCODE_ATTRIBUTE_INFOPLIST_KEY_CFBundleDisplayName "Rad3D"
   XCODE_ATTRIBUTE_MARKETING_VERSION "${ipad_version}"
   XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "${ipad_build}"
+  XCODE_ATTRIBUTE_RAD3D_INPUT_STATE "${ipad_input_state}"
+  XCODE_ATTRIBUTE_RAD3D_INPUT_FINGERPRINT "${ipad_fingerprint}"
   XCODE_ATTRIBUTE_RAD3D_SOURCE_REVISION "${ipad_revision}"
   XCODE_ATTRIBUTE_INFOPLIST_KEY_UISupportedInterfaceOrientations "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
   XCODE_ATTRIBUTE_INFOPLIST_KEY_UILaunchScreen_Generation YES

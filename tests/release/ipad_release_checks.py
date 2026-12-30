@@ -33,7 +33,7 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_source_notices(self):
         check = runpy.run_path(str(ROOT / "scripts/check-licenses.py"))["header_ok"]
-        for name in ("scripts/check-licenses.py", "CMakeLists.txt", "website/index.html",
+        for name in ("scripts/check-licenses.py", "scripts/windows.ps1", "CMakeLists.txt", "website/index.html",
                      "website/assets/css/site.css", "apps/ipad/Resources/Info.plist.in",
                      "apps/ipad/Rad3D/Licenses/OpenSourceLicenses.swift"):
             with self.subTest(name=name):
@@ -128,6 +128,19 @@ class ReleaseChecks(unittest.TestCase):
                 info[key] = "stale"
                 self.assertIn(key + " =", failures())
                 info[key] = original
+        info["DeviceUDID"] = "synthetic"
+        self.assertIn("device identity field", failures())
+        del info["DeviceUDID"]
+        for name in ("renamed.step", "device.log", "test.xcresult", "symbols.dSYM", "capture.bin"):
+            item = self.root / name
+            if item.suffix in (".xcresult", ".dSYM"):
+                item.mkdir()
+                self.assertIn("unexpected directory", failures())
+                item.rmdir()
+            else:
+                item.touch()
+                self.assertIn("unexpected file", failures())
+                item.unlink()
         folder = self.root / "nested"
         folder.mkdir()
         for name in ("inch-plate.step", "inch-pair.step", "sketch-drag-v1.json", "user.rad3d"):

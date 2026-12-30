@@ -20,6 +20,10 @@ https://mozilla.org/MPL/2.0/.
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
+	<key>Rad3DInputState</key>
+	<string>$(RAD3D_INPUT_STATE)</string>
+	<key>Rad3DInputFingerprint</key>
+	<string>$(RAD3D_INPUT_FINGERPRINT)</string>
 	<key>Rad3DSourceRevision</key>
 	<string>$(RAD3D_SOURCE_REVISION)</string>
 	<key>CFBundleVersion</key>
